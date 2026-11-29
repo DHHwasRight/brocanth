@@ -749,9 +749,12 @@ and stops with a `help:` line when it cannot.
   `kubernetes`).
 - A conditional create rule (§2a, "Open") is unchanged by the contract.
 
-## 8. A standalone backoffice binary (proposed)
+## 8. A standalone backoffice binary
 
-Proposed 2026-11-29. Not built. This section designs the items of §7.4,
+Status: accepted (2026-11-29), not built yet. The owner took every
+recommended answer in §8.7.
+
+This section designs the items of §7.4,
 centred on §7.7. File:line references are to `60a76298`.
 
 The frame does not change: embedded first, split later; RBAC per tab
@@ -1188,7 +1191,9 @@ comes before phases 3 and 4.
   three Services, the Secret mount, the Ingress, and the same probe
   timings on both Deployments. A test parses each YAML document.
 
-### 8.7 Open questions for the owner
+### 8.7 Questions answered by the owner
+
+The owner accepted each recommended answer below (2026-11-29).
 
 1. **Must the application check the scope it is sent (S8)?**
    Recommended: yes. Trade-off: the application builds the admin's
