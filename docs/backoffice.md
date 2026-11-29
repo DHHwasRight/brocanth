@@ -732,6 +732,8 @@ and stops with a `help:` line when it cannot.
 
 ### 7.4 Deferred
 
+§8 proposes a design for every item below but the last.
+
 - A data contract for `api`, `settings`, `realtime` and `accounts`
   (§7.6: why they stay).
 - The generated wire test reads the blog fixture's rows, not the
@@ -746,3 +748,482 @@ and stops with a `help:` line when it cannot.
 - An image and a deployment for the second binary (`docker`,
   `kubernetes`).
 - A conditional create rule (§2a, "Open") is unchanged by the contract.
+
+## 8. A standalone backoffice binary (proposed)
+
+Proposed 2026-11-29. Not built. This section designs the items of §7.4,
+centred on §7.7. File:line references are to `60a76298`.
+
+The frame does not change: embedded first, split later; RBAC per tab
+(`read`, `edit`, `owner`); the staff member's database identity on every
+read and write (decision 13 of `docs/policy-rls-bridge.md`). The decisions
+are numbered S1 to S18 (S for "standalone"), after P7 of §7.6.
+
+### 8.1 What the binary does today, and what it must stop
+
+- `src/bin/backoffice.rs` compiles the application's own modules with
+  `#[path]` and serves through `plugins::backoffice::serve`
+  (`crates/brocanth-backoffice/src/scaffold.rs:189-231`). It runs the
+  whole `register!` chain, so it opens the pool.
+- The admin reads the staff member through
+  `crate::plugins::superuser::staff(ctx)`
+  (`crates/brocanth-admin/src/scaffold.rs:1241-1242`). That function reads
+  the session cookie through the `auth` plugin
+  (`crates/brocanth-auth/src/scaffold/staff.rs:194-201`), then makes four
+  store reads (`crates/brocanth-auth/src/staff.rs:76-94`).
+- The admin compiles the row scope itself (D4), through the erased
+  `RowRules` (`crates/brocanth-admin/src/rows.rs:283-303`). The wire
+  server runs the condition it is sent
+  (`crates/brocanth-backoffice/src/wire/server.rs:252`). Its only check
+  is the grant (`crates/brocanth-backoffice/src/server.rs:80`).
+- Each wire call carries a `Claim` that the backoffice builds
+  (`crates/brocanth-backoffice/src/contract.rs:34-43`,
+  `crates/brocanth-backoffice/src/wire/mod.rs:63-101`). The server trusts
+  it. So a holder of `service_secret` can send a superuser claim and
+  `Scope::Unscoped` (`crates/brocanth-backoffice/src/contract.rs:136-141`)
+  and read every row.
+- The audit journal records in the process that writes
+  (`crates/brocanth-admin/src/journal.rs:84-87`). In the backoffice binary
+  that process still opens the database (§7.7).
+
+The standalone binary removes the pool, the session store and the journal
+store from the second binary. The fourth point is a hole today, and a
+binary with no session store cannot build a claim anyway. So the design
+moves the claim to the application.
+
+### 8.2 Decisions
+
+| | Decision |
+|---|---|
+| S1 | A new module, `backoffice-standalone`, part of `backoffice` and off. It needs `superuser`. It writes the standalone form of `src/bin/backoffice.rs`. |
+| S2 | "No application plugins" means: no plugin of the `register!` chain, no database URL, no pool. The binary links the admin, the wire client, the project's admin files, the panel crates' `admin` features without a backend, the server, the config loader, the probes and the CSRF hook. |
+| S3 | The admin's files compile unchanged, against a generated facade module. The facade gives the names they use, each over the wire. |
+| S4 | The principal contract: `Ask::Staff { session }` answers `Option<StaffCard>`. The binary forwards the session cookie's value. The application resolves it as `Staff::from_cookie_header` does. |
+| S5 | Wire version 2: every call carries the session, not a `Claim`. The application builds the claim with its own `claim` function. |
+| S6 | The binary caches a `StaffCard` for at most `[backoffice] staff_ttl_secs` (5), in memory only, under the SHA-256 of the session value. The application caches its resolution for the same time. |
+| S7 | The configuration contract is a fingerprint in `Hello`. The configuration stays code, compiled into both binaries. A mismatch stops the start. |
+| S8 | The application checks the scope it is sent. It compiles the rule for the principal it resolved, and refuses any other condition. D4 holds: the admin still compiles the scope. |
+| S9 | The third contract is the tabs of §7.6 that stay in their process: `accounts`, `settings`, `realtime`, `api`. Each gets a data contract in its crate (P1). |
+| S10 | The journal crosses the wire: `Ask::Journal { session, entry }`. The application records it, and names the author from the session it resolves. |
+| S11 | Sign-in stays on the application. The binary serves no sign-in page. Its 403 page links to the application's sign-in with `next`. One host serves both, as B6 says. |
+| S12 | The binary does not link the runtime of `auth`. |
+| S13 | The admin's plugin file gets one seam: `pub(crate) fn source(orm: Option<&Orm>) -> SharedData`. `Later`, `check_source` and `wire_source` call it. |
+| S14 | Without an ORM, `source(None)` answers the project's models, unconnected, not an empty fixture. The generated wire test reads `wire_source`. |
+| S15 | One image holds both binaries. Each container listens on 3000. |
+| S16 | `deploy/kubernetes.yaml` gains a second Deployment and Service, the secret as a mounted file, and an Ingress that routes `mount_at` to the backoffice. |
+| S17 | The application can serve the wire on a listener of its own, `[backoffice] wire_addr`. The manifest uses it, with client-IP affinity. |
+| S18 | The standalone binary answers `/up` while it runs, and `/readyz` only while its last `Hello` to the application passed. |
+
+### 8.3 Reasons
+
+**S1. A module, not a setting.** The two forms write different files. The
+linked binary includes the application (B1). The standalone binary
+includes a facade. A setting cannot change which files compile. The
+module needs `superuser`: without it the admin's principal is always
+anonymous (`crates/brocanth-admin/src/scaffold.rs:1254-1256`), so every
+screen is 403 and the binary has nothing to serve. The linked binary
+stays the default of `backoffice`: it needs no `superuser` and no wire.
+
+**S2. What "links only the admin and a contract client" admits.** The
+owner's property is operational: the second service holds no database
+credential and runs no application plugin. Code that holds no state can
+link. The project's admin files hold code that no data can replace:
+`ModelAdmin::display`, actions, extra pages and views are closures and
+templates (`crates/brocanth-admin/src/config.rs:274`, `:412`, `:482`,
+`:1209`). The row policies and their `Subject` types are code too
+(`crates/brocanth-admin/src/rows.rs:125-152`). A panel's screen is a
+template in its crate, so the binary links the panel crate's `admin`
+feature. Each such feature must compile without the crate's backend
+(`postgres`, a queue). `brocanth-flags` already does: `admin` needs
+`runtime`, not `postgres` (`crates/brocanth-flags/Cargo.toml:64-67`). A
+generator test lists every panel crate and builds its `admin` feature
+alone.
+
+**S3. A facade, so the admin's files need no edit.** The admin's file
+names `crate::plugins::superuser::staff`, `crate::plugins::admin_panels`
+(`crates/brocanth-admin/src/scaffold.rs:589`),
+`crate::plugins::backoffice::contract`
+(`crates/brocanth-backoffice/src/scaffold.rs:151`) and
+`crate::pages::{Ctx, Handler, Response}`
+(`crates/brocanth-admin/src/scaffold.rs:1099`). The generator writes
+`src/bin/backoffice/facade.rs` with these names:
+
+- `superuser::staff` reads the principal contract (S4);
+- `backoffice::contract` and `backoffice::panel_wire` always take the
+  wire;
+- `admin_panels` is the list the generator writes into
+  `src/plugins/mod.rs` (`crates/brocanth-cli/src/commands/create.rs:4842`),
+  written a second time into the facade.
+
+Reason: a second admin file would drift, and an owned admin file must
+keep working. A line in the admin's file that names a plugin the facade
+does not have fails the build, in the shape test of §8.6. That is the
+right failure: the line reads application state, so it cannot move.
+
+**S4. The principal.** What crosses:
+
+```text
+Ask::Staff { session: String }              # the session cookie's value
+Reply::Staff(Option<StaffCard>)
+StaffCard { account: String, email: Option<String>, email_verified: bool,
+            superuser: bool, roles: Vec<String>, permissions: Vec<String> }
+```
+
+- The binary reads the cookie's name from `Hello` (a new field), so it
+  needs no `[auth]` section.
+- The application answers with the rules of `Staff::from_cookie_header`
+  (`crates/brocanth-auth/src/staff.rs:103-121`): `None` for no session, a
+  dead one, a pre-login one, an impersonated one, or an account that is
+  not staff. One code path decides it in both modes.
+- No password hash and no session record cross (P7).
+- `brocanth-auth` gains `Staff::from_card`, behind a feature that
+  compiles `Staff`, `Account` and `StaffPolicy` with no store and no hash.
+  So `StaffPolicy` (`crates/brocanth-auth/src/admin/staff.rs:88-95`) and a
+  row policy whose `Subject` is `Staff` run unchanged in the binary.
+- The existing wire signs it (W4): the request and the reply, with
+  `service_secret`. There is no new key. A forged card needs the secret,
+  and S5 makes a card worth nothing on the wire without a live session.
+
+The session value is a credential. It crosses the same network as the
+rows, so the rule of W4 holds: `https://` or a private network. The
+binary never logs it.
+
+**S5. The claim belongs to the application.** In wire version 2, `Call`,
+`Begin`, `InTx` and `Panel` carry `session` where they carry a `Claim`
+today (`crates/brocanth-backoffice/src/wire/mod.rs:70-101`). The server
+resolves it (S4) and builds the claim with the generated `claim` function
+(`crates/brocanth-backoffice/src/scaffold.rs:247-256`). D6 then checks a
+claim that the server made. `VERSION` goes to 2
+(`crates/brocanth-backoffice/src/wire/mod.rs:40`). The existing check
+refuses a v1 peer with a `help:` line
+(`crates/brocanth-backoffice/src/wire/client.rs:202-204`). The linked
+binary speaks v2 too: it has the same cookie. Reason: D6 says the server
+must not trust the caller's RBAC decision, but today it trusts what the
+caller says about who asks. With v2 a stolen secret alone reads nothing:
+the thief also needs a live staff session. Calls in one process (no wire)
+keep the `Claim`, as today (D5).
+
+**S6. What the binary may cache.**
+
+| Data | Cached | How long | Why |
+|---|---|---|---|
+| The registry, the check, the fingerprint, the cookie's name | yes | the process | fixed per build (W7, S7) |
+| A `StaffCard` | yes | `staff_ttl_secs` (5); 0 turns it off | one page makes several calls; a revoked role acts within the TTL |
+| The `api` tab's operations | yes | the process | built from the route table at start (§7.6) |
+| Rows, panel reads, settings, realtime counts | no | | they change; a cache shows a stale write |
+
+The card cache holds at most 4 096 entries and drops the oldest. The key
+is the SHA-256 of the session value, so a heap dump holds no credential.
+"Log out" in the binary drops the entry before it redirects. The server's
+cache follows the same rules. Reason: `Staff::load` makes four store reads
+per call (`crates/brocanth-auth/src/staff.rs:79-87`), and five seconds is
+shorter than any revocation a person makes.
+
+**S7. The configuration is code; the contract is a fingerprint.** Three
+ways were weighed:
+
+1. *Send the configuration as data.* Refused: closures and templates
+   cannot cross (S2).
+2. *Move the scope to the data side, and send no configuration.* This
+   reverses D4. The binary still needs the masks, the shut gates and the
+   closures to draw a screen, so it still compiles the configuration.
+   Nothing is saved.
+3. *Compile the configuration into both binaries, and check that it is
+   the same.* Chosen.
+
+`Hello` gains `fingerprint`: the package version, and the model, resource
+and tab keys of the admin's configuration. `AdminConfig::configured_keys`
+gives the model keys (`crates/brocanth-admin/src/config.rs:1281`); two
+accessors give the others. The binary compares the fingerprint with its
+own at connect. A mismatch is the client's `check` error, so the start
+fails (W7), with
+`help: deploy the application and the backoffice from one build`. S15
+makes one build the default. S8 catches the drift that the fingerprint
+misses: a rule changed inside one policy.
+
+**S8. The server checks the scope.** The wire server builds the admin's
+configuration a second time, as P5 builds the tabs a second time
+(`crates/brocanth-backoffice/src/scaffold.rs:507-514`), and keeps its
+`RowRules`. For each call it compiles the rule for the principal it
+resolved (S5): `list` for `Count` and `List`; `view` for `Fetch` and
+`FetchMany`; the admission for the call's key for a guarded `Fetch`,
+`Update` and `Delete` (`crates/brocanth-admin/src/rows.rs:364-394`). It
+compares the SQL text, the binds and the dialect with the call's
+`Scope::Where`. It refuses any other condition with `Refused` and
+`help: the backoffice and the application compile different row policies; deploy both from one build`.
+It refuses `Scope::Unscoped` unless its own configuration is
+`unscoped_rows_unsafe_for_development`. Reason: the contract types and
+the admin do not change, and the server stops running a condition that it
+would not write. A compile costs microseconds; a call costs a round trip.
+Consequence: the server needs a `Principal` of the `Subject` type. S4
+gives it one (`Staff`).
+
+**S9. The third contract: the tabs that stay.** See §8.4.
+
+**S10. The journal.** `Journal::record` is synchronous and
+fire-and-forget (`crates/brocanth-admin/src/journal.rs:84-87`), so a
+remote journal fits it. The binary's `RemoteJournal` queues an owned
+entry (the `AdminWrite` fields,
+`crates/brocanth-admin/src/journal.rs:53-76`), and a task sends
+`Ask::Journal { session, entry }`. The queue holds 1 024 entries. When it
+is full, the binary drops the entry and logs one line with the model and
+the key.
+
+The application ignores the entry's `who`. It names the author from the
+session, with its own `user_label`
+(`crates/brocanth-admin/src/config.rs:1087`). It records only a write that
+it can match: it keeps the model and the key of each write it served for
+that subject in the last 60 seconds, and refuses an entry with no match.
+Reason: a journal must not take the author or the event from the caller.
+The match makes the journal record what the server did. A crash loses
+what a queued journal loses today.
+
+**S11 and S12. Sign-in.** Two options were weighed against S2.
+
+*Link `auth` in the binary.* Refused. The runtime of `auth` needs the
+account and session store, argon2, the lockout counters, MFA and the
+providers (`crates/brocanth-auth/Cargo.toml:207-217`). The binary then
+opens the database, which is what §8 removes. Two sign-in surfaces would
+also have to share one lockout count and one MFA state.
+
+*Delegate to the application.* Chosen. The binary serves only `mount_at`
+(B2), on the same host as the application (B6). So the session cookie
+that the application sets already reaches the binary, and no hand-back
+token is needed:
+
+1. A request with no staff card gets the admin's 403 page. The binary
+   adds a "Sign in" link to `<login_path>?next=<the path asked for>`.
+   `login_path` and `logout_path` come from `Hello`.
+2. The application signs the member in and redirects to `next`. The
+   application must accept `next` only as a path on its own host. Phase 3
+   checks that `auth` does this, and adds it if not.
+3. "Log out" in the binary drops the card from the cache and posts to the
+   application's `logout_path`.
+
+A backoffice on another host needs a hand-back: a one-time code that the
+binary redeems over the wire, and a cookie of its own. That is open
+question 2. If it is built, the code is signed with a key derived from
+`service_secret` under its own label, so a code cannot pass as a wire
+request.
+
+CSRF: the binary links the CSRF hook of `brocanth-middleware`. It is a
+double-submit cookie with no server state
+(`crates/brocanth-middleware/src/csrf.rs:9-21`), so the admin's `stamped`
+(`crates/brocanth-admin/src/scaffold.rs:1296-1301`) works unchanged.
+
+**S13. The seam for the data source (W9).** Today three places write the
+source: `Later` (`crates/brocanth-admin/src/scaffold.rs:844-871`),
+`check_source` (`:812-842`), and the backoffice's `wire_source`, which
+compiles `models.rs` a second time
+(`crates/brocanth-backoffice/src/scaffold.rs:270-289`). The admin's file
+gains one function:
+
+```rust
+/// The admin's data source: over the ORM when the application opened one,
+/// unconnected otherwise (the start-time check, a test).
+pub(crate) fn source(orm: Option<&brocanth_model::Orm>) -> SharedData
+```
+
+`Later` calls `source(ctx.provided())`, `check_source` calls
+`source(None)`, and `wire_source` becomes
+`crate::plugins::admin::source(ctx.provided())`. The `#[path]` copy of
+`models.rs` goes. The legacy table in `before_chosen`
+(`crates/brocanth-admin/src/scaffold.rs:625-690`) gains one pair, so
+`brocanth add` still rewrites an admin file that nobody edited. For an
+edited file with no `fn source(`, `brocanth add backoffice` keeps the W9
+copy of today and prints a `help:` line that says how to add the
+function. Reason: one list, one function; and an owned file is never
+rewritten without a match.
+
+**S14. The generated wire test reads the project's source.** Today the
+test builds the wire over `Fixture::blog()`
+(`crates/brocanth-backoffice/src/scaffold.rs:707`), because a test
+application has no database. With S13, `source(None)` answers
+`Models::unconnected` (`crates/brocanth-admin/src/scaffold.rs:817-820`):
+the project's models and columns, and no row. The test then:
+
+- serves `wire_source(&wire_ctx(&app))`;
+- asserts that the registry the client got in `Hello` is the source's
+  registry (zero or more of the project's models);
+- for each model, asserts that a `List` crosses and comes back as a
+  `Backend` error with its `help:` line: the call path is real, and no
+  database is needed;
+- with the project's test database variable set, inserts one row in a
+  schema of its own, and lists and fetches it through the wire.
+
+Reason: the test proves the project's wiring, not the fixture's. It keeps
+the rule of CLAUDE.md: a new test creates a schema and truncates nothing.
+Phase 1 checks that the admin's own generated tests still pass when the
+fallback is `Models::unconnected` and not `Fixture::new()`.
+
+**S15. One image.** The builder stage builds both binaries:
+`cargo build --release --bin @NAME@ --bin backoffice`, where today it
+builds one (`crates/brocanth-cli/src/modules/docker.rs:251`). The runtime
+stage copies both. The backoffice container runs `/app/backoffice` and
+sets `<APP>_BACKOFFICE__ADDR=0.0.0.0:3000`, so `EXPOSE 3000` and the
+`HEALTHCHECK` on port 3000 (`crates/brocanth-cli/src/modules/docker.rs:271-278`)
+hold for both. Reason: one build gives one fingerprint (S7) by
+construction, and one tag to roll. The cost is a few megabytes in each
+container. The `docker` module writes this only when the project has
+`backoffice`. It downloads nothing new, so the download rule adds no
+hash.
+
+**S16. The deployment.** With `backoffice`, `deploy/kubernetes.yaml`
+(`crates/brocanth-cli/src/modules/docker.rs:293-367`) gains:
+
+- a Deployment `@K8S_NAME@-backoffice`: the same image,
+  `command: ["/app/backoffice"]`, the same probes and drain timings, one
+  replica (its only state is the card cache, so more replicas are safe);
+- a Service `@K8S_NAME@-backoffice`;
+- a Secret reference, mounted as a file at `/run/secrets/backoffice`, and
+  `--backoffice.service_secret_file=` on both Deployments (W3: no value
+  flag);
+- on the application: `--backoffice.wire=true` and
+  `--backoffice.embedded=false`; on the backoffice:
+  `--backoffice.data_url=http://@K8S_NAME@-wire:3002`;
+- an Ingress with one host and two paths: `mount_at` to the backoffice,
+  `/` to the application (B6). It sets no class; the comment says to set
+  one.
+
+**S17. The wire on its own listener.** Today the wire answers on the
+public listener (`crates/brocanth-backoffice/src/scaffold.rs:556-567`), so
+the public Ingress reaches it. It is signed, but nothing outside the
+cluster needs it. A new setting, `[backoffice] wire_addr`, empty by
+default, makes the application serve the wire on a second listener only.
+The manifest sets it to `0.0.0.0:3002` and adds a ClusterIP Service
+`@K8S_NAME@-wire` with `sessionAffinity: ClientIP`. Reason for the
+affinity: a held transaction lives in one replica (W6). Without affinity,
+`Begin` can reach one pod and `InTx` another, which answers a `Protocol`
+error. With it, one backoffice pod talks to one application pod while
+both live. A pod that stops loses its transactions, and W6 already rolls
+them back.
+
+**S18. Probes.** The standalone binary has no observability plugin of
+the application, so it answers `/up` itself. `/readyz` answers 503 while
+the last `Hello` failed, and the binary sends `Hello` again every 5
+seconds until it passes. Reason: today a failed connect stops the start
+(W7). In a cluster the application can start second. A rollout expects a
+backoffice that stays up and not ready.
+
+### 8.4 Data contracts for the four tabs that stay (S9)
+
+§7.6 kept these four in their process for two reasons. First, the linked
+binary compiles the same application and takes the same flags (B4).
+Second, no generated project builds three of them. The standalone binary
+removes the first reason: it holds no route table, no broker and no
+account store, and it reads only its own sections of the configuration.
+So each tab gets a contract in its own crate, as P1 to P7 say.
+
+| Tab | Contract | Read | Edit | What changes |
+|---|---|---|---|---|
+| `accounts` | `AccountsData` | a page of accounts and the total; one account with its live sessions | end every session of an account | The panel reads `AccountDirectory` (`crates/brocanth-auth/src/storage.rs:397-416`) and posts `account/end-sessions` (`crates/brocanth-auth/src/admin.rs:228`). A row carries the id, the address, whether it is verified and when it was made. A session carries when it started, when it ends and whether it is impersonated. No hash and no token cross (P7). |
+| `settings` | `SettingsData` | the merged tree, redacted, with the provenance of each node | none | The panel shows the configuration of its own process (`crates/brocanth-config/src/admin.rs:141`). The standalone binary does not hold the application's, so the application sends it. It redacts before it sends: no secret crosses (P7). |
+| `realtime` | `RealtimeData` | the broker's stats and audit, and the replica's name | none | The panel reads `Broker::stats` and `Broker::audit` (`crates/brocanth-realtime/src/broker.rs:716`, `:745`). The binary's own broker has no client. The answer is one replica's, so the screen names the replica (open question 7). |
+| `api` | `ApiData` | the operations (id, verb, path, summary, tags); one operation with its parameters and its schemas as JSON text | none | The panel reads the document built at start (`crates/brocanth-openapi/src/admin.rs:97`). A view of what the screen shows needs serde on that view only, not on every type of the document. The binary caches it for the process (S6). |
+
+Each data side checks `<tab>.read` and `<tab>.edit` (P3), holds a page to
+its most rows (P7), and has the per-tab tests of §7.9. Open question 3
+asks what the standalone binary does with a tab that has no contract.
+
+### 8.5 Phases
+
+Each phase ends with the workspace gate green and the touched shapes
+built with `BROCANTH_BUILD=1`.
+
+| Phase | Work | Decisions | Hours |
+|---|---|---|---|
+| 1 | The data source seam, its legacy pair, `wire_source` over it; the generated wire test over `wire_source` | S13, S14 | 6 |
+| 2 | Wire v2: the session on every call, `Ask::Staff`, the server's resolution and cache, `Staff::from_card` and a store-free feature in `brocanth-auth` | S4, S5, S6 | 12 |
+| 3 | The fingerprint in `Hello`; the server's scope check; `Ask::Journal` and the write match; `next` checked in `auth` | S7, S8, S10, S11 | 12 |
+| 4 | The `backoffice-standalone` module: the binary, the facade, the card cache, the CSRF hook, the sign-in link, the probes; each panel crate's `admin` feature built without its backend | S1, S2, S3, S12, S18 | 20 |
+| 5 | `AccountsData`, `SettingsData`, `RealtimeData`, `ApiData` | S9 | 12 |
+| 6 | `wire_addr`; the Dockerfile with both binaries; the manifest | S15, S16, S17 | 6 |
+| 7 | Docs (this section becomes "Built"), `AGENTS.md` sections, goldens | | 4 |
+| | **Total** | | **72** |
+
+Phases 1, 5 and 6 do not depend on the others and can run first. Phase 2
+comes before phases 3 and 4.
+
+### 8.6 Test plan
+
+- **Contract (`tests/contract.rs`).** `StaffCard`, `Ask::Staff`,
+  `Ask::Journal` and each v2 envelope survive JSON.
+- **Wire (`tests/wire.rs`, a real socket).**
+  - A session resolves to its card. A dead, pre-login, impersonated or
+    non-staff session resolves to `None`.
+  - `Hello` refuses a v1 client, with the `help:` line.
+  - A signed call with no live session is refused: the stolen-secret
+    case.
+  - A call whose `Scope::Where` differs from the server's compile is
+    `Refused`. `Scope::Unscoped` is refused unless the server is
+    unscoped. A guarded update of key A with the admission of key B is
+    refused.
+  - A fingerprint mismatch fails the client's `check`.
+  - The card cache: a role revoked on the server acts after the TTL and
+    not before; a TTL of 0 calls each time; "Log out" drops the entry.
+  - The journal: an entry with no matching write is refused; the author
+    is the server's label, not the entry's; a full queue drops and logs.
+  - `wire_addr`: the wire answers on its listener, and the public one
+    answers 404.
+- **Identity (`tests/identity.rs`, Postgres, forced RLS).** Through v2,
+  each call and a held transaction run as the identity of the session's
+  member of staff.
+- **Panels.** For each new contract, as §7.9: a JSON round trip, the same
+  screen in this process and over `Loopback`, a refused grant.
+  `settings`: no secret in the answer. `accounts`: no hash and no token
+  (on Postgres).
+- **Generated project.**
+  - The wire test of S14, in every shape with `backoffice`.
+  - A new shape, `backoffice-standalone` (with `superuser`,
+    `admin-model`, `rls`, `policy`, `docker-kubernetes`), built with
+    `BROCANTH_BUILD=1`. Its test runs the application and the standalone
+    binary in one process, over a socket. It signs a member of staff in
+    on the application, follows the sign-in link of the 403 page, and
+    reads a model screen and every tab through the binary. It asserts
+    that the binary reads no `[db]` setting and opens no pool.
+  - The legacy pair of S13: an unedited old admin file is rewritten; an
+    edited one keeps the W9 copy and gets the `help:` line.
+- **Docker and Kubernetes (goldens).** The Dockerfile builds both
+  binaries only with `backoffice`. The manifest has two Deployments,
+  three Services, the Secret mount, the Ingress, and the same probe
+  timings on both Deployments. A test parses each YAML document.
+
+### 8.7 Open questions for the owner
+
+1. **Must the application check the scope it is sent (S8)?**
+   Recommended: yes. Trade-off: the application builds the admin's
+   configuration a second time and compiles each rule again. In return,
+   a holder of the secret and a session cannot read rows that the policy
+   refuses. Without S8, a binary built from another commit runs its own
+   rules on the application's data.
+2. **One host for the application and the backoffice, for now (S11)?**
+   Recommended: yes. Trade-off: the proxy must route `mount_at` to the
+   backoffice, and the backoffice cannot have a host of its own. A
+   hand-back across hosts costs a redirect flow, a one-time code store, a
+   cookie of the binary's own and a derived key: about 10 more hours.
+3. **What does the standalone binary do with a tab that has no contract
+   (an `AdminConfig::page` closure, a panel of the project's own)?**
+   Recommended: leave it out of the navigation, and log one line per tab
+   at start with a `help:` line that names `Panel::serve`. Trade-off: a
+   tab can disappear without a failed start. The two other answers: stop
+   the start (strict, but one project page blocks the split), or render
+   the tab on the application and send its HTML (works for every tab,
+   but adds a second kind of remote tab, against P1).
+4. **One image with both binaries (S15)?** Recommended: yes. Trade-off:
+   each container holds a binary that it does not run. Two images cost a
+   second build and can come from two builds, which S7 then refuses at
+   start.
+5. **The wire on its own listener in the manifest (S17)?** Recommended:
+   yes. Trade-off: one more port, one more setting and one more Service.
+   Without it, the public Ingress reaches the wire; the HMAC still holds.
+6. **`staff_ttl_secs` at 5 (S6)?** Recommended: 5. Trade-off: a revoked
+   role or a sign-out on the application acts in the binary after up to
+   5 seconds. At 0, each call of a page costs a session resolution.
+7. **The `realtime` tab with more than one replica (S9).** Recommended:
+   show the numbers of one replica and name it. Trade-off: the screen
+   does not show the total. A sum needs the address of each replica,
+   which the application does not know.
+8. **Keep the linked binary (B1) beside the standalone one?**
+   Recommended: yes, as the default of `backoffice`. Trade-off: two forms
+   of `src/bin/backoffice.rs` to test. The linked form needs no
+   `superuser` and no wire. The standalone form needs both.
