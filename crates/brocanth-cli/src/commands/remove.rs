@@ -200,12 +200,25 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
         let was = before.get(path);
         let now = after.get(path);
 
-        if path.starts_with("migrations/") && now.is_none() {
-            if on_disk.is_some() {
-                kept.push((
-                    path.clone(),
-                    "the history of a database that still has the tables".to_string(),
-                ));
+        let legacy = crate::choices::is_module_file(path)
+            .then(|| moved.as_ref().and_then(|m| m.files.get(path)))
+            .flatten();
+        // A file the generator no longer writes. `add` applies the same
+        // rule to a provider it replaces. A legacy flags file still moves
+        // its values into the leaving module's file, below.
+        if now.is_none() && legacy.is_none() {
+            if let Some(current) = &on_disk {
+                match leaving(
+                    path,
+                    was.map(String::as_str),
+                    current,
+                    args.force,
+                    &removing,
+                ) {
+                    Leaving::Delete => deletes.push(full),
+                    Leaving::Keep(why) => kept.push((path.clone(), why)),
+                    Leaving::Refuse(d) => refusals.extend(d),
+                }
             }
             continue;
         }
@@ -215,12 +228,11 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
             // rewritten. A leaving module's file goes while it is what the
             // generator wrote, and stays once it holds a choice.
             Kind::Theirs if crate::choices::is_module_file(path) => {
-                let legacy = moved.as_ref().and_then(|m| m.files.get(path));
-                match (now, was, on_disk.as_deref()) {
-                    (Some(text), _, None) => {
+                match (now, on_disk.as_deref()) {
+                    (Some(text), None) => {
                         writes.push((full, legacy.unwrap_or(text).clone(), "written"));
                     }
-                    (Some(_), _, Some(current)) => {
+                    (Some(_), Some(current)) => {
                         refusals.extend(stranded_keys(
                             path,
                             current,
@@ -231,20 +243,19 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
                             refusals.push(add::legacy_in_the_way(path));
                         }
                     }
-                    (None, _, None) => {
+                    // The module leaves, and its values move out of the
+                    // legacy flags file into its module file, which stays.
+                    (None, None) => {
                         if let Some(text) = legacy {
                             writes.push((full, text.clone(), "written"));
                             kept.push((path.clone(), returns(path, &removing)));
                         }
                     }
-                    (None, Some(was), Some(current)) if current == was && legacy.is_none() => {
-                        deletes.push(full);
-                    }
-                    (None, _, Some(_)) => kept.push((path.clone(), returns(path, &removing))),
+                    (None, Some(_)) => kept.push((path.clone(), returns(path, &removing))),
                 }
             }
-            Kind::Owned => match (now, &on_disk) {
-                (Some(text), _) => {
+            Kind::Owned => {
+                if let Some(text) = now {
                     let text = owned::keep_yours(path, on_disk.as_deref().unwrap_or(""), text);
                     if let Some(current) = &on_disk {
                         match owned::unedited(current) {
@@ -267,25 +278,7 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
                         writes.push((full, text, what));
                     }
                 }
-                (None, Some(current)) => {
-                    match owned::unedited(current) {
-                        Some(true) => {}
-                        _ if args.force => {}
-                        Some(false) => refusals.push(add::edited(
-                            path,
-                            current,
-                            was.map_or("", String::as_str),
-                        )),
-                        None => refusals.push(add::unstamped(path)),
-                    }
-                    if owned::yours(current).trim().is_empty() {
-                        deletes.push(full);
-                    } else {
-                        refusals.push(commands_of_yours(path, owned::yours(current)));
-                    }
-                }
-                (None, None) => {}
-            },
+            }
             Kind::Shared => match (now, on_disk) {
                 (Some(text), Some(current)) => shared.push((
                     path.clone(),
@@ -293,15 +286,6 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
                     was.cloned().unwrap_or_default(),
                     text.clone(),
                 )),
-                // A config file the module brought, and nothing else wants.
-                (None, Some(current)) => {
-                    let was = was.map_or("", String::as_str);
-                    if same_document(&current, was) {
-                        deletes.push(full);
-                    } else {
-                        refusals.push(yours_goes(path, was, &current));
-                    }
-                }
                 // New with this remove: nothing of the developer's in it.
                 (Some(text), None) if was.is_none() => {
                     writes.push((full, text.clone(), "written"));
@@ -322,16 +306,7 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
                 (Some(text), was, Some(_)) => {
                     refusals.push(would_change(path, was.map_or("", String::as_str), text))
                 }
-                (None, Some(was), Some(current)) if current == was => deletes.push(full),
-                (None, Some(was), Some(current))
-                    if path == super::admin::PLUGIN && current == super::admin::wired(was) =>
-                {
-                    deletes.push(full);
-                }
-                (None, Some(was), Some(current)) => {
-                    refusals.push(yours_goes(path, was, current));
-                }
-                (None, None, Some(_)) => {}
+                (None, _, Some(_)) => {}
             },
         }
     }
@@ -545,7 +520,71 @@ const UP: &str = r#"
     (format!("migrations/{name}.rs"), text)
 }
 
-fn shown(root: &Path, full: &Path) -> String {
+/// What becomes of a file the generator wrote before a command and does
+/// not write after it.
+pub(crate) enum Leaving {
+    /// It holds what the generator wrote: delete it.
+    Delete,
+    /// It stays, for this reason.
+    Keep(String),
+    /// It holds an edit of the developer's: nothing is written.
+    Refuse(Vec<Diagnostic>),
+}
+
+/// The rule for a file that leaves with a module: `remove` applies it to
+/// the modules it takes out, `add` to a provider it replaces. Delete only
+/// what the generator wrote. Keep the migrations, and a module file that
+/// holds choices. Refuse to delete an edit. `modules` holds the modules
+/// that leave, for the line that says how a kept module file comes back.
+pub(crate) fn leaving(
+    path: &str,
+    was: Option<&str>,
+    current: &str,
+    force: bool,
+    modules: &[&'static str],
+) -> Leaving {
+    if path.starts_with("migrations/") {
+        return Leaving::Keep("the history of a database that still has the tables".to_string());
+    }
+    let was = was.unwrap_or_default();
+    match owned::kind(path) {
+        // The project's choices: it goes while it is what the generator
+        // wrote, and stays once it holds a choice.
+        Kind::Theirs if crate::choices::is_module_file(path) => {
+            if current == was {
+                Leaving::Delete
+            } else {
+                Leaving::Keep(returns(path, modules))
+            }
+        }
+        Kind::Owned => {
+            let mut refusals = Vec::new();
+            match owned::unedited(current) {
+                Some(true) => {}
+                _ if force => {}
+                Some(false) => refusals.push(add::edited(path, current, was)),
+                None => refusals.push(add::unstamped(path)),
+            }
+            if !owned::yours(current).trim().is_empty() {
+                refusals.push(commands_of_yours(path, owned::yours(current)));
+            }
+            if refusals.is_empty() {
+                Leaving::Delete
+            } else {
+                Leaving::Refuse(refusals)
+            }
+        }
+        // A config file the module brought, and nothing else wants.
+        Kind::Shared if same_document(current, was) => Leaving::Delete,
+        Kind::Theirs if current == was => Leaving::Delete,
+        Kind::Theirs if path == super::admin::PLUGIN && current == super::admin::wired(was) => {
+            Leaving::Delete
+        }
+        Kind::Shared | Kind::Theirs => Leaving::Refuse(vec![yours_goes(path, was, current)]),
+    }
+}
+
+pub(crate) fn shown(root: &Path, full: &Path) -> String {
     full.strip_prefix(root)
         .unwrap_or(full)
         .display()
@@ -636,7 +675,7 @@ fn apply(
 }
 
 /// Delete the directories above `file` that are now empty, up to `root`.
-fn prune(root: &Path, file: &Path) {
+pub(crate) fn prune(root: &Path, file: &Path) {
     let mut dir = file.parent();
     while let Some(d) = dir {
         if d == root || !d.starts_with(root) {
@@ -799,7 +838,7 @@ fn stranded_keys(
 /// feature it asked for and no longer asks for goes, and every other byte
 /// stays. The receipt above `[dependencies]` gets the line of each module
 /// that left.
-fn strip_manifest(
+pub(crate) fn strip_manifest(
     path: &str,
     current: &str,
     was: &str,
@@ -993,7 +1032,7 @@ fn restore_receipt(current: &str, fresh: &str) -> String {
 /// A section goes only while it holds the values the generator wrote. A
 /// changed value is the developer's -- a database URL, a pool size -- and
 /// `remove` does not decide to lose it.
-fn strip_config(
+pub(crate) fn strip_config(
     path: &str,
     current: &str,
     was: &str,
@@ -1064,7 +1103,7 @@ fn strip(
             Diagnostic::error("yours", format!("`{name}` in {path} holds a value of yours"))
                 .at(path.to_string())
                 .note(
-                    "it leaves with the module, and `remove` does not delete a value you set",
+                    "it leaves with the module, and brocanth does not delete a value you set",
                 )
                 .note(shown)
                 .help(format!(
@@ -1149,7 +1188,7 @@ fn yours_goes(path: &str, was: &str, current: &str) -> Diagnostic {
         format!("{path} leaves with the module, and you have edited it"),
     )
     .at(path)
-    .note("`brocanth remove` deletes only what the generator wrote; your edit:")
+    .note("brocanth deletes only what the generator wrote; your edit:")
     .note(owned::diff(was, current))
     .help(format!(
         "move what you want to keep out of {path}, delete the file, and run the command again"
@@ -1396,6 +1435,123 @@ mod tests {
             record.contains("ObjectStore = { public = \"storage-s3\" }"),
             "{record}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `add storage-s3` replaces `storage-fs`, and the project is the one
+    /// `create` makes with `storage-s3`: the old provider's module file is
+    /// gone. `remove storage-s3` puts `storage-fs` back the same way.
+    #[test]
+    fn a_swapped_default_store_leaves_no_file_of_the_old_one() {
+        let fs: &[&'static str] = &["storage", "storage-fs"];
+        let s3: &[&'static str] = &["storage", "storage-s3"];
+        let root = project("swap", fs);
+        if let Err(e) = add(&root, &["storage-s3"]) {
+            panic!("{}", said(&e));
+        }
+        assert!(!root.join("src/modules/storage_fs.rs").exists());
+        // `storage`'s own module file holds the project's choices, and no
+        // command rewrites it: its examples still name `Key::Root`.
+        assert_as_created(&root, "swap", s3, &["src/modules/storage.rs"]);
+
+        if let Err(e) = remove(&root, &["storage-s3"]) {
+            panic!("{}", said(&e));
+        }
+        assert!(!root.join("src/modules/storage_s3.rs").exists());
+        assert_as_created(&root, "swap", fs, &[]);
+
+        // To each other backend and on: one module file at each step.
+        for (key, file) in [
+            ("storage-gcs", "storage_gcs.rs"),
+            ("storage-s3", "storage_s3.rs"),
+        ] {
+            if let Err(e) = add(&root, &[key]) {
+                panic!("{}", said(&e));
+            }
+            let files: Vec<String> = tree(&root)
+                .into_keys()
+                .filter(|p| p.starts_with("src/modules/storage_"))
+                .collect();
+            assert_eq!(files, [format!("src/modules/{file}")], "after add {key}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A swap takes out what the old provider put in the shared files: its
+    /// crate feature, and its keys in `[storage]` while they hold the
+    /// generated values. A value the developer set stops the swap, and an
+    /// edited module file stays, as `remove` keeps them.
+    #[test]
+    fn a_swap_takes_out_the_old_providers_settings_and_keeps_edits() {
+        let base: &[&'static str] = &["config", "db", "storage", "storage-s3"];
+        let root = project("swapcfg", base);
+        let config = "config/development.toml";
+        let pristine = read(&root, config);
+        assert!(
+            pristine.contains("\nregion = \"us-east-1\"\n"),
+            "{pristine}"
+        );
+
+        // A value of the developer's in an S3 key: refused, nothing written.
+        std::fs::write(
+            root.join(config),
+            pristine.replace("region = \"us-east-1\"", "region = \"eu-west-3\""),
+        )
+        .unwrap();
+        let refused = add(&root, &["storage-db"]).expect_err("the region is theirs");
+        assert!(
+            said(&refused).contains("`storage.region`") && said(&refused).contains("help:"),
+            "{}",
+            said(&refused)
+        );
+        assert!(read(&root, "brocanth.toml").contains("\"storage-s3\""));
+        assert!(!root.join("src/modules/storage_db.rs").exists());
+        std::fs::write(root.join(config), &pristine).unwrap();
+
+        // An edited module file stays, and returns with its provider.
+        let module = "src/modules/storage_s3.rs";
+        let edited = format!("{}// a choice of mine\n", read(&root, module));
+        std::fs::write(root.join(module), &edited).unwrap();
+        if let Err(e) = add(&root, &["storage-db"]) {
+            panic!("{}", said(&e));
+        }
+        assert_eq!(read(&root, module), edited);
+        let manifest = read(&root, "Cargo.toml");
+        assert!(
+            manifest.contains("features = [\"postgres\"]") && !manifest.contains("\"s3\""),
+            "{manifest}"
+        );
+        let settings = read(&root, config);
+        assert!(
+            !settings.contains("region") && !settings.contains("bucket"),
+            "{settings}"
+        );
+        if let Err(e) = add(&root, &["storage-s3"]) {
+            panic!("{}", said(&e));
+        }
+        assert_eq!(read(&root, module), edited);
+        assert!(!root.join("src/modules/storage_db.rs").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A provider a named store still uses stays when a swap takes it off
+    /// the default, and its file goes with its last binding.
+    #[test]
+    fn a_named_store_keeps_its_provider_through_a_swap() {
+        let base: &[&'static str] = &["storage", "storage-s3"];
+        let root = project("swapnamed", base);
+        for words in [&["storage-s3@public"][..], &["storage-gcs"]] {
+            if let Err(e) = add(&root, words) {
+                panic!("{}", said(&e));
+            }
+        }
+        assert!(root.join("src/modules/storage_s3.rs").exists());
+        assert!(root.join("src/modules/storage_gcs.rs").exists());
+
+        if let Err(e) = remove(&root, &["storage-s3@public"]) {
+            panic!("{}", said(&e));
+        }
+        assert_as_created(&root, "swapnamed", &["storage", "storage-gcs"], &[]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

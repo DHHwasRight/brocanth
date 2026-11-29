@@ -34,6 +34,12 @@
 //!   generator wrote for the modules recorded before this add: then
 //!   nobody has edited it, and rewriting it loses nothing.
 //!
+//! A new backend can replace the provider of a Kind with a default
+//! (`add storage-s3` over `storage-fs`). The replaced provider then leaves
+//! by the rules of [`crate::commands::remove`]: its files and its part of
+//! the shared files go while they hold what the generator wrote, an
+//! edited module file stays, and any other edit stops the command.
+//!
 //! Every module is generated again, not only the new one. So a module
 //! that adapts to the one being added (`admin` to `commands`, `ci-github`
 //! to `jobs`) writes its adaptation too, as `create` would have.
@@ -64,6 +70,7 @@ use clap::Args;
 use toml_edit::{DocumentMut, Item};
 
 use crate::commands::create::{self, Answers};
+use crate::commands::remove;
 use crate::commands::Outcome;
 use crate::owned::{self, Kind};
 use crate::ui::{Cell, Diagnostic, Table, Ui, ACCENT, DIM, STRONG};
@@ -354,24 +361,63 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
         }
     }
 
+    // The two shared files, appended to. What a replaced provider put in
+    // them (a crate feature, its keys in `[storage]`) is taken out first,
+    // by the rule `remove` uses: a value the developer changed stops the
+    // command.
+    for (path, current, generated) in &shared {
+        let was = before.get(path).map_or("", String::as_str);
+        let stripped = if path == "Cargo.toml" {
+            remove::strip_manifest(path, current, was, generated)
+        } else {
+            remove::strip_config(path, current, was, generated)
+        };
+        let stripped = match stripped {
+            Ok(stripped) => stripped,
+            Err(d) => {
+                refusals.extend(d);
+                continue;
+            }
+        };
+        let merged = if path == "Cargo.toml" {
+            merge_manifest(path, &stripped, generated)?
+        } else {
+            merge_config(path, &stripped, generated)?
+        };
+        let what = match (stripped != *current, merged != stripped) {
+            (false, false) => continue,
+            (false, true) => "appended to",
+            (true, false) => "taken out of",
+            (true, true) => "changed",
+        };
+        writes.push((root.join(path), merged, what));
+    }
+
+    // The files of a replaced provider, which the generator no longer
+    // writes, by the rule `remove` uses: deleted while they hold what the
+    // generator wrote, an edited module file kept, any other edit refused.
+    let gone: Vec<&'static str> = replaced.iter().map(|r| r.key).collect();
+    let mut deletes: Vec<PathBuf> = Vec::new();
+    let mut kept: Vec<(String, String)> = Vec::new();
+    let staying: std::collections::BTreeSet<&String> = after.iter().map(|(path, _)| path).collect();
+    for (path, was) in before.iter().filter(|(path, _)| !staying.contains(path)) {
+        let full = root.join(path);
+        let Ok(current) = std::fs::read_to_string(&full) else {
+            continue;
+        };
+        match remove::leaving(path, Some(was), &current, args.force, &gone) {
+            remove::Leaving::Delete => deletes.push(full),
+            remove::Leaving::Keep(why) => kept.push((path.clone(), why)),
+            remove::Leaving::Refuse(d) => refusals.extend(d),
+        }
+    }
+
     if !refusals.is_empty() {
         refusals.push(
             Diagnostic::warning("nothing written", "the project is exactly as it was")
                 .note("`add` regenerates the project and writes only what it owns"),
         );
         return Err(refusals);
-    }
-
-    // The two shared files, appended to.
-    for (path, current, generated) in &shared {
-        let merged = if path == "Cargo.toml" {
-            merge_manifest(path, current, generated)?
-        } else {
-            merge_config(path, current, generated)?
-        };
-        if merged != *current {
-            writes.push((root.join(path), merged, "appended to"));
-        }
     }
 
     let mut table = Table::new();
@@ -410,7 +456,37 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
             ]);
         }
     }
+    for full in &deletes {
+        std::fs::remove_file(full).map_err(|e| write_error(full, &e))?;
+        remove::prune(&root, full);
+        table.row(vec![
+            Cell::styled(remove::shown(&root, full), ACCENT),
+            Cell::styled("deleted", DIM).right(),
+        ]);
+    }
     ui.table_note(&table);
+    for (path, why) in &kept {
+        ui.note(format!(
+            "  {}",
+            crate::ui::paint(DIM, format!("kept {path}: {why}"))
+        ));
+    }
+    if !deletes.is_empty() && !gone.is_empty() {
+        let back: Vec<String> = gone
+            .iter()
+            .map(|key| format!("`brocanth add {key}`"))
+            .collect();
+        ui.note(format!(
+            "  {}",
+            crate::ui::paint(
+                DIM,
+                format!(
+                    "help: the replaced provider's files are deleted; {} brings them back",
+                    back.join(", ")
+                )
+            )
+        ));
+    }
     if !kept_deleted.is_empty() {
         ui.note(format!(
             "  {}",

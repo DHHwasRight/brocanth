@@ -195,7 +195,14 @@ So `storage storage-db jobs` adds `db` once, for both.
 - `brocanth add storage-s3` in a project with `storage-fs`: a Kind with
   a default is a backend choice, so the new provider replaces the old
   one (`replaced storage-fs: storage-s3 provides ObjectStore`). Without
-  that, the selection holds two stores and is refused.
+  that, the selection holds two stores and is refused. The old
+  provider leaves as `brocanth remove` takes a module out: its module
+  file goes while it holds what the generator wrote, its crate feature
+  goes from `Cargo.toml`, and its keys go from `[storage]` while they
+  hold the generated values. An edited module file stays, out of
+  `src/modules/mod.rs`, and returns with `brocanth add <provider>`. A key
+  the developer changed stops the swap, and nothing is written. Reason:
+  no stale file, feature or setting names the old store after a swap.
 - `brocanth remove storage-s3`: the default comes back (`added
   storage-fs`). Removing the only provider of a Kind without a default
   is still refused.
