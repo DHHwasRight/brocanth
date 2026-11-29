@@ -28,7 +28,7 @@ An option is set at build time in `src/modules/docker.rs`. A setting is read at 
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`observability-health`](observability-health.md): the HEALTHCHECK fails on a non-2xx answer from /up (curl -f) |
+| Adapts to | [`observability-health`](observability-health.md): the HEALTHCHECK fails on a non-2xx answer from /up (curl -f); [`db-embedded-prod`](db-embedded-prod.md): the binary bundles the pinned Postgres archive (ADD --checksum), and the data directory is a VOLUME |
 | Contributes | none |
 | Collects | none |
 | Exports | none |
@@ -43,6 +43,21 @@ Files:
 
 - `.dockerignore`
 - `Dockerfile`
+
+## With `db-embedded-prod`
+
+The image carries Postgres, and the data lives on a volume:
+
+- one `FROM scratch` stage per platform (`amd64`, `arm64`) fetches the
+  pinned archive with `ADD --checksum=sha256:<pin>`, version and hash side
+  by side, from `crates/brocanth-db/src/embedded_pins.rs`;
+- the builder sets `BROCANTH_POSTGRES_BUNDLE`, so the binary carries the
+  archive, checked again against the pin by brocanth-db's build script;
+- the runtime declares `VOLUME /var/lib/<app>`, owned by the user that
+  runs the server, and sets `<APP>_DB_EMBEDDED__DIR` to it;
+- `.dockerignore` leaves out `/tmp/postgres`.
+
+See [`db-embedded-prod`](db-embedded-prod.md#with-docker).
 
 ## Settings
 

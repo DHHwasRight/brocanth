@@ -12,6 +12,13 @@
 //! 2xx (`curl -f`). Without it, any HTTP answer passes, so the 404 from a
 //! missing `/up` still means "the process answers".
 //!
+//! With `db-embedded-prod`, the image carries Postgres: the builder bundles
+//! the pinned archive into the binary (`BROCANTH_POSTGRES_BUNDLE`), and the
+//! runtime declares a `VOLUME` for the data directory. The archive comes in
+//! through `ADD --checksum=sha256:…`, with the version and the hashes of
+//! `brocanth_db::embedded_pins`, so the build fails on any other file
+//! before brocanth-db's build script checks it again.
+//!
 //! The Kubernetes manifest names its objects with `@K8S_NAME@`: the project
 //! name with `_` replaced by `-`, because a Kubernetes object name and a
 //! container name must be DNS labels and `blog_2` is not one.
@@ -40,6 +47,10 @@ impl Module for Docker {
             "observability-health",
             "the HEALTHCHECK fails on a non-2xx answer from /up (curl -f)",
         )
+        .adapts_to(
+            "db-embedded-prod",
+            "the binary bundles the pinned Postgres archive (ADD --checksum), and the data directory is a VOLUME",
+        )
     }
 
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
@@ -48,13 +59,101 @@ impl Module for Docker {
         } else {
             "curl -sS"
         };
+        let embedded = project.has("db-embedded-prod");
+        let pick = |text: &str| {
+            if embedded {
+                text.to_string()
+            } else {
+                String::new()
+            }
+        };
+        let dockerfile = DOCKERFILE
+            .replace("@POSTGRES_RUN@", &pick(POSTGRES_RUN))
+            .replace("@POSTGRES_STAGES@", &pick(&postgres_stages()))
+            .replace("@POSTGRES_BUNDLE@", &pick(POSTGRES_BUNDLE))
+            .replace("@POSTGRES_VOLUME@", &pick(POSTGRES_VOLUME))
+            .replace("@POSTGRES_ENV@", &pick(POSTGRES_ENV));
         s.file(
             "Dockerfile",
-            fill(DOCKERFILE, project).replace("@CURL@", curl),
+            fill(&dockerfile, project).replace("@CURL@", curl),
         );
-        s.file(".dockerignore", DOCKERIGNORE.to_string());
+        s.file(
+            ".dockerignore",
+            format!("{DOCKERIGNORE}{}", pick(POSTGRES_IGNORE)),
+        );
     }
 }
+
+/// The platforms the image builds for, as BuildKit's `TARGETARCH` names
+/// them, and the Rust target of the Postgres archive for each. The runtime
+/// is Debian, so the archives are the glibc ones.
+const POSTGRES_PLATFORMS: &[(&str, &str)] = &[
+    ("amd64", "x86_64-unknown-linux-gnu"),
+    ("arm64", "aarch64-unknown-linux-gnu"),
+];
+
+/// One `FROM scratch` stage per platform that fetches the archive with
+/// `ADD --checksum`, and the stage the builder copies it from.
+///
+/// The version and the hashes come from `brocanth_db::embedded_pins`, the
+/// file brocanth-db checks every archive against: a bump there reaches the
+/// next generated Dockerfile.
+fn postgres_stages() -> String {
+    use brocanth_db::embedded_pins::{pinned_sha256, POSTGRES_VERSION};
+    let mut out = String::from(
+        "ARG TARGETARCH
+
+# The Postgres archive that `db-embedded-prod` bundles into the binary, one
+# stage per platform; the build uses the one of its own. Each ADD checks the
+# SHA-256 that brocanth-db pins for the archive, and fails the build on any
+# other file. The version and the hashes come from
+# crates/brocanth-db/src/embedded_pins.rs (POSTGRES_VERSION, ARCHIVE_SHA256)
+# of the brocanth this project builds with: bump them together, and never
+# compute a hash from a download alone.
+",
+    );
+    for (arch, target) in POSTGRES_PLATFORMS {
+        let sha = pinned_sha256(target).expect("brocanth-db pins every Linux target");
+        out.push_str(&format!(
+            "FROM scratch AS postgres-{arch}
+ADD --checksum=sha256:{sha} \\
+    https://github.com/theseus-rs/postgresql-binaries/releases/download/{POSTGRES_VERSION}/postgresql-{POSTGRES_VERSION}-{target}.tar.gz \\
+    /postgresql.tar.gz
+
+"
+        ));
+    }
+    out.push_str("FROM postgres-${TARGETARCH} AS postgres\n");
+    out
+}
+
+/// The `docker run` line of the header, with the data volume.
+const POSTGRES_RUN: &str = " -v @NAME@-data:/var/lib/@NAME@";
+
+/// The builder stage: the archive, for brocanth-db's build script.
+const POSTGRES_BUNDLE: &str =
+    "# The checked archive goes into the binary: brocanth-db's build script reads
+# BROCANTH_POSTGRES_BUNDLE, checks the file against its pin again, and embeds
+# it. Set before `cook`, so the bundle stays in the cached dependency layer.
+COPY --from=postgres /postgresql.tar.gz /postgres/postgresql.tar.gz
+ENV BROCANTH_POSTGRES_BUNDLE=/postgres/postgresql.tar.gz
+";
+
+/// The runtime stage: the data directory, owned by the user that runs the
+/// server, and its volume.
+const POSTGRES_VOLUME: &str =
+    "# The embedded database's directory: the extracted binaries, the cluster and
+# the passwords. A volume, so a new container finds the data. Back it up with
+# `@NAME@ db_backup`, not with a copy of the files.
+RUN mkdir -p /var/lib/@NAME@ && chown 10001 /var/lib/@NAME@
+VOLUME /var/lib/@NAME@
+";
+
+/// The runtime's environment: `[db_embedded] dir` on the volume.
+const POSTGRES_ENV: &str = " \\\n    @UPPER@_DB_EMBEDDED__DIR=/var/lib/@NAME@";
+
+/// The development server's directory, out of the build context.
+const POSTGRES_IGNORE: &str = "/tmp/postgres\n";
 
 pub struct Kubernetes;
 
@@ -123,7 +222,7 @@ const DOCKERFILE: &str = r#"# syntax=docker/dockerfile:1
 # The image of @TITLE@.
 #
 #   docker build -t @NAME@ .
-#   docker run --rm -p 3000:3000 @NAME@
+#   docker run --rm -p 3000:3000@POSTGRES_RUN@ @NAME@
 #
 # Three stages. `planner` reduces the manifests to a recipe. `builder` builds
 # the dependencies from the recipe, in a layer that stays cached until
@@ -136,7 +235,7 @@ const DOCKERFILE: &str = r#"# syntax=docker/dockerfile:1
 # from git dependencies, or add the checkout to the context.
 
 ARG RUST_VERSION=@RUST_VERSION@
-
+@POSTGRES_STAGES@
 FROM rust:${RUST_VERSION}-slim-bookworm AS chef
 RUN cargo install cargo-chef --locked
 WORKDIR /app
@@ -147,7 +246,7 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json
+@POSTGRES_BUNDLE@RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .
 RUN cargo build --release --bin @NAME@ \
  && mkdir -p config migrations
@@ -158,7 +257,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin app
-WORKDIR /app
+@POSTGRES_VOLUME@WORKDIR /app
 COPY --from=builder /app/target/release/@NAME@ /app/@NAME@
 COPY --from=builder /app/config /app/config
 COPY --from=builder /app/migrations /app/migrations
@@ -168,7 +267,7 @@ USER 10001
 # config/production.toml, and a variable such as `$@UPPER@_DB__URL`
 # overrides one key of it.
 ENV @UPPER@_ADDR=0.0.0.0:3000 \
-    @UPPER@_ENV=production
+    @UPPER@_ENV=production@POSTGRES_ENV@
 EXPOSE 3000
 
 # `/up` is the liveness probe of `observability-health`. With that module,
@@ -316,6 +415,38 @@ mod tests {
         assert!(with.contains("BLOG_OBSERVABILITY__METRICS_BIND"), "{with}");
         let without = written(&Kubernetes, "blog", &["observability-health"], YAML);
         assert!(!without.contains("METRICS_BIND"), "{without}");
+    }
+
+    #[test]
+    fn with_the_production_database_the_image_bundles_the_pinned_archive() {
+        use brocanth_db::embedded_pins::{pinned_sha256, POSTGRES_VERSION};
+        let on = ["db", "db-embedded-prod"];
+        let file = written(&Docker, "blog", &on, "Dockerfile");
+        for (arch, target) in POSTGRES_PLATFORMS {
+            let sha = pinned_sha256(target).expect("a pin");
+            let add = format!(
+                "FROM scratch AS postgres-{arch}\nADD --checksum=sha256:{sha} \\\n    \
+                 https://github.com/theseus-rs/postgresql-binaries/releases/download/\
+                 {POSTGRES_VERSION}/postgresql-{POSTGRES_VERSION}-{target}.tar.gz \\\n"
+            );
+            assert!(file.contains(&add), "{file}");
+        }
+        assert!(file.contains("ENV BROCANTH_POSTGRES_BUNDLE="), "{file}");
+        assert!(file.contains("VOLUME /var/lib/blog\n"), "{file}");
+        assert!(
+            file.contains("BLOG_DB_EMBEDDED__DIR=/var/lib/blog"),
+            "{file}"
+        );
+        assert!(!file.contains('@'), "a placeholder was left behind: {file}");
+        // The archive is never piped into a shell or tar.
+        assert!(!file.contains("| tar") && !file.contains("| sh"), "{file}");
+        let ignore = written(&Docker, "blog", &on, ".dockerignore");
+        assert!(ignore.contains("/tmp/postgres\n"), "{ignore}");
+
+        let without = written(&Docker, "blog", &["db"], "Dockerfile");
+        assert!(!without.contains("postgres"), "{without}");
+        assert!(without.contains("ARG RUST_VERSION=1"), "{without}");
+        assert!(without.contains("production\nEXPOSE 3000"), "{without}");
     }
 
     #[test]
