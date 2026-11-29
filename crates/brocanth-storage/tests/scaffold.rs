@@ -8,21 +8,42 @@
 use brocanth_scaffold::testing;
 use brocanth_storage::scaffold::{FileStorage, Image, StorageRoutes, StorageThumbnails};
 
+type Files = Vec<(String, String)>;
+
 fn shape(name: &str, picks: &[&'static str]) {
+    shape_with(name, picks, |_| {});
+}
+
+/// [`shape`], with `edit` applied to the files before the golden and the
+/// build: what a developer changes after `create`, such as a setting.
+fn shape_with(name: &str, picks: &[&'static str], edit: fn(&mut Files)) {
     let modules: [&dyn brocanth_scaffold::Module; 4] =
         [&FileStorage, &StorageRoutes, &StorageThumbnails, &Image];
-    let files = brocanth_cli::testing::generate("my-photos", picks, &modules)
+    let mut files = brocanth_cli::testing::generate("my-photos", picks, &modules)
         .unwrap_or_else(|e| panic!("{e}"));
+    edit(&mut files);
     testing::assert_formatted(&files);
     testing::golden(
         format!("{}/tests/golden/{name}.txt", env!("CARGO_MANIFEST_DIR")),
         &testing::snapshot(&files),
     );
     if testing::building() {
-        let files = brocanth_cli::testing::generate_for_build("my-photos", picks, &modules)
+        let mut files = brocanth_cli::testing::generate_for_build("my-photos", picks, &modules)
             .unwrap_or_else(|e| panic!("{e}"));
+        edit(&mut files);
         testing::build(&files).unwrap_or_else(|e| panic!("{e}"));
     }
+}
+
+/// Replaces `from` with `to` once in the file at `path`. Panics when the
+/// file or the text is not there: the generator changed under the edit.
+fn replace(files: &mut Files, path: &str, from: &str, to: &str) {
+    let (_, text) = files
+        .iter_mut()
+        .find(|(p, _)| p == path)
+        .unwrap_or_else(|| panic!("{path} is generated"));
+    assert!(text.contains(from), "{path} has no {from:?}");
+    *text = text.replacen(from, to, 1);
 }
 
 /// With a config file and the CSRF check: the settings are a section, and
@@ -119,9 +140,16 @@ fn with_db_the_objects_live_in_postgres() {
 /// them, `[storage.<name>]` holds their settings, and the routes answer at
 /// `/files/<name>`. The project's own tests prove the stores keep their
 /// bytes apart, refuse each other's tokens, and refuse one directory.
+///
+/// The config file then names the bucket of `public` and sets its
+/// `downloads = "redirect"`, as a developer does. So the project's own
+/// tests build the application through the config path of a redirect:
+/// the TOML value, `named_routes`, and `FileRoutes::new`, which refuses a
+/// store that cannot sign (D33). The bucket is not asked: the probe and the
+/// signing check run at `serve`, which the tests do not call.
 #[test]
 fn named_stores_open_beside_the_default_one() {
-    shape(
+    shape_with(
         "storage-named",
         &[
             "config",
@@ -135,6 +163,17 @@ fn named_stores_open_beside_the_default_one() {
             "storage-s3@public",
             "storage-fs@archive",
         ],
+        |files| {
+            // Each line is the only one of its kind in the file: `public`
+            // is the one cloud store, and the one with `downloads`.
+            for (from, to) in [
+                ("\nbucket = \"\"\n", "\nbucket = \"assets\"\n"),
+                ("\nendpoint = \"\"\n", "\nendpoint = \"http://localhost:9000\"\n"),
+                ("\ndownloads = \"proxy\"\n", "\ndownloads = \"redirect\"\n"),
+            ] {
+                replace(files, "config/development.toml", from, to);
+            }
+        },
     );
 }
 

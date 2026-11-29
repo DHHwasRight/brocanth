@@ -3304,13 +3304,13 @@ token_ttl = 120
 # The bucket.
 # No default: name the bucket, or the start stops. Two stores in one
 # bucket and prefix stop the start too.
-bucket = ""
+bucket = "assets"
 # The bucket's region. R2 takes `auto`.
 region = "us-east-1"
 # An S3-compatible server's URL.
 # MinIO, R2: such as "http://localhost:9000". Empty means AWS. An http:// URL
 # allows plain HTTP.
-endpoint = ""
+endpoint = "http://localhost:9000"
 # Path-style requests (endpoint/bucket/key), which MinIO wants.
 path_style = true
 # The access key.
@@ -3368,7 +3368,7 @@ max_bytes = 2097152
 # How a download of this store is answered: "proxy" or "redirect".
 # "proxy" sends the bytes from this process. "redirect" answers 307 to a URL
 # the bucket signs: keep the bucket private, and let `img-src` allow its origin.
-downloads = "proxy"
+downloads = "redirect"
 # Seconds a signed URL of this store's redirect lives, from 1 to 604800.
 # It cannot be revoked, so this is the leak window.
 signed_ttl = 300
