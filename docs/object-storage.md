@@ -717,9 +717,10 @@ The owner accepted each recommended answer below (2026-11-27).
    name is then part of a public URL, so a rename breaks links already
    sent.
 
-## 10. The files index and the Files tab (proposed)
+## 10. The files index and the Files tab
 
-Status: proposed (2026-11-29). Not built. It closes the §8 item "a
+Status: accepted (2026-11-29), not built yet. The owner took every
+recommended answer in §10.8. It closes the §8 item "a
 metadata index in Postgres, and the backoffice Files tab on it", and the
 Files row of `docs/backoffice.md` §3 and §4.
 
@@ -884,7 +885,9 @@ pub trait FilesData: Send + Sync + 'static {
 Phases 1 and 2 do not depend on phases 3 and 4. Phase 5 needs phases 1
 to 4.
 
-### 10.8 Open questions for the owner
+### 10.8 Questions answered by the owner
+
+The owner accepted each recommended answer below (2026-11-29).
 
 1. **Opt-in module or always on with `db`.** Recommended: opt-in
    `storage-index` (D36). Trade-off: one more choice on the menu, and a
