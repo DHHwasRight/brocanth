@@ -26,6 +26,11 @@ pub mod config;
 mod db;
 #[cfg(feature = "embedded")]
 pub mod embedded;
+/// The pinned Postgres release and the SHA-256 of its archive per target:
+/// what `embedded` checks every archive against, and what the `docker`
+/// module writes into a Dockerfile's `ADD --checksum`.
+#[cfg(any(feature = "embedded", feature = "scaffold"))]
+pub mod embedded_pins;
 #[cfg(feature = "runtime")]
 pub mod error;
 #[cfg(feature = "runtime")]

@@ -27,7 +27,10 @@
 //! - `server/<version>/`: the extracted binaries, once (270 MB on macOS).
 //! - `data/`: the cluster. It survives a restart.
 //! - `password`: the superuser password, made at the first start, mode
-//!   `0600`. `app_password`: the application role's, when there is one.
+//!   `0600`, unless [`EmbeddedConfig::superuser_password`] gives it.
+//!   `app_password`: the application role's, when there is one.
+//! - with [`Listen::Socket`] and no [`EmbeddedConfig::socket_dir`]: the
+//!   Unix socket, `.s.PGSQL.<port>`.
 //! - `setup.lock`, `users.lock`: see [`EmbeddedPostgres::start`].
 //!
 //! [`Mode::Development`]: one server per directory, shared. Every
@@ -49,6 +52,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::thread::JoinHandle;
@@ -60,7 +64,7 @@ use sha2::{Digest, Sha256};
 use sqlx::Connection;
 use thiserror::Error;
 
-include!("embedded_pins.rs");
+pub use crate::embedded_pins::{pinned_sha256, ARCHIVE_SHA256, POSTGRES_VERSION};
 
 /// The variable that names an archive file to install from, in place of the
 /// cache and the download: `postgresql-<POSTGRES_VERSION>-<target>.tar.gz`
@@ -113,8 +117,37 @@ pub enum Mode {
     Production,
 }
 
+/// Where the server listens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Listen {
+    /// TCP on localhost, on [`EmbeddedConfig::port`]. `listen = "tcp"`.
+    #[default]
+    Tcp,
+    /// A Unix socket only, in [`EmbeddedConfig::socket_dir`], with no TCP
+    /// port open. `listen = "socket"`. Unix only.
+    Socket,
+}
+
+impl FromStr for Listen {
+    type Err = EmbeddedError;
+
+    /// `tcp` or `socket`.
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "tcp" => Ok(Self::Tcp),
+            "socket" => Ok(Self::Socket),
+            other => Err(EmbeddedError::Config {
+                message: format!("`listen` is `{other}`"),
+                help: "set `listen` under [db_embedded] to `tcp` (localhost) or `socket` (a Unix \
+                       socket only)"
+                    .to_string(),
+            }),
+        }
+    }
+}
+
 /// Where the server lives and what it serves.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EmbeddedConfig {
     /// The directory for the binaries, the data and the passwords. Relative
     /// to the working directory: `cargo run` starts in the project root.
@@ -135,6 +168,40 @@ pub struct EmbeddedConfig {
     /// `BYPASSRLS`), gives it a password in `app_password` and makes it the
     /// owner of the database.
     pub app_role: Option<String>,
+    /// TCP on localhost, or a Unix socket only.
+    pub listen: Listen,
+    /// The directory of the Unix socket, with [`Listen::Socket`]. `None`:
+    /// [`Self::dir`]. The socket's path must fit the system's limit (103
+    /// bytes on macOS, 107 on Linux): a longer one is refused at start.
+    pub socket_dir: Option<PathBuf>,
+    /// The superuser's password, from a secret the operator keeps. `None`:
+    /// a generated one, kept in `<dir>/password`.
+    ///
+    /// Given, the start writes no `password` file: `initdb` reads it from a
+    /// file that is removed after the first start. The cluster keeps the
+    /// password it was created with, and no start changes it: a value that
+    /// differs from `<dir>/password`, or from the cluster's, is refused.
+    pub superuser_password: Option<String>,
+}
+
+impl std::fmt::Debug for EmbeddedConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EmbeddedConfig")
+            .field("dir", &self.dir)
+            .field("port", &self.port)
+            .field("database", &self.database)
+            .field("timeout", &self.timeout)
+            .field("mode", &self.mode)
+            .field("archive", &self.archive)
+            .field("app_role", &self.app_role)
+            .field("listen", &self.listen)
+            .field("socket_dir", &self.socket_dir)
+            .field(
+                "superuser_password",
+                &self.superuser_password.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 impl EmbeddedConfig {
@@ -149,6 +216,9 @@ impl EmbeddedConfig {
             mode: Mode::Development,
             archive: None,
             app_role: None,
+            listen: Listen::Tcp,
+            socket_dir: None,
+            superuser_password: None,
         }
     }
 }
@@ -276,7 +346,9 @@ impl EmbeddedPostgres {
     ///
     /// [`EmbeddedError`], with a `help:` line, when the configuration cannot
     /// work (a production directory that is relative, a cluster of another
-    /// major version, a server another process owns), a directory cannot be
+    /// major version, a server another process owns, a socket path over the
+    /// system's limit, a superuser password that is not the cluster's), a
+    /// directory cannot be
     /// written, the archive cannot be installed or does not match its pin,
     /// the port is taken, or the server does not answer.
     pub fn start(config: &EmbeddedConfig) -> Result<Self, EmbeddedError> {
@@ -305,6 +377,7 @@ impl EmbeddedPostgres {
             help: "set `dir` under [db_embedded] to a directory this process can read",
         })?;
         check_major(&dir.join("data"))?;
+        let socket = socket_dir(config, &dir)?;
         let shared = registry(&dir);
         let (config, held) = (config.clone(), shared.clone());
         let task_dir = dir.clone();
@@ -319,7 +392,7 @@ impl EmbeddedPostgres {
             let _setup = lock_file(&dir.join("setup.lock"))?;
             runtime.block_on(async {
                 if state.running.is_none() {
-                    state.running = Some(join_or_start(&dir, &config).await?);
+                    state.running = Some(join_or_start(&dir, &config, socket).await?);
                 }
                 state.users += 1;
                 let settings = state.running.as_ref().map(|r| r.settings.clone());
@@ -364,7 +437,9 @@ impl EmbeddedPostgres {
         &self.data_dir
     }
 
-    /// The port the server answers on, on localhost.
+    /// The port the server answers on, on localhost. With
+    /// [`Listen::Socket`], the number in the socket's name,
+    /// `.s.PGSQL.<port>`: no TCP port is open.
     pub fn port(&self) -> u16 {
         self.port
     }
@@ -407,27 +482,45 @@ impl Drop for EmbeddedPostgres {
 
 /// Installs and initialises when needed, then joins the server another
 /// process runs (development), or starts it. The caller holds `setup.lock`.
-async fn join_or_start(dir: &Path, config: &EmbeddedConfig) -> Result<Running, EmbeddedError> {
+///
+/// `socket` is the socket's directory with [`Listen::Socket`]. Every process
+/// on one `dir` must listen the same way: a process joins with its own
+/// setting.
+async fn join_or_start(
+    dir: &Path,
+    config: &EmbeddedConfig,
+    socket: Option<PathBuf>,
+) -> Result<Running, EmbeddedError> {
+    let password = superuser_password(dir, config)?;
+    let given = password.given;
     let mut settings = Settings {
         installation_dir: dir.join("server"),
-        password_file: dir.join("password"),
+        // Generated: the file keeps it. Given: initdb reads it from a file
+        // that `initialise` writes and removes.
+        password_file: if given {
+            dir.join("password.initdb")
+        } else {
+            dir.join("password")
+        },
         data_dir: dir.join("data"),
         host: "localhost".to_string(),
         port: config.port,
-        password: secret(&dir.join("password"))?,
+        password: url_encoded(&password.value),
         version: pinned_version(),
         // The cluster survives the process: a stop keeps the files.
         temporary: false,
         timeout: Some(config.timeout),
+        socket_dir: socket.clone(),
         ..settings_without_temp_dirs()
     };
     // On the command line, so no edit of postgresql.conf opens the server
-    // to the network.
+    // to the network. Empty: no TCP port at all, the socket only.
+    let listen = if socket.is_some() { "" } else { "localhost" };
     settings
         .configuration
-        .insert("listen_addresses".to_string(), "localhost".to_string());
+        .insert("listen_addresses".to_string(), listen.to_string());
     install(&settings.installation_dir, config).await?;
-    initialise(&settings).await?;
+    initialise(&settings, given.then_some(password.value.as_str())).await?;
     let users_file = dir.join("users.lock");
     let users = open_lock(&users_file)?;
     let lock_io = |source| EmbeddedError::Io {
@@ -564,11 +657,34 @@ async fn stop_if_last(settings: Settings, dir: &Path) -> Result<(), EmbeddedErro
 /// Runs `initdb` once, into `data.partial/`, and renames it to `data/`: a
 /// process killed during `initdb` leaves no `data/` that looks initialised.
 /// The caller holds `setup.lock`.
-async fn initialise(settings: &Settings) -> Result<(), EmbeddedError> {
+///
+/// `given` is a superuser password the operator gave: it is written to
+/// `settings.password_file` for `initdb`, and the file is removed after.
+/// Without it, the file is the generated `password`, and it stays.
+async fn initialise(settings: &Settings, given: Option<&str>) -> Result<(), EmbeddedError> {
     let data = &settings.data_dir;
     if data.join("postgresql.conf").exists() {
         return Ok(());
     }
+    let io = |path: &Path, source| EmbeddedError::Io {
+        path: path.display().to_string(),
+        source,
+        help: "set `dir` under [db_embedded] to a directory this process can write",
+    };
+    if let Some(password) = given {
+        let file = &settings.password_file;
+        write_private(file, password).map_err(|e| io(file, e))?;
+    }
+    let done = initdb(settings, data).await;
+    if given.is_some() {
+        let _ = std::fs::remove_file(&settings.password_file);
+    }
+    done
+}
+
+/// `initdb` into `data.partial/`, `scram-sha-256` in its `pg_hba.conf`, and
+/// the rename to `data`.
+async fn initdb(settings: &Settings, data: &Path) -> Result<(), EmbeddedError> {
     let io = |path: &Path, source| EmbeddedError::Io {
         path: path.display().to_string(),
         source,
@@ -666,10 +782,12 @@ async fn connect_url(
         execute(&mut conn, &sql, "create the application role").await?;
     }
     let _ = conn.close().await;
-    Ok(format!(
-        "postgresql://{role}:{password}@{}:{}/{database}",
-        settings.host, settings.port
-    ))
+    // The server's own URL, socket included, with the role's name and
+    // password.
+    let mut app = settings.clone();
+    app.username.clone_from(role);
+    app.password = password;
+    Ok(app.url(database))
 }
 
 /// A connection to the `postgres` database as the superuser.
@@ -720,6 +838,145 @@ fn check_role_name(role: &str) -> Result<(), EmbeddedError> {
                characters"
             .to_string(),
     })
+}
+
+/// The longest Unix socket path the system takes, without the final NUL:
+/// `sun_path` is 108 bytes on Linux, 104 on macOS and the BSDs. Postgres
+/// refuses a longer one, and its message names no setting.
+const SOCKET_PATH_MAX: usize = if cfg!(target_os = "linux") { 107 } else { 103 };
+
+/// The socket's directory with [`Listen::Socket`]: the configured one, or
+/// `dir`. `None` with [`Listen::Tcp`].
+///
+/// Refuses a path the system cannot bind, so the start fails here with a
+/// `help:` line and not in the server's log.
+fn socket_dir(config: &EmbeddedConfig, dir: &Path) -> Result<Option<PathBuf>, EmbeddedError> {
+    if config.listen == Listen::Tcp {
+        return Ok(None);
+    }
+    if cfg!(not(unix)) {
+        return Err(EmbeddedError::Config {
+            message: "`listen` is `socket`, and this system has no Unix socket for Postgres"
+                .to_string(),
+            help: "set `listen` under [db_embedded] to `tcp`".to_string(),
+        });
+    }
+    let socket = match &config.socket_dir {
+        Some(found) if !found.as_os_str().is_empty() => absolute(found)?,
+        _ => dir.to_path_buf(),
+    };
+    check_socket_dir(&socket)?;
+    Ok(Some(socket))
+}
+
+/// The socket's path fits [`SOCKET_PATH_MAX`] with the longest port, and
+/// the directory survives the shell `pg_ctl` starts the server through.
+fn check_socket_dir(socket: &Path) -> Result<(), EmbeddedError> {
+    let help = "set `socket_dir` under [db_embedded] to a short absolute directory, such as \
+                /run/<app>";
+    let text = socket.to_string_lossy();
+    if text.contains(|c: char| c.is_whitespace() || "'\"\\$`".contains(c)) {
+        return Err(EmbeddedError::Config {
+            message: format!("the socket directory {text} has a space or a quote"),
+            help: help.to_string(),
+        });
+    }
+    let longest = socket.join(".s.PGSQL.65535");
+    let length = longest.as_os_str().len();
+    if length <= SOCKET_PATH_MAX {
+        return Ok(());
+    }
+    Err(EmbeddedError::Config {
+        message: format!(
+            "the socket path {} is {length} bytes, and this system takes at most \
+             {SOCKET_PATH_MAX}",
+            longest.display()
+        ),
+        help: help.to_string(),
+    })
+}
+
+/// The superuser's password, and where it came from.
+struct Password {
+    value: String,
+    /// From [`EmbeddedConfig::superuser_password`], not the generated file.
+    given: bool,
+}
+
+/// The superuser's password: the one the config gives, or the generated
+/// one in `<dir>/password`, made at the first start.
+///
+/// The cluster keeps the password it was created with, and nothing here
+/// changes it. A given password that differs from the file is refused, and
+/// so is a cluster with neither: a new generated password would not be the
+/// cluster's.
+fn superuser_password(dir: &Path, config: &EmbeddedConfig) -> Result<Password, EmbeddedError> {
+    let file = dir.join("password");
+    let cluster = dir.join("data/postgresql.conf").is_file();
+    let given = config
+        .superuser_password
+        .as_deref()
+        .filter(|value| !value.is_empty());
+    let Some(given) = given else {
+        if cluster && !file.exists() {
+            return Err(EmbeddedError::Config {
+                message: format!(
+                    "{} holds a cluster, and no superuser password is set: no \
+                     `superuser_password` and no {}",
+                    dir.join("data").display(),
+                    file.display()
+                ),
+                help: "pass the password the cluster was created with: \
+                       --db_embedded.superuser_password_file=PATH or \
+                       --db_embedded.superuser_password_env=VAR"
+                    .to_string(),
+            });
+        }
+        return Ok(Password {
+            value: secret(&file)?,
+            given: false,
+        });
+    };
+    if given.contains(['\n', '\r', '\0']) {
+        return Err(EmbeddedError::Config {
+            message: "`superuser_password` has a line break or a NUL".to_string(),
+            help: "give a password on one line; a file may end with one line break".to_string(),
+        });
+    }
+    if let Ok(kept) = std::fs::read_to_string(&file) {
+        if kept.trim() != given {
+            return Err(EmbeddedError::Config {
+                message: format!(
+                    "`superuser_password` is set, and {} holds another password",
+                    file.display()
+                ),
+                help: format!(
+                    "the cluster keeps the password it was created with, and the start does not \
+                     change it: set `superuser_password` to the content of {0} and delete {0}, \
+                     or unset `superuser_password`",
+                    file.display()
+                ),
+            });
+        }
+    }
+    Ok(Password {
+        value: given.to_string(),
+        given: true,
+    })
+}
+
+/// `value` with every byte but `A-Z a-z 0-9 - . _ ~` percent-encoded, for
+/// the password part of a URL. sqlx decodes it.
+fn url_encoded(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// Production keeps its data where a restart finds it: an absolute path,
@@ -1066,8 +1323,10 @@ fn create_error(message: &str) -> EmbeddedError {
     EmbeddedError::Server {
         action: "create the database",
         message: message.to_string(),
-        help: "the server started and refused the superuser: delete the `password` file and \
-               `data/` under `dir` together, and start again"
+        help: "the server started and refused the superuser password, which must be the one the \
+               cluster was created with: with a generated one, delete the `password` file and \
+               `data/` under `dir` together, and start again; with `superuser_password`, set it \
+               back to the first one, since the start does not change it"
             .to_string(),
     }
 }
@@ -1212,9 +1471,11 @@ fn read_from(log: &Path, offset: &mut u64) -> String {
 /// server cannot start, or `pg_dump` fails.
 pub fn backup(config: &EmbeddedConfig, file: &Path) -> Result<(), EmbeddedError> {
     let dir = existing_cluster(config)?;
+    let password = superuser_password(&dir, config)?.value;
+    let socket = socket_dir(config, &dir)?;
     let aside = file.with_extension("partial");
     let run = |port: u16| {
-        let mut dump = client(&dir, "pg_dump", port)?;
+        let mut dump = client(&dir, "pg_dump", port, &password, socket.as_deref());
         dump.arg("--format=custom")
             .arg("--file")
             .arg(&aside)
@@ -1282,9 +1543,11 @@ pub fn restore(config: &EmbeddedConfig, file: &Path) -> Result<(), EmbeddedError
             help: "use a database name of at most 54 characters".to_string(),
         });
     }
+    let password = superuser_password(&dir, config)?.value;
+    let socket = socket_dir(config, &dir)?;
     let server = EmbeddedPostgres::start(config)?;
     let port = server.port();
-    let settings = admin_settings(&dir, port)?;
+    let settings = admin_settings(&dir, port, &password, socket.clone());
     let owner = config
         .app_role
         .clone()
@@ -1312,7 +1575,7 @@ pub fn restore(config: &EmbeddedConfig, file: &Path) -> Result<(), EmbeddedError
         format!("CREATE DATABASE {q_in} OWNER {}", quote_ident(&owner)),
     ])
     .and_then(|()| {
-        let mut load = client(&dir, "pg_restore", port)?;
+        let mut load = client(&dir, "pg_restore", port, &password, socket.as_deref());
         load.args(["--exit-on-error", "--single-transaction", "--dbname"])
             .arg(&incoming)
             .arg(file);
@@ -1361,38 +1624,43 @@ fn running_elsewhere(dir: &Path) -> Result<Option<u16>, EmbeddedError> {
     }
 }
 
-/// The superuser's settings for the server on `port`.
-fn admin_settings(dir: &Path, port: u16) -> Result<Settings, EmbeddedError> {
-    Ok(Settings {
+/// The superuser's settings for the server on `port`, through `socket`
+/// when it listens on one.
+fn admin_settings(dir: &Path, port: u16, password: &str, socket: Option<PathBuf>) -> Settings {
+    Settings {
         installation_dir: dir.join("server").join(POSTGRES_VERSION),
         password_file: dir.join("password"),
         data_dir: dir.join("data"),
         host: "localhost".to_string(),
         port,
-        password: secret(&dir.join("password"))?,
+        password: url_encoded(password),
         version: pinned_version(),
         temporary: false,
+        socket_dir: socket,
         ..settings_without_temp_dirs()
-    })
+    }
 }
 
 /// A client binary of the installed server, connected as the superuser to
-/// the server on `port`. The password goes in `PGPASSWORD`, never on the
-/// command line.
-fn client(dir: &Path, name: &str, port: u16) -> Result<Command, EmbeddedError> {
-    let password = secret(&dir.join("password"))?;
+/// the server on `port`, through `socket` when it listens on one. The
+/// password goes in `PGPASSWORD`, never on the command line.
+fn client(dir: &Path, name: &str, port: u16, password: &str, socket: Option<&Path>) -> Command {
     let binary = dir
         .join("server")
         .join(POSTGRES_VERSION)
         .join("bin")
         .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let mut command = Command::new(binary);
+    // A host that starts with `/` is a socket directory to libpq.
+    let host = socket.map_or_else(|| "localhost".into(), |dir| dir.as_os_str().to_owned());
     command
         .env("PGPASSWORD", password)
-        .args(["--host", "localhost", "--port", &port.to_string()])
+        .arg("--host")
+        .arg(host)
+        .args(["--port", &port.to_string()])
         .args(["--username", postgresql_embedded::BOOTSTRAP_SUPERUSER])
         .arg("--no-password");
-    Ok(command)
+    command
 }
 
 fn run_client(mut command: Command, action: &'static str) -> Result<(), EmbeddedError> {
@@ -1594,6 +1862,98 @@ mod tests {
         assert!(out.contains("127.0.0.1/32 scram-sha-256\n"), "{out}");
         assert!(out.contains("# \"local\" uses password\n"), "comments stay");
         assert!(out.contains("::1/128 trust\n"));
+    }
+
+    #[test]
+    fn listen_is_tcp_or_socket() {
+        assert_eq!("tcp".parse::<Listen>().expect("tcp"), Listen::Tcp);
+        assert_eq!("socket".parse::<Listen>().expect("socket"), Listen::Socket);
+        let refused = "unix".parse::<Listen>().expect_err("unix").to_string();
+        assert!(refused.contains("help:"), "{refused}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_socket_path_over_the_limit_is_refused_at_start_with_help() {
+        let mut config = EmbeddedConfig::new("/var/lib/app", "app");
+        let dir = Path::new("/var/lib/app");
+        assert_eq!(socket_dir(&config, dir).expect("tcp"), None);
+        config.listen = Listen::Socket;
+        assert_eq!(
+            socket_dir(&config, dir).expect("short"),
+            Some(dir.to_path_buf())
+        );
+        let long = PathBuf::from(format!("/{}", "d".repeat(SOCKET_PATH_MAX)));
+        config.socket_dir = Some(long.clone());
+        let text = socket_dir(&config, dir).expect_err("long").to_string();
+        assert!(
+            text.contains("bytes, and this system takes at most"),
+            "{text}"
+        );
+        assert!(text.contains("help: set `socket_dir`"), "{text}");
+        // The limit counts the socket's own name, `.s.PGSQL.<port>`.
+        let fits = PathBuf::from(format!("/{}", "d".repeat(SOCKET_PATH_MAX - 16)));
+        assert!(check_socket_dir(&fits).is_ok());
+        assert!(check_socket_dir(&fits.join("x")).is_err());
+        assert!(check_socket_dir(Path::new("/run/my app")).is_err());
+    }
+
+    #[test]
+    fn a_password_in_a_url_is_percent_encoded() {
+        assert_eq!(url_encoded("abc-09._~"), "abc-09._~");
+        assert_eq!(url_encoded("p@ss/w:rd%"), "p%40ss%2Fw%3Ard%25");
+    }
+
+    #[test]
+    fn the_superuser_password_comes_from_the_config_or_the_file() {
+        let dir = temp("superuser");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("data")).expect("data");
+        let mut config = EmbeddedConfig::new(&dir, "app");
+
+        // Given, on a new directory: no file is written.
+        config.superuser_password = Some("from a secret".to_string());
+        let given = superuser_password(&dir, &config).expect("given");
+        assert!(given.given && given.value == "from a secret");
+        assert!(!dir.join("password").exists());
+
+        // Neither, on a cluster made with a given one: refused, not a new
+        // random password the cluster does not know.
+        std::fs::write(dir.join("data/postgresql.conf"), "").expect("written");
+        config.superuser_password = None;
+        let text = superuser_password(&dir, &config)
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(text.contains("superuser_password_file"), "{text}");
+
+        // A generated file and another given password: refused.
+        std::fs::write(dir.join("password"), "generated\n").expect("written");
+        config.superuser_password = Some("other".to_string());
+        let text = superuser_password(&dir, &config)
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(text.contains("does not change it"), "{text}");
+        // The same one is accepted, and the file stays as it is.
+        config.superuser_password = Some("generated".to_string());
+        assert!(superuser_password(&dir, &config).expect("same").given);
+        config.superuser_password = Some("two\nlines".to_string());
+        assert!(superuser_password(&dir, &config).is_err());
+        // Neither, with the file: the file's.
+        config.superuser_password = Some(String::new());
+        let kept = superuser_password(&dir, &config).expect("the file");
+        assert!(!kept.given && kept.value == "generated");
+        std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    #[test]
+    fn the_config_debug_form_hides_the_superuser_password() {
+        let mut config = EmbeddedConfig::new("dir", "app");
+        config.superuser_password = Some("not-for-the-log".to_string());
+        let printed = format!("{config:?}");
+        assert!(!printed.contains("not-for-the-log"), "{printed}");
+        assert!(printed.contains("<redacted>"), "{printed}");
     }
 
     #[test]

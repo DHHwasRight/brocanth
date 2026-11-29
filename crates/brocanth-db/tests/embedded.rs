@@ -10,7 +10,7 @@
 
 use brocanth_db::embedded::{
     archive_on_machine, backup, bundled, fetch_archive, restore, EmbeddedConfig, EmbeddedError,
-    EmbeddedPostgres, Mode, ARCHIVE_ENV, POSTGRES_VERSION,
+    EmbeddedPostgres, Listen, Mode, ARCHIVE_ENV, POSTGRES_VERSION,
 };
 use brocanth_db::{Db, DbConfig};
 
@@ -601,4 +601,106 @@ fn production_backup_and_restore_round_trip() {
     // With the server stopped, the backup starts it for the dump.
     backup(&config, &dir.join("again.dump")).unwrap_or_else(|e| panic!("{e}"));
     assert!(!dir.join("data/postmaster.pid").exists(), "stopped again");
+}
+
+/// `listen = "socket"` with the superuser password read from a file, as
+/// `--db_embedded.superuser_password_file` reads it: no TCP port is open,
+/// the pool, the readiness query, the backup and the restore go through
+/// the socket, and no `password` file is written. A later start without the
+/// password, or with another one, is refused.
+#[cfg(unix)]
+#[test]
+fn production_listens_on_a_socket_only_with_the_superuser_password_from_a_file() {
+    if !can_run("production_listens_on_a_socket_only_with_the_superuser_password_from_a_file") {
+        return;
+    }
+    let dir = fresh("prod-socket");
+    // Short: the path under the target directory may pass the limit.
+    let socket = std::path::PathBuf::from(format!("/tmp/brocanth-sock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&socket);
+    let secret = dir.join("superuser.secret");
+    std::fs::write(&secret, "s3cr@t/with:chars%\n").expect("written");
+    let from_file = std::fs::read_to_string(&secret).expect("the secret");
+    let mut config = production(&dir, Some(archive()));
+    config.listen = Listen::Socket;
+    config.socket_dir = Some(socket.clone());
+    config.superuser_password = Some(from_file.trim_end_matches(['\n', '\r']).to_string());
+
+    let server = EmbeddedPostgres::start(&config).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        server.url().contains("?host=%2Ftmp%2Fbrocanth-sock-"),
+        "{}",
+        server.redacted_url()
+    );
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", server.port())).is_err(),
+        "no TCP port is open"
+    );
+    assert!(!dir.join("password").exists() && !dir.join("password.initdb").exists());
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let db = runtime.block_on(async {
+        let db = insert_rows(server.url(), 5).await;
+        let (listen, addr): (String, Option<String>) = brocanth_db::sqlx::query_as(
+            "SELECT current_setting('listen_addresses'), inet_server_addr()::text",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("the settings");
+        assert_eq!(listen, "", "no TCP listener");
+        assert_eq!(addr, None, "the pool is on the socket");
+        // `/readyz` runs `Db::ping`.
+        db.ping().await.expect("the readiness check");
+        db
+    });
+    let file = dir.join("socket.dump");
+    backup(&config, &file).unwrap_or_else(|e| panic!("the backup: {e}"));
+    runtime.block_on(async {
+        brocanth_db::sqlx::query("DELETE FROM kept")
+            .execute(db.pool())
+            .await
+            .expect("delete");
+        db.close().await;
+    });
+    server.stop().expect("it stops");
+    restore(&config, &file).unwrap_or_else(|e| panic!("the restore: {e}"));
+
+    let mut without = config.clone();
+    without.superuser_password = None;
+    let text = EmbeddedPostgres::start(&without)
+        .expect_err("no password")
+        .to_string();
+    assert!(text.contains("superuser_password_file"), "{text}");
+    assert!(!dir.join("password").exists(), "no new password was made");
+
+    let mut wrong = config.clone();
+    wrong.superuser_password = Some("another".to_string());
+    let text = EmbeddedPostgres::start(&wrong)
+        .expect_err("another password")
+        .to_string();
+    assert!(text.contains("superuser_password"), "{text}");
+
+    let server = EmbeddedPostgres::start(&config).unwrap_or_else(|e| panic!("{e}"));
+    runtime.block_on(async {
+        let db = select_one(server.url()).await;
+        assert_eq!(count(&db).await, 5, "the rows are back");
+        db.close().await;
+    });
+    server.stop().expect("it stops");
+    let _ = std::fs::remove_dir_all(&socket);
+}
+
+/// A socket path over the system's limit is refused at start, before
+/// anything is installed, with a `help:` line.
+#[cfg(unix)]
+#[test]
+fn a_socket_path_over_the_limit_is_refused_at_start() {
+    let dir = fresh("prod-socket-long");
+    let mut config = production(&dir, None);
+    config.listen = Listen::Socket;
+    config.socket_dir = Some(dir.join("d".repeat(110)));
+    let text = EmbeddedPostgres::start(&config)
+        .expect_err("too long")
+        .to_string();
+    assert!(text.contains("help: set `socket_dir`"), "{text}");
+    assert!(!dir.join("server").join(POSTGRES_VERSION).exists());
 }

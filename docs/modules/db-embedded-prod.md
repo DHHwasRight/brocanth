@@ -37,7 +37,7 @@ An option is set at build time in `src/modules/db_embedded_prod.rs`. A setting i
 | Exports | none |
 | Hooks | none |
 | Options (build time) | none |
-| Settings (run time) | `[db_embedded]`: `dir`, `port`, `database`, `timeout`, `archive` |
+| Settings (run time) | `[db_embedded]`: `dir`, `port`, `database`, `timeout`, `archive`, `listen`, `socket_dir`, `superuser_password` (secret) |
 <!-- end generated: capabilities -->
 
 It is the explicit production opt-in of [`db-embedded`](db-embedded.md),
@@ -70,15 +70,42 @@ Run it as a user that is not root, on a directory that survives a restart:
 MY_APP_ENV=production ./my-app serve --db_embedded.dir=/var/lib/my-app
 ```
 
-Without the bundle, copy the archive in and name it. In a Dockerfile (the
-hash is the pin for the target; bump it with `POSTGRES_VERSION`):
+Without the bundle, copy the archive in and name it with
+`--db_embedded.archive=<file>`; the start checks it against the pin.
 
-```dockerfile
-ADD --checksum=sha256:53ca01952cb581145e4fb16b6b3b675da345a82879f350707b9f65863a0642f4 \
-    https://github.com/theseus-rs/postgresql-binaries/releases/download/18.7.0/postgresql-18.7.0-x86_64-unknown-linux-gnu.tar.gz \
-    /opt/postgresql.tar.gz
-VOLUME /var/lib/my-app
-CMD ["my-app", "serve", "--db_embedded.dir=/var/lib/my-app", "--db_embedded.archive=/opt/postgresql.tar.gz"]
+## With `docker`
+
+With the [`docker`](docker.md) module too, the generated Dockerfile does
+the bundle build. Nothing to add by hand:
+
+```
+brocanth create my-app --with config,db,db-embedded-prod,commands,docker
+docker build -t my-app .
+docker run --rm -p 3000:3000 -v my-app-data:/var/lib/my-app my-app
+```
+
+- One `FROM scratch` stage per platform (`amd64`, `arm64`) fetches the
+  glibc archive with `ADD --checksum=sha256:<pin>`; the build uses the one
+  of its `TARGETARCH`. The version and the hashes are the ones of
+  `crates/brocanth-db/src/embedded_pins.rs` when the file was generated.
+- The builder sets `BROCANTH_POSTGRES_BUNDLE` before `cargo chef cook`:
+  brocanth-db's build script checks the archive against its pin again and
+  embeds it. The runtime image holds no archive file.
+- The runtime makes `/var/lib/my-app`, owned by the user that runs the
+  server, declares it a `VOLUME`, and sets `MY_APP_DB_EMBEDDED__DIR` to it.
+- `.dockerignore` leaves out `/tmp/postgres`, the development server.
+
+After a bump of `POSTGRES_VERSION` in brocanth, the Dockerfile still names
+the old archive, and brocanth-db's build script refuses it. Copy the new
+version and hashes from `embedded_pins.rs` into the two `ADD` lines, both
+together, or generate the Dockerfile again.
+
+The superuser password from a Docker or Kubernetes secret:
+
+```
+docker run --rm -p 3000:3000 -v my-app-data:/var/lib/my-app \
+  -v /path/to/pg-superuser:/run/secrets/pg-superuser:ro my-app \
+  /app/my-app serve --db_embedded.superuser_password_file=/run/secrets/pg-superuser
 ```
 
 ## Development and production
@@ -94,8 +121,8 @@ The module is the build-time choice. `$<APP>_ENV` picks the profile:
 
 In both, every archive is checked against the pinned SHA-256 before
 extraction, a data directory of another major version is refused, the
-server listens on localhost only, and the pool connects as a role that is
-not the superuser.
+server listens on localhost only (or on a Unix socket only), and the pool
+connects as a role that is not the superuser.
 
 Every refusal happens at start, with a `help:` line.
 
@@ -105,9 +132,46 @@ The pool connects as a role named after the database (`database`, for
 example `my_app`). It has `LOGIN` and `CREATEROLE`, and has no
 `SUPERUSER`, `CREATEDB` or `BYPASSRLS`. It owns the database, so the
 migrations create and own the tables. Its password is generated at the
-first start, in `<dir>/app_password` (mode `0600`). The superuser's is in
-`<dir>/password` (mode `0600`); only the setup, the backup and the restore
-use it.
+first start, in `<dir>/app_password` (mode `0600`). Only the setup, the
+backup and the restore use the superuser.
+
+## The superuser password
+
+By default the first start generates it, in `<dir>/password` (mode
+`0600`). To keep it in a secret store instead, give `superuser_password`.
+It is a secret: it has no value flag, because a flag shows in `ps` and in
+the shell history. Give it with one of:
+
+- `--db_embedded.superuser_password_file=/run/secrets/pg` (the file's
+  content, without its final line break);
+- `--db_embedded.superuser_password_env=VAR` (the value of `$VAR`);
+- `$MY_APP_DB_EMBEDDED__SUPERUSER_PASSWORD`, or the config file.
+
+When several are set, the usual layer order decides: the config file, then
+the environment variable, then the flags; of two flags, the last one wins.
+
+| Given | No `data/` yet | A cluster exists |
+|---|---|---|
+| no | generated into `<dir>/password` | read from `<dir>/password`; with no file, refused |
+| yes | `initdb` reads it from `<dir>/password.initdb`, removed after; no `password` file | used; refused when `<dir>/password` holds another one |
+
+A start never changes the password of an existing cluster. A given
+password that the cluster does not accept fails the start with a `help:`
+line. To move a generated password into a secret store, store the content
+of `<dir>/password`, give it, and delete the file.
+
+## A Unix socket only
+
+`listen = "socket"` (`--db_embedded.listen=socket`) opens no TCP port:
+`listen_addresses` is empty, and the server listens on a Unix socket in
+`socket_dir`, by default `dir` itself. The pool, `/readyz`, `db_backup` and
+`db_restore` connect through it. `port` still names the socket file,
+`.s.PGSQL.<port>`.
+
+The socket's path must fit the system's limit: 103 bytes on macOS, 107 on
+Linux. A longer one is refused at start, with a `help:` line; set
+`socket_dir` to a short directory such as `/run/my-app`. Every process on
+one `dir` must use the same `listen`. Not on Windows.
 
 The owner of a table bypasses its policies unless the table is forced.
 `brocanth-rls` forces each table by default, and a request assumes a role
@@ -143,7 +207,8 @@ Library: `brocanth_db::embedded::backup` and `restore`.
 |---|---|
 | `server/<version>/` | the binaries, extracted at the first start (about 100 MB on Linux) |
 | `data/` | the cluster. A copy while the server runs is not a backup: use `db_backup` |
-| `password`, `app_password` | the two passwords, mode `0600` |
+| `password`, `app_password` | the two passwords, mode `0600`; no `password` with `superuser_password` |
+| `.s.PGSQL.<port>` | the Unix socket, with `listen = "socket"` and no `socket_dir` |
 | `setup.lock`, `users.lock` | the locks; `users.lock` is held exclusive by the owner |
 
 ## Upgrades
@@ -166,10 +231,10 @@ Postgres defaults.
 
 ## Not in v1
 
-Replication, point-in-time recovery, `pg_upgrade` in place, the superuser
-password from `_file`/`_env`, a socket-only server, tuning settings, log
-rotation, a `docker` module adapted to it, Windows in production (built,
-not tested).
+Replication, point-in-time recovery, `pg_upgrade` in place, a change of the
+superuser password of an existing cluster, the application role's password
+from a secret store, tuning settings, log rotation, Windows in production
+(built, not tested).
 
 ## Settings
 
@@ -182,6 +247,9 @@ Section `[db_embedded]`. Environment variable: `$<APP>_DB_EMBEDDED__<KEY>`. Flag
 | `database` | text | the project name, `_` for `-` | `--db_embedded.database` | The database the pool opens, created at the first start. The pool's role has the same name. |
 | `timeout` | integer | `60` | `--db_embedded.timeout` | Seconds initdb or pg_ctl may take, each. |
 | `archive` | text | `""` | `--db_embedded.archive` | A `postgresql-<version>-<target>.tar.gz` file to install from, checked by SHA-256. Empty: none. |
+| `listen` | text | `"tcp"` | `--db_embedded.listen` | `tcp`: localhost on `port`. `socket`: a Unix socket only, no TCP port. |
+| `socket_dir` | text | `""` | `--db_embedded.socket_dir` | The Unix socket's directory with `listen = "socket"`. Empty: `dir`. |
+| `superuser_password` | text, secret | `""` | `--db_embedded.superuser_password_file`, `--db_embedded.superuser_password_env` | The superuser's password. Empty: generated at the first start, in `<dir>/password`. |
 
 ## What it writes
 

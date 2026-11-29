@@ -29,7 +29,7 @@
 //!
 //! Compiled only under the `scaffold` feature, which is off.
 
-use brocanth_scaffold::snippet::{configurable, settings_derive};
+use brocanth_scaffold::snippet::{configurable, redact_secrets, settings_derive};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Setting, Slot,
 };
@@ -111,7 +111,10 @@ impl Module for DbEmbeddedProd {
 fn contribute(project: &Project, s: &mut Scaffold, production: bool) {
     s.file(
         "src/plugins/db_embedded/mod.rs",
-        plugin_rs(project, production),
+        redact_secrets(
+            &plugin_rs(project, production),
+            &settings(project, production),
+        ),
     );
     s.at(Slot::PluginsMod).line("pub mod db_embedded;");
     configurable(
@@ -132,7 +135,8 @@ fn database(project: &Project) -> String {
     project.name.replace('-', "_")
 }
 
-/// The `[db_embedded]` section. Production adds `archive`.
+/// The `[db_embedded]` section. Production adds `archive`, `listen`,
+/// `socket_dir` and `superuser_password`.
 fn settings(project: &Project, production: bool) -> Vec<Setting> {
     let mut settings = vec![
         Setting::text(
@@ -168,6 +172,31 @@ fn settings(project: &Project, production: bool) -> Vec<Setting> {
                 "A postgresql-<version>-<target>.tar.gz file to install from, checked by SHA-256. Empty: none.",
             )
             .note("Production never downloads: bundle the archive at build time, name it here, or install it once."),
+        );
+        settings.push(
+            Setting::text(
+                "listen",
+                "tcp",
+                "`tcp`: localhost on `port`. `socket`: a Unix socket only, no TCP port.",
+            )
+            .note("The pool, db_backup and db_restore connect through the socket."),
+        );
+        settings.push(
+            Setting::text(
+                "socket_dir",
+                "",
+                "The Unix socket's directory with listen = \"socket\". Empty: `dir`.",
+            )
+            .note("The socket's path must fit the system's limit (103 bytes on macOS, 107 on Linux):\na longer one is refused at start."),
+        );
+        settings.push(
+            Setting::text(
+                "superuser_password",
+                "",
+                "The superuser's password. Empty: generated at the first start, in <dir>/password.",
+            )
+            .note("No flag: read it with --db_embedded.superuser_password_file=PATH or\n--db_embedded.superuser_password_env=VAR.\nThe cluster keeps the password it was created with: a start never changes it.")
+            .secret(),
         );
     }
     settings
@@ -224,6 +253,12 @@ In any other environment it runs in production mode:
 - One process owns the server. A second one is refused.
 - The server's log goes to stderr, each line prefixed `postgres: `.
 - A data directory of another Postgres major version is refused.
+
+The superuser's password is generated in `<dir>/password`, unless
+`--db_embedded.superuser_password_file=PATH` or `_env=VAR` gives it. A start
+never changes the password of an existing cluster. `listen = "socket"`
+opens no TCP port: the server listens on a Unix socket in `socket_dir`
+(default `dir`), and the pool connects through it.
 
 Back up with `db_backup <file>` (it reads the running server) and restore
 with `db_restore <file>` (the application stopped). Do not run as root:
@@ -450,7 +485,7 @@ fn plugin_prod_rs(project: &Project) -> String {
 pub fn config_from_layers() -> anyhow::Result<EmbeddedConfig> {
     let layers = crate::plugins::layers().map_err(anyhow::Error::msg)?;
     let settings = crate::plugins::db_embedded_settings(&layers).map_err(anyhow::Error::msg)?;
-    Ok(config(settings, &environment()))
+    Ok(config(settings, &environment())?)
 }
 "#
     } else {
@@ -481,7 +516,7 @@ use std::time::Duration;
 use brocanth::plugin_api::{{Lifecycle, Plugin, PluginError}};
 use brocanth::plugin_context::NoContext;
 use brocanth::plugin_shutdown::ShutdownCx;
-{anyhow}use brocanth_db::embedded::{{EmbeddedConfig, EmbeddedPostgres, EmbeddedUrl, Mode}};
+{anyhow}use brocanth_db::embedded::{{EmbeddedConfig, EmbeddedError, EmbeddedPostgres, EmbeddedUrl, Mode}};
 
 /// What this plugin is built from: `[db_embedded]`.
 ///
@@ -501,6 +536,13 @@ pub struct Settings {{
     /// A `postgresql-<version>-<target>.tar.gz` file to install from,
     /// checked by SHA-256. Empty: none.
     pub archive: String,
+    /// `tcp`: localhost on `port`. `socket`: a Unix socket only, no TCP port.
+    pub listen: String,
+    /// The Unix socket's directory with `listen = "socket"`. Empty: `dir`.
+    pub socket_dir: String,
+    /// The superuser's password. Empty: generated at the first start, in
+    /// `<dir>/password`. No flag: `--db_embedded.superuser_password_file`.
+    pub superuser_password: String,
 }}
 
 impl Default for Settings {{
@@ -511,6 +553,9 @@ impl Default for Settings {{
             database: {database:?}.to_string(),
             timeout: 60,
             archive: String::new(),
+            listen: "tcp".to_string(),
+            socket_dir: String::new(),
+            superuser_password: String::new(),
         }}
     }}
 }}
@@ -536,15 +581,20 @@ fn mode(environment: &str) -> Mode {{
     }}
 }}
 
-/// The server's config for `environment`.
-fn config(settings: Settings, environment: &str) -> EmbeddedConfig {{
+/// The server's config for `environment`. A `listen` that is not `tcp` or
+/// `socket` is refused.
+fn config(settings: Settings, environment: &str) -> Result<EmbeddedConfig, EmbeddedError> {{
     let mut config = EmbeddedConfig::new(settings.dir, settings.database.clone());
     config.port = settings.port;
     config.timeout = Duration::from_secs(settings.timeout);
     config.mode = mode(environment);
     config.archive = (!settings.archive.is_empty()).then(|| settings.archive.into());
     config.app_role = Some(settings.database);
-    config
+    config.listen = settings.listen.parse()?;
+    config.socket_dir = (!settings.socket_dir.is_empty()).then(|| settings.socket_dir.into());
+    config.superuser_password =
+        (!settings.superuser_password.is_empty()).then_some(settings.superuser_password);
+    Ok(config)
 }}
 {from_layers}
 impl Plugin for DbEmbedded {{
@@ -561,12 +611,13 @@ impl Plugin for DbEmbedded {{
 
     fn configure(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {{
         let environment = environment();
-        let config = config(std::mem::take(&mut self.settings), &environment);
+        let refused = |e: EmbeddedError| PluginError::new(format!("[db_embedded] {{e}}"));
+        let config = config(std::mem::take(&mut self.settings), &environment).map_err(refused)?;
         // Blocks until the server answers: the first start installs the
         // binaries and runs initdb, a few seconds. A bad `dir`, a missing
-        // archive or a second owner fails here, at start.
-        let server = EmbeddedPostgres::start(&config)
-            .map_err(|e| PluginError::new(format!("[db_embedded] {{e}}")))?;
+        // archive, a socket path that is too long, a superuser password that
+        // is not the cluster's or a second owner fails here, at start.
+        let server = EmbeddedPostgres::start(&config).map_err(refused)?;
         let version = server.version();
         let url = server.redacted_url();
         let mode = format!("{{:?}}", config.mode).to_lowercase();
@@ -603,9 +654,27 @@ mod tests {{
 
     #[test]
     fn the_pool_connects_as_a_role_named_after_the_database() {{
-        let config = super::config(super::Settings::default(), "production");
+        let config = super::config(super::Settings::default(), "production").expect("valid");
         assert_eq!(config.app_role.as_deref(), Some(config.database.as_str()));
         assert!(config.archive.is_none(), "an empty archive is none");
+        assert!(config.superuser_password.is_none(), "empty: generated");
+        assert_eq!(config.listen, brocanth_db::embedded::Listen::Tcp);
+    }}
+
+    #[test]
+    fn listen_is_tcp_or_socket() {{
+        let socket = super::Settings {{
+            listen: "socket".to_string(),
+            ..super::Settings::default()
+        }};
+        let config = super::config(socket, "production").expect("socket");
+        assert_eq!(config.listen, brocanth_db::embedded::Listen::Socket);
+        let unknown = super::Settings {{
+            listen: "unix".to_string(),
+            ..super::Settings::default()
+        }};
+        let refused = super::config(unknown, "production").expect_err("unix");
+        assert!(refused.to_string().contains("help:"), "{{refused}}");
     }}
 }}
 "##

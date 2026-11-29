@@ -71,7 +71,7 @@ of:
 | Source | How |
 |---|---|
 | bundled | `BROCANTH_POSTGRES_BUNDLE=<archive> cargo build --release`. The build script checks the pin and embeds the archive in the binary (`include_bytes!`). The start checks it again. One binary, nothing else on the box. |
-| a file | `--db_embedded.archive=/opt/postgresql.tar.gz` (or `$BROCANTH_POSTGRES_ARCHIVE`). The image build copies the file in (`ADD --checksum=sha256:…`). |
+| a file | `--db_embedded.archive=/opt/postgresql.tar.gz` (or `$BROCANTH_POSTGRES_ARCHIVE`). An image build copies the file in (`ADD --checksum=sha256:…`). |
 | installed | `<dir>/server/<version>/` with every binary the server needs: a later start reads no archive. |
 
 With none of them, the start fails with a `help:` line that names the
@@ -127,7 +127,7 @@ incomplete copy is removed and extracted again.
 - **Listen:** `listen_addresses` is set to `localhost` on the command line,
   in every mode, so a `postgresql.conf` edit cannot open it to the
   network. The Unix socket stays at the Postgres default. Every local
-  connection needs a password (below).
+  connection needs a password (below). With `listen = "socket"`, see §7.
 - **Authentication:** a new cluster gets `scram-sha-256` in `pg_hba.conf`
   in place of the `password` method that `postgresql_embedded` writes.
   **Reason:** `password` sends the password in clear text.
@@ -136,7 +136,8 @@ incomplete copy is removed and extracted again.
   in hex. They are written with mode `0600`, in `<dir>/password` and
   `<dir>/app_password`. **Reason:** the volume is the only place the
   server and the application share; a secret manager adds a dependency the
-  PocketBase shape does not want.
+  PocketBase shape does not want. The superuser password can come from a
+  secret store instead: §8.
 - **The application role:** `db-embedded-prod` connects the pool as a
   role named after the database, not as the superuser. The role has
   `LOGIN` and `CREATEROLE`, and has no `SUPERUSER`, `CREATEDB` or
@@ -187,10 +188,114 @@ incomplete copy is removed and extracted again.
 - Replication, a standby, failover.
 - Point-in-time recovery (WAL archiving, base backups).
 - `pg_upgrade` in place.
-- The superuser password from `_file`/`_env`. The generated file serves
-  v1.
-- A Unix socket only, with no TCP port.
+- A change of the superuser password of an existing cluster (§8).
+- The application role's password from a secret store. It stays
+  generated in `<dir>/app_password`.
 - Server tuning settings (`shared_buffers` and others) and log rotation.
-- The `docker` module adapted to `db-embedded-prod` (a `VOLUME`, the
-  archive `ADD`). The manual shows the lines.
-- Production on Windows: built, not tested.
+- Production on Windows: built, not tested. `listen = "socket"` is refused
+  there.
+
+## 7. A Unix socket only
+
+**Decision:** an opt-in setting, `listen`, with `tcp` (the default, as
+before) and `socket`. With `socket`, `listen_addresses` is empty on the
+command line, so no TCP port is open, and the server listens on a Unix
+socket in `socket_dir`. The pool URL names the socket (`?host=<dir>`), and
+`db_backup` and `db_restore` pass it to `pg_dump` and `pg_restore` as
+`--host <dir>`. `/readyz` goes through the pool, so it checks the socket.
+`port` still names the socket file, `.s.PGSQL.<port>`.
+
+**Reason:** a server with no TCP port cannot be reached from another
+network namespace, a sidecar or a port scan; only a process that can open
+the directory connects, and it still needs the password.
+
+- **The default directory is `dir`.** **Reason:** the volume is already
+  the application's own place, and in an image its path is short
+  (`/var/lib/<app>`). `socket_dir` moves it, for example to `/run/<app>`.
+- **The path length:** the start refuses a socket path over the system's
+  limit (103 bytes on macOS, 107 on Linux, the size of `sun_path` less its
+  NUL), counted with the longest port, with a `help:` line that names
+  `socket_dir`. It refuses a space or a quote too: `pg_ctl` starts the
+  server through a shell. **Reason:** Postgres reports a long path in its
+  log only, with a message that names no setting, and a deep `dir` (a
+  checkout, a CI work directory) passes the limit easily.
+- **One way per directory:** every process on one `dir` must use the same
+  `listen`. A process that joins a running development server connects
+  with its own setting. **Reason:** reading the listen mode back from
+  `postmaster.pid` adds a second path for an edge case of development.
+
+## 8. The superuser password from a secret store
+
+**Decision:** a setting `superuser_password`, declared as a secret. A
+secret has no value flag, because a flag shows in `ps` and in the shell
+history. It has two pointer flags instead,
+`--db_embedded.superuser_password_file=PATH` and
+`--db_embedded.superuser_password_env=VAR`, and the config file and
+`$<APP>_DB_EMBEDDED__SUPERUSER_PASSWORD` still set it. **Reason:** it is
+the code every other secret goes through (`storage-s3`
+`secret_access_key`, the backoffice `service_secret`): the settings report
+masks it, the generated `Debug` prints `<redacted>`, and there is no third
+copy of the file and variable reading.
+
+- **Which one wins:** the usual layer order. The config file, then the
+  environment variable, then the flags; of two flags, the last one typed.
+  **Reason:** one rule for every setting; a special order for one secret
+  would surprise an operator who knows the others.
+- **The generated file:** written only when no password is given, as in
+  v1. With a given password, the start writes no `<dir>/password`;
+  `initdb` reads the password from `<dir>/password.initdb` (mode `0600`),
+  removed when `initdb` ends. **Reason:** a copy on the volume is a second
+  place for the secret to leak and to fall out of step with the store.
+- **Neither set:** the v1 behaviour, unchanged.
+- **An existing cluster:** a start never changes its password. It refuses,
+  with a `help:` line:
+  - a given password that differs from `<dir>/password`;
+  - a cluster with no `<dir>/password` and no given password (a new
+    generated one would not be the cluster's).
+
+  A given password that the cluster does not accept fails the superuser's
+  connection, and the `help:` line says to set the first one back.
+  **Reason:** a change needs `ALTER ROLE` and the old password, and a
+  silent change at start would hide a mistyped or rotated secret. To move
+  a generated password into a store: store the content of
+  `<dir>/password`, give it, and delete the file.
+- **Any character:** the password is percent-encoded in the URL the pool
+  and the setup use, and passed to `pg_dump` in `PGPASSWORD`. A line break
+  or a NUL is refused. **Reason:** a file or a store may hold `@`, `/` or
+  `%`, and a generated hex password never needed the encoding.
+
+## 9. The `docker` module
+
+**Decision:** with `docker` and `db-embedded-prod`, the generated
+Dockerfile bundles the archive into the binary and declares the volume:
+
+- one `FROM scratch` stage per platform (`amd64`, `arm64`) fetches the
+  glibc archive with `ADD --checksum=sha256:<pin>`; `FROM
+  postgres-${TARGETARCH}` picks the build's own. The version and the hash
+  stand side by side on each `ADD`, with a note to bump them together;
+- the builder copies the archive in and sets `BROCANTH_POSTGRES_BUNDLE`
+  before `cargo chef cook`;
+- the runtime makes `/var/lib/<app>`, owned by uid 10001, declares it a
+  `VOLUME`, and sets `<APP>_DB_EMBEDDED__DIR` to it;
+- `.dockerignore` leaves out `/tmp/postgres`.
+
+**Reason, the bundle over an archive file in the image:** the binary
+carries the archive, so the image needs no second file and no flag, and
+the archive is checked three times: by `ADD`, by brocanth-db's build
+script, and at the first start. The download is never piped into `tar` or
+a shell.
+
+**Reason, one stage per platform:** an `ADD --checksum` takes one fixed
+hash, and an image builds for `amd64` or `arm64`. A stage per platform
+keeps each hash beside its URL, and BuildKit fetches only the one the
+build needs. The archives are the glibc ones: the runtime is Debian.
+
+**Reason, the pins at generation:** the generator reads
+`brocanth_db::embedded_pins`, so a bump there reaches every Dockerfile
+generated after it. A Dockerfile generated before a bump still fetches the
+old archive, and brocanth-db's build script refuses it with a `help:`
+line: copy the new version and hashes, or generate the file again.
+
+**Reason, `dir` in the environment:** the image already sets
+`<APP>_ADDR` and `<APP>_ENV` that way, and `CMD` stays `serve`, so a
+`docker run … serve --flag` override keeps the directory.

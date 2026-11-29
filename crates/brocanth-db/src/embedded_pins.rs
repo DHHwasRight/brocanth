@@ -1,8 +1,11 @@
 // The pinned Postgres release and the SHA-256 of its archive per target.
 //
-// Read twice: by `src/embedded.rs` (`include!`), which checks every archive
-// before it extracts it, and by `build.rs`, which checks a bundled archive
-// before it embeds it. One file, so the two cannot drift.
+// Read three times: as the module `brocanth_db::embedded_pins`, which
+// `src/embedded.rs` checks every archive against before it extracts it; by
+// `build.rs` (`include!`), which checks a bundled archive before it embeds
+// it; and by the `docker` module of the CLI, which writes the version and
+// the Linux hashes into a generated Dockerfile's `ADD --checksum`. One file,
+// so the three cannot drift.
 //
 // BUMP BOTH TOGETHER. A new version needs the eight new hashes. Take each
 // one from the release's `postgresql-<version>-<target>.tar.gz.sha256`
