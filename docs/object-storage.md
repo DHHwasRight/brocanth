@@ -327,6 +327,7 @@ an upload in parts (it has no XML multipart API). Real GCS has both.
   overrides for `Content-Disposition` and the media type.
 - Streaming through `Storage` and the upload route.
 - A metadata index in Postgres, and the backoffice Files tab on it.
+  Proposed in §10.
 - Azure Blob Storage (one more `object_store` feature and module).
 - S3 session tokens and assumed roles from settings (the credential
   chain covers them from the environment).
@@ -715,3 +716,209 @@ The owner accepted each recommended answer below (2026-11-27).
    default, and `[storage_routes.<name>] path` to move it. Trade-off: the
    name is then part of a public URL, so a rename breaks links already
    sent.
+
+## 10. The files index and the Files tab (proposed)
+
+Status: proposed (2026-11-29). Not built. It closes the §8 item "a
+metadata index in Postgres, and the backoffice Files tab on it", and the
+Files row of `docs/backoffice.md` §3 and §4.
+
+### 10.0 The problem
+
+- `Storage` cannot enumerate, by design (§2.1). An address is a hash or a
+  random value, so there is nothing to list from
+  (`docs/backoffice.md:207-210`).
+- `Bucket::list` is not an index (§6). It answers paths and sizes only
+  (`crates/brocanth-storage/src/bucket.rs:353-358`), all in one `Vec`
+  (`bucket.rs:533`). It holds no owner and no time. `LocalDisk` and
+  `PgStorage` are not a `Bucket` (§2.4).
+- The store does not know who uploaded a file. `ObjectInfo` holds a
+  filename and a declared type only
+  (`crates/brocanth-storage/src/meta.rs:278-284`). `UploadGuard` answers a
+  `bool` (`crates/brocanth-storage/src/routes.rs:271-275`).
+- `delete` removes bytes that every holder of the address shares, because
+  "this crate has no database"
+  (`crates/brocanth-storage/src/storage.rs:138-143`).
+- The owner rule (D15): Postgres only for metadata, and no second
+  database. An index is a table of metadata, so it is in the rule (§6).
+
+### 10.1 Decisions, one line each
+
+| # | Decision | Reason |
+|---|---|---|
+| D36 | The index is an opt-in module, `storage-index`: a child of `storage` (`part_of_but_off`), `requires::<PgPool>`, `Manifest::tables(&["brocanth_files"])`. Not always on with `db`. | Nothing ships unless it is asked for (PLAN.md §8). A project with `db` for other reasons must not get a write per upload that it did not ask for. A project with no `db` keeps a disk store and no Postgres; it has no index and no Files tab. |
+| D37 | One table, `brocanth_files`, one row per stored object: `id bigserial PRIMARY KEY`, `store text NOT NULL`, `address bytea NOT NULL CHECK (octet_length(address) = 32)`, `size bigint NOT NULL`, `content_type text NOT NULL`, `filename text`, `owner text`, `created_at timestamptz NOT NULL DEFAULT now()`, `backfilled boolean NOT NULL DEFAULT false`. `UNIQUE (store, address)`. Indexes `(store, id DESC)` and `(owner, id DESC)`. | Each column has one reader, listed in §10.2. `id` is the one key that keyset pages need (`crates/brocanth-pagination/src/keyset.rs:9-16`). `address` is `bytea` for the reasons of `brocanth_objects` (`crates/brocanth-storage/src/postgres/sql.rs:10-24`). |
+| D38 | The index is the record of what this application stored, not the source of truth for bytes or for serving. The download route and `meta` never read it. | D15 holds for serving: the object carries what it needs to be served. A missing or stale row never breaks a download, and a download costs no query. |
+| D39 | A `Storage` decorator, `Indexed<S>`, writes the index. The generated plugin wraps each store (default and named) with its store name. `put` and `put_at` store the object, read `meta`, then `INSERT … ON CONFLICT (store, address) DO NOTHING`. `delete` deletes the object (the variant cascade, D2), then the row. Variants have no row. | The routes, the tokens, the thumbnails and application code keep `Arc<dyn Storage>` (§1), and every write path passes one place. The row copies what the object holds, so the tab and the download agree. `DO NOTHING` is "the first upload owns the metadata" (`storage.rs:74-80`). A variant is derived and dies with its object. |
+| D40 | The owner comes with the write: `ObjectInfo::with_owner(subject)`, and a default method `UploadGuard::uploader`, which answers `None`. The owner is text (the account key, as `brocanth_notifications.account`). Backends do not store it on the object. | The guard already reads the session (`routes.rs:232-275`). A default method changes no current guard. The owner is an access input and personal data, not a serving input: a bucket listing then leaks no account. |
+| D41 | A failed index write fails the call with `StorageError::Backend` and a `help:` line. The object stays. | An upload that the tab cannot see is a silent gap for moderation. The object that stays is "an object with no row", and the reconcile adds it (D42). |
+| D42 | A reconcile command, `cargo run -- storage-reconcile [--store NAME] [--apply] [--prune]`, generated under `src/commands/` with `commands`. Without flags it reports. `--apply` adds a row for each object with no row (`backfilled = true`, owner NULL). `--prune` deletes each row with no object. It lists by shard (`objects/00/` to `objects/ff/`). | The bucket is not transactional, so the index and the bucket can drift: a crash between the two writes, a write by other code, a restore. A report first, because a first run makes one `head` per object. Shards keep one listing in memory at a time, since `Bucket::list` answers a `Vec`. The CLI cannot open a store (it links no backend), so the command runs in the application, as `createsuperuser` does (`crates/brocanth-auth/src/scaffold/staff.rs:93-96`). |
+| D43 | Objects stored before the index get rows from `storage-reconcile --apply`. `brocanth add storage-index` prints a `help:` line that says so. | The bucket is the only record of them. Their owner is unknown, so it stays NULL, and only staff see them (D44). |
+| D44 | Who sees a row: a generated `FilePolicy` over the entity `FileRecord in "brocanth_files"`. `list`, `view`, `delete`: `who.admin => always`, else `owner == who.account else deny`. `create` and `update`: `never`. `#[db]` with `rls`, as `notifications` does (`crates/brocanth-notifications/src/scaffold.rs:232-262`). No route lists files to a visitor. A `public` store is the same. | One rule for the application's `WHERE` and for the database (ADR 11). A NULL owner fails closed. `public = true` means "download without a token", not "listable": the address stays the secret. |
+| D45 | The index writes as a system role, `storage_index`: `SELECT`, `INSERT` and `DELETE` on `brocanth_files`, every row. `brocanth-rls` gains `RulePolicies::writer(role, ops)` beside `inserter`. The request role only reads, through D44. | Decision 17 of `docs/policy-rls-bridge.md`: a system writer is not a user. The store writes for any account (a delete from application code, a reconcile), and `Storage` has no request identity. `inserter` has `INSERT` only, and a `DELETE … WHERE` also needs `SELECT`. |
+| D46 | The Files tab is one tab per store: key `files` for the default store, `files_<name>` for a named one. Its data contract is `FilesData` in `brocanth_storage::admin` (new feature `admin`): `page`, `file`, `delete`, with owned serde types and a `PanelServe`. | §9.1 said one store per tab, so RBAC grants each one. A contract from the start, so the tab crosses the wire with no edit (P1, P4 of `docs/backoffice.md` §7.6). |
+| D47 | The data side builds the row scope from the call's claim with the policy (`condition()`), ANDs it into the page query, and runs as the staff identity (decision 13). It does not take a scope from the caller. | P7: the data side must not trust the screen. The application links the policy (B1), so the rule has one copy. No filter after a paginated load. |
+| D48 | A page: newest first, keyset on `id DESC`, at most 100 rows, no total. Filters: owner (exact), type (`image` or `other`, or one media type), filename prefix, created before or after, backfilled. | A count under RLS on a large table is a scan per page view. Each filter is a column condition that the planner can use with the two indexes or with `LIMIT`. A "contains" search needs a trigram index, which is a later item. |
+| D49 | The detail shows the row and a preview through the existing download route. The data side checks `view`, mints a short token with the store's `FileTokens`, and answers the URL. A safe image shows as a thumbnail (`?thumb=`) when the store has thumbnails; any other type is a download link, never inline. | One serving path keeps `nosniff`, the sandbox CSP and the redirect rule (D29). The token opens one address in one store (D26). The browser reads the file from the application host, which is the backoffice host too (B6). |
+| D50 | "Edit" on the tab means delete, one file at a time, with a confirmation. The delete goes through the policy (`Verified` from `delete`), then `Indexed::delete`. On a store with `dedupe = true`, the confirmation says that the bytes are shared. No rename, no replace, no change of owner. | The filename belongs to the first upload and to the object (`storage.rs:74-80`). An address is its content or a random value, so a replace is a new file. A deduplicated address can belong to several records (`routes.rs:58-63`). |
+| D51 | `[storage_index] migrate = true` creates the table at start (`CREATE TABLE IF NOT EXISTS`), as `[storage] migrate` does for `storage-db`. `check --deploy` gains `deploy/migrate` for `[storage_index]`. | The same shape as every module with a table. A deployment that runs its own migrations turns it off and takes `brocanth_storage::index::SCHEMA`. |
+| D52 | `brocanth remove storage-index` takes the decorator, the command and the tab out, and prints the `DROP TABLE brocanth_files` statement. It never drops (G16). A later `add` prints the reconcile `help:` line. | A dropped table cannot come back, and a remove is often followed by an add. The rows go stale while the module is out, and the reconcile repairs them. |
+| D53 | `storage-db` keeps its own tables. Its objects are indexed in `brocanth_files` like those of any other store. | One index for every backend. A join with `brocanth_objects` for one backend is a second code path for three columns of copy. |
+
+### 10.2 The columns, and why each one
+
+| Column | Read by | Why it is here |
+|---|---|---|
+| `id` | keyset pages, the detail URL | `Keyset` breaks ties with one key column. A `bigserial` is also insertion order, so "newest first" needs no second sort column. |
+| `store` | the tab of each store, the reconcile | D19: a project can have several stores. The default store is `default`, the word that `named.rs:34-35` reserves for it. |
+| `address` | preview, delete, reconcile | The only way back to the object. `UNIQUE (store, address)` makes a second row for one object impossible. |
+| `size` | the list | One `head` per row on a page is too many calls. |
+| `content_type` | the type filter, the preview choice | The sniffed type that the object holds. It decides thumbnail or link (D49). |
+| `filename` | the list, the filename filter | The first upload's name, as the object holds it (`meta.rs:322-329`). |
+| `owner` | the policy (D44), the owner filter | The bucket does not know it (D40). NULL for a system write or a backfilled row. |
+| `created_at` | the list, the date filter | The bucket's time is not in `Listed`. For a backfilled row it is the time of the reconcile, and `backfilled` says so. |
+| `backfilled` | the tab, a filter | Staff must see that the owner and the time of a row are unknown. |
+
+Not in the table: variants (D39), a reference count (an application that
+dedupes counts its own references, `storage.rs:138-143`), the token
+secret, and anything that the download route needs (D38).
+
+### 10.3 Consistency
+
+| Event | Bucket | Row | Repaired by |
+|---|---|---|---|
+| upload, success | stored | inserted | nothing to repair |
+| upload, the insert fails | stored | none | `--apply` (D41) |
+| crash between object and row | stored | none | `--apply` |
+| delete, success | gone | gone | nothing to repair |
+| delete, the row delete fails | gone | stays | a second delete (idempotent), or `--prune`. The detail shows "missing" when `meta` answers `NotFound`. |
+| a write by code with no `Indexed` (a script with its own `Bucket`) | stored | none | `--apply` |
+| a store removed or renamed (`remove storage-s3@public`) | as it is | rows of a store the project does not have | the reconcile reports them and prints the `DELETE FROM brocanth_files WHERE store = '…'` statement. It does not run it, for the reason of G16. |
+
+Orphans: in v1, an orphan is drift, one of the rows above. An upload that
+no record uses (a form that was not sent) is not an orphan to the index,
+because the index cannot see the application's records. Open question 4.
+
+### 10.4 The Files tab
+
+```text
+files (one tab per store)
+  list    GET   ?owner=&type=&name=&after=&before=&backfilled=&cursor=   files.read
+  detail  GET   /<id>         row, preview URL (D49), "missing" if gone     files.read
+  delete  POST  /<id>/delete  confirmation, then Indexed::delete             files.edit
+```
+
+`FilesData`:
+
+```rust
+#[async_trait]
+pub trait FilesData: Send + Sync + 'static {
+    async fn page(&self, who: &Principal<'_>, query: FilesQuery) -> Result<FilesPage, String>;
+    async fn file(&self, who: &Principal<'_>, id: i64) -> Result<Option<FileView>, String>;
+    async fn delete(&self, who: &Principal<'_>, id: i64) -> Result<(), String>;
+}
+```
+
+- `FilesQuery`: the filters of D48, a `limit` (capped at 100 on the data
+  side) and a cursor. `FilesPage`: rows and the next cursor. `FileView`:
+  the row, `missing: bool`, `preview: Preview` (`Thumbnail(url)`,
+  `Download(url)` or `None`), and `shared: bool` for a deduplicating store.
+- The data side is one per store. It holds the store's `Indexed`, its
+  `FileTokens`, its routes path and the policy function. `file` and
+  `delete` read the row with `id = $1 AND <view or delete condition>`. A
+  row the rule refuses is `None`, the same as a missing row.
+- `PanelServe::allows` keeps the default: `files.read` for `page` and
+  `file`, `files.edit` for `delete`. The `owner` level is the roles tab's
+  business, as for every tab.
+- Without `policy`, the tab grant is the whole rule, as for the jobs and
+  cache tabs. With `policy`, D44 applies. With `rls` too, the database
+  checks the same rule.
+
+### 10.5 Code and generated files
+
+- `brocanth-storage`, feature `index` (implies `postgres`): `SCHEMA`,
+  `FileIndex` (record, forget, page, get, the reconcile), `Indexed<S>`,
+  and `Inventory` with three sources: a `Bucket` (`ObjectStorage`), the
+  same root through `FsBucket` for `LocalDisk` (the cross-read of §2.3),
+  and a `SELECT` on `brocanth_objects` for `PgStorage`.
+- `meta.rs`: `ObjectInfo` gains `owner: Option<String>` and `with_owner`.
+  A struct literal of `ObjectInfo` outside the crate breaks; none exists
+  in the workspace.
+- `routes.rs`: `UploadGuard::uploader`, default `None`. `upload` passes
+  its answer to `ObjectInfo::with_owner`.
+- Feature `admin`: `FilesData`, the serde types, `FilesServe`,
+  `RemoteFiles`, `FilesPanel`.
+- `brocanth-rls`: `RulePolicies::writer(role, ops)` (D45).
+- The `storage-index` module writes: the `Indexed` wrap in
+  `src/plugins/storage/mod.rs` (and `stores.rs` with names), the uploader
+  in the generated guard when `auth` is there, `[storage_index]` in the
+  config file, `src/commands/storage_reconcile.rs` with `commands`, the
+  `FilePolicy` with `policy` (`#[db]` and `db_policies` with `rls`), and
+  one `FilesPanel` line per store in `plugins::admin_panels` with
+  `backoffice`.
+
+### 10.6 Tests
+
+| Suite | What it proves | Runs when |
+|---|---|---|
+| `Storage` conformance over `Indexed<LocalDisk>` and `Indexed<ObjectStorage<…>>` | the decorator changes no behaviour of the store | with `BROCANTH_TEST_DATABASE_URL`; cloud rows with their variable |
+| index (own schema per test) | a put writes one row with size, sniffed type, filename, owner; a second put of the same bytes keeps the first row; `put_at` writes a row; a delete removes the object, its variants and the row; a failed insert fails the put and leaves the object; two stores keep separate rows | with a database |
+| reconcile | the report writes nothing; `--apply` adds backfilled rows; `--prune` removes dangling rows; a row of an unknown store is reported, not deleted; the shards cover the whole layout | disk always with a database; MinIO, fake-gcs-server and `PgStorage` with their variables |
+| routes (`brocanth-test`) | an upload records the guard's `uploader`; a guard with no `uploader` records NULL | with a database |
+| RLS (forced table) | an account reads only its rows; staff read all; a NULL owner is staff only; `app_user` cannot insert or delete; `storage_index` inserts, reads and deletes; the agreement test of `FilePolicy` | with a database |
+| panel | each call and answer survives JSON; the screens are the same in process and over `Loopback`; `delete` without `files.edit` is refused on the data side; the scope is ANDed before `LIMIT` (a page of an account with few rows among many is full, not short); keyset pages neither skip nor repeat; a non-image never previews inline; the preview token opens that address only, in that store; a deduplicating store shows the shared warning | with a database |
+| CLI | every current golden unchanged; `storage-index` adds `db`; `remove` prints `DROP TABLE brocanth_files`; new shape `storage-index` (`backoffice`, `policy`, `rls`, `commands`, one named store); a generated run of that shape only | always; the generated run per the scoped rule |
+
+### 10.7 Phases
+
+| Phase | Work | Hours |
+|---|---|---|
+| 1 | Library: `SCHEMA`, `FileIndex`, `Indexed`, `ObjectInfo::with_owner`, `UploadGuard::uploader`, conformance over `Indexed`, index and route tests. | 10-12 |
+| 2 | Reconcile: `Inventory` for the three sources, shards, report, `--apply`, `--prune`, unknown stores, tests on disk, MinIO, GCS and `PgStorage`. | 8-10 |
+| 3 | Policy and RLS: `RulePolicies::writer`, the generated `FilePolicy` and `db_policies`, the agreement and forced-table tests. | 6-8 |
+| 4 | Files tab: `FilesData`, the serde types, `FilesServe`, `RemoteFiles`, the three screens, preview and delete, panel tests. | 12-14 |
+| 5 | Scaffold: the `storage-index` module, the wrap per store, the guard's uploader, the command, the tab line per store, `[storage_index]`, `check --deploy`, the new shape and its generated run. | 10-12 |
+| 6 | Docs: §0 rows, ADR 15, `docs/backoffice.md` §3, §4 and §7.6, `docs/modules/storage*.md`, AGENTS sections, the gap table. | 3 |
+| | Total | 49-59 |
+
+Phases 1 and 2 do not depend on phases 3 and 4. Phase 5 needs phases 1
+to 4.
+
+### 10.8 Open questions for the owner
+
+1. **Opt-in module or always on with `db`.** Recommended: opt-in
+   `storage-index` (D36). Trade-off: one more choice on the menu, and a
+   project that skips it has no Files tab. Always on gives every `db`
+   project the tab, and a row write per upload that nobody asked for.
+2. **A failed index write fails the upload.** Recommended: yes (D41).
+   Trade-off: a Postgres outage stops uploads, also on S3 or GCS. The
+   other answer (log and continue) keeps uploads alive and hides files
+   from the tab until a reconcile.
+3. **The owner as text, from the guard.** Recommended: yes (D40).
+   Trade-off: no foreign key to the accounts table, so a deleted account
+   leaves rows with its key. A foreign key ties `storage` to `auth` and to
+   one key type.
+4. **Uploads that no record uses.** Recommended: not in v1. Later, a
+   `claimed_at` column, `FileIndex::claim` for the application to call
+   when a record takes a file, and an opt-in sweep of unclaimed rows older
+   than a setting. Trade-off: until then, abandoned uploads stay in the
+   bucket until the application deletes them. A sweep in v1 deletes every
+   file of an application that does not call `claim` yet.
+5. **The reconcile reports by default.** Recommended: yes, with `--apply`
+   and `--prune` (D42). Trade-off: one more flag to type. In return, a
+   first run on a large bucket shows the cost before it writes.
+6. **"Edit" is delete only.** Recommended: yes (D50). Trade-off: staff
+   cannot give a file to another account from the tab. A change of owner
+   needs `UPDATE` for the writer role and a write rule. It can come later
+   with no change to the table.
+7. **No total on the list.** Recommended: no total, "next" only (D48).
+   Trade-off: staff do not see how many files match. A total costs a
+   count under RLS on each page view.
+8. **A system writer role, or a role that bypasses RLS.** Recommended: the
+   writer role (D45). Trade-off: work in `brocanth-rls`, and one more role
+   whose membership the login needs. A bypassing role is less work, and
+   it can write every table, not one.
+9. **Index every store, or a list of stores.** Recommended: every store,
+   default and named. Trade-off: a public assets store fills the index
+   with rows that nobody moderates. A setting `[storage_index] stores =
+   […]` can come later.
