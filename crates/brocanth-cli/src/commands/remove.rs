@@ -315,7 +315,10 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
         let merged = if path == "Cargo.toml" {
             strip_manifest(path, current, was, now)
         } else {
+            // A default provider that comes back brings its keys back:
+            // `root` returns to `[storage]` with `storage-fs`.
             strip_config(path, current, was, now)
+                .and_then(|stripped| add::merge_config(path, &stripped, now))
         };
         match merged {
             Ok(merged) if merged != *current => {
@@ -1082,6 +1085,26 @@ fn strip(
             ) {
                 strip(have, was, stays, &name, path, bad);
             }
+            // A key both write, under the comment the generator wrote
+            // before: it takes the comment the generator writes now (an
+            // S3 `bucket` that stays as a GCS one). An edited comment and
+            // every value stay.
+            let prefix = |decor: &toml_edit::Decor| {
+                decor.prefix().and_then(|p| p.as_str().map(str::to_string))
+            };
+            if let (Item::Value(_), Some(old), Some(new)) = (
+                item,
+                was.key(key).map(|k| prefix(k.leaf_decor())),
+                now.key(key).map(|k| prefix(k.leaf_decor())),
+            ) {
+                if let Some(mut mine) = have.key_mut(key) {
+                    if old != new && prefix(mine.leaf_decor()) == old {
+                        if let Some(new) = new {
+                            mine.leaf_decor_mut().set_prefix(new);
+                        }
+                    }
+                }
+            }
             continue;
         }
         let Some(current) = have.get(key) else {
@@ -1436,6 +1459,56 @@ mod tests {
             "{record}"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Every swap between two backends, and every `remove` back to the
+    /// default, leaves the project `create` makes with the new backend:
+    /// the same files, and the config file byte for byte, the new
+    /// backend's keys in the `[storage]` that was already there.
+    #[test]
+    fn every_swap_leaves_the_project_create_makes() {
+        const BACKENDS: [&str; 4] = ["storage-fs", "storage-s3", "storage-gcs", "storage-db"];
+        let picks = |backend: &'static str| -> Vec<&'static str> {
+            vec!["config", "db", "storage", backend]
+        };
+        let config = "config/development.toml";
+        let fresh = |name: &str, backend: &'static str| -> String {
+            create::scaffold(&answers(name, &picks(backend)))
+                .expect("the modules agree")
+                .into_iter()
+                .find(|(path, _)| path == config)
+                .map(|(_, text)| text)
+                .expect("a config file")
+        };
+        for (i, from) in BACKENDS.into_iter().enumerate() {
+            for (j, to) in BACKENDS.into_iter().enumerate() {
+                if i == j {
+                    continue;
+                }
+                let name = format!("swap{i}{j}");
+                let root = project(&name, &picks(from));
+                if let Err(e) = add(&root, &[to]) {
+                    panic!("add {to} over {from}: {}", said(&e));
+                }
+                assert_eq!(
+                    read(&root, config),
+                    fresh(&name, to),
+                    "add {to} over {from}"
+                );
+                assert_as_created(&root, &name, &picks(to), &["src/modules/storage.rs"]);
+                if to != "storage-fs" {
+                    if let Err(e) = remove(&root, &[to]) {
+                        panic!("remove {to}: {}", said(&e));
+                    }
+                    assert_eq!(
+                        read(&root, config),
+                        fresh(&name, "storage-fs"),
+                        "remove {to} after {from}"
+                    );
+                }
+                let _ = std::fs::remove_dir_all(&root);
+            }
+        }
     }
 
     /// `add storage-s3` replaces `storage-fs`, and the project is the one

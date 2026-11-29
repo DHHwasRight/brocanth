@@ -25,8 +25,10 @@
 //!   [`owned::YOURS`], which the digest does not cover and the rewrite
 //!   keeps.
 //! * **Shared** -- `Cargo.toml` and `config/<env>.toml`. Both sides write in
-//!   them, so this appends and leaves every other byte alone: comments,
-//!   and the spec of a dependency already there.
+//!   them, so this adds what is missing and changes nothing already there:
+//!   comments, values, and the spec of a dependency. A key a config
+//!   section lacks goes into that section; a key it has is never
+//!   overwritten.
 //! * **The developer's** -- everything else. Written when it is new with
 //!   this add; a file the generator wrote before and the developer has
 //!   since deleted stays deleted.
@@ -993,47 +995,39 @@ fn same_source(deps: &toml_edit::Table, item: &Item) -> Item {
     item
 }
 
-/// The project's `config/<env>.toml` with the new sections appended.
+/// The project's `config/<env>.toml` with what the generator writes now
+/// and the file lacks: new keys, and new sections.
 ///
-/// A section the file already has is left exactly as it is, comments,
-/// values and all: the developer has had a chance to set the URL in it, and
-/// a generator that reset it to `postgres://localhost/development` would be
-/// a generator nobody runs twice. A subsection it lacks is appended, so a
-/// named store's `[storage.<name>]` arrives beside a `[storage]` that
-/// stays as it is.
+/// Nothing the file holds is changed or moved: the developer has had a
+/// chance to set the URL in it, and a generator that reset it to
+/// `postgres://localhost/development` would be a generator nobody runs
+/// twice. A key is never overwritten.
 ///
-/// Appended as text at the end of the file, after a blank line. Inserted
-/// through the document instead, a section lands before the file's
-/// trailing comments, which belong to the section above it: the new
-/// header would cut that section's comments in two.
-fn merge_config(path: &str, current: &str, generated: &str) -> Result<String, Vec<Diagnostic>> {
-    let doc: DocumentMut = current.parse().map_err(|e| toml_error(path, &e))?;
+/// A key a section lacks goes into that section, with its comment, after
+/// the key that comes before it in the generated file: `migrate` reaches
+/// the `[storage]` a swap to `storage-db` leaves. A section or subsection
+/// the file lacks is appended, so a named store's `[storage.<name>]`
+/// arrives beside a `[storage]` that stays as it is.
+///
+/// A section is appended as text at the end of the file, after a blank
+/// line. Inserted through the document instead, it lands before the
+/// file's trailing comments, which belong to the section above it: the
+/// new header would cut that section's comments in two.
+pub(crate) fn merge_config(
+    path: &str,
+    current: &str,
+    generated: &str,
+) -> Result<String, Vec<Diagnostic>> {
+    let mut doc: DocumentMut = current.parse().map_err(|e| toml_error(path, &e))?;
     let want: DocumentMut = generated.parse().map_err(|e| toml_error(path, &e))?;
-    let mut out = current.to_string();
-    // Each section to append, as a document of one: a new section, or a
-    // new subsection of a section the file has.
+    // Each section to append, as a document of one.
     let mut new: Vec<DocumentMut> = Vec::new();
-    for (key, item) in want.iter() {
-        let Some(have) = doc.get(key) else {
-            let mut one = DocumentMut::new();
-            one.insert(key, item.clone());
-            new.push(one);
-            continue;
-        };
-        let (Some(have), Some(want)) = (have.as_table(), item.as_table()) else {
-            continue;
-        };
-        for (sub, item) in want.iter() {
-            if item.is_table() && !have.contains_key(sub) {
-                let mut parent = toml_edit::Table::new();
-                parent.set_implicit(true);
-                parent.insert(sub, item.clone());
-                let mut one = DocumentMut::new();
-                one.insert(key, Item::Table(parent));
-                new.push(one);
-            }
-        }
-    }
+    let keys_added = merge_table(doc.as_table_mut(), want.as_table(), &[], &mut new);
+    let mut out = if keys_added {
+        doc.to_string()
+    } else {
+        current.to_string()
+    };
     for one in new {
         let text = one.to_string();
         if !out.is_empty() {
@@ -1050,6 +1044,90 @@ fn merge_config(path: &str, current: &str, generated: &str) -> Result<String, Ve
     out.parse::<DocumentMut>()
         .map_err(|e| toml_error(path, &e))?;
     Ok(out)
+}
+
+/// Put into `have` each value of `want` it lacks, in `want`'s order around
+/// the values it has, and push each table it lacks onto `new`, under the
+/// implicit parents `at`. A table both hold is walked the same way.
+/// Answers whether a value went in.
+fn merge_table(
+    have: &mut toml_edit::Table,
+    want: &toml_edit::Table,
+    at: &[&str],
+    new: &mut Vec<DocumentMut>,
+) -> bool {
+    let mut missing: Vec<&str> = Vec::new();
+    let mut added = false;
+    for (key, item) in want.iter() {
+        match (have.get_mut(key), item) {
+            (None, Item::Value(_)) => missing.push(key),
+            (None, _) => {
+                let (mut name, mut section) = (key, item.clone());
+                for parent in at.iter().rev() {
+                    let mut table = toml_edit::Table::new();
+                    table.set_implicit(true);
+                    table.insert(name, section);
+                    (name, section) = (parent, Item::Table(table));
+                }
+                let mut one = DocumentMut::new();
+                one.insert(name, section);
+                new.push(one);
+            }
+            (Some(Item::Table(sub)), Item::Table(want_sub)) => {
+                let mut path = at.to_vec();
+                path.push(key);
+                added |= merge_table(sub, want_sub, &path, new);
+            }
+            (Some(_), _) => {}
+        }
+    }
+    if missing.is_empty() {
+        return added;
+    }
+    // The values in their new order: the file's, each missing one after
+    // the nearest value before it in `want` that the file has.
+    let order: Vec<&str> = want.iter().map(|(k, _)| k).collect();
+    let mut values: Vec<(toml_edit::Key, Item)> = Vec::new();
+    let held: Vec<String> = have
+        .iter()
+        .filter(|(_, item)| item.is_value())
+        .map(|(k, _)| k.to_string())
+        .collect();
+    for key in &held {
+        if let Some(entry) = have.remove_entry(key) {
+            values.push(entry);
+        }
+    }
+    for key in missing {
+        let index = order.iter().position(|k| *k == key).unwrap_or(0);
+        let after = order[..index]
+            .iter()
+            .rev()
+            .find_map(|prev| values.iter().position(|(k, _)| k.get() == *prev));
+        let before = order[index + 1..]
+            .iter()
+            .find_map(|next| values.iter().position(|(k, _)| k.get() == *next));
+        let at = match (after, before) {
+            (Some(i), _) => i + 1,
+            (None, Some(i)) => i,
+            (None, None) => values.len(),
+        };
+        let (k, item) = want.get_key_value(key).expect("a key of want");
+        values.insert(at, (k.clone(), item.clone()));
+    }
+    // Values render before subtables whatever the map's order, so the
+    // subtables can stay where they are.
+    let rest: Vec<(toml_edit::Key, Item)> = have
+        .iter()
+        .map(|(k, _)| k.to_string())
+        .collect::<Vec<_>>()
+        .iter()
+        .filter_map(|k| have.remove_entry(k))
+        .collect();
+    for (k, item) in values.into_iter().chain(rest) {
+        have.insert_formatted(&k, item);
+    }
+    true
 }
 
 // -- the refusals -----------------------------------------------------------
@@ -1123,6 +1201,23 @@ pub(crate) fn write_error(path: &Path, e: &std::io::Error) -> Vec<Diagnostic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key a section lacks goes in after the key before it in the
+    /// generated file, with its comment. A key the file has keeps its
+    /// value and its comment, and a key of the developer's stays.
+    #[test]
+    fn a_missing_key_goes_into_its_section_and_nothing_is_overwritten() {
+        let current =
+            "[storage]\n# mine\nsecret = \"set by me\"\nextra = 1 # mine too\n\n# The end.\n";
+        let generated = "[storage]\n# Create the tables.\nmigrate = true\n# Signs tokens.\nsecret = \"default\"\n# Seconds.\ntoken_ttl = 120\n";
+        let merged = merge_config("c.toml", current, generated).expect("merges");
+        assert_eq!(
+            merged,
+            "[storage]\n# Create the tables.\nmigrate = true\n# mine\nsecret = \"set by me\"\n# Seconds.\ntoken_ttl = 120\nextra = 1 # mine too\n\n# The end.\n"
+        );
+        // Again: nothing to add, so not a byte changes.
+        assert_eq!(merge_config("c.toml", &merged, generated).unwrap(), merged);
+    }
 
     fn ui() -> Ui {
         Ui::new(crate::ui::Face::Plain, true, false)

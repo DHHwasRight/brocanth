@@ -201,8 +201,14 @@ So `storage storage-db jobs` adds `db` once, for both.
   goes from `Cargo.toml`, and its keys go from `[storage]` while they
   hold the generated values. An edited module file stays, out of
   `src/modules/mod.rs`, and returns with `brocanth add <provider>`. A key
-  the developer changed stops the swap, and nothing is written. Reason:
-  no stale file, feature or setting names the old store after a swap.
+  the developer changed stops the swap, and nothing is written. The new
+  provider's keys go into the `[storage]` that is already there, in the
+  generated order, and a key both providers write takes the new
+  comment while its comment is the generated one. No value is
+  overwritten. `remove` brings the default's keys back the same way.
+  Reason: after a swap the config file is the one `create` writes with
+  the new provider, and no stale file, feature or setting names the old
+  store.
 - `brocanth remove storage-s3`: the default comes back (`added
   storage-fs`). Removing the only provider of a Kind without a default
   is still refused.

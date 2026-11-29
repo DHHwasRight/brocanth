@@ -87,7 +87,8 @@ add storage-s3` replaces the current backend; `brocanth remove storage-s3`
 puts `storage-fs` back. A swap takes out what the old backend wrote, by
 the rules of `brocanth remove`: its module file, its crate feature, and
 its keys in `[storage]`. An edited module file stays, and a key you
-changed stops the swap. A backend module writes only its module file: this module
+changed stops the swap. The new backend's keys go into `[storage]`, so
+the config file is the one `create` writes. A backend module writes only its module file: this module
 writes the open code for the bound one into `src/plugins/storage/mod.rs`,
 and every caller holds `Arc<dyn Storage>`. A project made before the Kind
 keeps its backend: `storage` with `db` reads as `storage-db`. The design is
