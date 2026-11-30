@@ -362,3 +362,71 @@ fn an_application_page_is_behind_the_policy_like_a_panel() {
     assert!(!index.has_link_to("/admin/reports"));
     assert!(index.has_link_to("/admin/post"));
 }
+
+/// A wire that answers nothing: what matters below is which tabs take it.
+struct NoWire;
+
+#[async_trait]
+impl brocanth_admin::panel::remote::PanelWire for NoWire {
+    async fn send(
+        &self,
+        _who: &Principal<'_>,
+        _tab: &str,
+        _call: String,
+    ) -> Result<String, String> {
+        Err("no wire here\nhelp: none".to_string())
+    }
+}
+
+/// A tab that can cross the wire: its remote form is a tab like it.
+struct Moving;
+
+#[async_trait]
+impl Panel for Moving {
+    fn key(&self) -> &str {
+        "moving"
+    }
+
+    fn label(&self) -> String {
+        "Moving".to_string()
+    }
+
+    async fn render(&self, _r: PanelRequest<'_>) -> Result<Option<PanelPage>, AdminError> {
+        Ok(Some(PanelPage::body("Moving", "<p>here</p>")))
+    }
+
+    fn remote(
+        &self,
+        _wire: Arc<dyn brocanth_admin::panel::remote::PanelWire>,
+    ) -> Option<Arc<dyn Panel>> {
+        Some(Arc::new(Moving))
+    }
+}
+
+fn tabs(wire: bool, remote_only: bool) -> Vec<String> {
+    let mut config = AdminConfig::new()
+        .panel(Queue { key: "jobs" })
+        .panel(Moving)
+        .unscoped_rows_unsafe_for_development();
+    if remote_only {
+        config = config.remote_tabs_only();
+    }
+    if wire {
+        config = config.panels_through(Arc::new(NoWire));
+    }
+    // The configuration keeps every tab: the fingerprint of the admin's
+    // configuration is the same in both binaries.
+    assert_eq!(config.tab_keys(), ["jobs", "moving"]);
+    let admin = Admin::new(Arc::new(Fixture::blog()), config);
+    admin.panel_keys().into_iter().map(String::from).collect()
+}
+
+/// With a wire, `remote_tabs_only` leaves out a tab that cannot cross it,
+/// whichever order the calls came in; without a wire it does nothing
+/// (docs/backoffice.md §8.9, S20).
+#[test]
+fn remote_tabs_only_leaves_out_a_tab_with_no_data_contract() {
+    assert_eq!(tabs(true, true), ["moving"]);
+    assert_eq!(tabs(true, false), ["jobs", "moving"]);
+    assert_eq!(tabs(false, true), ["jobs", "moving"]);
+}

@@ -32,8 +32,9 @@ type Expect = Box<dyn Fn() -> String + Send + Sync>;
 /// A [`TabData`] over HTTP: the backoffice's half of the wire.
 ///
 /// Its first request is `Hello`, which reads the registry, the data side's
-/// check, the configuration's fingerprint and where staff sign in, once
-/// (W7). [`WireClient::connect`] sends it before it returns;
+/// check, the configuration's fingerprint and where staff sign in (W7). The
+/// client keeps the first answer that passed; a failed `Hello` is sent again
+/// at the next ask (S18). [`WireClient::connect`] sends it before it returns;
 /// [`WireClient::lazy`] sends it when the admin first asks for the registry
 /// or the check, on a thread of its own, because the admin builds
 /// synchronously. Either way a failure is the client's [`TabData::check`]
@@ -63,7 +64,9 @@ struct Inner {
     /// The secret, or why there is none to use.
     secret: Result<ServiceSecret, TabError>,
     http: reqwest::Client,
-    hello: OnceLock<Result<Welcome, TabError>>,
+    /// The first `Hello` that passed. A failed one is not kept, so the
+    /// next ask sends it again (S18).
+    hello: OnceLock<Welcome>,
     /// This build's own fingerprint, computed when `Hello` is answered.
     expect: Option<Expect>,
     /// The members of staff this binary resolved, for `staff_ttl` (S6).
@@ -91,13 +94,33 @@ impl WireClient {
     /// As [`WireClient::connect`], and a fingerprint that differs (S7).
     pub async fn connected(self) -> Result<WireClient, TabError> {
         if self.inner.hello.get().is_none() {
-            let hello = self.inner.hello_with(&self.inner.http).await;
-            let _ = self.inner.hello.set(hello);
+            let welcome = self.inner.hello_with(&self.inner.http).await?;
+            let _ = self.inner.hello.set(welcome);
         }
-        match self.inner.hello.get() {
-            Some(Err(error)) => Err(error.clone()),
-            _ => Ok(self),
-        }
+        Ok(self)
+    }
+
+    /// Sends `Hello` now, whether one passed before or not, and answers
+    /// whether this one passed: the application answers, speaks this
+    /// version and has this build's fingerprint. The first `Hello` that
+    /// passed is the one the client keeps: its registry and its sign-in
+    /// are fixed for the build (S6).
+    ///
+    /// The standalone backoffice binary sends it every few seconds: its
+    /// `/readyz` follows the last answer (S18).
+    ///
+    /// # Errors
+    ///
+    /// As [`WireClient::connected`].
+    pub async fn hello_again(&self) -> Result<(), TabError> {
+        let welcome = self.inner.hello_with(&self.inner.http).await?;
+        let _ = self.inner.hello.set(welcome);
+        Ok(())
+    }
+
+    /// Whether a `Hello` passed, once at least. Sends nothing.
+    pub fn has_welcome(&self) -> bool {
+        self.inner.hello.get().is_some()
     }
 
     /// The client of the application at `base`, with the secret as the
@@ -273,42 +296,41 @@ impl WireClient {
         }
     }
 
-    /// `Hello`'s answer: read once, on a thread of its own when nobody
-    /// connected first.
+    /// `Hello`'s answer: the first one that passed, or a new `Hello` sent
+    /// now, on a thread of its own, when none passed yet. A failure is not
+    /// kept: the next ask sends `Hello` again (S18).
     fn hello(&self) -> Result<&Welcome, TabError> {
-        self.inner
-            .hello
-            .get_or_init(|| {
-                let inner = Arc::clone(&self.inner);
-                std::thread::scope(|scope| {
-                    scope
-                        .spawn(move || {
-                            let runtime = tokio::runtime::Builder::new_current_thread()
-                                .enable_all()
-                                .build()
-                                .map_err(|e| {
-                                    TabError::protocol(format!(
-                                        "the backoffice could not start a runtime to connect: {e}"
-                                    ))
-                                })?;
-                            // A client of its own: connections a runtime
-                            // opens end with it.
-                            let http = reqwest::Client::builder()
-                                .timeout(TIMEOUT)
-                                .build()
-                                .unwrap_or_default();
-                            runtime.block_on(inner.hello_with(&http))
-                        })
-                        .join()
-                        .unwrap_or_else(|_| {
-                            Err(TabError::protocol(
-                                "the backoffice's connect thread panicked",
+        if let Some(welcome) = self.inner.hello.get() {
+            return Ok(welcome);
+        }
+        let inner = Arc::clone(&self.inner);
+        let welcome = std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| {
+                            TabError::protocol(format!(
+                                "the backoffice could not start a runtime to connect: {e}"
                             ))
-                        })
+                        })?;
+                    // A client of its own: connections a runtime opens end
+                    // with it.
+                    let http = reqwest::Client::builder()
+                        .timeout(TIMEOUT)
+                        .build()
+                        .unwrap_or_default();
+                    runtime.block_on(inner.hello_with(&http))
                 })
-            })
-            .as_ref()
-            .map_err(Clone::clone)
+                .join()
+                .unwrap_or_else(|_| {
+                    Err(TabError::protocol(
+                        "the backoffice's connect thread panicked",
+                    ))
+                })
+        })?;
+        Ok(self.inner.hello.get_or_init(|| welcome))
     }
 }
 

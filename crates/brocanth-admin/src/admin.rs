@@ -468,12 +468,20 @@ impl Admin {
         let journal = config.take_journal();
         let record_links = std::mem::take(&mut config.record_links);
         let wire = config.take_panel_wire();
+        let remote_only = config.wants_remote_tabs_only();
         let panels: Vec<std::sync::Arc<dyn Panel>> = match wire {
             None => config.panels,
             Some(wire) => config
                 .panels
                 .into_iter()
-                .map(|panel| panel.remote(std::sync::Arc::clone(&wire)).unwrap_or(panel))
+                .filter_map(|panel| match panel.remote(std::sync::Arc::clone(&wire)) {
+                    Some(remote) => Some(remote),
+                    None if remote_only => {
+                        eprintln!("{}", left_out(panel.key()));
+                        None
+                    }
+                    None => Some(panel),
+                })
                 .collect(),
         };
         // Named now rather than discovered by a request that went to the
@@ -3435,6 +3443,14 @@ fn changed(before: &Row, values: &[(String, Value)]) -> bool {
     values.iter().any(|(name, value)| {
         before.get(name).map(Value::as_input).unwrap_or_default() != value.as_input()
     })
+}
+
+/// The line [`AdminConfig::remote_tabs_only`] logs for a tab it leaves out.
+pub(crate) fn left_out(key: &str) -> String {
+    format!(
+        "admin: the tab `{key}` has no data contract, so this backoffice leaves it out\n\
+         help: give the tab a data contract (Panel::serve and Panel::remote)"
+    )
 }
 
 /// A panel key that is also a model key, if there is one.

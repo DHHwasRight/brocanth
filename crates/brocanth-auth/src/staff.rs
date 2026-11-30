@@ -91,6 +91,27 @@ impl Staff {
         }))
     }
 
+    /// A staff record from its parts, read elsewhere.
+    ///
+    /// For a process that holds no store: the standalone backoffice binary
+    /// asks the application who a session is over the signed wire, and
+    /// builds the record from the answer (docs/backoffice.md §8.9, S4). A
+    /// process with a store reads one with [`Staff::load`] or
+    /// [`Staff::from_cookie_header`].
+    pub fn from_parts(
+        account: Account,
+        superuser: bool,
+        roles: Vec<String>,
+        permissions: impl IntoIterator<Item = String>,
+    ) -> Self {
+        Self {
+            account,
+            superuser,
+            roles,
+            permissions: permissions.into_iter().collect(),
+        }
+    }
+
     /// The staff record of the session a request's `Cookie` header carries.
     ///
     /// `None` for no session, a dead one, an anonymous one, or an account
@@ -276,6 +297,20 @@ impl Staff {
     }
 }
 
+/// The member of staff another process resolved for this request, on the
+/// request's context.
+///
+/// Only the standalone backoffice binary writes it: it holds no session
+/// store, so it asks the application over the signed wire who the session
+/// is, and puts the answer here (docs/backoffice.md §8.9, S19). The
+/// generated `superuser::staff` returns it first when it is there. An
+/// application never writes it: there, `superuser::staff` reads the session
+/// from the store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedStaff(pub Staff);
+
+impl brocanth::plugin_context::ContextItem for ResolvedStaff {}
+
 /// What [`ensure_superuser`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SuperuserOutcome {
@@ -379,6 +414,31 @@ mod tests {
             Arc::new(passwords),
         )
         .unwrap()
+    }
+
+    /// A record from its parts answers as one read from a store does.
+    #[test]
+    fn a_record_from_its_parts_answers_as_a_loaded_one() {
+        let account = Account {
+            id: AccountId::new("7"),
+            email: Some(EmailAddress::parse("ada@example.com").unwrap()),
+            email_verified: true,
+            password_hash: None,
+            created_at: 0,
+        };
+        let staff = Staff::from_parts(
+            account,
+            false,
+            vec!["editor".to_string()],
+            ["post.owner".to_string()],
+        );
+        assert!(staff.is_staff());
+        assert!(!staff.is_superuser());
+        assert_eq!(staff.roles(), ["editor"]);
+        assert!(staff.allows("post.read"));
+        assert!(!staff.allows("jobs.read"));
+        assert_eq!(staff.name(), "ada@example.com");
+        assert_eq!(ResolvedStaff(staff.clone()).0, staff);
     }
 
     #[tokio::test]

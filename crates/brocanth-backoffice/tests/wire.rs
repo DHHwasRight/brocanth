@@ -54,6 +54,11 @@ impl Drop for Serving {
 }
 
 fn serve(server: WireServer) -> Serving {
+    serve_at(server, "127.0.0.1:0".to_string())
+}
+
+/// [`serve`], at `addr`.
+fn serve_at(server: WireServer, addr: String) -> Serving {
     let (sent, got) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -62,7 +67,7 @@ fn serve(server: WireServer) -> Serving {
             .build()
             .expect("a runtime");
         runtime.block_on(async move {
-            let listening = Server::bind("127.0.0.1:0").await.expect("a port");
+            let listening = Server::bind(&addr).await.expect("a port");
             let addr = listening.local_addr().expect("an address");
             sent.send((addr, listening.stopper()))
                 .expect("the test waits");
@@ -800,6 +805,28 @@ async fn a_fingerprint_that_differs_fails_the_check() {
             .contains("help: deploy the application and the backoffice from one build"),
         "{error}"
     );
+}
+
+/// A `Hello` that failed is not kept: the next ask sends it again, and the
+/// first one that passes is the one kept (docs/backoffice.md §8.9, S18).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_hello_is_sent_again() {
+    let free = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let addr = free.local_addr().expect("an address").to_string();
+    drop(free);
+    let client = WireClient::lazy(&format!("http://{addr}"), Some(SECRET));
+    assert!(client.hello_again().await.is_err(), "nothing listens yet");
+    assert!(!client.has_welcome());
+    assert!(client.check().is_err(), "nothing listens yet");
+
+    let _serving = serve_at(application(Arc::new(Fixture::blog())), addr);
+    client
+        .hello_again()
+        .await
+        .expect("the application answers now");
+    assert!(client.has_welcome());
+    assert!(client.check().is_ok());
+    assert_eq!(client.welcome().expect("kept").sign_in, sign_in());
 }
 
 /// What the journal heard: who, the model and the key.

@@ -256,7 +256,7 @@ pub use secret_key::SecretKey;
 #[cfg(feature = "runtime")]
 pub use session::{Privilege, SameSite, SessionConfig, SessionId, Sessions, SetCookie, SigningKey};
 #[cfg(feature = "runtime")]
-pub use staff::{ensure_superuser, Staff, SuperuserOutcome};
+pub use staff::{ensure_superuser, ResolvedStaff, Staff, SuperuserOutcome};
 #[cfg(feature = "runtime")]
 pub use storage::{
     AccountDirectory, AuthStore, LockoutStore, MfaStore, NewAccount, NewProviderLink,

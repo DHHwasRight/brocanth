@@ -840,6 +840,7 @@ pub struct AdminConfig {
     data_through: Option<DataThrough>,
     panel_wire: Option<std::sync::Arc<dyn crate::panel::remote::PanelWire>>,
     journal_through: Option<std::sync::Arc<dyn crate::journal::Journal>>,
+    remote_tabs_only: bool,
 }
 
 /// What [`AdminConfig::data_through`] keeps: a map from the data source the
@@ -900,6 +901,7 @@ impl AdminConfig {
             data_through: None,
             panel_wire: None,
             journal_through: None,
+            remote_tabs_only: false,
         }
     }
 
@@ -934,6 +936,27 @@ impl AdminConfig {
     ) -> Self {
         self.panel_wire = Some(wire);
         self
+    }
+
+    /// With [`AdminConfig::panels_through`], leaves out every tab that
+    /// cannot cross the wire ([`Panel::remote`](crate::panel::Panel::remote)
+    /// is `None`), and logs one line for each, with a `help:` line. Without
+    /// a wire it does nothing.
+    ///
+    /// For the standalone backoffice binary, which runs no plugin of the
+    /// application: a tab with no data contract would read state that is
+    /// not in its process (docs/backoffice.md §8.9, S20). Like
+    /// `panels_through`, [`Admin::try_new`](crate::Admin::try_new) applies
+    /// it, to the tabs added after this call too, so the configuration
+    /// itself keeps every tab: its fingerprint is the application's.
+    pub fn remote_tabs_only(mut self) -> Self {
+        self.remote_tabs_only = true;
+        self
+    }
+
+    /// Whether [`AdminConfig::remote_tabs_only`] was called.
+    pub(crate) fn wants_remote_tabs_only(&self) -> bool {
+        self.remote_tabs_only
     }
 
     /// The data side of every tab that can cross the backoffice wire, by
