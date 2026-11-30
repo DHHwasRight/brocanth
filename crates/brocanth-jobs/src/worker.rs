@@ -132,6 +132,11 @@ pub struct WorkerConfig {
     /// A name for this worker, on every job it claims and in events.
     /// Defaults to `"<host>-<pid>-<first queue>-<n>"`.
     pub id: Option<String>,
+    /// How long a job of a kind this worker does not register may wait on
+    /// its queues with no claim before the worker moves it to the dead
+    /// letter. Twenty-four hours by default; `None` never moves one. See
+    /// [`brocanth_queue::WorkerConfig::unclaimed_after`].
+    pub unclaimed_after: Option<Duration>,
 }
 
 impl Default for WorkerConfig {
@@ -147,6 +152,7 @@ impl Default for WorkerConfig {
             maintenance_interval: Duration::from_secs(15),
             job_timeout: None,
             id: None,
+            unclaimed_after: brocanth_queue::WorkerConfig::default().unclaimed_after,
         }
     }
 }
@@ -224,6 +230,14 @@ impl WorkerBuilder {
     /// Names this worker, which is what the running screen shows.
     pub fn id(mut self, id: impl Into<String>) -> Self {
         self.config.id = Some(id.into());
+        self
+    }
+
+    /// How long a job of a kind this worker does not register may wait
+    /// with no claim before it goes to the dead letter, or `None` for
+    /// never. Twenty-four hours by default: longer than a rolling deploy.
+    pub fn unclaimed_after(mut self, after: Option<Duration>) -> Self {
+        self.config.unclaimed_after = after;
         self
     }
 
@@ -406,6 +420,7 @@ impl Worker {
                 config.poll_interval
             },
             sweep_every: config.maintenance_interval,
+            unclaimed_after: config.unclaimed_after,
             ..brocanth_queue::WorkerConfig::default()
         };
         let registry = self.registry.build(RunEnv {

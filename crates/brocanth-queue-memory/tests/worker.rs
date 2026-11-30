@@ -88,6 +88,7 @@ fn config() -> WorkerConfig {
         unknown_kind_backoff: Duration::from_millis(20),
         sweep_every: Duration::from_secs(60),
         settle_retries: 2,
+        unclaimed_after: None,
     }
 }
 
@@ -489,4 +490,69 @@ async fn a_job_whose_lease_expires_is_abandoned_and_not_settled() {
 
     tx.send(true).unwrap();
     handle.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_of_a_kind_no_worker_runs_goes_to_the_dead_letter_after_the_grace() {
+    // A kind the code no longer has: the claim skips it, so only the grace
+    // moves it. A job on a queue the worker does not claim from stays. The
+    // worker does it with its sweep off, as each `brocanth-jobs` worker
+    // runs: the sweep has no queues and no kinds.
+    let store = Arc::new(Memory::new());
+    let backend: Arc<dyn DynBackend> = store.clone();
+    let job = |queue: &str| NewJob {
+        kind: "t.retired".into(),
+        queue: queue.into(),
+        payload: b"{}".to_vec(),
+        run_at: None,
+        max_attempts: 5,
+        unique_key: None,
+        uniqueness: UniquenessKind::None,
+    };
+    backend
+        .push(vec![job("q"), job("elsewhere")])
+        .await
+        .unwrap();
+
+    let mut registry = Registry::new();
+    registry.register::<Works>();
+    let config = WorkerConfig {
+        sweep_every: Duration::from_millis(50),
+        unclaimed_after: Some(Duration::from_millis(300)),
+        ..config()
+    };
+    let (tx, rx) = watch::channel(false);
+    let worker = Worker::new(backend, Arc::new(registry), config)
+        .unwrap()
+        .sweep(false);
+    let handle = tokio::spawn(worker.run(rx));
+    until("the retired job was buried", || {
+        !store.dead_letter().is_empty()
+    })
+    .await;
+    tx.send(true).unwrap();
+    handle.await.unwrap();
+
+    let dead = store.dead_letter();
+    assert_eq!(dead.len(), 1, "only the job on the worker's own queue");
+    assert_eq!(
+        (dead[0].kind.as_str(), dead[0].queue.as_str()),
+        ("t.retired", "q")
+    );
+    let why = &dead[0].failure.message;
+    assert!(
+        why.contains("`t.retired`") && why.contains("help:"),
+        "{why}"
+    );
+    assert_eq!(store.len(), 1, "the job on the other queue stays");
+}
+
+#[test]
+fn a_zero_grace_is_refused() {
+    let config = WorkerConfig {
+        unclaimed_after: Some(Duration::ZERO),
+        ..config()
+    };
+    let refused = config.check().unwrap_err();
+    assert!(refused.to_string().contains("unclaimed_after"), "{refused}");
 }

@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use brocanth_queue::{
     BackendError, BoxFuture, Capabilities, ClaimRequest, Claimed, DynBackend, JobId, LeaseRef,
-    LeaseState, NewJob, Pushed, Settle,
+    LeaseState, NewJob, Pushed, Settle, Unclaimed,
 };
 
 /// Wraps a backend and uses every freedom the contract gives it.
@@ -129,5 +129,12 @@ impl DynBackend for Adversary {
 
     fn sweep(&self) -> BoxFuture<'_, Result<(), BackendError>> {
         self.inner.sweep()
+    }
+
+    fn bury_unclaimed<'a>(
+        &'a self,
+        req: &'a Unclaimed,
+    ) -> BoxFuture<'a, Result<u64, BackendError>> {
+        self.inner.bury_unclaimed(req)
     }
 }

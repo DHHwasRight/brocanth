@@ -1139,7 +1139,49 @@ async fn a_zero_interval_is_refused_when_the_worker_is_built(queue: Queue) {
     }
 }
 
+/// A job whose kind the code dropped: no worker claims it, and after the
+/// grace a worker moves it to the dead letter, with the reason. A job the
+/// worker runs is left to run.
+async fn a_job_of_a_retired_kind_goes_to_the_dead_letter_after_the_grace(queue: Queue) {
+    queue
+        .engine()
+        .push(vec![brocanth_queue::NewJob {
+            kind: "retired_kind".into(),
+            queue: "default".into(),
+            payload: b"{}".to_vec(),
+            run_at: None,
+            max_attempts: 5,
+            unique_key: None,
+            uniqueness: brocanth_queue::UniquenessKind::None,
+        }])
+        .await
+        .expect("pushed");
+    let worker = Worker::builder(&queue)
+        .poll_interval(Duration::from_millis(20))
+        .maintenance_interval(Duration::from_millis(50))
+        .unclaimed_after(Some(Duration::from_millis(300)))
+        .register::<Echo>()
+        .start()
+        .expect("started");
+    wait_for(
+        "the retired job is dead",
+        Duration::from_secs(5),
+        || async { queue.stats().await.expect("stats").dead == 1 },
+    )
+    .await;
+    worker.shutdown(Duration::from_secs(5)).await.expect("stop");
+    let dead = queue.dead_jobs(10, 0).await.expect("dead");
+    assert_eq!(dead[0].kind, "retired_kind");
+    assert!(
+        dead[0].failure.contains("`retired_kind`"),
+        "{}",
+        dead[0].failure
+    );
+    assert_eq!(queue.stats().await.expect("stats").ready, 0);
+}
+
 on_every_backend!(
+    a_job_of_a_retired_kind_goes_to_the_dead_letter_after_the_grace,
     a_zero_interval_is_refused_when_the_worker_is_built,
     a_job_goes_in_comes_out_and_runs,
     a_failing_job_backs_off_and_then_lands_in_the_dead_letter,

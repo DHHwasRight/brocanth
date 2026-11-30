@@ -25,7 +25,7 @@ use std::time::{Duration, SystemTime};
 
 use brocanth_queue::{
     Backend, BackendError, Capabilities, ClaimRequest, Claimed, JobFailure, JobId, LeaseRef,
-    LeaseState, NewJob, Pushed, Settle, UniquenessKind,
+    LeaseState, NewJob, Pushed, Settle, Unclaimed, UniquenessKind,
 };
 
 #[derive(Debug, Clone)]
@@ -68,6 +68,16 @@ impl Row {
 
     fn leased(&self, now: SystemTime) -> bool {
         self.token.is_some() && self.lease_until > now
+    }
+
+    /// Claimable since `since` or earlier: since its run time, or since the
+    /// end of its last lease. Postgres keeps both in `available_at`.
+    fn unclaimed_since(&self, since: SystemTime, now: SystemTime) -> bool {
+        let claimable_from = match self.token {
+            Some(_) => self.run_at.max(self.lease_until),
+            None => self.run_at,
+        };
+        self.claimable(now) && claimable_from <= since
     }
 }
 
@@ -436,27 +446,55 @@ impl Backend for Memory {
             .collect();
         for id in spent {
             let row = state.rows.remove(&id).expect("just selected");
-            state.dead_seq += 1;
-            let dead_id = state.dead_seq;
             let failure = JobFailure::returned(
                 row.last_error
+                    .clone()
                     .unwrap_or_else(|| "the worker died on every attempt".into()),
             );
-            state.dead.push(Dead {
-                id: dead_id,
-                job_id: row.id,
-                kind: row.kind,
-                queue: row.queue,
-                payload: row.payload,
-                attempts: row.attempts,
-                max_attempts: row.max_attempts,
-                unique_key: row.unique_key,
-                failure,
-                enqueued_at: row.enqueued_at,
-                died_at: now,
-            });
+            state.bury(row, failure, now);
         }
         Ok(())
+    }
+
+    async fn bury_unclaimed(&self, req: &Unclaimed) -> Result<u64, BackendError> {
+        let now = SystemTime::now();
+        let Some(since) = now.checked_sub(req.after) else {
+            return Ok(0);
+        };
+        let mut state = self.state.lock().unwrap();
+        let ids: Vec<u64> = state
+            .rows
+            .values()
+            .filter(|r| req.queues.contains(&r.queue) && !req.known.contains(&r.kind))
+            .filter(|r| r.unclaimed_since(since, now))
+            .map(|r| r.id)
+            .collect();
+        for id in &ids {
+            let row = state.rows.remove(id).expect("just selected");
+            let failure = JobFailure::returned(req.failure(&row.kind, &row.queue));
+            state.bury(row, failure, now);
+        }
+        Ok(ids.len() as u64)
+    }
+}
+
+impl State {
+    /// Move a row the caller took out of `rows` to the dead letter.
+    fn bury(&mut self, row: Row, failure: JobFailure, now: SystemTime) {
+        self.dead_seq += 1;
+        self.dead.push(Dead {
+            id: self.dead_seq,
+            job_id: row.id,
+            kind: row.kind,
+            queue: row.queue,
+            payload: row.payload,
+            attempts: row.attempts,
+            max_attempts: row.max_attempts,
+            unique_key: row.unique_key,
+            failure,
+            enqueued_at: row.enqueued_at,
+            died_at: now,
+        });
     }
 }
 

@@ -11,6 +11,7 @@ use tokio::task::JoinSet;
 
 use crate::backend::{
     BackendError, ClaimRequest, Claimed, DynBackend, LeaseRef, LeaseState, ReleaseReason, Settle,
+    Unclaimed,
 };
 use crate::job::{JobContext, JobFailure, JobId};
 use crate::outbox::{Outbox, Relay};
@@ -160,6 +161,12 @@ pub struct WorkerConfig {
     /// How many times to retry a settle that failed for a transient reason.
     /// A settle that never lands leaves the job to expire and run twice.
     pub settle_retries: u32,
+    /// How long a job of a kind this worker does not run may wait on its
+    /// queues with no claim before the worker moves it to the dead letter,
+    /// every `sweep_every`. `None` never moves one. Twenty-four hours by
+    /// default: longer than a rolling deploy, in which an old worker still
+    /// runs a kind the new one dropped (`brocanth-queue` DECISIONS Part 7).
+    pub unclaimed_after: Option<Duration>,
 }
 
 impl Default for WorkerConfig {
@@ -176,6 +183,7 @@ impl Default for WorkerConfig {
             unknown_kind_backoff: Duration::from_secs(10),
             sweep_every: Duration::from_secs(30),
             settle_retries: 5,
+            unclaimed_after: Some(Duration::from_secs(24 * 60 * 60)),
         }
     }
 }
@@ -196,6 +204,13 @@ impl WorkerConfig {
             if value.is_zero() {
                 return Err(ConfigError::Zero { field });
             }
+        }
+        // Zero would bury a job the moment it is due, before the worker
+        // that runs its kind can claim it.
+        if self.unclaimed_after.is_some_and(|after| after.is_zero()) {
+            return Err(ConfigError::Zero {
+                field: "unclaimed_after",
+            });
         }
         if self.heartbeat * 3 > self.lease {
             return Err(ConfigError::HeartbeatTooSlow {
@@ -447,12 +462,25 @@ impl Worker {
         // never promoted, exhausted rows were never dead-lettered, and the
         // deduplication table never shrank. The failure was invisible
         // because it needed load to appear.
+        //
+        // The same timer moves this worker's unclaimed jobs to the dead
+        // letter. That one runs even when `sweep` is off: it needs this
+        // worker's queues and kinds, which a shared sweep does not have.
         let (sweep_stop_tx, sweep_stop_rx) = watch::channel(false);
-        let sweeper = self.sweep.then(|| {
+        let unclaimed = self.config.unclaimed_after.map(|after| Unclaimed {
+            queues: queues.clone(),
+            known: self.registry.kinds(),
+            after,
+        });
+        let sweeper = (self.sweep || unclaimed.is_some()).then(|| {
             tokio::spawn(sweep_loop(
                 Arc::clone(&self.backend),
                 Arc::clone(&self.observer),
                 self.config.sweep_every,
+                Upkeep {
+                    sweep: self.sweep,
+                    unclaimed,
+                },
                 sweep_stop_rx,
             ))
         });
@@ -599,28 +627,48 @@ fn reap(done: Result<RunEnd, tokio::task::JoinError>, report: &mut WorkerReport)
     }
 }
 
-/// Call [`Backend::sweep`](crate::Backend::sweep) on a timer until `stop`.
+/// What the timer of [`sweep_loop`] does.
+struct Upkeep {
+    /// Call [`Backend::sweep`](crate::Backend::sweep).
+    sweep: bool,
+    /// Call [`Backend::bury_unclaimed`](crate::Backend::bury_unclaimed)
+    /// with this.
+    unclaimed: Option<Unclaimed>,
+}
+
+/// Call [`Backend::sweep`](crate::Backend::sweep) and
+/// [`Backend::bury_unclaimed`](crate::Backend::bury_unclaimed) on a timer
+/// until `stop`.
 ///
-/// A backend that declares the call unsupported is asked once and then left
+/// A backend that declares a call unsupported is asked once and then left
 /// alone: repeating it would report the same error for the life of the
 /// process and bury the errors that matter.
 async fn sweep_loop(
     backend: Arc<dyn DynBackend>,
     observer: Arc<dyn Observer>,
     every: Duration,
+    mut upkeep: Upkeep,
     mut stop: watch::Receiver<bool>,
 ) {
     let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tick.tick().await; // the first tick is immediate
-    while !*stop.borrow() {
+    while !*stop.borrow() && (upkeep.sweep || upkeep.unclaimed.is_some()) {
         tokio::select! {
             _ = tick.tick() => {
-                if let Err(e) = backend.sweep().await {
-                    let unsupported = matches!(e, BackendError::Unsupported(_));
-                    observer.on_backend_error("sweep", &e);
-                    if unsupported {
-                        return;
+                if upkeep.sweep {
+                    if let Err(e) = backend.sweep().await {
+                        upkeep.sweep = !matches!(e, BackendError::Unsupported(_));
+                        observer.on_backend_error("sweep", &e);
+                    }
+                }
+                if let Some(req) = &upkeep.unclaimed {
+                    // Unsupported is not reported: the call is on by
+                    // default, and optional.
+                    match backend.bury_unclaimed(req).await {
+                        Ok(_) => {}
+                        Err(BackendError::Unsupported(_)) => upkeep.unclaimed = None,
+                        Err(e) => observer.on_backend_error("bury_unclaimed", &e),
                     }
                 }
             }

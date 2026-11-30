@@ -233,6 +233,48 @@ pub struct ClaimRequest {
     pub worker: String,
 }
 
+/// What a worker asks [`Backend::bury_unclaimed`] to move to the dead
+/// letter: jobs on its queues that nothing has claimed for a long time, of
+/// a kind it does not run.
+///
+/// Both conditions, never one. A kind this worker does not run may be one
+/// another worker runs, in a rolling deploy or a second pool; the time
+/// without a claim is the evidence that no worker runs it. A kind this
+/// worker runs is its own backlog and is never buried, however old.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unclaimed {
+    /// The queues the worker claims from. Other queues are not touched.
+    pub queues: Vec<String>,
+    /// The kinds the worker runs.
+    pub known: Vec<String>,
+    /// How long a job must have been claimable, with no claim, before it is
+    /// buried.
+    pub after: Duration,
+}
+
+impl Unclaimed {
+    /// The reason the dead letter records for a job of `kind` on `queue`.
+    pub fn failure(&self, kind: &str, queue: &str) -> String {
+        format!(
+            "no worker claimed this job for {}: no worker on queue `{queue}` registers \
+             the kind `{kind}`\n\
+             help: register the kind again and retry the job, or delete it",
+            span(self.after)
+        )
+    }
+}
+
+/// "24h", "15m" or "90s".
+fn span(d: Duration) -> String {
+    let s = d.as_secs();
+    match s {
+        _ if s >= 3600 && s.is_multiple_of(3600) => format!("{}h", s / 3600),
+        _ if s >= 60 && s.is_multiple_of(60) => format!("{}m", s / 60),
+        _ if s > 0 => format!("{s}s"),
+        _ => format!("{}ms", d.as_millis()),
+    }
+}
+
 /// A job a worker now holds a lease on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Claimed {
@@ -420,6 +462,21 @@ pub trait Backend: Send + Sync + 'static {
     fn sweep(&self) -> impl Future<Output = Result<(), BackendError>> + Send {
         async { Ok(()) }
     }
+
+    /// Move to the dead letter each job on `req.queues` whose kind is not in
+    /// `req.known` and that has been claimable for `req.after` with no
+    /// claim. The reason is [`Unclaimed::failure`]. Returns how many moved.
+    ///
+    /// For a kind no worker registers any more: the claim skips it, and
+    /// nothing else would ever move it. Called on a timer by the worker,
+    /// with its own queues and kinds. Optional: a backend that cannot do it
+    /// answers [`BackendError::Unsupported`], and the worker stops asking.
+    fn bury_unclaimed(
+        &self,
+        _req: &Unclaimed,
+    ) -> impl Future<Output = Result<u64, BackendError>> + Send {
+        async { Err(BackendError::Unsupported("bury_unclaimed")) }
+    }
 }
 
 /// The object-safe mirror of [`Backend`]. Do not implement it by hand.
@@ -460,6 +517,9 @@ pub trait DynBackend: Send + Sync + 'static {
     fn purge<'a>(&'a self, queue: &'a str) -> BoxFuture<'a, Result<u64, BackendError>>;
     /// See [`Backend::sweep`].
     fn sweep(&self) -> BoxFuture<'_, Result<(), BackendError>>;
+    /// See [`Backend::bury_unclaimed`].
+    fn bury_unclaimed<'a>(&'a self, req: &'a Unclaimed)
+        -> BoxFuture<'a, Result<u64, BackendError>>;
 }
 
 impl<T: Backend> DynBackend for T {
@@ -512,6 +572,13 @@ impl<T: Backend> DynBackend for T {
 
     fn sweep(&self) -> BoxFuture<'_, Result<(), BackendError>> {
         Box::pin(Backend::sweep(self))
+    }
+
+    fn bury_unclaimed<'a>(
+        &'a self,
+        req: &'a Unclaimed,
+    ) -> BoxFuture<'a, Result<u64, BackendError>> {
+        Box::pin(Backend::bury_unclaimed(self, req))
     }
 }
 

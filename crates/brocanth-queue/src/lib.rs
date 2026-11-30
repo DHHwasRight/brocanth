@@ -70,7 +70,8 @@ mod worker;
 
 pub use backend::{
     Backend, BackendError, BoxFuture, Capabilities, ClaimRequest, Claimed, DynBackend, LeaseRef,
-    LeaseState, NewJob, Pushed, ReleaseReason, Settle, UniquenessKind, UniquenessSupport,
+    LeaseState, NewJob, Pushed, ReleaseReason, Settle, Unclaimed, UniquenessKind,
+    UniquenessSupport,
 };
 pub use enqueue::{Client, Enqueue, EnqueueError, TxEnqueue, TxJobId};
 pub use inspect::{

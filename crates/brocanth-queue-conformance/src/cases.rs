@@ -4,7 +4,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use brocanth_queue::{
     BackendError, BoxFuture, Capabilities, ClaimRequest, Claimed, JobFailure, LeaseState, NewJob,
-    Pushed, ReleaseReason, Settle, Uniqueness, UniquenessKind, UniquenessSupport,
+    Pushed, ReleaseReason, Settle, Unclaimed, Uniqueness, UniquenessKind, UniquenessSupport,
 };
 
 use crate::Ctx;
@@ -101,6 +101,11 @@ pub(crate) fn all() -> Vec<Case> {
             "cancel removes a job that has not started",
             needs_cancel,
             cancel_pending
+        ),
+        case!(
+            "only a job of an unknown kind that waited past the grace is buried",
+            always,
+            unclaimed_is_buried
         ),
     ]
 }
@@ -581,6 +586,58 @@ async fn unsupported_answers(cx: &Ctx) -> Result<(), String> {
         }
     }
     cx.backend.sweep().await.map_err(|e| e.to_string())
+}
+
+async fn unclaimed_is_buried(cx: &Ctx) -> Result<(), String> {
+    // Three jobs wait past the grace: a kind the worker does not run, a
+    // kind it runs, and the unknown kind on a queue it does not claim
+    // from. Then one more of the unknown kind arrives, too young. Only the
+    // first one is buried.
+    let q = cx.queue("unclaimed");
+    let other = cx.queue("unclaimed-other");
+    let after = Duration::from_millis(300);
+    push(
+        cx,
+        vec![
+            job(&q, "k.retired"),
+            job(&q, "k.known"),
+            job(&other, "k.retired"),
+        ],
+    )
+    .await?;
+    tokio::time::sleep(after + Duration::from_millis(200)).await;
+    push(cx, vec![job(&q, "k.retired")]).await?;
+
+    let ask = Unclaimed {
+        queues: vec![q.clone()],
+        known: vec!["k.known".into()],
+        after,
+    };
+    match cx.backend.bury_unclaimed(&ask).await {
+        Ok(1) => {}
+        // Optional: a backend that cannot answers so, and buries nothing.
+        Err(BackendError::Unsupported(_)) => return Ok(()),
+        Ok(n) => {
+            return Err(format!(
+                "buried {n} jobs; only the old k.retired one qualifies"
+            ))
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+
+    let lease = Duration::from_secs(30);
+    let left = claim_until(cx, &req(&q, 10, lease), 2).await?;
+    let mut kinds: Vec<&str> = left.iter().map(|c| c.kind.as_str()).collect();
+    kinds.sort_unstable();
+    if kinds != ["k.known", "k.retired"] {
+        return Err(format!(
+            "the known job and the young one stay; left: {kinds:?}"
+        ));
+    }
+    finish(cx, left).await?;
+    claim_none_for(cx, &req(&q, 10, lease), Duration::from_millis(100)).await?;
+    let elsewhere = claim_until(cx, &req(&other, 10, lease), 1).await?;
+    finish(cx, elsewhere).await
 }
 
 async fn delay_waits(cx: &Ctx) -> Result<(), String> {

@@ -784,6 +784,77 @@ fn on(queue: &str, kind: &str) -> NewJob {
     }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_of_a_retired_kind_reaches_the_dead_letter_with_its_reason() {
+    let _serial = SERIAL.lock().await;
+    let pool = db!();
+    let queue = "retired-kinds";
+    clear_queue(&pool, queue, &[]).await;
+    let q = PgQueue::bulk(pool.clone());
+    let job = |kind: &str| NewJob {
+        kind: kind.into(),
+        queue: queue.into(),
+        payload: b"{}".to_vec(),
+        run_at: None,
+        max_attempts: 5,
+        unique_key: None,
+        uniqueness: UniquenessKind::None,
+    };
+    q.push(vec![job("pg.retired"), job("pg.known"), job("pg.held")])
+        .await
+        .unwrap();
+    // A worker of the old code holds `pg.held`: its lease is live.
+    let held = q
+        .claim(&ClaimRequest {
+            queue: queue.into(),
+            max: 1,
+            lease: Duration::from_secs(60),
+            kinds: Some(vec!["pg.held".into()]),
+            worker: "old".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(held.len(), 1);
+    // Two hours ago, as far as the claim index can tell, for the two
+    // nobody holds.
+    sqlx::query(
+        "UPDATE queue_bulk SET available_at = now() - interval '2 hours' \
+          WHERE queue = $1 AND lease_token IS NULL",
+    )
+    .bind(queue)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let ask = brocanth_queue::Unclaimed {
+        queues: vec![queue.into()],
+        known: vec!["pg.known".into()],
+        after: Duration::from_secs(3600),
+    };
+    assert_eq!(q.bury_unclaimed(&ask).await.unwrap(), 1);
+    assert_eq!(rows_in(&pool, "queue_bulk", queue).await, 2);
+
+    let dead: Vec<_> = Inspect::dead(&q, Page::default())
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|d| d.queue == queue)
+        .collect();
+    assert_eq!(dead.len(), 1);
+    assert_eq!(dead[0].kind, "pg.retired");
+    assert!(dead[0].job_id.is_some());
+    let why = &dead[0].failure;
+    assert!(
+        why.contains("for 1h") && why.contains("`pg.retired`") && why.contains(queue),
+        "{why}"
+    );
+    assert!(why.contains("help:"), "{why}");
+    // Registered again, it goes back with a fresh budget.
+    assert!(Inspect::requeue(&q, &dead[0].id).await.unwrap().is_some());
+    assert_eq!(rows_in(&pool, "queue_bulk", queue).await, 3);
+    clear_queue(&pool, queue, &[]).await;
+}
+
 /// Clear one queue, and the given dedup keys, out of every table.
 async fn clear_queue(pool: &PgPool, queue: &str, keys: &[&str]) {
     for sql in [

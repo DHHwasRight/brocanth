@@ -415,11 +415,9 @@ mounts `JobsPanel::late`, so it gets the tab with no change to its code.
   measurement that would settle it is p99 claim latency and WAL bytes per
   claimed row against batch size and concurrent claimers. A pgbench script
   over the claim CTE produces it in about twenty minutes.
-- **Retired job kinds are never cleaned up.** A row whose `kind` nothing
-  registers is not claimed, and is not swept either because its attempts are
-  not spent. It sits at the front of the claim's scan order indefinitely.
-  The screens make it visible for the first time: it is a `Ready` row whose
-  age never falls.
+- ~~**Retired job kinds are never cleaned up.**~~ **Settled** (Part 7). A
+  worker moves a job of a kind it does not run to the dead letter after
+  twenty-four hours with no claim.
 - ~~**Where the panel lives.**~~ **Settled** (`a18c1d1`). The six
   screens in `brocanth-jobs` (a dashboard, running, retries, scheduled,
   dead, every button a POST, locked behind a policy that denies by
@@ -548,6 +546,80 @@ planned. The in-memory store stays, for tests and development.
 - The outbox dead letter screen in `JobsPanel`. Done later: §4.4.
 - A cache sweep scheduled by jobs: it is the cache agent's side, and it
   only needs `Queue::recurring`.
+
+---
+
+## Part 7 — Retired job kinds
+
+A deploy that removes a job type leaves its rows. Postgres filters the
+claim by kind, so no worker takes them, and the sweep does not move them
+because their attempts are not spent. They sit at the old end of the claim
+index, so every claim on that queue scans past them, for ever.
+
+### 7.1 Two conditions, never one
+
+A worker moves a job to the dead letter when both hold:
+
+- its kind is not one the worker registers, on a queue the worker claims
+  from;
+- it has been claimable for `unclaimed_after` with no claim: twenty-four
+  hours by default.
+
+The first alone is wrong in a rolling deploy. The old worker registers a
+kind the new one dropped, and the new worker registers a kind the old one
+never had. Either one would bury the other's live work. A second worker
+pool on the same queue, with other kinds, is the same case. So this
+process not knowing a kind proves nothing.
+
+The second is the evidence. A worker that registers the kind claims the
+oldest of it first, so a job that waits a day with no claim has no worker
+that runs it. The first condition stays as a guard: a backlog of the
+worker's own kinds is never buried, however old.
+
+| Option | Why not |
+| --- | --- |
+| Bury what this process does not know | Kills live work in every rolling deploy |
+| An explicit retire list | Safe, but a person must remember it, and the case is the deploy where nobody did |
+| Skip the rows by index in the claim | The kinds are a run-time list, so no partial index fits; the rows stay for ever |
+
+### 7.2 Where it runs
+
+`Backend::bury_unclaimed` takes the queues, the known kinds and the grace,
+and answers how many it moved. The worker calls it on its sweep timer. It
+is not part of `Backend::sweep`, because the sweep runs once per queue in
+`brocanth-jobs` and has no worker's kinds. Each worker runs it with its
+own, also with its sweep off. It is optional: a backend answers
+`Unsupported`, and the worker stops asking without a report.
+
+On Postgres it is one statement: a `DELETE` on the claim index's old end,
+then an `INSERT` into `queue_dead`. `available_at` is when a row became
+claimable — run time, retry time or the end of its last lease — so one
+comparison says how long it waited. A claim that holds the row when the
+delete runs moves `available_at` forward, and the delete then skips it. No
+schema change, so no migration.
+
+The reason in the dead letter names the kind, the queue and the grace, and
+says what to do: register the kind again and press Retry, or delete the
+job. The Dead tab and its count show it, so no new counter was added.
+
+### 7.3 The grace
+
+Twenty-four hours, in `WorkerConfig::unclaimed_after` (and the same field
+in `brocanth-jobs`). It must be longer than any rolling deploy and any
+backlog the application calls normal. A day is longer than both, and a
+worker pool that is down for a day is an incident a person already sees.
+The cost of a long grace is small: the rows a deploy strands are a bounded
+number, and they are scanned for one day, not for ever. `None` turns it
+off. Zero is refused at build time: it would bury a job the moment it is
+due, before its worker can claim it.
+
+> `only a job of an unknown kind that waited past the grace is buried` —
+> the conformance suite, on memory and on both Postgres tables.
+> `a job of a retired kind reaches the dead letter with its reason` —
+> `brocanth-queue-postgres`.
+> `a job of a kind no worker runs goes to the dead letter after the grace`
+> — the engine worker, on memory; and in `brocanth-jobs`, on memory and
+> Postgres.
 
 ---
 

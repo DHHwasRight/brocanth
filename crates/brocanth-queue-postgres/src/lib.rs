@@ -28,7 +28,7 @@ use std::time::{Duration, SystemTime};
 
 use brocanth_queue::{
     Backend, BackendError, Capabilities, ClaimRequest, Claimed, JobFailure, JobId, LeaseRef,
-    LeaseState, NewJob, Pushed, Settle, UniquenessKind, UniquenessSupport,
+    LeaseState, NewJob, Pushed, Settle, Unclaimed, UniquenessKind, UniquenessSupport,
 };
 use chrono::{DateTime, Utc};
 // Every dynamic fragment in this file is a table name from the closed
@@ -851,6 +851,45 @@ impl Backend for PgQueue {
             self.archive_upkeep().await.map_err(err)?;
         }
         Ok(())
+    }
+
+    async fn bury_unclaimed(&self, req: &Unclaimed) -> Result<u64, BackendError> {
+        let table = self.config.table.name();
+        // `available_at` is when the row became claimable: its run time,
+        // its retry time or the end of its last lease. So a row whose
+        // `available_at` is older than `after` has waited that long with no
+        // claim. On the claim index this is a range at its old end, which
+        // is where the rows nothing claims collect.
+        //
+        // A claim that holds the row when this runs moves `available_at`
+        // forward, and the delete then reads the new row and skips it.
+        let sql = format!(
+            "WITH gone AS ( \
+                 DELETE FROM {table} \
+                  WHERE queue = ANY($1) \
+                    AND kind <> ALL($2) \
+                    AND attempts < max_attempts \
+                    AND available_at <= now() - make_interval(secs => $3) \
+                 RETURNING id, kind, queue, payload, attempts, max_attempts, \
+                           unique_key, enqueued_at \
+             ) \
+             INSERT INTO queue_dead \
+                 (job_id, kind, queue, payload, attempts, max_attempts, \
+                  unique_key, failure, enqueued_at, lane) \
+             SELECT id, kind, queue, payload, attempts, max_attempts, unique_key, \
+                    format($4, kind, queue), enqueued_at, $5 \
+               FROM gone"
+        );
+        let done = sqlx::query(AssertSqlSafe(sql))
+            .bind(&req.queues)
+            .bind(&req.known)
+            .bind(req.after.as_secs_f64())
+            .bind(req.failure("%1$s", "%2$s"))
+            .bind(self.config.table.lane())
+            .execute(&self.pool)
+            .await
+            .map_err(err)?;
+        Ok(done.rows_affected())
     }
 }
 
