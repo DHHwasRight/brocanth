@@ -70,7 +70,13 @@ impl Module for BackofficeService {
             "admin-model",
             "the wire serves the admin's own source (`plugins::admin::source`), as the staff member's database identity with `rls` and `policy`",
         )
-        .krate(Dep::brocanth("brocanth-backoffice"))
+        .adapts_to(
+            "backoffice-standalone",
+            "the second binary runs no plugin of the application, and the admin keeps only the tabs that cross the wire",
+        )
+        .krate(
+            Dep::brocanth("brocanth-backoffice").feature_with("backoffice-standalone", "standalone"),
+        )
         .absent(
             "brocanth-backoffice",
             "no second binary; the admin is served by the application alone and reads its rows directly",
@@ -79,11 +85,24 @@ impl Module for BackofficeService {
 
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
         s.file("src/plugins/backoffice/mod.rs", plugin_rs(project));
-        s.app_binary("backoffice", "src/bin/backoffice.rs", BIN_RS);
+        // One binary, in one of two forms: the linked one runs the
+        // application; the standalone one runs none of its plugins
+        // (docs/backoffice.md §8.9).
+        let standalone = project.has("backoffice-standalone");
+        let bin = if standalone {
+            STANDALONE_BIN_RS
+        } else {
+            BIN_RS
+        };
+        s.app_binary("backoffice", "src/bin/backoffice.rs", bin);
         s.at(Slot::PluginsMod).line("pub mod backoffice;");
         configurable(s, project, "backoffice", "Backoffice", settings());
         s.at(Slot::ServerWrap).line("backoffice::Door");
-        s.at(Slot::AdminPanels).block(DATA_THROUGH.to_string());
+        let mut data_through = DATA_THROUGH.to_string();
+        if standalone {
+            data_through.push_str(REMOTE_TABS_ONLY);
+        }
+        s.at(Slot::AdminPanels).block(data_through);
         s.at(Slot::MiseTasks).block(MISE_TASK.to_string());
         s.at(Slot::AgentsSections).block(AGENTS.to_string());
     }
@@ -163,6 +182,28 @@ const DATA_THROUGH: &str =
     if let Some(journal) = crate::plugins::backoffice::remote_journal() {
         config = config.journal_through(journal);
     }
+";
+
+/// The line in `plugins::admin_panels` with `backoffice-standalone`: the
+/// standalone binary runs no plugin, so a tab with no data contract would
+/// read state that is not there (docs/backoffice.md §8.9, S20).
+const REMOTE_TABS_ONLY: &str =
+    "    // `src/bin/backoffice.rs` builds the admin with its own client of the
+    // wire: the rows, the tabs and the journal go through it
+    // (`plugins::backoffice_standalone`). It runs no plugin, so it keeps only
+    // the tabs that cross the wire, and logs a line for each one it leaves
+    // out. The application binary has no wire, and there both do nothing
+    // (docs/backoffice.md §8.9, S20).
+    if let Some(client) = brocanth_backoffice::standalone::building_client() {
+        let rows = client.clone();
+        config = config
+            .data_through(move |_| {
+                brocanth_backoffice::Contracted::over(rows.clone().shared()).shared()
+            })
+            .panels_through(client.panels())
+            .journal_through(client.journal());
+    }
+    config = config.remote_tabs_only();
 ";
 
 const MISE_TASK: &str = r#"[tasks.backoffice]
@@ -245,6 +286,180 @@ fn main() -> ExitCode {
 }
 "#
 );
+
+/// `src/bin/backoffice.rs` with `backoffice-standalone`: the application's
+/// modules compiled and none of its plugins run (docs/backoffice.md §8.9).
+const STANDALONE_BIN_RS: &str = concat!(
+    r#"//! The backoffice as a service of its own, standalone: the admin at
+//! `mount_at` in `src/modules/admin.rs`, and no plugin of this application
+//! (docs/backoffice.md §8.9).
+//!
+//! ```text
+//! cargo run --bin backoffice -- --backoffice.data_url=http://127.0.0.1:3002 \
+//!     --backoffice.service_secret_file=PATH
+//! ```
+//!
+//! It compiles the application's own modules, below, and calls none of its
+//! plugins: no pool, no session store, no secret of the application. Every
+//! row, tab and member of staff comes over the signed wire, which the
+//! application serves with `--backoffice.wire=true`. It reads only
+//! `[admin]`, `[backoffice]`, `[csrf]` and `[server]`, and refuses a flag or
+//! a variable of any other section. See `plugins::backoffice_standalone`.
+
+// The application's modules, compiled a second time. Most of what they
+// hold serves only the application binary.
+#![allow(dead_code)]
+
+"#,
+    "// @app-mods@",
+    r#"
+
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let served = plugins::backoffice_standalone::read_line().and_then(|helped| {
+        if helped {
+            Ok(())
+        } else {
+            plugins::backoffice_standalone::serve()
+        }
+    });
+    match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            plugins::say!(error, "error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+"#
+);
+
+/// The standalone backoffice binary, as a choice inside `backoffice`
+/// (docs/backoffice.md §8.9): the second binary compiles the application's
+/// modules and runs none of its plugins. It holds no database URL, no
+/// session store and no secret of the application; every row, every tab and
+/// every member of staff crosses the signed wire.
+///
+/// It writes `src/plugins/backoffice_standalone/mod.rs` (the door, the
+/// CSRF hook, the context filled by hand, the serve loop, and the generated
+/// test). `backoffice` writes the standalone `src/bin/backoffice.rs` and the
+/// `remote_tabs_only` line; `superuser` returns the member of staff the
+/// application resolved first (S19).
+pub struct BackofficeStandalone;
+
+impl Module for BackofficeStandalone {
+    fn manifest(&self) -> Manifest {
+        Manifest::new(
+            "backoffice-standalone",
+            "the backoffice binary with no plugin of the application: no pool, no session store; rows and staff over the signed wire",
+        )
+        .contributes::<AgentsSection>(
+            Contribution::new(
+                "backoffice-standalone",
+                "what the standalone backoffice binary holds, and how it starts",
+            ),
+            true,
+        )
+        .category(Category::Middleware)
+        .category(Category::External)
+        .asked_in(
+            "doors",
+            "The backoffice binary with no plugin of the application: no database URL, rows and staff over the wire",
+        )
+        .part_of_but_off("backoffice")
+        .because("it is the other form of the backoffice's second binary")
+        .needs(
+            "superuser",
+            "the binary asks the application who a session is; without staff every screen is 403 and there is nothing to serve",
+        )
+        .needs(
+            "middleware-csrf",
+            "the binary runs the CSRF hook itself, so a form the admin hands out is checked where it posts",
+        )
+        .adapts_to(
+            "admin-model",
+            "the generated test serves the admin's own source (`plugins::admin::source`)",
+        )
+        .adapts_to(
+            "db",
+            "the generated test signs a member of staff in over a schema of its own when BROCANTH_TEST_DATABASE_URL is set",
+        )
+        .adapts_to(
+            "roles",
+            "the generated test reads the roles tab through the binary",
+        )
+    }
+
+    fn contribute(&self, project: &Project, s: &mut Scaffold) {
+        s.file(
+            "src/plugins/backoffice_standalone/mod.rs",
+            standalone_rs(project),
+        );
+        s.at(Slot::PluginsMod)
+            .line("pub mod backoffice_standalone;");
+        s.at(Slot::AgentsSections)
+            .block(STANDALONE_AGENTS.to_string());
+    }
+}
+
+/// `src/plugins/backoffice_standalone/mod.rs`.
+fn standalone_rs(project: &Project) -> String {
+    let source = if project.has("admin-model") {
+        "crate::plugins::admin::source(ctx.provided::<brocanth_model::Orm, _>())"
+    } else {
+        "Arc::new(brocanth_admin::Fixture::new())"
+    };
+    let database = if project.has("db") {
+        let (roles, doc) = if project.has("roles") {
+            (STANDALONE_ROLES, " and its roles tab")
+        } else {
+            ("", "")
+        };
+        STANDALONE_DATABASE_RS
+            .replace("@ROLES@", roles)
+            .replace("@ROLES_DOC@", doc)
+    } else {
+        String::new()
+    };
+    STANDALONE_RS
+        .replace("@SOURCE@", source)
+        .replace("@DATABASE_TEST@", &database)
+}
+
+/// The plugin file of `backoffice-standalone`, with its generated test.
+const STANDALONE_RS: &str = include_str!("../templates/standalone.rs");
+
+/// The generated test's database half, with `db`.
+const STANDALONE_DATABASE_RS: &str = include_str!("../templates/standalone_database.rs");
+
+/// The database half's read of the roles tab, with `roles`.
+const STANDALONE_ROLES: &str =
+    "        let roles = get(&office, &format!(\"{at}/roles\"), Some(&cookie)).await;
+        assert_eq!(roles.status, 200, \"{}\", body(&roles));
+";
+
+const STANDALONE_AGENTS: &str = "\n\
+    ## The standalone backoffice binary\n\
+    \n\
+    `src/bin/backoffice.rs` compiles this application's modules and runs\n\
+    none of its plugins (`plugins::backoffice_standalone`). It holds no\n\
+    database URL, no session store and no secret of the application: every\n\
+    row, tab and member of staff crosses the signed wire, which the\n\
+    application serves with `--backoffice.wire=true`. Run it with\n\
+    `--backoffice.data_url` and `--backoffice.service_secret_file`.\n\
+    \n\
+    It reads only `[admin]`, `[backoffice]`, `[csrf]` and `[server]`. A flag\n\
+    or a variable of any other section stops it, and so does a secret of\n\
+    another section in its config file (a `[db] url`): give it an\n\
+    environment whose file holds no such secret. `--settings` shows what it\n\
+    reads.\n\
+    \n\
+    Staff sign in on the application; the backoffice's 403 page links there.\n\
+    A tab with no data contract is left out of its admin, with a `help:`\n\
+    line. An admin line that reads application state (`ctx.db()`, a plugin's\n\
+    item) builds and then fails there with a 500: read through the tab data\n\
+    contract instead.\n";
 
 /// `claim`, without `superuser`: the principal's claim, with no grant.
 const CLAIM: &str = r#"/// Who a call is for, as the contract carries it. Anonymous, or somebody

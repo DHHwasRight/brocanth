@@ -222,6 +222,10 @@ impl Module for Kubernetes {
             "backoffice",
             "a second Deployment runs `backoffice`, the wire has a listener and a Service of its own, and an Ingress routes the admin's mount to it",
         )
+        .adapts_to(
+            "backoffice-standalone",
+            "the backoffice's container gets no observability variable: the standalone binary answers its probes itself and refuses a section it does not read",
+        )
     }
 
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
@@ -247,8 +251,16 @@ impl Module for Kubernetes {
             .replace("@BACKOFFICE_HEAD@", &office(BACKOFFICE_HEAD))
             .replace(
                 "@BACKOFFICE_OBJECTS@",
-                &office(&BACKOFFICE_OBJECTS.replace("@METRICS@", metrics)),
-            );
+                &office(&BACKOFFICE_OBJECTS.replace(
+                    "@OFFICE_OBSERVE@",
+                    if project.has("backoffice-standalone") {
+                        ""
+                    } else {
+                        OFFICE_OBSERVE
+                    },
+                )),
+            )
+            .replace("@METRICS@", metrics);
         s.file("deploy/kubernetes.yaml", fill(&yaml, project));
     }
 }
@@ -320,6 +332,19 @@ const BACKOFFICE_HEAD: &str = r#"#
 #   kubectl create secret generic @K8S_NAME@-backoffice #     --from-literal=service_secret="$(openssl rand -hex 32)"
 "#;
 
+/// The backoffice container's observability settings, for the linked
+/// binary, which runs the application's observer. The standalone binary
+/// runs no plugin of the application and refuses a variable of a section
+/// it does not read: it answers `/up` and `/readyz` itself
+/// (docs/backoffice.md §8.9, S18).
+const OFFICE_OBSERVE: &str = r#"            - name: @UPPER@_OBSERVABILITY__DRAIN_DELAY_SECS
+              value: "5"
+            - name: @UPPER@_OBSERVABILITY__LIVE_PATH
+              value: /up
+            - name: @UPPER@_OBSERVABILITY__READY_PATH
+              value: /readyz
+@METRICS@"#;
+
 /// The backoffice's Deployment, its Service, the wire's Service and the
 /// Ingress, with `backoffice` (S16, S17).
 const BACKOFFICE_OBJECTS: &str = r#"---
@@ -358,13 +383,7 @@ spec:
           env:
             - name: @UPPER@_SERVER__SHUTDOWN_GRACE_SECS
               value: "25"
-            - name: @UPPER@_OBSERVABILITY__DRAIN_DELAY_SECS
-              value: "5"
-            - name: @UPPER@_OBSERVABILITY__LIVE_PATH
-              value: /up
-            - name: @UPPER@_OBSERVABILITY__READY_PATH
-              value: /readyz
-@METRICS@          livenessProbe:
+@OFFICE_OBSERVE@          livenessProbe:
             httpGet:
               path: /up
               port: http

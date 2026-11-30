@@ -117,6 +117,7 @@ A hyphenated key (`parent-child`) is part of the module before the dash.
 | [`admin-model`](admin-model.md) | the admin's rows over SeaORM, one line per entity | Routes | admin |
 | [`admin-actions`](admin-actions.md) | "Delete selected" on every admin list, with a confirmation page | Enhancer | admin |
 | [`backoffice`](backoffice.md) | the admin as a service of its own: a second binary that serves only the admin | Middleware, External |  |
+| [`backoffice-standalone`](backoffice-standalone.md) | the backoffice binary with no plugin of the application: no pool, no session store; rows and staff over the signed wire | Middleware, External | backoffice |
 | [`webhooks`](webhooks.md) | signed webhooks: verified deliveries in, signed events out; pick a direction below | Enhancer |  |
 | [`webhooks-in`](webhooks-in.md) | POST /webhooks/{source}: signature, replay window and idempotency key, then your typed handler | Middleware | webhooks |
 | [`webhooks-out`](webhooks-out.md) | signed outgoing webhooks: endpoints and a delivery log in Postgres, retries through jobs | Enhancer | webhooks |

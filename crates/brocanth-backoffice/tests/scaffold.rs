@@ -4,10 +4,10 @@
 //! `tests/golden/<name>.txt`. Bless with `BROCANTH_BLESS=1`; build and test
 //! each project too with `BROCANTH_BUILD=1`.
 
-use brocanth_backoffice::scaffold::BackofficeService;
+use brocanth_backoffice::scaffold::{BackofficeService, BackofficeStandalone};
 use brocanth_scaffold::{testing, Module};
 
-const MODULES: &[&dyn Module] = &[&BackofficeService];
+const MODULES: &[&dyn Module] = &[&BackofficeService, &BackofficeStandalone];
 
 fn generate(picks: &[&'static str]) -> Vec<(String, String)> {
     brocanth_cli::testing::generate("my-blog", picks, MODULES).unwrap_or_else(|e| panic!("{e}"))
@@ -92,6 +92,119 @@ fn the_tabs_cross_the_wire() {
             "analytics",
             "backoffice",
         ],
+    );
+}
+
+/// The picks of the standalone shape (docs/backoffice.md §8.9.9).
+const STANDALONE: &[&str] = &[
+    "config",
+    "commands",
+    "db",
+    "model",
+    "auth",
+    "auth-screens",
+    "rsx",
+    "input",
+    "middleware",
+    "middleware-csrf",
+    "mail",
+    "flash",
+    "superuser",
+    "roles",
+    "admin",
+    "admin-model",
+    "policy",
+    "rls",
+    "flags",
+    "openapi",
+    "observability",
+    "observability-health",
+    "docker",
+    "docker-kubernetes",
+    "backoffice",
+    "backoffice-standalone",
+];
+
+/// The standalone backoffice binary: the application's modules compiled,
+/// none of its plugins run, every row, tab and member of staff over the
+/// wire. Its generated test runs both binaries in one process, and signs a
+/// member of staff in over a schema of its own with
+/// `BROCANTH_TEST_DATABASE_URL`.
+#[test]
+fn the_standalone_second_binary() {
+    shape("backoffice-standalone", STANDALONE);
+}
+
+/// The standalone form changes the second binary, the superuser's `staff`
+/// and the tabs line, and the linked form keeps them as they were.
+#[test]
+fn the_standalone_form_is_a_choice_of_its_own() {
+    let files = generate(STANDALONE);
+    let bin = file(&files, "src/bin/backoffice.rs");
+    assert!(
+        bin.contains("plugins::backoffice_standalone::serve()"),
+        "{bin}"
+    );
+    assert!(!bin.contains("plugins::backoffice::serve()"), "{bin}");
+    let superuser = file(&files, "src/plugins/superuser/mod.rs");
+    assert!(
+        superuser.contains("type Provides = ProvidesContext<brocanth_auth::ResolvedStaff>;"),
+        "{superuser}"
+    );
+    assert!(
+        superuser.contains("ctx.provided::<brocanth_auth::ResolvedStaff, _>()"),
+        "{superuser}"
+    );
+    let plugins = file(&files, "src/plugins/mod.rs");
+    assert!(
+        plugins.contains("config = config.remote_tabs_only();"),
+        "{plugins}"
+    );
+    assert!(
+        plugins.contains("pub mod backoffice_standalone;"),
+        "{plugins}"
+    );
+    let manifest = file(&files, "Cargo.toml");
+    assert!(manifest.contains("\"standalone\""), "{manifest}");
+    let kubernetes = file(&files, "deploy/kubernetes.yaml");
+    let office = kubernetes
+        .split("name: my-blog-backoffice\nspec:")
+        .nth(1)
+        .expect("the backoffice's Deployment");
+    let office = office.split("\n---").next().unwrap_or(office);
+    assert!(!office.contains("OBSERVABILITY__"), "{office}");
+
+    let linked = generate(&[
+        "config",
+        "commands",
+        "db",
+        "model",
+        "auth",
+        "admin",
+        "superuser",
+        "backoffice",
+    ]);
+    assert!(file(&linked, "src/bin/backoffice.rs").contains("plugins::backoffice::serve()"));
+    assert!(!file(&linked, "src/plugins/superuser/mod.rs").contains("ResolvedStaff"));
+    assert!(!file(&linked, "src/plugins/mod.rs").contains("remote_tabs_only"));
+}
+
+/// Without staff the standalone binary has nothing to serve, and without
+/// the CSRF hook its forms would go unchecked.
+#[test]
+fn the_standalone_form_needs_staff_and_the_csrf_hook() {
+    let without = |missing: &str| {
+        let picks: Vec<&'static str> = STANDALONE
+            .iter()
+            .copied()
+            .filter(|pick| *pick != missing)
+            .collect();
+        brocanth_cli::testing::generate("my-blog", &picks, MODULES).is_err()
+    };
+    assert!(without("superuser"), "generated without superuser");
+    assert!(
+        without("middleware-csrf"),
+        "generated without the CSRF hook"
     );
 }
 

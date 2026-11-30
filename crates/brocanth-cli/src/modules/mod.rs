@@ -219,6 +219,9 @@ pub const ALL: &[&dyn Module] = &[
     // The admin as a second service: a binary of its own that serves only
     // the admin, and the tab data contract its rows go through.
     &brocanth_backoffice::scaffold::BackofficeService,
+    // Its standalone form, off: the second binary runs no plugin of the
+    // application, and reads everything over the signed wire.
+    &brocanth_backoffice::scaffold::BackofficeStandalone,
     // Webhooks in both directions, from one crate: the incoming half is a
     // hook ahead of the CSRF check, the outgoing half a job per delivery.
     // After the admin, whose deliveries tab is an integration of the

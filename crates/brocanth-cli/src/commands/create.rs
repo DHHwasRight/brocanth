@@ -6414,6 +6414,11 @@ mod tests {
                     // tests/scaffold_index.rs), and `everything` keeps the
                     // files it had (`docs/object-storage.md` §10.6).
                     "storage-index",
+                    // The standalone backoffice binary has a shape of its
+                    // own (brocanth-backoffice tests/scaffold.rs), and
+                    // `everything` keeps the linked binary it had
+                    // (docs/backoffice.md §8.9).
+                    "backoffice-standalone",
                 ]
                 .contains(key)
             })

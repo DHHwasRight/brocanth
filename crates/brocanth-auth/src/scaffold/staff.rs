@@ -54,6 +54,10 @@ impl Module for Superuser {
             "the admin's policy is StaffPolicy: a superuser passes every check, a role holder what its roles grant",
             true,
         )
+        .adapts_to(
+            "backoffice-standalone",
+            "`staff` returns the member of staff the application resolved over the wire first, which only the standalone backoffice binary writes",
+        )
         .asked_in(
             "doors",
             "Superusers who can open the admin, and a createsuperuser command",
@@ -74,13 +78,16 @@ impl Module for Superuser {
 
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
         let (derive, note) = settings_derive(project, "superuser");
-        s.file(
-            "src/plugins/superuser/mod.rs",
-            SUPERUSER_RS
-                .replace("@DERIVE@", &derive)
-                .replace("@NOTE@", &note)
-                .replace("@VAR@", &password_var(project)),
-        );
+        let file = SUPERUSER_RS
+            .replace("@DERIVE@", &derive)
+            .replace("@NOTE@", &note)
+            .replace("@VAR@", &password_var(project));
+        let file = if project.has("backoffice-standalone") {
+            resolved_first(&file)
+        } else {
+            file
+        };
+        s.file("src/plugins/superuser/mod.rs", file);
         s.at(Slot::PluginsMod).line("pub mod superuser;");
         configurable(s, project, "superuser", "Superuser", settings(project));
         if project.has("admin") {
@@ -98,6 +105,38 @@ impl Module for Superuser {
             .block(SUPERUSER_AGENTS.to_string());
     }
 }
+
+/// The superuser file with `backoffice-standalone` (docs/backoffice.md
+/// §8.9, S19): the plugin declares `ResolvedStaff` on the context and writes
+/// none, and `staff` returns it first when it is there. Only the standalone
+/// backoffice binary writes it, from what the application resolved over
+/// the signed wire.
+pub fn resolved_first(file: &str) -> String {
+    file.replace(
+        "use brocanth::plugin_context::NoContext;",
+        "use brocanth::plugin_context::ProvidesContext;",
+    )
+    .replace("    type Provides = NoContext;", RESOLVED_PROVIDES)
+    .replace(STAFF_FN_HEAD, &format!("{STAFF_FN_HEAD}{RESOLVED_FIRST}"))
+}
+
+/// The head of `staff`, where [`resolved_first`] puts its lines.
+const STAFF_FN_HEAD: &str = "pub async fn staff(ctx: &Ctx) -> Result<Option<Staff>, Error> {\n";
+
+/// The plugin's context item with `backoffice-standalone`.
+const RESOLVED_PROVIDES: &str =
+    "    // The member of staff the standalone backoffice binary puts on each
+    // request, from what the application resolved over the signed wire. The
+    // application never writes it (docs/backoffice.md §8.9, S19).
+    type Provides = ProvidesContext<brocanth_auth::ResolvedStaff>;";
+
+/// The first lines of `staff` with `backoffice-standalone`.
+const RESOLVED_FIRST: &str = "    // In `src/bin/backoffice.rs`, which holds no session store: the
+    // member of staff the application resolved over the signed wire.
+    if let Some(resolved) = ctx.provided::<brocanth_auth::ResolvedStaff, _>() {
+        return Ok(Some(resolved.0.clone()));
+    }
+";
 
 /// `MY_BLOG_SUPERUSER_PASSWORD`.
 fn password_var(project: &Project) -> String {
@@ -477,3 +516,19 @@ const ROLES_AGENTS: &str = "\n\
     A role answers which people; it does not answer which rows. Put a row\n\
     rule in a `brocanth_policy::Policy`, and combine it with a permission\n\
     through `Staff::gate`. Never filter rows after a paginated load.\n";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Each of the three changes of S19 finds its place in the file: a
+    /// template that moved would leave the file as it was.
+    #[test]
+    fn the_resolved_staff_lines_each_find_their_place() {
+        let file = resolved_first(SUPERUSER_RS);
+        assert!(file.contains("use brocanth::plugin_context::ProvidesContext;"));
+        assert!(!file.contains("NoContext"));
+        assert!(file.contains("type Provides = ProvidesContext<brocanth_auth::ResolvedStaff>;"));
+        assert!(file.contains(&format!("{STAFF_FN_HEAD}{RESOLVED_FIRST}")));
+    }
+}

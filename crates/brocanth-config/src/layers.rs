@@ -45,6 +45,8 @@ pub struct Layers<'a> {
     defaults: Vec<(String, String)>,
     secrets: Vec<String>,
     notes: Vec<(String, String)>,
+    /// The sections printed; `None` prints every one.
+    sections: Option<Vec<String>>,
     redaction: Redaction,
 }
 
@@ -89,6 +91,7 @@ impl<'a> Layers<'a> {
             defaults: Vec::new(),
             secrets: Vec::new(),
             notes: Vec::new(),
+            sections: None,
             redaction: Redaction::standard(),
         }
     }
@@ -120,6 +123,22 @@ impl<'a> Layers<'a> {
     pub fn note(mut self, path: impl Into<String>, note: impl Into<String>) -> Self {
         self.notes.push((path.into(), note.into()));
         self
+    }
+
+    /// Prints only the keys of these sections, in every layer and in the
+    /// merge. For a binary that reads a few sections of a configuration it
+    /// shares: the standalone backoffice prints its own and no other.
+    #[must_use]
+    pub fn only<S: Into<String>>(mut self, sections: impl IntoIterator<Item = S>) -> Self {
+        self.sections = Some(sections.into_iter().map(Into::into).collect());
+        self
+    }
+
+    fn shown_section(&self, path: &str) -> bool {
+        let section = path.split_once('.').map_or(path, |(section, _)| section);
+        self.sections
+            .as_ref()
+            .is_none_or(|sections| sections.iter().any(|s| s == section))
     }
 
     fn masked(&self, path: &str) -> bool {
@@ -170,6 +189,7 @@ impl<'a> Layers<'a> {
             Layer::Defaults,
             self.defaults
                 .iter()
+                .filter(|(path, _)| self.shown_section(path))
                 .map(|(path, shown)| Entry {
                     path: path.clone(),
                     shown: if self.masked(path) {
@@ -195,7 +215,7 @@ impl<'a> Layers<'a> {
         layers.push((Layer::Flags, Vec::new()));
 
         for (path, value) in self.config.root().leaves() {
-            if path.is_empty() {
+            if path.is_empty() || !self.shown_section(&path) {
                 continue;
             }
             for one in std::iter::once(value).chain(value.shadowed().iter()) {
@@ -351,6 +371,33 @@ mod tests {
              \x20 sessions.secure        = true               4 environment\n"
         );
         assert_eq!(text, expected, "\n{text}");
+    }
+
+    /// `only` prints the keys of its sections, in every layer and in the
+    /// merge, and no other.
+    #[test]
+    fn only_prints_its_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let config = Loader::new("my_app")
+            .env("test")
+            .root(root)
+            .cwd(root)
+            .env_lookup(|_| None)
+            .env_vars(|| vec![("MY_APP_DB__MAX_CONNECTIONS".into(), "3".into())])
+            .flag("backoffice.addr", "backoffice.addr", "0.0.0.0:3000", true)
+            .load()
+            .unwrap();
+        let text = config
+            .layers()
+            .defaults(vec![
+                ("db.url", "None".to_string()),
+                ("backoffice.addr", "\"127.0.0.1:3001\"".to_string()),
+            ])
+            .only(["backoffice"])
+            .to_string();
+        assert!(text.contains("backoffice.addr"), "{text}");
+        assert!(!text.contains("db."), "{text}");
     }
 
     #[test]

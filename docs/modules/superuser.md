@@ -28,7 +28,7 @@ An option is set at build time in `src/modules/superuser.rs`. A setting is read 
 | Provides | none |
 | Requires | none |
 | Uses | `PgPool` (a Postgres pool): `createsuperuser` opens the accounts in Postgres, on the `[db]` database |
-| Adapts to | [`commands`](commands.md): the binary gets `createsuperuser`, when the accounts are in Postgres; [`admin`](admin.md): the admin's policy is StaffPolicy: a superuser passes every check, a role holder what its roles grant |
+| Adapts to | [`commands`](commands.md): the binary gets `createsuperuser`, when the accounts are in Postgres; [`admin`](admin.md): the admin's policy is StaffPolicy: a superuser passes every check, a role holder what its roles grant; [`backoffice-standalone`](backoffice-standalone.md): `staff` returns the member of staff the application resolved over the wire first, which only the standalone backoffice binary writes |
 | Contributes | `AgentsSection` `superuser`: how a superuser is made, and that none is made in code |
 | Collects | none |
 | Exports | none |

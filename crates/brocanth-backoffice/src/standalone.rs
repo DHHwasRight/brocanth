@@ -232,6 +232,29 @@ fn escape(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+tokio::task_local! {
+    /// The client of the admin [`building`] builds.
+    static BUILDING: WireClient;
+}
+
+/// Runs `build` with `client` as the wire the admin it builds reads
+/// through: the generated `plugins::admin_panels` asks [`building_client`]
+/// and puts the admin's rows, tabs and journal on it. The standalone binary
+/// builds its route table inside it, so the door and the admin share one
+/// client, and a test builds a binary over a wire of its own.
+///
+/// A value of this call, not of the process: two binaries in one test each
+/// build over their own.
+pub fn building<R>(client: WireClient, build: impl FnOnce() -> R) -> R {
+    BUILDING.sync_scope(client, build)
+}
+
+/// The client [`building`] gave, inside it. `None` everywhere else, the
+/// application binary included.
+pub fn building_client() -> Option<WireClient> {
+    BUILDING.try_with(Clone::clone).ok()
+}
+
 /// The section a dotted path is in: `db` for `db.url`.
 pub fn section_of(path: &str) -> &str {
     path.split_once('.').map_or(path, |(section, _)| section)
@@ -317,6 +340,15 @@ mod tests {
             sign_in_link("/account/signin", "/admin", ""),
             "/account/signin?next=/admin"
         );
+    }
+
+    #[test]
+    fn the_building_client_is_there_inside_the_call_only() {
+        assert!(building_client().is_none());
+        let client = WireClient::lazy("http://127.0.0.1:1", None);
+        let inside = building(client, || building_client().is_some());
+        assert!(inside);
+        assert!(building_client().is_none());
     }
 
     #[test]
