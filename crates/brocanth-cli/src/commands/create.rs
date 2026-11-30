@@ -6868,7 +6868,10 @@ mod tests {
     /// `BROCANTH_SHAPES_JOBS=N` builds N shapes at a time (default: 2, or a
     /// third of the cores if that is fewer). Each worker has its own target
     /// directory and builds its shapes one after another there, so its
-    /// dependencies build once per worker.
+    /// dependencies build once per worker. `BROCANTH_SHAPES_LIST=1` prints
+    /// `shape <name>` for each shape, largest first, and builds nothing:
+    /// `mise run generated` schedules the shapes one by one on its own
+    /// workers.
     #[test]
     #[ignore = "runs cargo build and cargo test over generated applications"]
     fn the_golden_shapes_build_and_pass_their_own_tests() {
@@ -6903,6 +6906,12 @@ mod tests {
         // The largest shapes first: `everything` alone takes minutes, and
         // started last it ran on one worker while the others sat idle.
         picked.sort_by_key(|(_, picks)| std::cmp::Reverse(picks.len()));
+        if std::env::var_os("BROCANTH_SHAPES_LIST").is_some() {
+            for (name, _) in &picked {
+                println!("shape {name}");
+            }
+            return;
+        }
         let cores = std::thread::available_parallelism().map_or(1, usize::from);
         let workers = std::env::var("BROCANTH_SHAPES_JOBS")
             .ok()
@@ -7024,16 +7033,14 @@ mod tests {
                     std::fs::write(&table, text).unwrap();
                     continue;
                 }
-                let output = std::process::Command::new(
-                    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
-                )
-                .args(step)
-                .env("CARGO_TARGET_DIR", target)
-                .env("CARGO_BUILD_JOBS", jobs.to_string())
-                .envs(closed_db.iter().copied())
-                .current_dir(&root)
-                .output()
-                .expect("run cargo");
+                let output = brocanth_scaffold::testing::cargo()
+                    .args(step)
+                    .env("CARGO_TARGET_DIR", target)
+                    .env("CARGO_BUILD_JOBS", jobs.to_string())
+                    .envs(closed_db.iter().copied())
+                    .current_dir(&root)
+                    .output()
+                    .expect("run cargo");
                 if !output.status.success() {
                     // Both streams: cargo writes to stderr, and a failing
                     // test writes its panic to stdout.

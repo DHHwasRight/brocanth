@@ -48,31 +48,13 @@ for toml in crates/*/Cargo.toml; do
 done
 """
 # Generated projects, built and tested: each crate test that calls
-# `brocanth_scaffold::testing::build`, then the CLI's golden shapes. This
-# takes many minutes. The crate tests use one target directory, so the
-# framework compiles once. They run one after another: two processes must not
-# share that directory. The golden shapes then build on
-# `BROCANTH_SHAPES_JOBS` workers (default: 2, or a third of the cores if that
-# is fewer): worker 0 in that directory, worker i in `<it>/w<i>`.
+# `brocanth_scaffold::testing::build`, and each golden shape of the CLI. This
+# takes many minutes. The builds start from one warm target directory,
+# `target/generated`. On macOS the tests run on `BROCANTH_GENERATED_JOBS`
+# workers (default: 4): worker 1 in that directory, each other worker in a
+# copy-on-write clone of it, deleted at the end. Elsewhere they run one after
+# another in it. See `scripts/generated.sh`.
 [tasks.generated]
-run = """
-# Absolute: cargo runs in each project's own directory.
-export BROCANTH_BUILD=1 BROCANTH_BUILD_TARGET="$PWD/target/generated"
-# Every test runs; a failure is collected, not fatal, so one broken crate
-# does not hide the next. The task fails at the end if any test failed.
-failed=""
-for test in $(grep -l 'testing::build' crates/*/tests/*.rs); do
-  c=$(echo "$test" | cut -d/ -f2)
-  t=$(basename "$test" .rs)
-  cargo test -p "$c" --test "$t" || failed="$failed $c:$t"
-done
-cargo test -p brocanth-cli --bin brocanth -- --ignored the_golden_shapes_build_and_pass_their_own_tests \
-  || failed="$failed brocanth-cli:the_golden_shapes_build_and_pass_their_own_tests"
-if [ -n "$failed" ]; then
-  echo "generated: these tests failed:" >&2
-  for f in $failed; do echo "  $f" >&2; done
-  exit 1
-fi
-"""
+run = "bash scripts/generated.sh"
 [tasks.ci]
 depends = ["build", "lint", "test", "scaffold", "generated"]

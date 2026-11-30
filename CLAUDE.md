@@ -41,6 +41,23 @@ containers, MinIO, a GCS emulator and Azurite. `mise run generated` runs on a pu
 `main`, nightly and on demand, not on a pull request. `mise run embedded`
 runs nightly and on demand only: it downloads a Postgres archive.
 
+`mise run generated` (`scripts/generated.sh`) builds and tests the
+generated projects: each crate test that calls `testing::build`, and each
+golden shape. The warm target directory is `target/generated` (the seed).
+On macOS the tests run on `BROCANTH_GENERATED_JOBS` workers (default 4),
+with the cores shared out between them. Worker 1 builds in the seed; each
+other worker builds in a copy-on-write clone of it (`cp -c`), taken before
+the builds start and deleted at the end (`BROCANTH_SHAPES_KEEP=1` keeps
+them). Never merge a clone back into the seed file by file: cargo then
+finds a fingerprint without its `.rmeta`. The slowest tests start first,
+by the times of the last run (`target/generated-times`). Peak extra disk:
+about 10 GB when warm, 34 GB from an empty seed (measured 2026-11-30).
+Elsewhere a clone is a full copy, so the tests run one after another in
+the seed. A cargo that a test starts goes through
+`brocanth_scaffold::testing::cargo()`: it drops the test's `CARGO_PKG_*`
+and `CARGO_MANIFEST_*` variables, so a build script such as `ring`'s does
+not rerun at each crate.
+
 ## Tests
 
 - Postgres tests are skipped when no database is set.
@@ -89,8 +106,9 @@ runs nightly and on demand only: it downloads a Postgres archive.
   archive sweep lock that a queue test waits for.
 - `brocanth_scaffold::testing::build` with `BROCANTH_BUILD_TARGET` builds one
   project at a time under a process-wide lock. `mise run generated` runs
-  those tests with `cargo test`, one binary at a time; do not move them to
-  nextest without a group.
+  those tests with `cargo test`, one binary per target directory; do not
+  move them to nextest without a group. Two processes must never share
+  one `BROCANTH_BUILD_TARGET`.
 - CLI golden files live in `crates/brocanth-cli/tests/golden/`. When the
   generator changes, run
   `BROCANTH_BLESS=1 cargo test -p brocanth-cli --bin brocanth -- generator_writes`

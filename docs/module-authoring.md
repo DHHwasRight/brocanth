@@ -1345,13 +1345,15 @@ fn the_module_writes_this_project() {
 shapes and their goldens moved there from the CLI. It also generates a
 module that the CLI does not list.
 
-In this repository, `mise run generated` runs the builds. It sets
-`BROCANTH_BUILD=1` and one `BROCANTH_BUILD_TARGET` under `target/`, then
-runs each crate test that calls `testing::build` and the CLI's
-`the_golden_shapes_build_and_pass_their_own_tests`. It finds the crate
-tests with `grep`, so a new test that calls `testing::build` runs without
-a change to the task. `mise run ci` includes it. The runs are sequential,
-because two processes must not share one target directory.
+In this repository, `mise run generated` (`scripts/generated.sh`) runs the
+builds. It sets `BROCANTH_BUILD=1` and a `BROCANTH_BUILD_TARGET` under
+`target/`, then runs each crate test that calls `testing::build` and each
+shape of the CLI's `the_golden_shapes_build_and_pass_their_own_tests`. It
+finds the crate tests with `grep`, so a new test that calls
+`testing::build` runs without a change to the task. `mise run ci` includes
+it. Two processes must not share one target directory. On macOS each
+worker therefore builds in its own copy-on-write clone of
+`target/generated`; elsewhere the runs are sequential.
 
 `brocanth-cli` is a binary and a library. The library compiles the same
 modules and exposes only `testing`; its unit tests run in the binary. A
