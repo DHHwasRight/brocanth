@@ -6567,6 +6567,9 @@ struct Chosen {
     staff_ttl: Duration,
     /// Where the wire answers alone, when not on the public listener.
     wire_addr: Option<String>,
+    /// The wire's own listener, once [`Door`] opened it: where it is
+    /// bound, and what stops it.
+    wire_listener: Arc<OnceLock<(std::net::SocketAddr, brocanth_server::Stopper)>>,
 }
 
 /// Checks `[backoffice]` when the application is built, in both binaries,
@@ -6635,6 +6638,7 @@ impl Plugin for Backoffice {
             wire,
             staff_ttl,
             wire_addr,
+            wire_listener: Arc::default(),
         });
         Ok(())
     }
@@ -6830,84 +6834,51 @@ pub fn given() -> Services {
 /// here, before the request hooks: a machine call needs no session.
 pub struct Door;
 
+/// What the plugin chose, from the application's services.
+fn chosen(app: &crate::app::App) -> &Chosen {
+    app.core
+        .services()
+        .get::<Chosen>()
+        .expect("`backoffice` is registered in `register!`")
+}
+
+/// The wire this application serves, over its plugins' handles. `None`
+/// when this binary does not serve it.
+fn built_wire(app: &crate::app::App) -> Option<WireServer> {
+    let chosen = chosen(app);
+    let (secret, timeout, max) = chosen.wire.as_ref()?;
+    let ctx = wire_ctx(app);
+    // The admin's configuration, built a second time: its row rules check
+    // each call's scope, and its label and journal record each write
+    // (docs/backoffice.md §8, S8, S10).
+    let (config, late) = crate::plugins::admin::configured(crate::modules::admin::MODULE.mount_at);
+    late.fill(&ctx);
+    let rows = WireServer::new(wire_source(&ctx), secret.clone())
+        .holding(*timeout, *max)
+        .principals(principals(&ctx))
+        .rows(config.into_row_check())
+        .fingerprint(fingerprint())
+        .sign_in(sign_in(&ctx))
+        .staff_ttl(chosen.staff_ttl);
+    Some(serve_panels(rows, &ctx))
+}
+
 impl ServerWrap for Door {
     fn wrap(app: &Arc<crate::app::App>, next: Handler) -> Handler {
-        let chosen = app
-            .core
-            .services()
-            .get::<Chosen>()
-            .expect("`backoffice` is registered in `register!`");
+        let chosen = chosen(app);
         let gate = chosen.gate.clone();
-        let wire = chosen.wire.clone();
-        let staff_ttl = chosen.staff_ttl;
-        let wire_addr = chosen.wire_addr.clone();
+        // With `wire_addr`, the wire answers on a listener of its own (see
+        // `side_listeners`), and the public one does not serve it
+        // (docs/backoffice.md §8, S17).
+        let public_wire = chosen.wire_addr.is_none();
         // Built by the first call, when the plugins have started and the
         // admin's source can be reached. This application's, not the
         // process's.
-        let server: Arc<OnceLock<WireServer>> = Arc::default();
-        let wire_server: Arc<dyn Fn() -> Option<WireServer> + Send + Sync> = {
+        let server: OnceLock<Option<WireServer>> = OnceLock::new();
+        let wire_server = {
             let app = Arc::clone(app);
-            Arc::new(move || {
-                let (secret, timeout, max) = wire.as_ref()?;
-                Some(
-                    server
-                        .get_or_init(|| {
-                            let ctx = wire_ctx(&app);
-                            // The admin's configuration, built a second
-                            // time: its row rules check each call's scope,
-                            // and its label and journal record each write
-                            // (docs/backoffice.md §8, S8, S10).
-                            let (config, late) = crate::plugins::admin::configured(
-                                crate::modules::admin::MODULE.mount_at,
-                            );
-                            late.fill(&ctx);
-                            let rows = WireServer::new(wire_source(&ctx), secret.clone())
-                                .holding(*timeout, *max)
-                                .principals(principals(&ctx))
-                                .rows(config.into_row_check())
-                                .fingerprint(fingerprint())
-                                .sign_in(sign_in(&ctx))
-                                .staff_ttl(staff_ttl);
-                            serve_panels(rows, &ctx)
-                        })
-                        .clone(),
-                )
-            })
+            move || server.get_or_init(|| built_wire(&app)).clone()
         };
-        // With `wire_addr`, the wire answers on a listener of its own, and
-        // the public one does not serve it (docs/backoffice.md §8, S17).
-        let public_wire = wire_addr.is_none();
-        if let (Some(addr), Some(_)) = (wire_addr, &chosen.wire) {
-            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-                let wire_server = Arc::clone(&wire_server);
-                runtime.spawn(async move {
-                    let listening = match brocanth_server::Server::bind(&addr).await {
-                        Ok(listening) => listening,
-                        Err(e) => {
-                            crate::plugins::say!(
-                                error,
-                                "error: the backoffice wire could not listen at {addr}: {e}\n\
-                                 help: set --backoffice.wire_addr to a free address"
-                            );
-                            return;
-                        }
-                    };
-                    let _ = listening
-                        .run(move |request| {
-                            let server = wire_server();
-                            async move {
-                                match server {
-                                    Some(server) if server.answers(&request.path) => {
-                                        server.handle(request).await
-                                    }
-                                    _ => brocanth_server::Response::text(404, "Not Found"),
-                                }
-                            }
-                        })
-                        .await;
-                });
-            }
-        }
         Arc::new(move |request: brocanth_server::Request| -> Answer {
             if public_wire && request.path == brocanth_backoffice::wire::PATH {
                 if let Some(server) = wire_server() {
@@ -6930,6 +6901,39 @@ impl ServerWrap for Door {
                 next(request)
             }
         })
+    }
+
+    /// The wire alone on `wire_addr` (docs/backoffice.md §8, S17), opened
+    /// after the plugins started. Its handler holds the wire and not the
+    /// application, so a stop finds the application free.
+    fn side_listeners(
+        app: &crate::app::App,
+    ) -> impl std::future::Future<Output = Result<(), String>> {
+        let chosen = chosen(app);
+        let listener = Arc::clone(&chosen.wire_listener);
+        let wire = chosen
+            .wire_addr
+            .clone()
+            .and_then(|addr| built_wire(app).map(|server| (addr, server)));
+        async move {
+            let Some((addr, server)) = wire else {
+                return Ok(());
+            };
+            let (bound, stopper) = server.listen(&addr).await?;
+            crate::plugins::say!(info, "the backoffice wire listens on http://{bound}"; addr = %bound);
+            let _ = listener.set((bound, stopper));
+            Ok(())
+        }
+    }
+
+    /// The wire's own listener closes with the public one, after the
+    /// observer's drain delay. Its open calls drain beside the public
+    /// listener's.
+    fn before_stop(app: &crate::app::App) -> impl std::future::Future<Output = ()> {
+        if let Some((_, stopper)) = chosen(app).wire_listener.get() {
+            stopper.stop();
+        }
+        async {}
     }
 }
 
@@ -7182,6 +7186,85 @@ mod tests {
             );
         }
         stopper.stop();
+    }
+
+    /// With `wire_addr`, the wire stops with the public listener: the stop
+    /// that closes one closes the other, and nothing of the wire still
+    /// holds the application, so its plugins can stop and the process
+    /// exits 0 (docs/backoffice.md §8, S17). The steps are `serve`'s.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_wire_listener_stops_with_the_public_one() {
+        use brocanth_backoffice::wire::{ServiceSecret, WireClient};
+        use std::time::{Duration, Instant};
+
+        let secret = || {
+            ServiceSecret::parse("a-test-secret-of-thirty-two-bytes-or-more").expect("long enough")
+        };
+        let mut app = crate::app::build().expect("the application builds");
+        let chosen = super::chosen(&app);
+        let chosen = super::Chosen {
+            gate: chosen.gate.clone(),
+            wire: Some((secret(), Duration::from_secs(30), 32)),
+            staff_ttl: chosen.staff_ttl,
+            wire_addr: Some("127.0.0.1:0".to_string()),
+            wire_listener: Arc::default(),
+        };
+        let listener = Arc::clone(&chosen.wire_listener);
+        app.core.services_mut().insert(chosen);
+
+        let listening = brocanth_server::Server::bind("127.0.0.1:0")
+            .await
+            .expect("a port");
+        let stopper = listening.stopper();
+        crate::plugins::side_listeners(&app)
+            .await
+            .expect("the wire listens");
+        let (bound, _) = listener.get().expect("the wire's listener is open");
+        let wire = format!("http://{bound}");
+        let client = WireClient::connect(&wire, secret()).await;
+        assert!(
+            client.is_ok(),
+            "the wire does not answer on its own listener"
+        );
+        drop(client);
+        let app = Arc::new(app);
+        let handler = crate::plugins::wrap(&app, {
+            let app = Arc::clone(&app);
+            move |request| {
+                let app = Arc::clone(&app);
+                async move { crate::app::handle(&app, request).await }
+            }
+        });
+        let serving = tokio::spawn(listening.run(handler));
+
+        crate::plugins::stop_accepting(&app, stopper).await;
+        serving
+            .await
+            .expect("the listener task")
+            .expect("it drained");
+        // The wire's listener closed too. Its accept loop ends on its own
+        // task, so this asks again for a while.
+        let until = Instant::now() + Duration::from_secs(5);
+        while std::net::TcpStream::connect(bound).is_ok() {
+            assert!(
+                Instant::now() < until,
+                "the wire still listens after the stop"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        // What `serve`'s `owned` waits for, with a budget of its own.
+        let mut app = app;
+        let owned = loop {
+            match Arc::try_unwrap(app) {
+                Ok(owned) => break Some(owned),
+                Err(shared) if Instant::now() < until => {
+                    app = shared;
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(_) => break None,
+            }
+        };
+        assert!(owned.is_some(), "the wire still holds the application");
     }
 
     /// The wire is off by default: its path is not served, and nothing

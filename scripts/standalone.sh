@@ -203,9 +203,10 @@ fi
 grep -q 'help:' "$work/refused.log" || fail "the refused [db] flag has no help: line"
 
 # Stopped, the application takes the backoffice's readiness with it, and
-# gives it back when it starts again.
+# gives it back when it starts again. The stop drains the wire's own
+# listener too, and exits 0.
 kill -TERM "$app_pid"
-wait "$app_pid" 2>/dev/null || true
+wait "$app_pid" 2>/dev/null || fail "the application did not exit 0 on SIGTERM; see $work/app.log"
 wait_for "http://127.0.0.1:$office_port/readyz" 503 10
 [ "$(status "http://127.0.0.1:$office_port/up")" = 200 ] || fail "/up is not 200 while the application is down"
 start_app

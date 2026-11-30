@@ -1345,9 +1345,13 @@ Choices the code made:
     its first read. `realtime` names the replica with `$HOSTNAME`.
     `accounts` holds a page to 100 rows; a session shows the first 12
     characters of its id.
-12. **`wire_addr` (S17).** `Door` starts the listener when it wraps the
-    application. A bad address stops the start; a taken port is logged
-    with a `help:` line, and the backoffice stays unready.
+12. **`wire_addr` (S17).** `Door` opens the listener in
+    `side_listeners`, after the plugins start, and closes it in
+    `before_stop`, after the observer's drain delay. The listener holds
+    the wire, not the application. Reason: a listener that held the
+    application kept `App::shutdown` from running, and a SIGTERM ended
+    with exit 1. A bad address or a taken port stops the start with a
+    `help:` line.
 13. **The manifest (S16).** The application's container runs `serve` with
     the four flags; the secret is mounted with `subPath`, so a rotation
     needs a restart. The Ingress host is `<name>.example.com` and the
@@ -1764,10 +1768,6 @@ Left open, for the owner:
   Answer 3 of §8.9.10 says so. A development file without the URL, or an
   environment of the backoffice's own, would change it.
 - "Log out" in the binary (answer 6) is not built.
-- Found by the live run, from phase 6: with `wire_addr`, the
-  application's stop on SIGTERM ends with "a request still holds the
-  application, so no plugin stopped" and exit 1. The wire's own listener
-  is a task that holds the application, and nothing stops it.
 - The generated Dockerfile cannot build a project whose brocanth crates
   are path dependencies (12 above): a release image is built from the
   git dependencies.
