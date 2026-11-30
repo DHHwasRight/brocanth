@@ -773,7 +773,8 @@ not (§8.9).
 ## 8. A standalone backoffice binary
 
 Status: accepted (2026-11-29). Phases 1, 2, 3, 5 and 6 built
-(2026-11-30, §8.8); phase 4, the standalone binary, not built (§8.9).
+(2026-11-30, §8.8); phase 4, the standalone binary, not built: a revised
+design is proposed (§8.9).
 The owner took every recommended answer in §8.7. ADR 16 in `PLAN.md`.
 
 This section designs the items of §7.4,
@@ -1353,30 +1354,297 @@ Choices the code made:
     admin's path is `/admin`, the default `mount_at`; the comment says to
     keep them the same.
 
-### 8.9 Not built: the standalone binary (phase 4)
+### 8.9 Phase 4, revised (proposed)
 
-Not started; nothing of S1, S2, S3, S12 or S18 is in the code. What the
-code showed while the other phases were built, for whoever builds it:
+Status: proposed (2026-11-30), for the owner. Phase 4 is not started.
+File:line references are to `f65d431e`. "The generated project" is a
+`backoffice` project with `superuser`, `admin-model`, `rls`, `flags` and
+`openapi`, generated with the CLI of that commit.
 
-- The admin's file names `crate::pages::{Ctx, Handler, Response}`. The
-  project's `pages::Ctx` holds `Context<plugins::Installed>`, the type of
-  the whole plugin chain. The facade needs a `Ctx` of its own with the
-  same methods (`provided`, `header`, `content_type`, `body_text`, the
-  `verb`, `path` and `query` fields) and an `Error` that takes the
-  admin's errors.
-- The admin's `Chosen(Arc<Settings>)` has a private field, so a facade
-  cannot put the admin's settings on its context without a change to the
-  admin's file (and one more pair in `before_wire`).
-- The settings loader (`layers`, `<module>_settings`, the flags and the
-  variables) is generated into `src/plugins/mod.rs` with every module's
-  `Settings`. The binary needs a loader of its own for `[admin]`,
-  `[backoffice]`, `[server]` and the probes, with the same layering.
-- The facade's copy of `admin_panels` holds late cells that name plugin
-  types (`crate::plugins::openapi::Rendered`). The tab still reads over
-  the wire, but the line does not compile without that type, so the copy
-  must drop the cell, not only the plugin.
-- `Staff::from_card` and a store-free feature of `brocanth-auth` (S4,
-  S12) are not built: the server side needs neither.
-- Open as before: the database half of the generated wire test (S14).
-  A shape lists no model, and the test cannot write a row of a model it
-  does not know. A project test can, over `wire_source`.
+The builder of phases 1 to 6 stopped at phase 4: the facade of S3 does not
+fit the code. Four points block it. This section gives options for each,
+recommends one, and checks that the four fit together.
+
+#### 8.9.1 Two ways to build the binary
+
+The admin's file names more than §8.3 S3 lists. In the generated project
+it names `crate::pages::{Ctx, Handler, Response}`
+(`crates/brocanth-admin/src/scaffold.rs:1189`), `crate::plugins::admin_panels`
+(`:593`), `crate::plugins::superuser::staff` (`:1331`),
+`crate::plugins::rls::staff` (`:942`), `crate::modules::admin::MODULE`, and
+`brocanth_model::Orm` through `ctx.provided` (`:895`). Its `models.rs`
+names the project's entities, and a developer's `resource(..)` line names
+the project's policy types. That set grows with each edit a developer
+makes.
+
+- **A. A facade.** The binary compiles the admin's files against a
+  generated `pages` and `plugins` of its own (S3 as written). Each name
+  above needs a facade item.
+- **B. Compile everything, run nothing.** The binary compiles the
+  application's modules, as the linked binary does today
+  (`crates/brocanth-backoffice/src/scaffold.rs:205`, `APP_MODS`). It does
+  not call `register!`, does not build the page table, and fills each
+  request's context by hand. No plugin runs, so no plugin opens a pool.
+
+B is the base of the recommendations below. Reason: the admin's file and
+everything it names compile unchanged, from one copy, and no list of names
+must follow the developer's edits. The cost is in 8.9.6, question 1.
+
+#### 8.9.2 Point 1: `pages::Ctx` holds `Context<plugins::Installed>`
+
+`Ctx::provided` compiles only when `plugins::Installed: Has<T, I>`
+(`crates/brocanth-cli/src/commands/create.rs:3721`), and reads the value
+with `try_get` (`:3729`), which answers `None` for an item nobody
+inserted (`crates/brocanth/src/plugin_context.rs:221`).
+`ContextBuilder::build::<E>()` is public
+(`crates/brocanth/src/plugin_context.rs:185`).
+
+| Option | Goldens | `add`/`remove` | Compile time | One copy |
+|---|---|---|---|---|
+| 1a. A facade `pages` in the binary: a copy of the `Ctx` template, with a `provided` that compiles for any `T` (a local marker with a blanket `Has<T, Here>`) | one new file, new shape only | rewrite the facade with the module list | the second binary compiles less of the crate | no: the facade copies `Ctx`; a developer's admin line that calls a `Ctx` method the facade lacks (`ctx.db()`) fails the build |
+| 1b. The admin's file is generic over a context trait of `brocanth-admin` | every admin golden (4 CLI, 4 backoffice); a legacy pair in `before_*` | rewrite every unedited admin file; an edited one gets a `help:` line | none | yes, but every developer's admin file changes |
+| 1c. **The binary compiles the real `pages` module and builds each request's `Context<plugins::Installed>` with `ContextBuilder::build`** | none outside the new shape | none | as the linked binary today | yes |
+
+**Recommended: 1c.** Reason: `provided` already answers `None` for an
+item that no plugin wrote, so a context that the binary fills by hand is
+a valid context. The real `Ctx`, `Handler` and `Response` compile, and so
+does every method a developer calls. The binary's dispatch is the
+template's `dispatch` (`create.rs:2624`) without the middleware stack and
+with the context built by hand.
+
+Trade-off: an admin line that reads application state compiles in the
+binary and fails when it runs. `ctx.db()` panics with its `help:` line
+(`crates/brocanth-db/src/scaffold.rs:218-224`), and the handler's panic net
+turns it into a 500. Under 1a it fails the build. S3 already says that
+such a line cannot move; 1c moves the failure from the build to the shape
+test of 8.9.5.
+
+#### 8.9.3 Point 2: `Chosen(Arc<Settings>)` has a private field
+
+`Chosen` is the admin's context item (`scaffold.rs:1106`).
+`AdminSettings` puts it on the context in `provide` (`:1133`). `Settings`
+has public fields and derives `Deserialize`.
+
+| Option | Goldens | `add`/`remove` | Compile time | One copy |
+|---|---|---|---|---|
+| 2a. Make the field `pub(crate)` or add `Chosen::new` | every admin golden; one more legacy pair in `before_wire` | rewrite an unedited admin file; `help:` for an edited one | none | yes |
+| 2b. **The binary calls the admin's own plugin: `AdminSettings::new(settings).provide(&mut builder)`** | none | none | none | yes |
+| 2c. The binary registers `AdminSettings` in a small chain of its own | none | none | none | yes, but `configure` runs the admin's check at start (`scaffold.rs:1126-1131`), and in the binary that check opens the wire: a down application stops the start, against S18 |
+
+**Recommended: 2b.** Reason: `Plugin::new` and `Plugin::provide` are
+public trait methods (`crates/brocanth/src/plugin_api.rs:399`, `:489`), so
+the admin's plugin writes its own item and the admin's file does not
+change. The binary reads `[admin]` with the real `admin_settings` (point
+3) once at start and keeps the plugin value.
+
+#### 8.9.4 Point 3: the settings loader lives in `src/plugins/mod.rs`
+
+`layers()` names only `SETTINGS`, the module files and `app::APP`
+(`create.rs:6009`, `:6044`). `defaults()` and the typed `<section>_settings`
+name every plugin's `Settings` type (`create.rs:5331`, `:5408`). `given()`
+and `flag_names()` are public (`create.rs:5925`, `:5866`).
+
+| Option | Goldens | `add`/`remove` | Compile time | One copy |
+|---|---|---|---|---|
+| 3a. **The binary calls the real loader (it compiles `plugins/mod.rs` under B) and reads only `admin_settings`, `backoffice_settings`, `csrf_settings`, `shutdown_grace` and `max_body`. Its own `--help` lists only the flags of those sections. It refuses a flag or a variable of any other section, and a secret of any other section from any layer** | none outside the new shape | none | none | yes |
+| 3b. Generate a second, filtered loader into the binary (`flags_rs` over the binary's sections) | one new file | rewrite it with the module list | small | no: two loaders from one generator; a layering fix must land in both outputs |
+| 3c. Split the loader out of `plugins/mod.rs` into a file that names no plugin type | all 32 CLI goldens with a `plugins/mod.rs` | rewrite both files | none | yes |
+| 3d. Move the loader into `brocanth-config` as data (`SETTINGS` in, `Layers` out) | all 32 | rewrite | none | yes, and the generated code shrinks; a refactor of its own, outside phase 4 |
+
+**Recommended: 3a.** Reason: under B the loader compiles as it is, with
+the same layering. The refusal keeps S2's "no database URL" true even when
+an operator passes the application's flags to both containers.
+
+3b is the right answer if the owner keeps the facade (A). 3d is a good
+change for later; it does not block phase 4.
+
+#### 8.9.5 Point 4: the panel list names plugin types
+
+`admin_panels` is generated (`create.rs:4842`). A tab's line reads a plugin
+item through a late cell, such as `crate::plugins::openapi::Rendered`. A
+tab that crosses the wire takes its remote form when the admin is built
+(`Panel::remote`, `crates/brocanth-admin/src/panel.rs:108-114`;
+`AdminConfig::panels_through`, `crates/brocanth-admin/src/config.rs:931`).
+The remote form does not read the cell. It keeps the arguments, such as the
+flags' declared list (`crates/brocanth-flags/src/admin.rs:336-341`).
+
+| Option | Goldens | `add`/`remove` | Compile time | One copy |
+|---|---|---|---|---|
+| 4a. **No copy. Under B the real `admin_panels` compiles. No plugin runs, so each cell stays empty, and `panels_through` swaps each tab for its remote form. With `backoffice-standalone`, the backoffice line of `admin_panels` also asks for remote tabs only (new S20)** | the new shape only | the line follows the module list | none | yes |
+| 4b. A second, remote-only block per module, in a new slot, written into the facade | none outside the new shape; 11 module blocks in 10 crates gain a second constant | rewrite the facade | small | no: two blocks per module; the flags block cannot reach `plugins::flags::ALL`, so the flags contract must carry the declared list |
+| 4c. The panel list as data: `Hello` carries `(key, kind, label)` per tab; the binary builds each from a table of constructors | none | rewrite the table | small | yes, but `admin_panels` runs at route-table time, before `Hello` (S18), so the admin needs a late tab list; and the fingerprint's tab keys stop being a check |
+
+**Recommended: 4a.** Reason: no line needs a second form, and the flags'
+declared list compiles from the developer's own file.
+
+New S20 answers question 3 of §8.7 in code: `AdminConfig::remote_tabs_only()`
+drops each tab whose `remote` is `None`, and logs one line per tab with
+`help: give the tab a data contract (Panel::serve and Panel::remote)`. The
+generated backoffice line calls it only when the project has
+`backoffice-standalone`. The application binary has no panel wire, so the
+line does nothing there.
+
+#### 8.9.6 Do the four fit together?
+
+Yes. 1c, 2b, 3a and 4a all follow from B, and none edits the admin's file.
+Each request in the binary:
+
+1. The binary's door answers `/up` and `/readyz` (S18), and 503 on the
+   mount until the last `Hello` passed.
+2. It reads the session cookie that `Welcome::sign_in` names, and asks for
+   the card (`WireClient::staff`, cached as S6 says). No card: the binary
+   answers its own 403 page with the sign-in link (S11).
+3. It runs the CSRF hook through a plugin app of one plugin,
+   `brocanth_middleware::Csrf`.
+4. It builds the context: `AdminSettings::provide` (2b) and
+   `brocanth_auth::ResolvedStaff(Staff::from_parts(..))` (new S19), then
+   `Ctx::new(..).with_plugins(builder.build())`.
+5. It dispatches the route table that `plugins::admin::mount` filled,
+   inside `wire::with_cookies`.
+
+Two items are not in the four points:
+
+- **The principal.** The admin's file asks `superuser::staff(ctx)`, which
+  reads the auth store through `plugins::auth::Services`
+  (`crates/brocanth-auth/src/scaffold/staff.rs:194-201`). In the binary
+  that item is absent, so every request is anonymous. New S19: with
+  `backoffice-standalone`, the superuser file declares
+  `ProvidesContext<brocanth_auth::ResolvedStaff>`, writes nothing in the
+  application, and `staff` returns that item first when it is there. Only
+  the binary writes it, after the application resolved the session over
+  the signed wire. A test asserts that the application's context never
+  holds it.
+- **`Staff::from_card` and a store-free feature (S4, S12).** `Staff` has
+  private fields (`crates/brocanth-auth/src/staff.rs:61-66`), so
+  `brocanth-auth` gains `Staff::from_parts(account, superuser, roles,
+  permissions)` under `runtime`. It cannot take a `StaffCard`:
+  `brocanth-auth` does not depend on `brocanth-backoffice`. The binary maps
+  the card (`created_at` is the epoch: the card carries no date). The
+  store-free feature goes. Cargo unifies features per package, and the
+  binary shares the package, so `postgres` (`brocanth-auth/Cargo.toml:247`)
+  is on for it anyway. The same holds for the panel crates of S2: a test
+  that builds each `admin` feature alone proves nothing for this binary.
+
+One more change in `brocanth-backoffice`: `WireClient::hello` keeps its
+first answer for the process, a failure too (`wire/client.rs:278-312`).
+S18 needs a retry, so the client keeps only a passing `Hello`.
+
+#### 8.9.7 Changed decisions
+
+| | Was | Now | Reason |
+|---|---|---|---|
+| S2 | The binary links the admin, the wire client, the admin's files and each panel crate's `admin` feature without its backend. | The binary compiles the application's modules as the linked one does, registers no plugin, opens no pool, and refuses a setting of another section (3a). | Features unify per package, so a backend compiles anyway; the owner's property is operational (§8.3 S2). |
+| S3 | The admin's files compile against a generated facade. | No facade: the real `pages`, the real `admin_panels`, and a context filled by hand (1c, 2b, 4a). | The names the admin's file reaches include the developer's code; one copy cannot drift. |
+| S4 | `Staff::from_card`. | `Staff::from_parts` in `brocanth-auth`; the binary maps the card. | `brocanth-auth` does not depend on `brocanth-backoffice`. |
+| S11 | The binary adds a sign-in link to the admin's 403 page; "Log out" drops the card and posts to `logout_path`. | The binary answers a request with no card with a 403 page of its own, with the link, before the admin. "Log out" waits (question 6). | The admin's 403 page has no slot for a link, and the admin has no log-out link. |
+| S12 | The binary does not link the runtime of `auth`; a store-free feature. | The binary holds no auth secret and calls no auth store. No store-free feature. | One package, unified features (8.9.6). |
+| S18 | `/readyz` follows the last `Hello`. | Also: the client retries a failed `Hello`, and the mount answers 503 until one passed. | The client keeps a failed `Hello` forever, and the admin keeps its first build. |
+| S19 | (new) | With `backoffice-standalone`, `superuser::staff` returns `ResolvedStaff` first; only the binary writes it. | The admin's file reads its principal there, and must not change. |
+| S20 | (new) | With `backoffice-standalone`, `admin_panels` calls `remote_tabs_only()`. | Question 3 of §8.7, as the owner answered it. |
+
+#### 8.9.8 Steps
+
+Each step ends with the workspace gate green. A step that touches a shape
+builds it with `BROCANTH_BUILD=1`.
+
+| Step | Work | Ends with | Hours |
+|---|---|---|---|
+| 1 | `Staff::from_parts`, `ResolvedStaff` (auth); `Hello` retried (backoffice); `AdminConfig::remote_tabs_only` (admin) | unit tests per item | 4 |
+| 2 | `brocanth_backoffice::standalone`: the door (probes, the `Hello` loop every 5 s, 503 before ready, the cookie and the card, the 403 page, `with_cookies`), the settings refusal of 3a | `tests/standalone.rs` on a real socket against a `WireServer` | 6 |
+| 3 | The `backoffice-standalone` module: the standalone `src/bin/backoffice.rs` (`APP_MODS`, the CSRF app, the table from `plugins::admin::mount`, the context of 8.9.6, serve and drain on SIGTERM); S19 in the superuser file; S20 in the backoffice line; `AGENTS.md` | golden `backoffice-standalone.txt`; the shape builds; the 4 backoffice goldens and the 32 CLI goldens do not change | 7 |
+| 4 | The generated test of the shape (8.9.9) | it passes in the built shape, without and with a database | 4 |
+| 5 | `brocanth add backoffice-standalone` on a `backoffice` project and `remove`: the binary changes form; an unedited superuser file is rewritten, an edited one gets the lines in a `help:` | CLI tests | 2 |
+| 6 | The live run and the image test (8.9.9), as a mise task | both run green on a laptop | 5 |
+| 7 | Docs: §8.8 row 4, ADR 16 status, the module page | | 2 |
+| | **Total** | | **30** |
+
+The first estimate was 20 hours. The difference: the door's readiness and
+403 page in a crate of their own (step 2), the superuser change (S19), the
+`add`/`remove` path (step 5), and the live and image tests (step 6),
+which §8.6 did not cost.
+
+Step 3 starts with a spike: the binary skeleton in the `backoffice-staff`
+shape, built. It proves 1c and 2b before the rest is written. If it fails,
+stop and come back to the owner with A.
+
+#### 8.9.9 Test plan
+
+- **`brocanth-backoffice` (`tests/standalone.rs`, a real socket).**
+  `/up` answers 200 at once. `/readyz` and the mount answer 503 while the
+  application is down, and 200 within 5 s after it starts. A request with
+  no session cookie gets 403 and a link to `<login_path>?next=<path>`. A
+  card is asked once per TTL. A flag of `[db]` stops the start with a
+  `help:` line.
+- **The shape `backoffice-standalone`** (`config`, `commands`, `db`,
+  `model`, `auth`, `auth-screens` and what it needs, `superuser`, `roles`,
+  `admin`, `admin-model`, `policy`, `rls`, `flags`, `openapi`,
+  `observability-health`, `docker-kubernetes`, `backoffice`,
+  `backoffice-standalone`): golden, rustfmt, built with
+  `BROCANTH_BUILD=1`.
+- **Its generated test, in one process.** The application from
+  `app::build()` serves the wire on a socket; the binary's handler runs
+  beside it. Without a database, the principals are a closure, as in the
+  S14 test: the 403 page and its link for no cookie; the admin index (200)
+  and each tab through the wire for a session, each one counted as a wire
+  call; a POST with no CSRF token refused; the application's context never
+  holds `ResolvedStaff`. With `BROCANTH_TEST_DATABASE_URL`, in a schema of
+  its own: sign up and sign in on the application, make the account a
+  superuser, follow the link of the 403 page, read the index and the roles
+  tab through the binary.
+- **The live run** (`mise run standalone`, nightly and on demand, as
+  `embedded`). Generate the shape into `target/generated`, build both
+  binaries, migrate against the Postgres service, make a superuser. Start
+  the application with `--backoffice.wire=true`,
+  `--backoffice.embedded=false`, `--backoffice.wire_addr=127.0.0.1:3002`
+  and the secret file; start the binary with
+  `--backoffice.data_url=http://127.0.0.1:3002`, with no database variable
+  in its environment. Check: `/readyz` 200; `/admin` with no cookie 403
+  with the link; sign in on the application (the CSRF cookie, then the
+  form); `/admin` with that cookie 200; stop the application: the binary's
+  `/readyz` 503 within 10 s and `/up` 200; start it again: ready again.
+  `backoffice --settings` prints no `[db]` key.
+- **The image.** The known limit: a project generated for a build has
+  absolute `path` dependencies on this checkout
+  (`crates/brocanth-cli/src/commands/create.rs:2016-2026`), outside the
+  Docker build context. The test works around it without a CLI change:
+  copy `git archive HEAD` into the generated project as
+  `vendor/brocanth` (the generated `.dockerignore` does not exclude it),
+  rewrite the checkout's path in `Cargo.toml` to `vendor/brocanth`, then
+  `docker build`. Run two containers from the image (the second with
+  `/app/backoffice`) and Postgres, and run the checks of the live run with
+  `curl`. Nightly and on demand: the build downloads the pinned base images
+  and the git dependencies. The goldens of phase 6 still check the
+  Dockerfile and the manifest on each pull request.
+
+#### 8.9.10 Open questions for the owner
+
+1. **B (compile everything, run nothing) over A (a facade)?**
+   Recommended: B. Trade-off: an admin line that reads application state
+   (`ctx.db()`, a plugin's item) builds and then fails when it runs, with
+   a 500 and its `help:` line, where A fails the build. The second binary
+   compiles as much as the linked one does today. In return, nothing is
+   copied and no admin file changes.
+2. **S19 only with `backoffice-standalone`, or in every superuser file?**
+   Recommended: only with it. Trade-off: two forms of the superuser file
+   to test, and `add`/`remove` rewrite it. Always would change every
+   golden with `superuser` and put an unused item in every application.
+3. **A setting of another section in a shared config file: refuse or
+   ignore?** Recommended: refuse a secret of another section from any
+   layer, and a flag or variable of another section; ignore a plain value
+   of another section in a config file. Trade-off: one image ships one
+   `config/`, so a strict rule would make every config file split in two.
+   A `[db]` URL in a file still stops the binary.
+4. **Where does the image test run?** Recommended: nightly and on demand.
+   Trade-off: a broken image shows up a day late. On each pull request it
+   costs a full image build and the downloads.
+5. **Where does the live run run?** Recommended: nightly and on demand,
+   with the image test. Trade-off as in 4; the in-process generated test
+   covers the same paths without the processes.
+6. **"Log out" in the binary (S11 step 3)?** Recommended: later. The
+   admin has no log-out link today, so nothing calls it. Building one costs
+   about 2 hours: a link in the admin's header, the card dropped, a post to
+   `logout_path`.
+7. **Still open from phase 1: the database half of the S14 test.** A shape
+   lists no model. Recommended: leave it to a project test over
+   `wire_source`; the standalone shape's database test reads the roles tab
+   instead, which needs no model.
