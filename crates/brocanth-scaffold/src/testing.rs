@@ -567,6 +567,40 @@ pub fn write(dir: &Path, files: &Files) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A `cargo` command for a generated project, run from a test.
+///
+/// `cargo test` gives the test process the variables of the crate under
+/// test: `CARGO_MANIFEST_DIR`, `CARGO_PKG_NAME` and others. A cargo started
+/// from that process inherits them, and a build script that reruns when one
+/// changes (`ring` does, for `CARGO_MANIFEST_DIR`) reruns at each test of
+/// another crate, with every crate above it. In a shared target directory,
+/// that rebuilt `ring`, `rustls` and `sqlx` again and again. This command
+/// leaves those variables out, so each project sees the same environment.
+/// It also leaves out `CARGO_TARGET_DIR`: the caller names the target
+/// directory.
+#[must_use]
+pub fn cargo() -> Command {
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    for (name, _) in std::env::vars_os() {
+        let name = name.to_string_lossy();
+        let of_the_test = [
+            "CARGO_MANIFEST_",
+            "CARGO_PKG_",
+            "CARGO_BIN_",
+            "CARGO_CRATE_",
+            "CARGO_PRIMARY_PACKAGE",
+            "CARGO_TARGET_DIR",
+            "CARGO_TARGET_TMPDIR",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix));
+        if of_the_test {
+            command.env_remove(&*name);
+        }
+    }
+    command
+}
+
 /// Writes the project into a fresh directory under the system's temporary
 /// directory and runs `cargo test` in it: cargo builds the project, then
 /// runs the tests the generator wrote into it. A build alone proves the
@@ -615,15 +649,11 @@ pub fn build(files: &Files) -> Result<(), String> {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     write(&dir, files).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     // Not the target directory of the test that runs it, so the build does
     // not wait on that lock: the project's own, or `BROCANTH_BUILD_TARGET`.
     let run = |args: &[&str]| {
-        let mut command = Command::new(&cargo);
-        command
-            .args(args)
-            .current_dir(&dir)
-            .env_remove("CARGO_TARGET_DIR");
+        let mut command = cargo();
+        command.args(args).current_dir(&dir);
         if let Some(target) = &shared {
             command.env("CARGO_TARGET_DIR", target);
         }
