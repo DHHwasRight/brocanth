@@ -859,6 +859,7 @@ dependencies = [
  "brocanth-admin-model",
  "brocanth-backoffice",
  "brocanth-cli",
+ "brocanth-config",
  "brocanth-db",
  "brocanth-flags",
  "brocanth-model",

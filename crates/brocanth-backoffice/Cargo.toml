@@ -42,6 +42,11 @@ wire = [
     "dep:reqwest",
     "dep:tokio",
 ]
+# `standalone`: the door of the standalone backoffice binary
+# (docs/backoffice.md §8.9): the probes, the `Hello` loop, the sign-in
+# page, and the refusal of a setting the binary must not hold. The
+# `backoffice-standalone` module turns it on.
+standalone = ["wire", "dep:brocanth-config"]
 scaffold = ["dep:brocanth-scaffold"]
 
 [dependencies]
@@ -83,6 +88,10 @@ tokio = { version = "1", default-features = false, features = [
     "sync",
 ], optional = true }
 
+# `standalone`: where each setting came from, to refuse one of another
+# section. No parser: the generated loader reads the files.
+brocanth-config = { path = "../brocanth-config", version = "0.1.0", default-features = false, optional = true }
+
 # Optional, and off. See the `scaffold` feature.
 brocanth-scaffold = { workspace = true, optional = true }
 
@@ -114,7 +123,7 @@ brocanth-server = { workspace = true }
 brocanth-flags = { workspace = true, features = ["admin"] }
 # The module, generated into a project by the CLI's generator, and its
 # goldens. A cycle through dev-dependencies, which cargo allows.
-brocanth-backoffice = { path = ".", features = ["scaffold"] }
+brocanth-backoffice = { path = ".", features = ["scaffold", "standalone"] }
 brocanth-scaffold = { workspace = true, features = ["testing"] }
 brocanth-cli = { path = "../brocanth-cli" }
 

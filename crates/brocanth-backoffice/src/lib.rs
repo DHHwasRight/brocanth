@@ -33,6 +33,11 @@
 //! serves only the admin's mount. [`Gate`] decides which paths an application
 //! answers, from its [`Role`].
 //!
+//! **The standalone binary** (`standalone`, feature `standalone`, off). The
+//! door of a backoffice binary that runs no plugin of the application: the
+//! probes, the `Hello` loop, the sign-in page, and the refusal of a setting
+//! it must not hold (docs/backoffice.md §8.9).
+//!
 //! The module that writes all of it into a project is [`scaffold`], behind
 //! the off-by-default `scaffold` feature.
 
@@ -49,6 +54,8 @@ pub mod gate;
 pub mod json;
 #[cfg(feature = "runtime")]
 pub mod server;
+#[cfg(feature = "standalone")]
+pub mod standalone;
 #[cfg(feature = "wire")]
 pub mod wire;
 
