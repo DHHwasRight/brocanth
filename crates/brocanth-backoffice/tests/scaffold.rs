@@ -191,6 +191,12 @@ fn the_development_backoffice_reads_a_file_of_its_own() {
         backoffice(&office, "data_url").as_str(),
         Some("http://127.0.0.1:3000")
     );
+    // The 403 page's sign-in link goes to the application of `mise run
+    // serve`, on its own port.
+    assert_eq!(
+        backoffice(&office, "app_url").as_str(),
+        Some("http://127.0.0.1:3000")
+    );
     let secret = backoffice(&office, "service_secret");
     assert!(secret.as_str().is_some_and(|s| s.len() >= 32), "{secret:?}");
     assert_eq!(secret, backoffice(&application, "service_secret"));

@@ -52,6 +52,9 @@ pub const OWN_SECTIONS: &[&str] = &["admin", "backoffice", "csrf", "server"];
 #[derive(Clone, Debug)]
 pub struct Door {
     inner: Arc<Inner>,
+    /// Where a browser reaches the application: an origin, or empty for
+    /// this binary's own host. See [`Door::app_url`].
+    app_url: Arc<str>,
 }
 
 #[derive(Debug)]
@@ -72,7 +75,22 @@ impl Door {
                 gate: Gate::new(Role::Backoffice, mount_at, true),
                 ready: AtomicBool::new(false),
             }),
+            app_url: Arc::from(""),
         }
+    }
+
+    /// The door, with the 403 page's sign-in link at `app_url`, the origin
+    /// where a browser reaches the application: `[backoffice] app_url`.
+    /// Empty: the link is a path on this binary's own host, as when one host
+    /// serves both (S11). In development the application listens on
+    /// another port. `next` stays a path either way.
+    ///
+    /// # Errors
+    ///
+    /// `app_url` is not an origin, with a `help:` line.
+    pub fn app_url(mut self, app_url: &str) -> Result<Door, String> {
+        self.app_url = Arc::from(check_app_url(app_url)?);
+        Ok(self)
     }
 
     /// The application's wire.
@@ -162,7 +180,7 @@ impl Door {
             .unwrap_or_default();
         match client.staff(&session).await {
             Err(error) => unavailable(&error),
-            Ok(None) => sign_in_page(&welcome.sign_in.login_path, &request),
+            Ok(None) => sign_in_page(&self.app_url, &welcome.sign_in.login_path, &request),
             Ok(Some(card)) => with_cookies(cookies, admin(request, card)).await,
         }
     }
@@ -196,9 +214,43 @@ pub fn sign_in_link(login_path: &str, path: &str, query: &str) -> String {
     format!("{login_path}?next={}", encode(&next))
 }
 
+/// Checks `[backoffice] app_url`: empty, or an origin, `http` or `https`,
+/// a host and an optional port, with no path, query, fragment or user.
+/// Answers it with no trailing `/`.
+///
+/// # Errors
+///
+/// It is not an origin, with a `help:` line.
+pub fn check_app_url(app_url: &str) -> Result<String, String> {
+    let url = app_url.trim();
+    if url.is_empty() {
+        return Ok(String::new());
+    }
+    let refuse = || {
+        format!(
+            "`[backoffice] app_url` is {app_url:?}, which is not an origin\n\
+             help: set it to where a browser reaches the application, such as \
+             http://127.0.0.1:3000, with no path, or leave it empty when one host serves both"
+        )
+    };
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))
+        .ok_or_else(refuse)?;
+    let host = rest.strip_suffix('/').unwrap_or(rest);
+    if host.is_empty() || host.contains(['/', '?', '#', '@']) || host.contains(char::is_whitespace)
+    {
+        return Err(refuse());
+    }
+    Ok(url.strip_suffix('/').unwrap_or(url).to_string())
+}
+
 /// The 403 page for a request with no member of staff behind it (S11).
-fn sign_in_page(login_path: &str, request: &Request) -> Response {
-    let link = sign_in_link(login_path, &request.path, &request.query);
+fn sign_in_page(app_url: &str, login_path: &str, request: &Request) -> Response {
+    let link = format!(
+        "{app_url}{}",
+        sign_in_link(login_path, &request.path, &request.query)
+    );
     let html = format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
@@ -340,6 +392,28 @@ mod tests {
             sign_in_link("/account/signin", "/admin", ""),
             "/account/signin?next=/admin"
         );
+    }
+
+    #[test]
+    fn an_app_url_is_an_origin() {
+        assert_eq!(check_app_url(""), Ok(String::new()));
+        assert_eq!(
+            check_app_url(" https://example.com/ ").as_deref(),
+            Ok("https://example.com")
+        );
+        assert_eq!(
+            check_app_url("http://[::1]:3000").as_deref(),
+            Ok("http://[::1]:3000")
+        );
+        for wrong in [
+            "example.com",
+            "https://",
+            "https://a/b",
+            "https://a?b",
+            "https://u@a",
+        ] {
+            assert!(check_app_url(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

@@ -1806,6 +1806,21 @@ Choices the code made:
     dependency on each run. Only a project built from a local checkout
     pays that cost, and it cannot use cargo-chef at all.
 
+15. **The sign-in link in development** (added 2026-11-30). The 403 page
+    linked to `/account/signin` on the backoffice's own port, so a browser
+    had to sign in on port 3000 by hand. `[backoffice] app_url` is the
+    origin where a browser reaches the application. Empty, the default,
+    keeps the link a path on the same host (S11). `config/backoffice.toml`
+    sets it to `http://127.0.0.1:3000`. The binary checks it at start:
+    `http` or `https`, a host and a port, and no path, query, fragment or
+    user. `next` stays a path, so the application's `local_path` check is
+    unchanged.
+
+    Reason: the setting is the operator's, not the request's, so it opens
+    no redirect. The wire's `data_url` cannot serve: in a deploy it is an
+    internal address that no browser reaches. A link built from the
+    request's `Host` would trust a header, and would still need the port.
+
 Left open, for the owner:
 
 - "Log out" in the binary (answer 6) is not built.

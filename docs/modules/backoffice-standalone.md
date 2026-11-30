@@ -52,7 +52,8 @@ Files:
   and `mise run serve` do.
 - `config/backoffice.toml` (with a config file): the binary's
   development environment. `[backoffice]` only: `addr`, `data_url` (the
-  application of `mise run serve`) and the development `service_secret`.
+  application of `mise run serve`), `app_url` (the same application, for
+  the sign-in link) and the development `service_secret`.
 
 What other modules write because it is here:
 
@@ -88,7 +89,9 @@ read (docs/backoffice.md §8.9, B). Each request:
 2. It reads the session cookie that `Hello` named, and asks the
    application who it is (`[backoffice] staff_ttl_secs` keeps the answer).
    Nobody: a 403 page of its own, with a link to the application's
-   sign-in page and `next`.
+   sign-in page and `next`. The link is a path on the same host, or at
+   `[backoffice] app_url` when it is set. `next` is always a path, which
+   the application accepts only on its own host.
 3. The CSRF hook runs, in an application of that one plugin.
 4. The context is filled by hand: the admin's settings, through the
    admin's own plugin, and the member of staff the application resolved.
@@ -118,6 +121,14 @@ side. The task sets `<APP>_ENV=backoffice`, so the binary reads
 the same development secret. A deploy gives both binaries a secret of its
 own (`--backoffice.service_secret_file`).
 
+In development the application listens on port 3000 and the backoffice
+on 3001. `config/backoffice.toml` sets `app_url` to the application, so
+the 403 page links to its sign-in page. Open the backoffice at
+`http://127.0.0.1:3001`: the session cookie is set for the host
+`127.0.0.1`, and a browser sends it to both ports. After the sign-in, the
+application sends you to `next` on its own port, where it serves the
+admin too (`embedded`). Go back to port 3001 for the backoffice.
+
 ## Limits
 
 - An admin line that reads application state (`ctx.db()`, a plugin's
@@ -125,8 +136,8 @@ own (`--backoffice.service_secret_file`).
   Read through the tab data contract instead.
 - A tab with no data contract is left out of the binary's admin, with a
   `help:` line at its first build.
-- Staff sign in on the application, on the same host (S11). "Log out" in
-  the binary is not built.
+- Staff sign in on the application, on the same host (S11), or at
+  `app_url`. "Log out" in the binary is not built.
 
 ## Tests
 

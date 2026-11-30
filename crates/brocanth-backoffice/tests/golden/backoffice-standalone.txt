@@ -2602,6 +2602,16 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "backoffice.app_url",
+        help: "Where a browser reaches the application, for the backoffice's sign-in link: an origin, such as http://127.0.0.1:3000. Empty means none.",
+        flag: true,
+        file: "src/modules/backoffice.rs",
+        flags: crate::modules::backoffice::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
         path: "backoffice.service_secret",
         help: "The secret both binaries sign the wire with: 32 bytes or more, such as `openssl rand -hex 32`. Empty means none.",
         flag: false,
@@ -3366,6 +3376,7 @@ fn defaults() -> Vec<(&'static str, String)> {
         ("backoffice.embedded", format!("{:?}", backoffice.embedded)),
         ("backoffice.wire", format!("{:?}", backoffice.wire)),
         ("backoffice.data_url", format!("{:?}", backoffice.data_url)),
+        ("backoffice.app_url", format!("{:?}", backoffice.app_url)),
         (
             "backoffice.service_secret",
             format!("{:?}", backoffice.service_secret),
@@ -3652,7 +3663,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 66f4d10b5b52040f
+// brocanth-digest: 0cdd074b279c5de8
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -4499,6 +4510,7 @@ pub mod backoffice {
         Embedded,
         Wire,
         DataUrl,
+        AppUrl,
         TxTimeoutSecs,
         TxMax,
         WireAddr,
@@ -4513,6 +4525,7 @@ pub mod backoffice {
                 Key::Embedded => "backoffice.embedded",
                 Key::Wire => "backoffice.wire",
                 Key::DataUrl => "backoffice.data_url",
+                Key::AppUrl => "backoffice.app_url",
                 Key::TxTimeoutSecs => "backoffice.tx_timeout_secs",
                 Key::TxMax => "backoffice.tx_max",
                 Key::WireAddr => "backoffice.wire_addr",
@@ -4553,7 +4566,7 @@ pub mod backoffice_standalone {
     }
 }
 
-// brocanth-digest: e546fef94172447f
+// brocanth-digest: 51b75fe8edc48f35
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -5444,6 +5457,9 @@ wire = true
 # Where the backoffice binary reads the admin's rows: the application's URL, such as http://127.0.0.1:3000. Needs service_secret. Empty means none.
 # Read by src/bin/backoffice.rs only. Empty: it reads them itself, as the application does.
 # data_url = ""
+# Where a browser reaches the application, for the backoffice's sign-in link: an origin, such as http://127.0.0.1:3000. Empty means none.
+# Read by src/bin/backoffice.rs only. Empty: the link stays on the backoffice's own host, which serves both behind one proxy.
+# app_url = ""
 # The secret both binaries sign the wire with: 32 bytes or more, such as `openssl rand -hex 32`. Empty means none.
 service_secret = "development only: never the secret of a deployed wire"
 # Seconds the application keeps an idle transaction of the wire before it rolls it back.
@@ -5680,6 +5696,10 @@ CMD ["/app/my-blog", "serve"]
 addr = "127.0.0.1:3001"
 # The application of `mise run serve`, which serves the wire in development.
 data_url = "http://127.0.0.1:3000"
+# Where the 403 page sends a browser to sign in: the same application, on its
+# own port. Open the backoffice at 127.0.0.1 too, so the session cookie that
+# the application sets reaches it.
+app_url = "http://127.0.0.1:3000"
 # The secret config/development.toml serves the wire with. Development only:
 # a deploy gives both binaries a secret of its own, with
 # --backoffice.service_secret_file.
@@ -8928,6 +8948,9 @@ pub struct Settings {
     /// Where the backoffice binary reads the admin's rows: the
     /// application's URL. `None`: it reads them itself.
     pub data_url: Option<String>,
+    /// Where a browser reaches the application, for the backoffice's
+    /// sign-in link: an origin. `None`: the backoffice's own host.
+    pub app_url: Option<String>,
     /// The secret both binaries sign the wire with. Only from a file, a
     /// variable or `--backoffice.service_secret_file`/`_env`.
     pub service_secret: Option<String>,
@@ -8952,6 +8975,7 @@ impl std::fmt::Debug for Settings {
             .field("embedded", &self.embedded)
             .field("wire", &self.wire)
             .field("data_url", &self.data_url)
+            .field("app_url", &self.app_url)
             .field(
                 "service_secret",
                 &self.service_secret.as_ref().map(|_| "<redacted>"),
@@ -8971,6 +8995,7 @@ impl Default for Settings {
             embedded: true,
             wire: false,
             data_url: None,
+            app_url: None,
             service_secret: None,
             tx_timeout_secs: 30,
             tx_max: 32,
@@ -9831,9 +9856,9 @@ impl Office {
         Office::over(client, layers)
     }
 
-    /// Built over `client`, the application's wire, with the admin's and the
-    /// CSRF hook's settings from `layers`. [`Office::new`] calls it; a test
-    /// passes a client of its own.
+    /// Built over `client`, the application's wire, with the admin's, the
+    /// CSRF hook's and the sign-in link's settings from `layers`.
+    /// [`Office::new`] calls it; a test passes a client of its own.
     ///
     /// The admin's route table is built with `client` in scope, so
     /// `plugins::admin_panels` puts the admin's rows, tabs and journal on
@@ -9841,7 +9866,8 @@ impl Office {
     ///
     /// # Errors
     ///
-    /// A section that does not parse, or a route table that does not build.
+    /// A section that does not parse, an `app_url` that is not an origin, or
+    /// a route table that does not build.
     pub fn over(client: WireClient, layers: &crate::plugins::Layers) -> Result<Office, String> {
         let at = crate::modules::admin::MODULE.mount_at;
         let mut routes = Router::builder();
@@ -9852,6 +9878,8 @@ impl Office {
         let router = routes.build().map_err(|e| e.to_string())?;
         let admin =
             crate::plugins::admin::AdminSettings::new(crate::plugins::admin_settings(layers)?);
+        let app_url = crate::plugins::backoffice_settings(layers)?.app_url;
+        let door = Door::new(client, at).app_url(app_url.as_deref().unwrap_or_default())?;
         let csrf = AppBuilder::new()
             .plugin_hooking(brocanth_middleware::Csrf::new(
                 crate::plugins::csrf_settings(layers)?,
@@ -9859,7 +9887,7 @@ impl Office {
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Office {
-            door: Door::new(client, at),
+            door,
             router,
             admin,
             csrf,
@@ -10314,7 +10342,8 @@ mod tests {
     /// `config/backoffice.toml` and not `config/development.toml`, which
     /// holds `[db] url`. Its settings pass the binary's own refusal, and it
     /// signs the wire with the secret the development application serves it
-    /// with. Read from the files alone, with no variable of whoever runs it.
+    /// with. Its 403 page links to that application's sign-in page. Read
+    /// from the files alone, with no variable of whoever runs it.
     #[test]
     fn mise_run_backoffice_starts_beside_the_development_application() {
         let load = |env: &str| {
@@ -10333,6 +10362,9 @@ mod tests {
         assert!(serves.wire, "the development application serves the wire");
         assert!(reads.service_secret.is_some());
         assert_eq!(reads.service_secret, serves.service_secret);
+        // The 403 page links to the sign-in of that same application.
+        assert!(reads.app_url.is_some());
+        assert_eq!(reads.app_url, reads.data_url);
     }
 
     /// The accounts of the application, over a schema of their own in the
@@ -12917,7 +12949,8 @@ it in `<APP>_ENV=backoffice`, which reads `config/backoffice.toml`, beside
 `mise run serve`, whose development file serves the wire with the same
 development secret. `--settings` shows what it reads.
 
-Staff sign in on the application; the backoffice's 403 page links there.
+Staff sign in on the application; the backoffice's 403 page links there,
+at `[backoffice] app_url` when the application is on another origin.
 A tab with no data contract is left out of its admin, with a `help:`
 line. An admin line that reads application state (`ctx.db()`, a plugin's
 item) builds and then fails there with a 500: read through the tab data
@@ -12953,7 +12986,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 9620e540388e6a42 -->
+<!-- brocanth-digest: 8afd12ece291d412 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.

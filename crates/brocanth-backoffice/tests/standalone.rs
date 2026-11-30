@@ -201,6 +201,49 @@ async fn nobody_gets_the_sign_in_link_and_staff_get_the_admin() {
     );
 }
 
+/// With `[backoffice] app_url`, the 403 page links to the application's
+/// sign-in page at that origin: in development the application listens on
+/// another port. `next` stays a path, which the application accepts only
+/// on its own host (S11). A URL that is not an origin stops the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sign_in_link_reaches_the_application_at_its_url() {
+    let addr = free_addr();
+    let asked = Asked::default();
+    let _serving = application(addr.clone(), &asked);
+    let elsewhere = door(&addr)
+        .app_url("http://127.0.0.1:3000/")
+        .expect("an origin");
+    elsewhere.hello().await.expect("the application answers");
+
+    let page = body(&get(&elsewhere, "/admin/post", None).await);
+    assert!(
+        page.contains("href=\"http://127.0.0.1:3000/account/signin?next=/admin/post\""),
+        "{page}"
+    );
+
+    for wrong in [
+        "127.0.0.1:3000",
+        "ftp://127.0.0.1",
+        "http://",
+        "http://127.0.0.1:3000/account",
+        "http://127.0.0.1:3000?next=x",
+        "http://127.0.0.1:3000#x",
+        "http://me@127.0.0.1:3000",
+    ] {
+        let refused = door(&addr)
+            .app_url(wrong)
+            .expect_err(&format!("{wrong} is not an origin"));
+        assert!(refused.contains("help:"), "{refused}");
+    }
+    let same_host = door(&addr).app_url("").expect("empty is the same host");
+    same_host.hello().await.expect("the application answers");
+    let page = body(&get(&same_host, "/admin", None).await);
+    assert!(
+        page.contains("href=\"/account/signin?next=/admin\""),
+        "{page}"
+    );
+}
+
 /// A loader with no file and no variable of the process.
 fn loader() -> Loader {
     Loader::new("my-app")

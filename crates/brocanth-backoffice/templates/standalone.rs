@@ -96,9 +96,9 @@ impl Office {
         Office::over(client, layers)
     }
 
-    /// Built over `client`, the application's wire, with the admin's and the
-    /// CSRF hook's settings from `layers`. [`Office::new`] calls it; a test
-    /// passes a client of its own.
+    /// Built over `client`, the application's wire, with the admin's, the
+    /// CSRF hook's and the sign-in link's settings from `layers`.
+    /// [`Office::new`] calls it; a test passes a client of its own.
     ///
     /// The admin's route table is built with `client` in scope, so
     /// `plugins::admin_panels` puts the admin's rows, tabs and journal on
@@ -106,7 +106,8 @@ impl Office {
     ///
     /// # Errors
     ///
-    /// A section that does not parse, or a route table that does not build.
+    /// A section that does not parse, an `app_url` that is not an origin, or
+    /// a route table that does not build.
     pub fn over(client: WireClient, layers: &crate::plugins::Layers) -> Result<Office, String> {
         let at = crate::modules::admin::MODULE.mount_at;
         let mut routes = Router::builder();
@@ -117,6 +118,8 @@ impl Office {
         let router = routes.build().map_err(|e| e.to_string())?;
         let admin =
             crate::plugins::admin::AdminSettings::new(crate::plugins::admin_settings(layers)?);
+        let app_url = crate::plugins::backoffice_settings(layers)?.app_url;
+        let door = Door::new(client, at).app_url(app_url.as_deref().unwrap_or_default())?;
         let csrf = AppBuilder::new()
             .plugin_hooking(brocanth_middleware::Csrf::new(
                 crate::plugins::csrf_settings(layers)?,
@@ -124,7 +127,7 @@ impl Office {
             .build()
             .map_err(|e| e.to_string())?;
         Ok(Office {
-            door: Door::new(client, at),
+            door,
             router,
             admin,
             csrf,

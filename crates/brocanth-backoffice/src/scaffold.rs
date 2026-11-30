@@ -168,6 +168,13 @@ fn settings(standalone: bool) -> Vec<Setting> {
         )
         .optional()
         .note("Read by src/bin/backoffice.rs only. Empty: it reads them itself, as the application does."),
+        Setting::text(
+            "app_url",
+            "",
+            "Where a browser reaches the application, for the backoffice's sign-in link: an origin, such as http://127.0.0.1:3000.",
+        )
+        .optional()
+        .note("Read by src/bin/backoffice.rs only. Empty: the link stays on the backoffice's own host, which serves both behind one proxy."),
         secret,
         Setting::integer(
             "tx_timeout_secs",
@@ -512,6 +519,10 @@ const DEVELOPMENT_TOML: &str = r#"# The standalone backoffice binary in developm
 addr = "@ADDR@"
 # The application of `mise run serve`, which serves the wire in development.
 data_url = "http://127.0.0.1:3000"
+# Where the 403 page sends a browser to sign in: the same application, on its
+# own port. Open the backoffice at 127.0.0.1 too, so the session cookie that
+# the application sets reaches it.
+app_url = "http://127.0.0.1:3000"
 # The secret config/development.toml serves the wire with. Development only:
 # a deploy gives both binaries a secret of its own, with
 # --backoffice.service_secret_file.
@@ -545,7 +556,8 @@ const STANDALONE_AGENTS: &str = "\n\
     `mise run serve`, whose development file serves the wire with the same\n\
     development secret. `--settings` shows what it reads.\n\
     \n\
-    Staff sign in on the application; the backoffice's 403 page links there.\n\
+    Staff sign in on the application; the backoffice's 403 page links there,\n\
+    at `[backoffice] app_url` when the application is on another origin.\n\
     A tab with no data contract is left out of its admin, with a `help:`\n\
     line. An admin line that reads application state (`ctx.db()`, a plugin's\n\
     item) builds and then fails there with a 500: read through the tab data\n\
@@ -798,6 +810,9 @@ pub struct Settings {
     /// Where the backoffice binary reads the admin's rows: the
     /// application's URL. `None`: it reads them itself.
     pub data_url: Option<String>,
+    /// Where a browser reaches the application, for the backoffice's
+    /// sign-in link: an origin. `None`: the backoffice's own host.
+    pub app_url: Option<String>,
     /// The secret both binaries sign the wire with. Only from a file, a
     /// variable or `--backoffice.service_secret_file`/`_env`.
     pub service_secret: Option<String>,
@@ -820,6 +835,7 @@ impl Default for Settings {
             embedded: true,
             wire: false,
             data_url: None,
+            app_url: None,
             service_secret: None,
             tx_timeout_secs: 30,
             tx_max: 32,
