@@ -61,8 +61,8 @@ What other modules write because it is here:
   calls `plugins::backoffice_standalone`; with a config file, `wire = true`
   and the same development `service_secret` in `config/development.toml`; in `plugins::admin_panels`, the
   admin's rows, tabs and journal on the binary's own client of the wire,
-  and `remote_tabs_only()`; the `standalone` feature of
-  `brocanth-backoffice`.
+  its "Log out" button, and `remote_tabs_only()`; the `standalone`
+  feature of `brocanth-backoffice`.
 - `superuser`: `staff` returns `brocanth_auth::ResolvedStaff` first when
   it is on the context, and the plugin declares it (S19). Only the
   standalone binary writes it.
@@ -96,6 +96,14 @@ read (docs/backoffice.md §8.9, B). Each request:
 4. The context is filled by hand: the admin's settings, through the
    admin's own plugin, and the member of staff the application resolved.
 5. The route table that `plugins::admin::mount` filled answers.
+
+"Log out": the admin's sidebar has a "Log out" button in the binary. It
+posts to `<mount_at>/_logout`. The door drops the member of staff it keeps
+for the session, and answers 307 to the application's sign-out
+(`logout_path`, at `app_url` when it is set). With a 307 the browser
+posts the same form there, CSRF field included, and the application ends
+the session and clears its cookie. The application binary draws no
+button.
 
 It reads `[admin]`, `[backoffice]`, `[csrf]` and `[server]` only. A flag
 or a variable of any other section stops the start, and so does a secret
@@ -136,8 +144,12 @@ admin too (`embedded`). Go back to port 3001 for the backoffice.
   Read through the tab data contract instead.
 - A tab with no data contract is left out of the binary's admin, with a
   `help:` line at its first build.
-- Staff sign in on the application, on the same host (S11), or at
-  `app_url`. "Log out" in the binary is not built.
+- Staff sign in and sign out on the application, on the same host (S11),
+  or at `app_url`.
+- After "Log out", the application can keep the member of staff that the
+  wire resolved for up to `staff_ttl_secs` (5). The browser no longer
+  sends the cookie, so only a copy of the cookie reaches the admin in that
+  time.
 
 ## Tests
 

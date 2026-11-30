@@ -17,6 +17,9 @@
 //!   of its own with a link to the application's sign-in page and `next`
 //!   (S11). With a member of staff, it runs the admin inside
 //!   [`with_cookies`], so each wire call carries the session (S5).
+//! - "Log out" posts to [`log_out_path`]: the door drops the card it keeps
+//!   for the session and sends the browser on to the application's
+//!   `logout_path` (answer 6 of §8.9.10).
 //! - [`refuse_foreign`] stops the start when the binary was given a setting
 //!   it must not hold: a flag or a variable of any section but its own, or
 //!   a secret of any other section from any layer (S2, answer 3 of
@@ -26,6 +29,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use brocanth::routing::Verb;
 use brocanth_config::{Config, Provenance};
 use brocanth_server::{Request, Response};
 
@@ -39,6 +43,12 @@ pub const LIVE_PATH: &str = "/up";
 /// The readiness probe: 200 while the last `Hello` to the application
 /// passed, 503 otherwise.
 pub const READY_PATH: &str = "/readyz";
+
+/// Where the admin's "Log out" button posts, under the admin's mount
+/// `mount_at`. The `_` keeps it apart from a model's or a tab's key.
+pub fn log_out_path(mount_at: &str) -> String {
+    format!("{}/_logout", mount_at.trim_end_matches('/'))
+}
 
 /// How often the door sends `Hello` to the application (S18).
 pub const HELLO_EVERY: Duration = Duration::from_secs(5);
@@ -62,6 +72,8 @@ struct Inner {
     client: WireClient,
     gate: Gate,
     ready: AtomicBool,
+    /// [`log_out_path`] of the admin's mount.
+    log_out: String,
 }
 
 impl Door {
@@ -74,6 +86,7 @@ impl Door {
                 client,
                 gate: Gate::new(Role::Backoffice, mount_at, true),
                 ready: AtomicBool::new(false),
+                log_out: log_out_path(mount_at),
             }),
             app_url: Arc::from(""),
         }
@@ -143,10 +156,13 @@ impl Door {
     /// Answers one request.
     ///
     /// The probes first; a path outside the admin's mount is 404; the mount
-    /// answers 503 until a `Hello` passed. Then the member of staff behind
-    /// the session cookie: nobody is the 403 page with the sign-in link,
-    /// and a member of staff runs `admin` with the request and their card,
-    /// inside [`with_cookies`].
+    /// answers 503 until a `Hello` passed. A POST to [`log_out_path`] drops
+    /// the session's card and answers 307 to the application's
+    /// `logout_path`: the browser posts the same form there, with its CSRF
+    /// field, and the application ends the session. Then the member of
+    /// staff behind the session cookie: nobody is the 403 page with the
+    /// sign-in link, and a member of staff runs `admin` with the request
+    /// and their card, inside [`with_cookies`].
     pub async fn answer<F, Fut>(&self, request: Request, admin: F) -> Response
     where
         F: FnOnce(Request, StaffCard) -> Fut,
@@ -178,6 +194,15 @@ impl Door {
             .as_deref()
             .and_then(|header| cookie_value(header, &welcome.sign_in.cookie))
             .unwrap_or_default();
+        if request.verb == Verb::Post && request.path == self.inner.log_out {
+            client.forget(&session);
+            return Response::text(307, "")
+                .with_header(
+                    "location",
+                    &format!("{}{}", self.app_url, welcome.sign_in.logout_path),
+                )
+                .with_header("cache-control", "no-store");
+        }
         match client.staff(&session).await {
             Err(error) => unavailable(&error),
             Ok(None) => sign_in_page(&self.app_url, &welcome.sign_in.login_path, &request),

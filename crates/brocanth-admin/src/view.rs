@@ -276,6 +276,11 @@ pub struct Chrome {
     /// The application's front page, for a "View site" link. Django's
     /// `site_url`. `None` draws no link.
     pub site_url: Option<String>,
+    /// Where the "Log out" button posts, as [`AdminConfig::log_out`] set
+    /// it. `None` draws no button.
+    ///
+    /// [`AdminConfig::log_out`]: crate::AdminConfig::log_out
+    pub log_out: Option<String>,
     /// Where the admin is mounted.
     pub base_path: String,
     /// The sidebar.

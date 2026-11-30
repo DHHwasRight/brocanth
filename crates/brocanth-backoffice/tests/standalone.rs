@@ -244,6 +244,54 @@ async fn the_sign_in_link_reaches_the_application_at_its_url() {
     );
 }
 
+/// "Log out" (answer 6 of §8.9.10): a POST to the door's log-out path
+/// drops the card it keeps for the session, and sends the browser on to the
+/// application's `logout_path` with a 307, so the browser posts the same
+/// form, CSRF token and all, there. The next request asks the application
+/// again.
+#[tokio::test(flavor = "multi_thread")]
+async fn log_out_drops_the_card_and_posts_on_to_the_application() {
+    let addr = free_addr();
+    let asked = Asked::default();
+    let _serving = application(addr.clone(), &asked);
+    let door = door(&addr);
+    door.hello().await.expect("the application answers");
+    let path = standalone::log_out_path(MOUNT);
+    assert_eq!(path, "/admin/_logout");
+
+    assert_eq!(get(&door, MOUNT, Some("session=editor")).await.status, 200);
+    let before = asked.load(Ordering::SeqCst);
+    assert_eq!(get(&door, MOUNT, Some("session=editor")).await.status, 200);
+    assert_eq!(asked.load(Ordering::SeqCst), before, "the card is kept");
+
+    let post = Request::new(Verb::Post, &path)
+        .with_header("cookie", "session=editor")
+        .with_header("content-type", "application/x-www-form-urlencoded");
+    let out = door.answer(post, admin).await;
+    assert_eq!(out.status, 307);
+    assert_eq!(out.header("location"), Some("/account/signout"));
+    assert_eq!(out.header("cache-control"), Some("no-store"));
+
+    assert_eq!(get(&door, MOUNT, Some("session=editor")).await.status, 200);
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        before + 1,
+        "the card was dropped"
+    );
+
+    // At `app_url`, on the application's origin.
+    let elsewhere = door
+        .clone()
+        .app_url("http://127.0.0.1:3000")
+        .expect("an origin");
+    let post = Request::new(Verb::Post, &path).with_header("cookie", "session=editor");
+    let out = elsewhere.answer(post, admin).await;
+    assert_eq!(
+        out.header("location"),
+        Some("http://127.0.0.1:3000/account/signout")
+    );
+}
+
 /// A loader with no file and no variable of the process.
 fn loader() -> Loader {
     Loader::new("my-app")

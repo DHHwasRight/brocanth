@@ -227,7 +227,9 @@ const REMOTE_TABS_ONLY: &str =
     // wire: the rows, the tabs and the journal go through it
     // (`plugins::backoffice_standalone`). It runs no plugin, so it keeps only
     // the tabs that cross the wire, and logs a line for each one it leaves
-    // out. The application binary has no wire, and there both do nothing
+    // out. Its \"Log out\" posts to the binary's door, which drops the card it
+    // keeps and sends the browser on to the application's sign-out. The
+    // application binary has no wire, and there both do nothing
     // (docs/backoffice.md §8.9, S20).
     if let Some(client) = brocanth_backoffice::standalone::building_client() {
         let rows = client.clone();
@@ -236,7 +238,10 @@ const REMOTE_TABS_ONLY: &str =
                 brocanth_backoffice::Contracted::over(rows.clone().shared()).shared()
             })
             .panels_through(client.panels())
-            .journal_through(client.journal());
+            .journal_through(client.journal())
+            .log_out(brocanth_backoffice::standalone::log_out_path(
+                crate::modules::admin::MODULE.mount_at,
+            ));
     }
     config = config.remote_tabs_only();
 ";
@@ -558,6 +563,8 @@ const STANDALONE_AGENTS: &str = "\n\
     \n\
     Staff sign in on the application; the backoffice's 403 page links there,\n\
     at `[backoffice] app_url` when the application is on another origin.\n\
+    Its \"Log out\" drops the member of staff it keeps and posts on to the\n\
+    application's sign-out.\n\
     A tab with no data contract is left out of its admin, with a `help:`\n\
     line. An admin line that reads application state (`ctx.db()`, a plugin's\n\
     item) builds and then fails there with a 500: read through the tab data\n\

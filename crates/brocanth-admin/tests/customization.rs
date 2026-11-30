@@ -355,6 +355,27 @@ fn the_user_links_name_who_is_signed_in() {
     assert!(!index(&admin).text().contains("Signed in"));
 }
 
+/// `log_out` draws "Log out" as a form that posts, because a sign-out
+/// is a POST: a link would be one any page can make a browser follow. No
+/// `log_out`, no button: the admin has no authentication scheme of its own.
+#[test]
+fn a_log_out_path_draws_a_button_that_posts_there() {
+    let ada = User {
+        email: "ada@example.com",
+    };
+    let admin = blog(AdminConfig::new().log_out("/admin/_logout"));
+    let page = index_as(&admin, &ada);
+    page.assert_form_posts_to("/admin/_logout");
+    let form = page
+        .form_posting_to("/admin/_logout")
+        .expect("a form")
+        .html();
+    form.assert_button("Log out");
+
+    let page = index_as(&blog(AdminConfig::new()), &ada);
+    page.assert_no_button("Log out");
+}
+
 #[test]
 fn a_user_links_block_draws_what_the_application_has_and_keeps_the_layout() {
     use brocanth_admin::view::Chrome;

@@ -1,10 +1,11 @@
 use crate::view::Chrome;
 
 // The links about the person and the site: Django's `userlinks` block. The
-// admin has no authentication scheme, so it draws no "Log out": an
-// application that has one replaces this block and keeps the layout.
+// admin has no authentication scheme, so it draws "Log out" only when
+// `AdminConfig::log_out` says where to post. An application that wants
+// more replaces this block and keeps the layout.
 
-/// Who is signed in, and the "View site" link.
+/// Who is signed in, the "View site" link, and "Log out".
 pub fn Userlinks(ctx: &Chrome) -> Element {
     if let Some(user) = &ctx.user {
         <p class="m-0 px-6 text-sm text-ink-soft">Signed in as {user}</p>
@@ -14,5 +15,13 @@ pub fn Userlinks(ctx: &Chrome) -> Element {
     if let Some(href) = &ctx.site_url {
         <a class="block rounded-control px-3 py-1.5 text-sm no-underline text-ink-soft hover:text-ink hover:bg-stage"
            href={href}>View site</a>
+    }
+    // A form, not a link: a sign-out is a POST, and a link is one any page
+    // can make a browser follow.
+    if let Some(action) = &ctx.log_out {
+        <form class="m-0" method="post" action={action}>
+            <button class="block w-full text-left rounded-control px-3 py-1.5 text-sm text-ink-soft cursor-pointer hover:text-ink hover:bg-stage"
+                    type="submit">Log out</button>
+        </form>
     }
 }

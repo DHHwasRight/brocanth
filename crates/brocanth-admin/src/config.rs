@@ -810,6 +810,9 @@ pub struct AdminConfig {
     /// The application's front page, for a "View site" link. Django's
     /// `site_url`, except that the default here is no link.
     pub site_url: Option<String>,
+    /// Where the "Log out" button posts. `None` draws no button: the admin
+    /// has no authentication scheme of its own.
+    pub log_out: Option<String>,
     /// Stylesheets every screen links after the shipped one.
     pub stylesheets: Vec<String>,
     /// Scripts every screen loads with `defer`.
@@ -884,6 +887,7 @@ impl AdminConfig {
             header: None,
             index_title: None,
             site_url: None,
+            log_out: None,
             stylesheets: Vec::new(),
             scripts: Vec::new(),
             user_label: None,
@@ -1070,6 +1074,16 @@ impl AdminConfig {
     /// Adds a "View site" link to the sidebar, pointing at `href`.
     pub fn site_url(mut self, href: impl Into<String>) -> Self {
         self.site_url = Some(href.into());
+        self
+    }
+
+    /// Adds a "Log out" button to the sidebar: a form that posts to
+    /// `action`, because a sign-out is a POST. The page's CSRF field goes in
+    /// with the others'. The standalone backoffice binary sets it
+    /// (docs/backoffice.md §8.9.10, answer 6); an application with sign-in
+    /// pages of its own can point it at its own sign-out.
+    pub fn log_out(mut self, action: impl Into<String>) -> Self {
+        self.log_out = Some(action.into());
         self
     }
 

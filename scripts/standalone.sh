@@ -9,8 +9,8 @@
 #    listener and the backoffice with no database variable in its
 #    environment. It checks the probes, the 403 page and its sign-in link, a
 #    sign-in on the application, the admin and its tabs through the
-#    backoffice, `--settings`, a refused `[db]` flag, and readiness across a
-#    restart of the application.
+#    backoffice, "Log out" through both, `--settings`, a refused `[db]`
+#    flag, and readiness across a restart of the application.
 # 2. The image. A project generated for a build names this checkout by
 #    absolute path, outside the Docker build context, so the test copies
 #    `git archive HEAD` into the project as `vendor/brocanth` and points
@@ -136,6 +136,37 @@ check_backoffice() {
     [ "$got" = 200 ] || fail "$path with a session answered $got, not 200"
   done
   grep -q 'My Blog admin' "$page" || fail "the admin's title is not on its pages"
+  log_out "$office" "$app" "$cookie"
+}
+
+# "Log out": the admin's button posts to the backoffice, which answers 307
+# to the application's sign-out; the same form, posted there, ends the
+# session, and the backoffice then answers 403 to it.
+log_out() {
+  local office=$1 app=$2 session=$3 dir="$work/logout"
+  rm -rf "$dir" && mkdir -p "$dir"
+  curl -s -D "$dir/admin.headers" -o "$dir/admin.html" -H "cookie: $session" "$office/admin" \
+    || fail "the admin did not answer"
+  grep -q 'action="/admin/_logout"' "$dir/admin.html" || fail "the admin has no Log out button"
+  local csrf field
+  csrf=$(grep -i '^set-cookie: __Host-csrf_token=' "$dir/admin.headers" | head -1 \
+    | sed -e 's/^[^:]*: //' -e 's/;.*//' | tr -d '\r')
+  field=$(sed -n 's/.*name="_csrf_token" value="\([^"]*\)".*/\1/p' "$dir/admin.html" | head -1)
+  [ -n "$csrf" ] && [ -n "$field" ] || fail "the admin set no CSRF cookie or field"
+  curl -s -D "$dir/out.headers" -o /dev/null -H "cookie: $session; $csrf" \
+    --data-urlencode "_csrf_token=$field" "$office/admin/_logout" || fail "Log out did not answer"
+  grep -qE '^HTTP/[0-9.]+ 307' "$dir/out.headers" || fail "Log out did not answer 307"
+  grep -qi '^location: /account/signout' "$dir/out.headers" \
+    || fail "Log out does not send the browser to the application's sign-out"
+  curl -s -D "$dir/signout.headers" -o /dev/null -H "cookie: $session; $csrf" \
+    --data-urlencode "_csrf_token=$field" "$app/account/signout" || fail "the sign-out did not answer"
+  grep -qE '^HTTP/[0-9.]+ 303' "$dir/signout.headers" || fail "the application did not sign out"
+  # The application's half of the wire keeps a session for staff_ttl_secs.
+  local until=$((SECONDS + 15))
+  while [ "$(status "$office/admin" -H "cookie: $session")" != 403 ]; do
+    [ $SECONDS -lt "$until" ] || fail "the backoffice still serves a session that signed out"
+    sleep 1
+  done
 }
 
 echo "standalone: generating the shape"

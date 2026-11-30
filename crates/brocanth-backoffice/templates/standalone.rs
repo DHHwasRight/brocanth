@@ -507,9 +507,10 @@ mod tests {
     /// serves the wire on a socket, and the backoffice's handler runs
     /// beside it. Nobody gets the 403 page and its sign-in link; a member
     /// of staff gets the admin, and each tab with a data contract reads
-    /// over the wire; a POST without its CSRF token is refused; and the
-    /// application's own context never holds a member of staff that the
-    /// wire resolved (docs/backoffice.md §8.9).
+    /// over the wire; "Log out" posts to the door, which sends the browser on
+    /// to the application's sign-out; a POST without its CSRF token is
+    /// refused; and the application's own context never holds a member of
+    /// staff that the wire resolved (docs/backoffice.md §8.9).
     #[tokio::test(flavor = "multi_thread")]
     async fn the_standalone_backoffice_reads_everything_over_the_wire() {
         let app = crate::app::build().expect("the application builds");
@@ -556,6 +557,17 @@ mod tests {
 
         let index = get(&office, at, Some("session=staff")).await;
         assert_eq!(index.status, 200, "{}", body(&index));
+        let log_out = brocanth_backoffice::standalone::log_out_path(at);
+        assert!(
+            body(&index).contains(&format!("action=\"{log_out}\"")),
+            "{}",
+            body(&index)
+        );
+        let out = brocanth_server::Request::new(Verb::Post, &log_out)
+            .with_header("cookie", "session=staff");
+        let out = super::handle(&office, out).await;
+        assert_eq!(out.status, 307);
+        assert_eq!(out.header("location"), Some(sign_in.logout_path.as_str()));
 
         let served =
             crate::plugins::admin_panels(AdminConfig::new(), &mut LateCells::new()).panel_serves();

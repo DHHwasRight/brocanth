@@ -1821,6 +1821,33 @@ Choices the code made:
     internal address that no browser reaches. A link built from the
     request's `Host` would trust a header, and would still need the port.
 
+16. **"Log out" in the binary** (answer 6, built 2026-11-30). As
+    answer 6 describes it: a link in the admin's header, the card dropped,
+    a post to `logout_path`.
+    - `brocanth-admin`: `AdminConfig::log_out(action)` draws a "Log out"
+      button in the user links block. It is a form that posts, because a
+      sign-out is a POST. `stamped` puts the CSRF field in, as in every
+      other form. No `log_out`, no button: the application binary draws
+      none.
+    - The binary's lines in `plugins::admin_panels` set it to
+      `standalone::log_out_path(mount_at)`, `<mount_at>/_logout`. The `_`
+      keeps it apart from a model's or a tab's key.
+    - The door answers a POST there before the member of staff is looked
+      up: `WireClient::forget` drops the card, and a 307 sends the browser
+      to `logout_path`, at `app_url` when it is set (15). A 307 keeps the
+      method and the body, so the browser posts the same form, with its
+      CSRF field, and the application checks it against the shared CSRF
+      cookie, revokes the session and clears its cookie.
+
+    Reason: the binary holds no session store, so only the application can
+    end a session. The door does not check the CSRF field itself: a forged
+    post only drops a cached card, and the application refuses the
+    sign-out. A page of the binary's own that holds a second form costs a
+    click and a page. Not done: the application's half of the wire keeps
+    a resolved session for `staff_ttl_secs` too. The cleared cookie means
+    the browser no longer sends it, so only a copied cookie reaches the
+    admin in that time, which S6 already accepts.
+
 Left open, for the owner:
 
-- "Log out" in the binary (answer 6) is not built.
+- Nothing from phase 4.

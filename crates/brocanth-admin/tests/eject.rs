@@ -56,6 +56,7 @@ fn blog(config: AdminConfig) -> Admin {
             .titled("Blog admin")
             .at("/admin")
             .site_url("/")
+            .log_out("/logout")
             .stylesheet("/theme.css")
             .script("/theme.js")
             .user_label(|_| Some("Ada".to_string()))

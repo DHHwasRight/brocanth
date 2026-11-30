@@ -317,8 +317,11 @@ is checked by the compiler. The two blocks are the two Django
 applications override most. The next block follows the same pattern: a
 field on `Views`, a template in `src/templates/`, a field on `LayoutCtx`.
 
-**Why the admin draws no "Log out".** It has no authentication scheme
-(PLAN.md §8). The application that has one replaces `userlinks`.
+**Why the admin draws no "Log out" by default.** It has no authentication
+scheme (PLAN.md §8). `AdminConfig::log_out(action)` draws a "Log out"
+button, a form that posts to `action`; the standalone backoffice binary
+sets it (docs/backoffice.md §8.9.11, item 16). An application that wants
+more replaces `userlinks`.
 
 Both blocks can be ejected: `brocanth admin eject brand`.
 
