@@ -378,7 +378,7 @@ pub async fn storage(store: Arc<dyn Storage>, can: Can<'_>) {
 /// What a cloud put stores beside the bytes (D31): a non-image carries
 /// `Content-Disposition: attachment`, a sniffed image none. Read back with
 /// the bucket's `head`.
-#[cfg(any(feature = "s3", feature = "gcs"))]
+#[cfg(any(feature = "s3", feature = "azure"))]
 pub async fn stored_disposition(store: &crate::objects::ObjectStorage) {
     let text = format!("<html>{}</html>", ObjectKey::random().unwrap()).into_bytes();
     let k = store

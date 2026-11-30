@@ -129,9 +129,9 @@ impl fmt::Display for StoreName {
 pub enum Location {
     /// A directory, as an absolute path.
     Disk(PathBuf),
-    /// A folder in a bucket.
+    /// A folder in a bucket, or in an Azure container.
     Bucket {
-        /// `s3` or `gcs`.
+        /// `s3`, `gcs` or `azure`.
         service: &'static str,
         /// The endpoint, empty for the service's own.
         endpoint: String,
@@ -165,6 +165,20 @@ impl Location {
         Self::bucket("gcs", endpoint, bucket, prefix)
     }
 
+    /// A folder in an Azure Blob Storage container. With no endpoint, the
+    /// account's own URL stands in: two accounts may each hold a container
+    /// of one name.
+    pub fn azure(
+        account: &str,
+        endpoint: Option<&str>,
+        container: &str,
+        prefix: Option<&str>,
+    ) -> Self {
+        let own = format!("https://{}.blob.core.windows.net", account.trim());
+        let endpoint = endpoint.filter(|e| !e.trim().is_empty()).unwrap_or(&own);
+        Self::bucket("azure", Some(endpoint), container, prefix)
+    }
+
     fn bucket(
         service: &'static str,
         endpoint: Option<&str>,
@@ -182,11 +196,22 @@ impl Location {
     fn describe(&self) -> String {
         match self {
             Location::Disk(path) => format!("the directory {}", path.display()),
-            Location::Bucket { bucket, prefix, .. } if prefix.is_empty() => {
-                format!("the bucket {bucket:?}")
-            }
-            Location::Bucket { bucket, prefix, .. } => {
-                format!("the folder {prefix:?} of the bucket {bucket:?}")
+            Location::Bucket {
+                service,
+                bucket,
+                prefix,
+                ..
+            } => {
+                let noun = if *service == "azure" {
+                    "container"
+                } else {
+                    "bucket"
+                };
+                if prefix.is_empty() {
+                    format!("the {noun} {bucket:?}")
+                } else {
+                    format!("the folder {prefix:?} of the {noun} {bucket:?}")
+                }
             }
         }
     }
@@ -399,5 +424,24 @@ mod tests {
         ] {
             assert!(apart(&[("public", a.clone()), ("archive", other)]).is_ok());
         }
+    }
+
+    #[test]
+    fn two_azure_stores_in_one_container_folder_are_refused() {
+        let a = Location::azure("acct", None, "assets", Some("app"));
+        let b = Location::azure(
+            "acct",
+            Some("https://acct.blob.core.windows.net/"),
+            "assets",
+            Some("/app/"),
+        );
+        let said = apart(&[("public", a.clone()), ("archive", b)]).unwrap_err();
+        assert!(
+            said.contains("the folder \"app\" of the container \"assets\""),
+            "{said}"
+        );
+        // Another account holds another container of the same name.
+        let other = Location::azure("other", None, "assets", Some("app"));
+        assert!(apart(&[("public", a), ("archive", other)]).is_ok());
     }
 }

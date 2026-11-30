@@ -6409,6 +6409,7 @@ mod tests {
                     "storage-fs",
                     "storage-s3",
                     "storage-gcs",
+                    "storage-azure",
                 ]
                 .contains(key)
             })
@@ -7902,7 +7903,7 @@ mod tests {
             .1;
         assert!(
             full.contains(
-                "**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `static` —"
+                "**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `static` —"
             ),
             "{full}"
         );

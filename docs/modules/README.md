@@ -94,6 +94,7 @@ A hyphenated key (`parent-child`) is part of the module before the dash.
 | [`storage-db`](storage-db.md) | the object store is two tables in the project's Postgres database | Enhancer | storage |
 | [`storage-s3`](storage-s3.md) | the object store is an S3 bucket, or one on MinIO or R2; checked at start | Enhancer | storage |
 | [`storage-gcs`](storage-gcs.md) | the object store is a Google Cloud Storage bucket; checked at start | Enhancer | storage |
+| [`storage-azure`](storage-azure.md) | the object store is an Azure Blob Storage container; checked at start | Enhancer | storage |
 | [`storage-routes`](storage-routes.md) | POST /files and GET /files/{address}?token=: uploads your guard allows, downloads behind a file token | Middleware | storage |
 | [`storage-thumbnails`](storage-thumbnails.md) | ?thumb=WxH on the file routes, in listed sizes, rendered once each; links four image decoders | Middleware | storage |
 | [`image`](image.md) | thumbnails converted on request (&fmt=webp), a pixel cap against decompression bombs, a srcset helper | Renderer |  |

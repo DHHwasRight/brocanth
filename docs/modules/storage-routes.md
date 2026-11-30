@@ -51,7 +51,7 @@ default's: the default routes would answer `POST /files/public` with a 405.
 | Who may upload | `may_upload_<name>` in `src/plugins/storage_routes/mod.rs`; it answers no until you change it |
 | `path` | `[storage_routes.<name>] path`; empty means `path/<name>`. The name is then part of a public URL: a new name breaks links already sent |
 | `public`, `max_bytes` | `[storage_routes.<name>]` |
-| `downloads`, `signed_ttl` | `[storage_routes.<name>]`, written for an S3 or GCS store only. `redirect` on a disk or Postgres store stops the start (D33) |
+| `downloads`, `signed_ttl` | `[storage_routes.<name>]`, written for an S3 or GCS store only. `redirect` on a disk, Postgres or Azure store stops the start (D33, D57) |
 
 A named store that redirects runs its own start check (D34): it signs one
 URL, and the start stops when the `img-src` of the security headers does
@@ -86,7 +86,9 @@ thumbnail at the path that store's routes answer at.
   is not repeated.
 - With [`storage-s3`](storage-s3.md) or [`storage-gcs`](storage-gcs.md),
   `downloads = "redirect"` answers a download with a `307` to a URL the
-  bucket signs. See [Redirected downloads](#redirected-downloads).
+  bucket signs. See [Redirected downloads](#redirected-downloads). An
+  Azure store ([`storage-azure`](storage-azure.md)) proxies: Azure signs
+  no download headers (D57).
 
 ## Redirected downloads
 

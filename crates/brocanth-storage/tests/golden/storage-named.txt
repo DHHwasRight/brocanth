@@ -1807,6 +1807,16 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "storage.public.session_token",
+        help: "The session token of temporary credentials (STS).",
+        flag: false,
+        file: "src/modules/storage.rs",
+        flags: crate::modules::storage::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
         path: "storage.public.prefix",
         help: "A folder inside the bucket, so two applications share one.",
         flag: true,
@@ -2368,6 +2378,10 @@ fn defaults() -> Vec<(&'static str, String)> {
             format!("{:?}", storage.public.secret_access_key),
         ),
         (
+            "storage.public.session_token",
+            format!("{:?}", storage.public.session_token),
+        ),
+        (
             "storage.public.prefix",
             format!("{:?}", storage.public.prefix),
         ),
@@ -2599,7 +2613,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 57c6dcb1824a5382
+// brocanth-digest: 1df8b2f3900026a8
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -3320,6 +3334,10 @@ access_key_id = ""
 # The secret key.
 # No flag: read it with --storage.public.secret_access_key_file=PATH.
 secret_access_key = ""
+# The session token of temporary credentials (STS).
+# No flag: read it with --storage.public.session_token_file=PATH. Empty for a
+# long-lived key.
+session_token = ""
 # A folder inside the bucket, so two applications share one.
 prefix = ""
 # Check the bucket and the credentials before the server listens.
@@ -3980,6 +3998,9 @@ pub struct S3Settings {
     pub access_key_id: String,
     /// The secret key. No flag: `--storage.<name>.secret_access_key_file`.
     pub secret_access_key: String,
+    /// The session token of temporary credentials. No flag:
+    /// `--storage.<name>.session_token_file`.
+    pub session_token: String,
     /// A folder inside the bucket.
     pub prefix: String,
     /// Check the bucket and the credentials before the server listens.
@@ -3997,6 +4018,7 @@ impl Default for S3Settings {
             path_style: true,
             access_key_id: String::new(),
             secret_access_key: String::new(),
+            session_token: String::new(),
             prefix: String::new(),
             probe: true,
             max_object_bytes: 67_108_864,
@@ -4004,8 +4026,8 @@ impl Default for S3Settings {
     }
 }
 
-/// Prints `<redacted>` for the secret key: a derived `Debug` would put it
-/// in a log.
+/// Prints `<redacted>` for the secret key and the session token: a derived
+/// `Debug` would put them in a log.
 impl std::fmt::Debug for S3Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("S3Settings")
@@ -4015,6 +4037,7 @@ impl std::fmt::Debug for S3Settings {
             .field("path_style", &self.path_style)
             .field("access_key_id", &self.access_key_id)
             .field("secret_access_key", &"<redacted>")
+            .field("session_token", &"<redacted>")
             .field("prefix", &self.prefix)
             .field("probe", &self.probe)
             .field("max_object_bytes", &self.max_object_bytes)
@@ -4103,6 +4126,7 @@ fn open_s3(
         path_style: store.path_style,
         access_key_id: set(&store.access_key_id),
         secret_access_key: set(&store.secret_access_key),
+        session_token: set(&store.session_token),
         prefix: set(&store.prefix),
     })
     .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
@@ -4644,6 +4668,7 @@ mod tests {
             path_style: true,
             access_key_id: Some("key".to_string()),
             secret_access_key: Some("secret".to_string()),
+            session_token: None,
             prefix: None,
         })
         .expect("a client");
@@ -4717,7 +4742,7 @@ request.
 - `storage-thumbnails`  ?thumb=WxH on the file routes, in listed sizes, rendered once each; links four image decoders
 - `image`  thumbnails converted on request (&fmt=webp), a pixel cap against decompression bombs, a srcset helper
 
-**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `sessions`, `db`, `db-embedded`, `db-embedded-prod`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `policy`, `rls`, `storage-db`, `storage-gcs`, `input`, `client`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `commands`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `debug`, `debug-toolbar`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
+**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `sessions`, `db`, `db-embedded`, `db-embedded-prod`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `policy`, `rls`, `storage-db`, `storage-gcs`, `storage-azure`, `input`, `client`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `commands`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `debug`, `debug-toolbar`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
 
 That is the framework's central rule: a capability nobody asked for is
 not compiled and not linked. If you need one, add it to `Cargo.toml`
@@ -4845,7 +4870,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 35f23d2e902e70bc -->
+<!-- brocanth-digest: 25a631dc2e4b1489 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.

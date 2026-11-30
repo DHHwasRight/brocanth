@@ -124,6 +124,9 @@ jobs:
       # The object store conformance runs (docs/object-storage.md §7).
       BROCANTH_STORAGE_TEST_S3: http://minioadmin:minioadmin@localhost:9000/brocanth-test
       BROCANTH_STORAGE_TEST_GCS: http://localhost:4443/brocanth-test
+      # Azurite's well-known account and key (public, the same in every
+      # Azurite), percent-encoded.
+      BROCANTH_STORAGE_TEST_AZURE: http://devstoreaccount1:Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq%2FK1SZFPTOtr%2FKBHBeksoGMGw%3D%3D@localhost:10000/brocanth-test
       # The crates whose tests read the variables above.
       DB_CRATES: >-
         brocanth-admin-model brocanth-analytics brocanth-audit
@@ -138,15 +141,17 @@ jobs:
       # `zod` is a workspace dependency on ../zod (a sibling repository).
       - name: Check out zod beside brocanth
         run: git clone --depth 1 https://github.com/DHHwasRight/zod.git ../zod
-      # MinIO and a GCS emulator, by digest. `docker run`, not `services`:
-      # a service container cannot pass the arguments both need. Bump the
-      # tag and the digest together.
+      # MinIO, a GCS emulator and Azurite, by digest. `docker run`, not
+      # `services`: a service container cannot pass the arguments they
+      # need. Bump the tag and the digest together.
       # - pgsty/minio: a community build of MinIO; `minio/minio` images are
       #   no longer published. RELEASE.2026-08-04T00-00-00Z.
       # - tustvold/fake-gcs-server: the fork the object_store project tests
       #   against; upstream fake-gcs-server sends an XML-API PUT to its JSON
       #   upload handler (checked on 1.52.2 and on 2026-08 latest).
-      - name: Start MinIO and the GCS emulator
+      # - mcr.microsoft.com/azure-storage/azurite: Microsoft's emulator,
+      #   the blob service only. 3.38.0.
+      - name: Start MinIO, the GCS emulator and Azurite
         run: |
           docker run -d --name minio -p 9000:9000 \
             -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
@@ -155,11 +160,15 @@ jobs:
           docker run -d --name gcs -p 4443:4443 \
             tustvold/fake-gcs-server@sha256:dcd3aeacc07c731f1336e90c2889be2af8626ae993ee1fe2c0ba042ebbeb5a04 \
             -scheme http -backend memory -public-host localhost:4443
+          docker run -d --name azurite -p 10000:10000 \
+            mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec \
+            azurite-blob --blobHost 0.0.0.0 --inMemoryPersistence
           for i in $(seq 1 30); do
             curl -sf http://localhost:9000/minio/health/live >/dev/null && break
             sleep 1
           done
-          # The S3 suite needs its bucket; the GCS suite makes its own.
+          # The S3 suite needs its bucket; the GCS and Azure suites make
+          # their own.
           curl -sf --aws-sigv4 "aws:amz:us-east-1:s3" --user minioadmin:minioadmin \
             -X PUT http://localhost:9000/brocanth-test
       - uses: jdx/mise-action@v2
@@ -167,8 +176,8 @@ jobs:
         with:
           shared-key: database
       # The crates in DB_CRATES, with every feature (the `postgres` tests
-      # of cache and storage sit behind one, and the S3 and GCS runs of
-      # storage behind `s3` and `gcs`).
+      # of cache and storage sit behind one, and the S3, GCS and Azure runs
+      # of storage behind `s3`, `gcs` and `azure`).
       # nextest runs them in parallel; the groups in .config/nextest.toml
       # serialise the queue tests (CLAUDE.md "Tests"). The embedded
       # Postgres tests skip without BROCANTH_EMBEDDED_TEST; the nightly job

@@ -37,7 +37,7 @@ CI: `.github/workflows/ci.yml` runs the gate on a push to `main` and on
 each pull request: fmt, clippy (default and `--all-features`), `cargo
 nextest run --workspace --profile ci` and the doctests, `mise run
 scaffold`, and the database tests against Postgres 16 and Redis 7 service
-containers, MinIO and a GCS emulator. `mise run generated` runs on a push to
+containers, MinIO, a GCS emulator and Azurite. `mise run generated` runs on a push to
 `main`, nightly and on demand, not on a pull request. `mise run embedded`
 runs nightly and on demand only: it downloads a Postgres archive.
 
@@ -54,11 +54,15 @@ runs nightly and on demand only: it downloads a Postgres archive.
   §7) runs on the disk always, on Postgres with
   `BROCANTH_TEST_DATABASE_URL` (feature `postgres`), on S3 with
   `BROCANTH_STORAGE_TEST_S3=http://minioadmin:minioadmin@localhost:9000/brocanth-test`
-  (feature `s3`; the bucket must exist) and on GCS with
+  (feature `s3`; the bucket must exist), on GCS with
   `BROCANTH_STORAGE_TEST_GCS=http://localhost:4443/brocanth-test` (feature
-  `gcs`; the run makes the bucket). CI starts `pgsty/minio` and
-  `tustvold/fake-gcs-server` by digest; copy the `docker run` lines from
-  `.github/workflows/ci.yml`. Each run works under its own prefix.
+  `gcs`; the run makes the bucket) and on Azure with
+  `BROCANTH_STORAGE_TEST_AZURE=http://devstoreaccount1:<key>@localhost:10000/brocanth-test`
+  (feature `azure`; the run makes the container; `<key>` is Azurite's
+  well-known key, percent-encoded: copy the value from `ci.yml`). CI
+  starts `pgsty/minio`, `tustvold/fake-gcs-server` and Azurite by digest;
+  copy the `docker run` lines from `.github/workflows/ci.yml`. Each run
+  works under its own prefix.
 - Isolation differs per crate, and no rule covers them all:
   - own schema: most crates, `brocanth-auth`, `brocanth-middleware` (rate
     limit), every `brocanth-jobs` Postgres test, and the two

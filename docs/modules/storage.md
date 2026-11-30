@@ -27,7 +27,7 @@ An option is set at build time in `src/modules/storage.rs`. A setting is read at
 | Needs | none |
 | After | none |
 | Provides | none |
-| Requires | `ObjectStore` (an object store): the files live in the project's object store; with none chosen, a directory on this machine; providers: [`storage-fs`](storage-fs.md), [`storage-db`](storage-db.md), [`storage-s3`](storage-s3.md), [`storage-gcs`](storage-gcs.md) |
+| Requires | `ObjectStore` (an object store): the files live in the project's object store; with none chosen, a directory on this machine; providers: [`storage-fs`](storage-fs.md), [`storage-db`](storage-db.md), [`storage-s3`](storage-s3.md), [`storage-gcs`](storage-gcs.md), [`storage-azure`](storage-azure.md) |
 | Uses | none |
 | Adapts to | none |
 | Contributes | `AgentsSection` `storage`: where the files live, and how code reaches them |
@@ -61,8 +61,9 @@ Section `[storage]`. Environment variable: `$<APP>_STORAGE__<KEY>`. Flag: `--sto
 |---|---|---|---|---|
 | `root` | text | `"var/uploads"` | `--storage.root` | With `storage-fs` only. Where uploads are stored. The store writes a `.gitignore` that holds `*` into it, so the ignore rule follows this setting. |
 | `migrate` | bool | `true` | `--storage.migrate` | With `storage-db` only. Create the two storage tables at startup if they are absent. Development only. |
-| `bucket`, `region`, `endpoint`, `path_style`, `access_key_id`, `secret_access_key`, `prefix`, `probe`, `max_object_bytes` | | | `--storage.<key>` | With `storage-s3`. See [`storage-s3`](storage-s3.md). |
+| `bucket`, `region`, `endpoint`, `path_style`, `access_key_id`, `secret_access_key`, `session_token`, `prefix`, `probe`, `max_object_bytes` | | | `--storage.<key>` | With `storage-s3`. See [`storage-s3`](storage-s3.md). |
 | `bucket`, `credentials`, `endpoint`, `prefix`, `probe`, `max_object_bytes` | | | `--storage.<key>` | With `storage-gcs`. See [`storage-gcs`](storage-gcs.md). |
+| `account`, `container`, `access_key`, `endpoint`, `prefix`, `probe`, `max_object_bytes` | | | `--storage.<key>` | With `storage-azure`. See [`storage-azure`](storage-azure.md). |
 | `secret` | text | `"development only: replace before anything is uploaded in anger"` | none (secret) | Signs file tokens and keys object addresses. |
 | `token_ttl` | integer | `120` | `--storage.token_ttl` | Seconds a file token lives. |
 
@@ -80,6 +81,7 @@ project takes exactly one:
 | [`storage-fs`](storage-fs.md) (default) | in a directory under `root` | no: `check --deploy` warns with `deploy/storage-local` |
 | [`storage-s3`](storage-s3.md) | in an S3 bucket, or one on MinIO or R2 | yes |
 | [`storage-gcs`](storage-gcs.md) | in a Google Cloud Storage bucket | yes |
+| [`storage-azure`](storage-azure.md) | in an Azure Blob Storage container | yes |
 | [`storage-db`](storage-db.md) | in two Postgres tables on the `db` pool | yes |
 
 With none chosen, `brocanth create` adds `storage-fs` and says so. `brocanth

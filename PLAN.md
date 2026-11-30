@@ -973,6 +973,11 @@ requires the Kind and none is chosen, the resolver adds the default,
 project recorded before this change keeps its backend: `storage` with
 `db` reads as `storage-db`.
 
+**Amended (2026-11-29):** a fifth provider, `storage-azure` (feature
+`azure`), and an S3 `session_token` setting. Azure signs no download, so it
+cannot redirect; no setting assumes an S3 role. Reasons in
+`docs/object-storage.md` §11 (D54 to D59).
+
 ### ADR 14 — A project has one default store and zero or more named ones; a bucket store may redirect a download to a signed URL.
 
 **Status:** accepted and built (2026-11-27). **Replaces:** D6 and D16 of

@@ -381,7 +381,7 @@ impl FileRoutes {
         }
         if config.downloads == Downloads::Redirect && !store.can_sign() {
             return Err(PluginError::new(
-                "[storage_routes] downloads is \"redirect\", and the file store cannot sign a URL: a disk or Postgres store has no URL to redirect to\n\
+                "[storage_routes] downloads is \"redirect\", and the file store cannot sign a URL: a disk or Postgres store has no URL to redirect to, and an Azure one signs no download headers\n\
                  help: set `downloads = \"proxy\"` under [storage_routes], or move the files to a bucket with `brocanth add storage-s3` (or `storage-gcs`)",
             ));
         }

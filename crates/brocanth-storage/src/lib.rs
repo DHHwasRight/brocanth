@@ -10,13 +10,14 @@
 //! objects in `bytea` columns, for a deployment that already runs Postgres
 //! and would rather not also run a shared filesystem.
 //!
-//! S3 and Google Cloud Storage sit below the same trait (ADR 13,
+//! S3, Google Cloud Storage and Azure Blob Storage sit below the same trait (ADR 13,
 //! `docs/object-storage.md`). A backend implements the raw [`Bucket`]
 //! contract — put and get with streams, ranges, head, delete, list, signed
 //! URLs — and [`ObjectStorage`] turns any bucket into a `Storage`, so the
 //! rules below exist once. [`FsBucket`] is a bucket on a disk, in
-//! `LocalDisk`'s format; [`cloud::CloudBucket`] is one on S3 (feature `s3`)
-//! or GCS (feature `gcs`). Nothing above the trait changed when they came.
+//! `LocalDisk`'s format; [`cloud::CloudBucket`] is one on S3 (feature `s3`),
+//! GCS (feature `gcs`) or Azure (feature `azure`). Nothing above the trait
+//! changed when they came.
 //!
 //! [`PgStorage`]: postgres::PgStorage
 //!
@@ -120,7 +121,7 @@ pub mod spec;
 pub mod storage;
 pub mod token;
 
-#[cfg(any(feature = "s3", feature = "gcs"))]
+#[cfg(any(feature = "s3", feature = "gcs", feature = "azure"))]
 pub mod cloud;
 
 #[cfg(feature = "postgres")]

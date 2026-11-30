@@ -3,7 +3,8 @@
 Status: accepted (2026-11-25). Owner decision: 2026-11-24. ADR 13 in
 `PLAN.md` records the reversal of the §4 cut ("no S3"). §9, named stores
 and signed downloads, is built (2026-11-27): ADR 14 records it, and it
-replaces D6 and D16.
+replaces D6 and D16. §10, Azure Blob Storage and S3 session tokens, is
+built (2026-11-29).
 
 Read first: `crates/brocanth-storage` (`storage.rs`, `local.rs`,
 `postgres.rs`, `deferred.rs`, `routes.rs`), `docs/module-capabilities.md`
@@ -251,12 +252,17 @@ All in `[storage]`. `secret` and `token_ttl` stay as they are.
 | s3 | `path_style` | `true` | `false` for virtual-hosted style |
 | s3 | `access_key_id` | empty | empty: the AWS credential chain |
 | s3 | `secret_access_key` | empty | secret: `_file` or `_env` only |
+| s3 | `session_token` | empty | temporary credentials (STS), with the key and the secret; secret: `_file` or `_env` only (D36) |
 | gcs | `bucket` | `uploads` | as for S3 |
 | gcs | `credentials` | empty | service-account JSON; secret: `_file` or `_env` only. Empty: ADC |
 | gcs | `endpoint` | empty | an emulator's URL (fake-gcs-server) |
-| s3, gcs | `prefix` | empty | a folder inside the bucket, so two applications share one |
-| s3, gcs | `probe` | `true` | `false` skips the start-time bucket check |
-| s3, gcs | `max_object_bytes` | 67108864 | `ObjectStorage`'s limit |
+| azure | `account` | empty | no default: empty stops the start at the readiness check (D40) |
+| azure | `container` | `uploads` | empty fails at `configure`; a missing container fails the start check |
+| azure | `access_key` | empty | the account key; secret: `_file` or `_env` only. Empty: the Azure credential chain |
+| azure | `endpoint` | empty | the account's URL for an emulator (Azurite: `http://127.0.0.1:10000/devstoreaccount1`) |
+| s3, gcs, azure | `prefix` | empty | a folder inside the bucket, so two applications share one |
+| s3, gcs, azure | `probe` | `true` | `false` skips the start-time bucket check |
+| s3, gcs, azure | `max_object_bytes` | 67108864 | `ObjectStorage`'s limit |
 
 The start check (D14) lists one object under the prefix. The answers
 map so:
@@ -294,14 +300,16 @@ disk, said as a warning.
 
 | Suite | Backends | Runs when |
 |---|---|---|
-| `Storage` conformance (put, dedupe, first-owner metadata, get, range, meta, exists, delete cascade, variants, limit, signed URL shape) | `LocalDisk`, `ObjectStorage<FsBucket>`, `PgStorage`, `ObjectStorage<S3>`, `ObjectStorage<GCS>` | disk always; others with their variable |
-| `Bucket` conformance (put, streaming put, limit, create-only, get, range, head, metadata, delete, list, signed get and put) | `FsBucket`, S3, GCS | as above |
+| `Storage` conformance (put, dedupe, first-owner metadata, get, range, meta, exists, delete cascade, variants, limit, signed URL shape) | `LocalDisk`, `ObjectStorage<FsBucket>`, `PgStorage`, `ObjectStorage<S3>`, `ObjectStorage<GCS>`, `ObjectStorage<Azure>` | disk always; others with their variable |
+| `Bucket` conformance (put, streaming put, limit, create-only, get, range, head, metadata, delete, list, signed get and put) | `FsBucket`, S3, GCS, Azure | as above |
 | cross-read | `LocalDisk` and `ObjectStorage<FsBucket>` on one root | always |
 
 Variables: `BROCANTH_STORAGE_TEST_S3`
 (`http://key:secret@host:port/bucket`; the bucket must exist) and
 `BROCANTH_STORAGE_TEST_GCS` (`http://host:port/bucket`; the run makes the
-bucket on the emulator). Each run works under a prefix of its own, so
+bucket on the emulator) and `BROCANTH_STORAGE_TEST_AZURE`
+(`http://account:key@host:port/container`, the key percent-encoded; the
+run makes the container on the emulator). Each run works under a prefix of its own, so
 parallel runs share a bucket and delete only what they wrote. A skip
 prints a banner past libtest's capture, as the Postgres tests do. The S3
 and GCS runs also check the start probe: a missing bucket, a wrong secret
@@ -319,6 +327,7 @@ arguments both need (`server /data`, `-scheme http`).
 What the emulator cannot show, and so only S3 proves: a create-only put
 refused on a taken path (the emulator ignores `ifGenerationMatch=0`), and
 an upload in parts (it has no XML multipart API). Real GCS has both.
+§10.3 says what Azurite cannot show.
 
 ## 8. Deferred
 
@@ -328,9 +337,9 @@ an upload in parts (it has no XML multipart API). Real GCS has both.
 - Streaming through `Storage` and the upload route.
 - A metadata index in Postgres, and the backoffice Files tab on it.
   Proposed in §10.
-- Azure Blob Storage (one more `object_store` feature and module).
-- S3 session tokens and assumed roles from settings (the credential
-  chain covers them from the environment).
+- An S3 role assumed from a key (`sts:AssumeRole`) from settings. A web
+  identity role comes from the environment (D55).
+- A signed URL on Azure, and so the redirect (D57).
 
 ## 9. Named stores and signed downloads
 
@@ -925,3 +934,89 @@ The owner accepted each recommended answer below (2026-11-29).
    default and named. Trade-off: a public assets store fills the index
    with rows that nobody moderates. A setting `[storage_index] stores =
    […]` can come later.
+
+## 11. Azure Blob Storage and S3 session tokens
+
+Status: built (2026-11-29). Two items of §8: Azure Blob Storage, and S3
+session tokens and assumed roles from settings.
+
+### 11.0 Decisions, one line each
+
+| # | Decision | Reason |
+|---|---|---|
+| D54 | `[storage] session_token` for S3: a secret (`_file` or `_env`, no value flag), only with `access_key_id` and `secret_access_key`. Alone it fails at `configure`. | Temporary credentials from STS are three values, and the token is as secret as the key (D12). A token without its key signs nothing. |
+| D55 | No assumed-role setting. | `object_store` 0.14.2 assumes a role only with a web identity token (§11.1), from `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, which the platform sets and the credential chain reads (D13). A role assumed from a key (`sts:AssumeRole`) is not in the crate: it needs an STS call signed with the key and a provider that renews the answer, code of our own. Deferred until a project needs a cross-account role. |
+| D56 | A fifth provider, `storage-azure`, over `CloudBucket::azure` (feature `azure`, `object_store/azure`). Settings: `account`, `container`, `access_key` (a secret), `endpoint`, and the cloud settings `prefix`, `probe`, `max_object_bytes`. | The same client crate as S3 and GCS, so no second HTTP stack; the feature adds `httparse` only. `container` is Azure's word: a setting named `bucket` would send a reader to the wrong page of the Azure docs. |
+| D57 | An Azure bucket signs no URL: `can_sign` is false, `signed_url` answers `None`, `storage-routes` writes no `downloads` for it, and `redirect` set by hand fails at `configure` (D33). | `object_store` signs no extra query pair on Azure (§11.1), so a URL cannot carry the D29 overrides inside its signature. A URL without them is the hole D16 named. A bucket that signs some calls and not others would make `can_sign` lie, so it signs none. |
+| D58 | Azure has no default account. An empty `account` stops the start at the readiness check, with a `help:` line, and the store refuses every call. A named Azure store has no default container either (D24). | No account name is a safe placeholder: a real name may belong to somebody else. Not at `configure`: the project's own tests build the application before an account is chosen (the rule of a named store with no bucket, §9.6). |
+| D59 | Conformance: the `Storage` and `Bucket` suites against Azurite 3.38.0, pinned by digest, started by `docker run` in the CI `database` job. The run makes its container with one Shared Key call. | Azurite is Microsoft's emulator and checks the Shared Key signature. `object_store` has no call that makes a container. |
+
+### 11.1 What `object_store` 0.14.2 supports
+
+Read in `object_store-0.14.2`, the version in `Cargo.lock`:
+
+| Fact | Evidence |
+|---|---|
+| A session token goes with a static key: `with_token`, or `AWS_SESSION_TOKEN` through `from_env`. | `src/aws/builder.rs:891-897`, `:1169-1184`, `:587` |
+| The only role it assumes is `AssumeRoleWithWebIdentity`, built when a web identity token file and a role ARN are both set. | `src/aws/builder.rs:1185-1212`, `src/aws/credential.rs:743-775` |
+| `from_env` reads the role ARN and the token file from `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`. | `src/aws/builder.rs:587-591` |
+| No plain `sts:AssumeRole`: no call with a source credential. A custom provider plugs in through `with_credentials`. | `src/aws/builder.rs:932`, `:1167` |
+| The Azure `Signer` implements `signed_url` only, and says that it does not implement `signed_url_opts`. | `src/azure/mod.rs:192-241` (doc at `:196-201`) |
+| The default `signed_url_opts` refuses options that are not empty. | `src/signer.rs:115-130` |
+| The SAS string to sign leaves `rscd` and `rsct` (response disposition and type) empty, for a service SAS and a user delegation SAS. | `src/azure/credential.rs:451-455`, `:503-507` |
+| With no key, the Azure chain tries a bearer token, an access key, a workload identity, a client secret, a SAS, the Azure CLI (when asked), then the managed identity. | `src/azure/builder.rs:1046-1094` |
+| An endpoint replaces `https://<account>.blob.core.windows.net`; with `allow_http`, a plain-HTTP emulator works. | `src/azure/builder.rs:895-926`, `:1264-1278` |
+
+Fallback for D57, if a project needs the redirect on Azure: sign the SAS
+ourselves, with `rscd` and `rsct` in the string to sign (a service SAS
+with the account key; a user delegation SAS with an identity). About 150
+lines, beside the crate. Not needed now.
+
+### 11.2 How it was built
+
+- **`CloudBucket` holds `Option<Arc<dyn Signer>>`.** S3 and GCS hold
+  theirs; Azure holds none. The messages say `container` for Azure.
+  `REFUSED` gains Azure's `AuthenticationFailed`, `AuthorizationFailure`
+  and `AuthorizationPermissionMismatch` and S3's `InvalidToken`;
+  `MISSING` gains `ContainerNotFound`.
+- **`Location::azure(account, endpoint, container, prefix)`.** With no
+  endpoint, the account's own URL stands in, so two accounts with one
+  container name are apart (D24).
+- **Generated code.** The default Azure store and a named one each write
+  their own empty-account check. The named stores' `no_bucket` helper is
+  written only when an S3 or GCS store is there, so an Azure-only project
+  holds no dead function.
+- **Every golden moved by one line.** The `AGENTS.md` brief lists each
+  absent module, so a new module adds `storage-azure` to that line and
+  changes the digest in every golden. The S3 goldens also gain
+  `session_token`.
+- **`storage-named` sets `downloads = "redirect"`.** The shape edits its
+  config file as a developer does (bucket, endpoint, `redirect` on
+  `public`), so the project's own tests build the application through
+  the config path of a redirect. A redirect on the disk store `archive`,
+  tried once by hand, stops that build with the D33 message.
+
+### 11.3 Tests, and what Azurite cannot prove
+
+| Suite | Proven by |
+|---|---|
+| `Bucket` conformance: put, streaming put in blocks, create-only, range, head, metadata, stored `Content-Disposition`, delete, list; no signed URL | Azurite |
+| `Storage` conformance under a prefix; `signed_url` is `None`; D31 stored on the blob | Azurite |
+| a missing container, a wrong key and an unreachable endpoint fail the probe with `help:` | Azurite |
+| `redirect` on an Azure store fails at start | always (the client sends nothing) |
+| a forged session token is refused; temporary credentials from STS keep the `Bucket` contract, signed URLs included; the temporary key without its token is refused | MinIO (its STS `AssumeRole`) |
+
+What Azurite cannot prove:
+
+- **Identities.** Azurite takes the account key and SAS. It does not
+  prove the managed identity, an AKS workload identity or a client
+  secret, nor the RBAC role a real account checks
+  (`AuthorizationPermissionMismatch`). A real account proves them, once
+  by hand.
+- **The account's own URL.** Azurite serves `host/<account>/<container>`.
+  Real Azure serves `<account>.blob.core.windows.net/<container>` over
+  HTTPS, and the Shared Key resource differs between the two.
+- **Service limits.** Block sizes, the 50,000-block limit, throttling
+  (503 `ServerBusy`) and soft delete belong to the real service.
+- **A signed URL.** None is made (D57), so there is nothing to prove; the
+  redirect stays S3 and GCS.

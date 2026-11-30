@@ -14,8 +14,8 @@
 //!
 //! In the project's object store, the module bound to the `ObjectStore`
 //! Kind (`docs/object-storage.md`): `storage-fs`, a directory under
-//! `[storage] root` and the default; `storage-s3` and `storage-gcs`, a
-//! bucket ([`CloudBucket`](crate::cloud) behind
+//! `[storage] root` and the default; `storage-s3`, `storage-gcs` and
+//! `storage-azure`, a bucket or a container ([`CloudBucket`](crate::cloud) behind
 //! [`ObjectStorage`](crate::ObjectStorage)); `storage-db`, the `db`
 //! database on its pool ([`PgStorage`](crate::PgStorage)). The backend
 //! modules write no file: this one writes the open code for the bound one.
@@ -63,10 +63,11 @@ enum Backend {
     Db,
     S3,
     Gcs,
+    Azure,
 }
 
 impl Backend {
-    /// The provider of `ObjectStore` in `project`. All four are this
+    /// The provider of `ObjectStore` in `project`. All five are this
     /// crate's own modules, so the branch stays inside one crate
     /// (`docs/module-capabilities.md` §9). An unresolved selection, which
     /// only a test builds, writes the disk store.
@@ -80,11 +81,20 @@ impl Backend {
             "storage-db" => Self::Db,
             "storage-s3" => Self::S3,
             "storage-gcs" => Self::Gcs,
+            "storage-azure" => Self::Azure,
             _ => Self::Fs,
         }
     }
 
+    /// A bucket or a container in a cloud: `prefix`, `probe` and
+    /// `max_object_bytes`.
     fn cloud(self) -> bool {
+        matches!(self, Self::S3 | Self::Gcs | Self::Azure)
+    }
+
+    /// The store signs a download, so it may redirect to one: S3 and GCS.
+    /// Azure signs no response override (`docs/object-storage.md` D57).
+    fn signs(self) -> bool {
         matches!(self, Self::S3 | Self::Gcs)
     }
 }
@@ -248,6 +258,29 @@ impl Module for StorageGcs {
     fn contribute(&self, _project: &Project, _s: &mut Scaffold) {}
 }
 
+/// `storage-azure`: the objects in an Azure Blob Storage container.
+///
+/// Downloads proxy: Azure signs no response override, so the routes do not
+/// offer `downloads = "redirect"` for it (`docs/object-storage.md` D57).
+pub struct StorageAzure;
+
+impl Module for StorageAzure {
+    fn manifest(&self) -> Manifest {
+        Manifest::new(
+            "storage-azure",
+            "the object store is an Azure Blob Storage container; checked at start",
+        )
+        .category(Category::Enhancer)
+        .part_of_but_off("storage")
+        .because("it is where the parent's files live; the parent writes the code that opens it")
+        .provides::<ObjectStore>("objects in an Azure container, under `[storage] prefix`")
+        .asked_in("data", "Uploads in an Azure Blob Storage container")
+        .krate(Dep::brocanth("brocanth-storage").feature("azure"))
+    }
+
+    fn contribute(&self, _project: &Project, _s: &mut Scaffold) {}
+}
+
 /// The `AGENTS.md` section: one store, behind the trait, and the module
 /// that moves it.
 fn agents(backend: Backend) -> String {
@@ -267,6 +300,10 @@ fn agents(backend: Backend) -> String {
         Backend::Gcs => (
             "a Google Cloud Storage bucket\n(`storage-gcs`, `[storage] bucket`)",
             "`brocanth remove storage-gcs` returns to\na directory",
+        ),
+        Backend::Azure => (
+            "an Azure Blob Storage container\n(`storage-azure`, `[storage] container`)",
+            "`brocanth remove storage-azure` returns to\na directory",
         ),
     };
     format!(
@@ -341,6 +378,18 @@ fn settings(backend: Backend) -> Vec<Setting> {
                     .note("No flag: read it with --storage.secret_access_key_file=PATH.")
                     .secret(),
             );
+            out.push(
+                Setting::text(
+                    "session_token",
+                    "",
+                    "The session token of temporary credentials (STS).",
+                )
+                .note(
+                    "No flag: read it with --storage.session_token_file=PATH. Empty for a\n\
+                     long-lived key.",
+                )
+                .secret(),
+            );
         }
         Backend::Gcs => {
             out.push(
@@ -361,18 +410,53 @@ fn settings(backend: Backend) -> Vec<Setting> {
                 "An emulator's URL, such as \"http://localhost:4443\". Empty means Google.",
             ));
         }
+        Backend::Azure => {
+            out.push(
+                Setting::text("account", "", "The storage account.").note(
+                    "No default: name the account, or the start stops before the server\n\
+                     listens.",
+                ),
+            );
+            out.push(
+                Setting::text("container", "uploads", "The container.")
+                    .note("It must exist: the start checks it before the server listens."),
+            );
+            out.push(
+                Setting::text("access_key", "", "The account's access key.")
+                    .note(
+                        "No flag: read it with --storage.access_key_file=PATH. Empty: the Azure\n\
+                         credential chain (the AZURE_* variables, a workload identity, the managed\n\
+                         identity).",
+                    )
+                    .secret(),
+            );
+            out.push(
+                Setting::text("endpoint", "", "The account's URL, for an emulator.").note(
+                    "Azurite: \"http://127.0.0.1:10000/devstoreaccount1\". Empty means\n\
+                     https://<account>.blob.core.windows.net. An http:// URL allows plain HTTP.",
+                ),
+            );
+        }
     }
     if backend.cloud() {
         out.push(Setting::text(
             "prefix",
             "",
-            "A folder inside the bucket, so two applications share one.",
+            if backend == Backend::Azure {
+                "A folder inside the container, so two applications share one."
+            } else {
+                "A folder inside the bucket, so two applications share one."
+            },
         ));
         out.push(
             Setting::bool(
                 "probe",
                 true,
-                "Check the bucket and the credentials before the server listens.",
+                if backend == Backend::Azure {
+                    "Check the container and the credentials before the server listens."
+                } else {
+                    "Check the bucket and the credentials before the server listens."
+                },
             )
             .note("Off for a start with no network; the first upload then finds the problem."),
         );
@@ -408,12 +492,13 @@ fn settings(backend: Backend) -> Vec<Setting> {
 
 fn plugin_rs(project: &Project, backend: Backend) -> String {
     let (derive, note) = settings_derive(project, "storage");
-    // Each part: the disk, Postgres, S3, GCS.
-    let pick = |parts: [&'static str; 4]| match backend {
+    // Each part: the disk, Postgres, S3, GCS, Azure.
+    let pick = |parts: [&'static str; 5]| match backend {
         Backend::Fs => parts[0],
         Backend::Db => parts[1],
         Backend::S3 => parts[2],
         Backend::Gcs => parts[3],
+        Backend::Azure => parts[4],
     };
     PLUGIN_RS
         .replace("@NOTE@", &note)
@@ -421,32 +506,53 @@ fn plugin_rs(project: &Project, backend: Backend) -> String {
         .replace("@SECRET@", DEVELOPMENT_SECRET)
         .replace(
             "@WHERE@",
-            pick([WHERE_LOCAL, WHERE_DB, WHERE_S3, WHERE_GCS]),
+            pick([WHERE_LOCAL, WHERE_DB, WHERE_S3, WHERE_GCS, WHERE_AZURE]),
         )
         .replace(
             "@STD_USES@",
-            pick([STD_USES_LOCAL, STD_USES_DB, STD_USES_LOCAL, STD_USES_LOCAL]),
+            pick([
+                STD_USES_LOCAL,
+                STD_USES_DB,
+                STD_USES_LOCAL,
+                STD_USES_LOCAL,
+                STD_USES_LOCAL,
+            ]),
         )
         .replace(
             "@STORAGE_ITEMS@",
-            pick([ITEMS_LOCAL, ITEMS_DB, ITEMS_CLOUD, ITEMS_CLOUD]),
+            pick([ITEMS_LOCAL, ITEMS_DB, ITEMS_CLOUD, ITEMS_CLOUD, ITEMS_AZURE]),
         )
-        .replace("@CLOUD_USE@", pick(["", "", CLOUD_USE_S3, CLOUD_USE_GCS]))
+        .replace(
+            "@CLOUD_USE@",
+            pick(["", "", CLOUD_USE_S3, CLOUD_USE_GCS, CLOUD_USE_AZURE]),
+        )
         .replace(
             "@FIELDS@",
-            pick([FIELDS_LOCAL, FIELDS_DB, FIELDS_S3, FIELDS_GCS]),
+            pick([FIELDS_LOCAL, FIELDS_DB, FIELDS_S3, FIELDS_GCS, FIELDS_AZURE]),
         )
         .replace(
             "@DEFAULTS@",
-            pick([DEFAULTS_LOCAL, DEFAULTS_DB, DEFAULTS_S3, DEFAULTS_GCS]),
+            pick([
+                DEFAULTS_LOCAL,
+                DEFAULTS_DB,
+                DEFAULTS_S3,
+                DEFAULTS_GCS,
+                DEFAULTS_AZURE,
+            ]),
         )
-        .replace("@HELPERS@", pick(["", "", HELPERS_CLOUD, HELPERS_CLOUD]))
-        .replace("@PLUGIN_FIELD@", pick(["", PLUGIN_FIELD_DB, "", ""]))
-        .replace("@PLUGIN_NONE@", pick(["", PLUGIN_NONE_DB, "", ""]))
-        .replace("@ROOT_CHECK@", pick([ROOT_CHECK, "", "", ""]))
-        .replace("@OPEN@", pick([OPEN_LOCAL, OPEN_DB, OPEN_S3, OPEN_GCS]))
-        .replace("@KEEP@", pick(["", KEEP_DB, "", ""]))
-        .replace("@BEFORE_START@", pick(["", BEFORE_START_DB, "", ""]))
+        .replace(
+            "@HELPERS@",
+            pick(["", "", HELPERS_CLOUD, HELPERS_CLOUD, HELPERS_CLOUD]),
+        )
+        .replace("@PLUGIN_FIELD@", pick(["", PLUGIN_FIELD_DB, "", "", ""]))
+        .replace("@PLUGIN_NONE@", pick(["", PLUGIN_NONE_DB, "", "", ""]))
+        .replace("@ROOT_CHECK@", pick([ROOT_CHECK, "", "", "", ""]))
+        .replace(
+            "@OPEN@",
+            pick([OPEN_LOCAL, OPEN_DB, OPEN_S3, OPEN_GCS, OPEN_AZURE]),
+        )
+        .replace("@KEEP@", pick(["", KEEP_DB, "", "", ""]))
+        .replace("@BEFORE_START@", pick(["", BEFORE_START_DB, "", "", ""]))
 }
 
 const WHERE_LOCAL: &str = "\
@@ -475,6 +581,14 @@ const WHERE_GCS: &str = "\
 //! no network.
 ";
 
+const WHERE_AZURE: &str = "\
+//! The objects live in an Azure Blob Storage container, under `prefix`:
+//! every instance sees every file. The container and the credentials are
+//! checked before the server listens; `probe = false` skips that for a
+//! start with no network. Downloads go through this process: Azure signs
+//! no download headers, so there is no redirect.
+";
+
 const STD_USES_LOCAL: &str = "use std::sync::Arc;\n";
 
 const STD_USES_DB: &str = "use std::sync::atomic::{AtomicBool, Ordering};\nuse std::sync::Arc;\n";
@@ -490,6 +604,11 @@ const ITEMS_CLOUD: &str = "FileTokenKey, FileTokens, HashKey, ObjectStorage, Sto
 const CLOUD_USE_S3: &str = "use brocanth_storage::cloud::{CloudBucket, S3Config};\n";
 
 const CLOUD_USE_GCS: &str = "use brocanth_storage::cloud::{CloudBucket, GcsConfig};\n";
+
+const CLOUD_USE_AZURE: &str = "use brocanth_storage::cloud::{AzureConfig, CloudBucket};\n";
+
+/// `Deferred` for a store with no account: it refuses every call.
+const ITEMS_AZURE: &str = "Deferred, FileTokenKey, FileTokens, HashKey, ObjectStorage, Storage";
 
 const FIELDS_LOCAL: &str =
     "    /// Where the objects live, relative to the working directory or absolute.
@@ -513,6 +632,9 @@ const FIELDS_S3: &str = "    /// The S3 bucket.
     pub access_key_id: String,
     /// The secret key. No flag: `--storage.secret_access_key_file`.
     pub secret_access_key: String,
+    /// The session token of temporary credentials. No flag:
+    /// `--storage.session_token_file`.
+    pub session_token: String,
     /// A folder inside the bucket.
     pub prefix: String,
     /// Check the bucket and the credentials before the server listens.
@@ -536,6 +658,23 @@ const FIELDS_GCS: &str = "    /// The GCS bucket.
     pub max_object_bytes: u64,
 ";
 
+const FIELDS_AZURE: &str = "    /// The storage account. No default.
+    pub account: String,
+    /// The container.
+    pub container: String,
+    /// The account's access key. Empty: the Azure credential chain. No
+    /// flag: `--storage.access_key_file`.
+    pub access_key: String,
+    /// The account's URL, for an emulator. Empty means Azure.
+    pub endpoint: String,
+    /// A folder inside the container.
+    pub prefix: String,
+    /// Check the container and the credentials before the server listens.
+    pub probe: bool,
+    /// The largest object stored, in bytes.
+    pub max_object_bytes: u64,
+";
+
 const DEFAULTS_LOCAL: &str = "            root: \"var/uploads\".to_string(),\n";
 
 const DEFAULTS_DB: &str = "            migrate: true,\n";
@@ -546,6 +685,7 @@ const DEFAULTS_S3: &str = "            bucket: \"uploads\".to_string(),
             path_style: true,
             access_key_id: String::new(),
             secret_access_key: String::new(),
+            session_token: String::new(),
             prefix: String::new(),
             probe: true,
             max_object_bytes: 67_108_864,
@@ -553,6 +693,15 @@ const DEFAULTS_S3: &str = "            bucket: \"uploads\".to_string(),
 
 const DEFAULTS_GCS: &str = "            bucket: \"uploads\".to_string(),
             credentials: String::new(),
+            endpoint: String::new(),
+            prefix: String::new(),
+            probe: true,
+            max_object_bytes: 67_108_864,
+";
+
+const DEFAULTS_AZURE: &str = "            account: String::new(),
+            container: \"uploads\".to_string(),
+            access_key: String::new(),
             endpoint: String::new(),
             prefix: String::new(),
             probe: true,
@@ -611,6 +760,7 @@ const OPEN_S3: &str = r#"        // Builds the client and sends nothing: a missi
             path_style: self.settings.path_style,
             access_key_id: set(&self.settings.access_key_id),
             secret_access_key: set(&self.settings.secret_access_key),
+            session_token: set(&self.settings.session_token),
             prefix: set(&self.settings.prefix),
         })
         .map_err(|e| PluginError::new(e.to_string()))?;
@@ -664,6 +814,54 @@ const OPEN_GCS: &str = r#"        // Builds the client and sends nothing: a miss
             });
         }
         let store: Arc<dyn Storage> = Arc::new(objects);
+"#;
+
+const OPEN_AZURE: &str = r#"        // No account: the start stops before the server listens, with the
+        // line to add, and the store refuses every call. Not here: the
+        // project's own tests build the application before an account is
+        // chosen.
+        let store: Arc<dyn Storage> = if self.settings.account.is_empty() {
+            lc.ready_when(|| async {
+                Err::<(), String>(
+                    "account is empty; Azure Blob Storage has no default account\n\
+                     help: set `account` under [storage], or --storage.account"
+                        .to_string(),
+                )
+            });
+            Arc::new(Deferred::new())
+        } else {
+            // Builds the client and sends nothing: an empty container or a
+            // bad endpoint stops the start here, and the container and the
+            // credentials are checked before the server listens, below.
+            let bucket = CloudBucket::azure(&AzureConfig {
+                account: self.settings.account.clone(),
+                container: self.settings.container.clone(),
+                access_key: set(&self.settings.access_key),
+                endpoint: set(&self.settings.endpoint),
+                prefix: set(&self.settings.prefix),
+            })
+            .map_err(|e| PluginError::new(e.to_string()))?;
+            let objects = ObjectStorage::new(Arc::new(bucket))
+                .with_hash_key(HashKey::from_secret(self.settings.secret.as_bytes()))
+                .with_max_object_bytes(self.settings.max_object_bytes);
+            // `serve` awaits this once before it listens, so a container
+            // that is not there or a key it refuses stops the start with a
+            // `help:` line.
+            if self.settings.probe {
+                let probe = objects.clone();
+                lc.ready_when(move || {
+                    let probe = probe.clone();
+                    // The check's report names the plugin already.
+                    async move {
+                        probe.probe().await.map_err(|e| {
+                            let said = e.to_string();
+                            said.strip_prefix("[storage] ").unwrap_or(&said).to_string()
+                        })
+                    }
+                });
+            }
+            Arc::new(objects)
+        };
 "#;
 
 const KEEP_DB: &str = "        self.deferred = Some(deferred);\n";

@@ -4,7 +4,7 @@ version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "File storage for brocanth: one trait over a local disk, Postgres, S3 or Google Cloud Storage, content-addressed names and derived image variants."
+description = "File storage for brocanth: one trait over a local disk, Postgres, S3, Google Cloud Storage or Azure Blob Storage, content-addressed names and derived image variants."
 readme = "README.md"
 
 [dependencies]
@@ -50,7 +50,7 @@ futures-core = "0.3"
 # redirected download carries (`docs/object-storage.md` §9.2, D35).
 object_store = { version = "0.14.2", default-features = false, optional = true }
 # The combinators a cloud backend needs to read a list and a body. Only with
-# `s3` or `gcs`: the disk code polls a stream by hand.
+# `s3`, `gcs` or `azure`: the disk code polls a stream by hand.
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 
 # The image codecs, and the reason they are optional is §8.2: a feature that is
@@ -173,6 +173,9 @@ postgres = ["runtime", "dep:sqlx", "sqlx/postgres", "sqlx/tls-rustls-ring"]
 # signed URL is for.
 s3 = ["runtime", "dep:object_store", "object_store/aws", "dep:futures-util", "dep:http"]
 gcs = ["runtime", "dep:object_store", "object_store/gcp", "dep:futures-util", "dep:http"]
+# Objects in an Azure Blob Storage container. The same client crate, so no
+# second HTTP stack: `object_store/azure` adds `httparse` and nothing else.
+azure = ["runtime", "dep:object_store", "object_store/azure", "dep:futures-util", "dep:http"]
 
 [lints.rust]
 missing_docs = "warn"

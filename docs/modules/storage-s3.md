@@ -73,6 +73,19 @@ the AWS credential chain answers (the `AWS_*` variables, a web identity
 token on EKS, the container credentials on ECS, the instance role). The
 secret has no flag: read it from a file.
 
+**Temporary credentials.** `session_token` goes with a key and a secret
+from STS. Like the secret, it has no flag: read it with
+`--storage.session_token_file` or `--storage.session_token_env`. A token
+expires, and the plugin does not renew it: whoever writes the file must
+replace it, and the process must restart. For a role that renews itself,
+leave the three empty and let the platform's chain answer.
+
+**Assumed roles.** No setting. `object_store` assumes a role only with a
+web identity token (EKS, `AssumeRoleWithWebIdentity`), and reads its inputs
+from `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, which the platform
+sets. A role assumed from a key (`sts:AssumeRole`) is not in the crate
+(`docs/object-storage.md` D55).
+
 ```sh
 brocanth create shop --with storage,storage-s3
 ./shop --storage.bucket=shop-uploads --storage.region=eu-west-1
@@ -93,6 +106,7 @@ All under `[storage]`.
 | `path_style` | bool | `true` | `--storage.path_style` | Path-style requests, which MinIO wants. |
 | `access_key_id` | text | `""` | `--storage.access_key_id` | The access key. Empty: the AWS credential chain. |
 | `secret_access_key` | text | `""` | none (secret): `--storage.secret_access_key_file`, `--storage.secret_access_key_env` | The secret key. |
+| `session_token` | text | `""` | none (secret): `--storage.session_token_file`, `--storage.session_token_env` | The session token of temporary credentials (STS). Empty for a long-lived key. |
 | `prefix` | text | `""` | `--storage.prefix` | A folder inside the bucket. |
 | `probe` | bool | `true` | `--storage.probe` | Check the bucket and the credentials before the server listens. |
 | `max_object_bytes` | integer | `67108864` | `--storage.max_object_bytes` | The largest object stored, in bytes. |

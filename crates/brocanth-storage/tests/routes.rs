@@ -1383,6 +1383,38 @@ fn redirect_on_a_store_that_cannot_sign_is_refused_at_start() {
     );
 }
 
+/// Azure signs no response override, so its bucket cannot sign a download
+/// (D57). Built with no request: the client sends nothing.
+#[cfg(feature = "azure")]
+#[test]
+fn redirect_on_an_azure_store_is_refused_at_start() {
+    use brocanth_storage::cloud::{AzureConfig, CloudBucket};
+    let bucket = CloudBucket::azure(&AzureConfig {
+        account: "acct".into(),
+        container: "uploads".into(),
+        access_key: Some("a2V5".into()),
+        ..AzureConfig::default()
+    })
+    .expect("a client");
+    let store: Arc<dyn Storage> = Arc::new(brocanth_storage::ObjectStorage::new(Arc::new(bucket)));
+    assert!(!store.can_sign());
+    let refused = FileRoutes::new(
+        store,
+        tokens(),
+        RoutesConfig {
+            downloads: Downloads::Redirect,
+            ..RoutesConfig::default()
+        },
+        |_: &http::Request<Vec<u8>>, _: &brocanth::plugin_hooks::RequestState| false,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refused.contains("an Azure one signs no download headers") && refused.contains("help:"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn a_signed_ttl_outside_one_second_to_seven_days_is_refused() {
     for ttl in [0, 7 * 24 * 3600 + 1] {

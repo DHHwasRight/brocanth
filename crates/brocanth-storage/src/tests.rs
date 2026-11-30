@@ -1820,18 +1820,19 @@ mod formats {
 /// The conformance suites (`crate::conformance`) on every backend.
 ///
 /// The disk runs always. Postgres runs with `BROCANTH_TEST_DATABASE_URL`, S3
-/// with `BROCANTH_STORAGE_TEST_S3`, GCS with `BROCANTH_STORAGE_TEST_GCS`, each
-/// behind its feature, and a skip says so on the standard error handle, past
+/// with `BROCANTH_STORAGE_TEST_S3`, GCS with `BROCANTH_STORAGE_TEST_GCS`,
+/// Azure with `BROCANTH_STORAGE_TEST_AZURE`, each behind its feature, and a skip says so on the standard error handle, past
 /// libtest's capture (see [`pg`]):
 ///
 /// ```sh
 /// BROCANTH_STORAGE_TEST_S3=http://minioadmin:minioadmin@localhost:9000/brocanth-test \
 /// BROCANTH_STORAGE_TEST_GCS=http://localhost:4443/brocanth-test \
-///   cargo test -p brocanth-storage --features s3,gcs -- conformance
+/// BROCANTH_STORAGE_TEST_AZURE=http://devstoreaccount1:KEY@localhost:10000/brocanth-test \
+///   cargo test -p brocanth-storage --features s3,gcs,azure -- conformance
 /// ```
 ///
 /// The S3 bucket must exist (CI creates it with `curl --aws-sigv4`); the GCS
-/// run creates its own on the emulator. Every run works under a prefix of
+/// and Azure runs create their own on the emulator. Every run works under a prefix of
 /// its own, so parallel runs share a bucket and clean only what they wrote.
 mod conformance {
     use std::sync::Arc;
@@ -1998,9 +1999,14 @@ mod conformance {
     }
 }
 
-/// The harness the S3 and GCS runs share: a reactor, a loud skip, a
+/// The harness the S3, GCS and Azure runs share: a reactor, a loud skip, a
 /// fetcher for signed URLs, and the variables parsed.
-#[cfg(any(feature = "postgres", feature = "s3", feature = "gcs"))]
+#[cfg(any(
+    feature = "postgres",
+    feature = "s3",
+    feature = "gcs",
+    feature = "azure"
+))]
 mod cloud {
     /// A reactor with I/O and timers: the clients need both.
     pub fn reactor() -> tokio::runtime::Runtime {
@@ -2025,14 +2031,16 @@ mod cloud {
     }
 
     /// `http://key:secret@host:port/bucket`, as its parts.
-    #[cfg(any(feature = "s3", feature = "gcs"))]
+    #[cfg(any(feature = "s3", feature = "gcs", feature = "azure"))]
     pub struct Target {
         pub endpoint: String,
+        // Read by the S3 and Azure runs; the GCS emulator takes no key.
+        #[cfg_attr(not(any(feature = "s3", feature = "azure")), allow(dead_code))]
         pub user: Option<(String, String)>,
         pub bucket: String,
     }
 
-    #[cfg(any(feature = "s3", feature = "gcs"))]
+    #[cfg(any(feature = "s3", feature = "gcs", feature = "azure"))]
     pub fn target(var: &str) -> Option<Target> {
         let raw = std::env::var(var).ok().filter(|v| !v.trim().is_empty())?;
         let (scheme, rest) = raw.split_once("://").expect("a URL with a scheme");
@@ -2040,7 +2048,7 @@ mod cloud {
         let (user, host) = match authority.rsplit_once('@') {
             Some((user, host)) => {
                 let (k, s) = user.split_once(':').expect("key:secret before @");
-                (Some((k.to_string(), s.to_string())), host)
+                (Some((unescape(k), unescape(s))), host)
             }
             None => (None, authority),
         };
@@ -2051,8 +2059,34 @@ mod cloud {
         })
     }
 
+    /// A user part of a URL, percent-decoded: an Azure account key holds
+    /// `/`, `+` and `=`, written `%2F`, `%2B` and `%3D`.
+    #[cfg(any(feature = "s3", feature = "gcs", feature = "azure"))]
+    fn unescape(text: &str) -> String {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = bytes
+                .get(i + 1..i + 3)
+                .and_then(|h| std::str::from_utf8(h).ok())
+                .and_then(|h| u8::from_str_radix(h, 16).ok());
+            match (bytes[i], hex) {
+                (b'%', Some(b)) => {
+                    out.push(b);
+                    i += 3;
+                }
+                (b, _) => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        String::from_utf8(out).expect("UTF-8")
+    }
+
     /// A prefix no other run uses.
-    #[cfg(any(feature = "s3", feature = "gcs"))]
+    #[cfg(any(feature = "s3", feature = "gcs", feature = "azure"))]
     pub fn run_prefix() -> String {
         format!(
             "run-{}",
@@ -2155,6 +2189,7 @@ mod s3 {
             path_style: true,
             access_key_id: t.user.as_ref().map(|u| u.0.clone()),
             secret_access_key: t.user.as_ref().map(|u| u.1.clone()),
+            session_token: None,
             prefix,
         }
     }
@@ -2248,6 +2283,116 @@ mod s3 {
             let said = unreachable.probe().await.unwrap_err().to_string();
             assert!(said.contains("--storage.probe=false"), "{said}");
         });
+    }
+
+    /// The session token goes with each request: a token the server never
+    /// issued is refused, where the same key and secret alone are taken.
+    #[test]
+    fn a_session_token_goes_with_the_key() {
+        with_target(async |t| {
+            let forged = CloudBucket::s3(&S3Config {
+                session_token: Some("not-a-token-this-server-issued".into()),
+                ..config(&t, None)
+            })
+            .unwrap();
+            let said = forged.probe().await.unwrap_err().to_string();
+            assert!(
+                said.contains("credentials were refused") && said.contains("session_token_file"),
+                "{said}"
+            );
+            let plain = CloudBucket::s3(&config(&t, None)).unwrap();
+            plain.probe().await.expect("the key alone is taken");
+
+            // Temporary credentials from the server's STS: the three go
+            // together, and the bucket contract holds on them.
+            let Some((key, secret, token)) = assume_role(&t).await else {
+                skip(
+                    "S3 session token",
+                    "an S3 server with STS AssumeRole (MinIO)",
+                );
+                return;
+            };
+            let temporary = Arc::new(
+                CloudBucket::s3(&S3Config {
+                    access_key_id: Some(key.clone()),
+                    secret_access_key: Some(secret.clone()),
+                    session_token: Some(token),
+                    ..config(&t, None)
+                })
+                .unwrap(),
+            );
+            temporary.probe().await.expect("temporary credentials");
+            let fetch = Reqwest(reqwest::Client::new());
+            bucket(
+                temporary,
+                &run_prefix(),
+                Can {
+                    limit: None,
+                    signs: true,
+                    fetch: Some(&fetch),
+                    big: false,
+                    create_only: true,
+                    verifies: true,
+                    disposition: true,
+                },
+            )
+            .await;
+            // The temporary key without its token is refused.
+            let tokenless = CloudBucket::s3(&S3Config {
+                access_key_id: Some(key),
+                secret_access_key: Some(secret),
+                ..config(&t, None)
+            })
+            .unwrap();
+            assert!(tokenless.probe().await.is_err());
+        });
+    }
+
+    /// Asks the server's STS for temporary credentials, signed with the
+    /// run's key by `object_store`'s own SigV4. `None` when the server has
+    /// no STS (or the run has no key).
+    async fn assume_role(t: &Target) -> Option<(String, String, String)> {
+        use object_store::aws::{AwsAuthorizer, AwsCredential};
+        use object_store::client::HttpRequestBody;
+
+        let (key_id, secret_key) = t.user.clone()?;
+        let credential = AwsCredential {
+            key_id,
+            secret_key,
+            token: None,
+        };
+        let body = "Action=AssumeRole&Version=2011-06-15&DurationSeconds=900";
+        let mut request = http::Request::builder()
+            .method("POST")
+            .uri(format!("{}/", t.endpoint))
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(HttpRequestBody::from(body.to_string()))
+            .ok()?;
+        AwsAuthorizer::new(&credential, "sts", "us-east-1")
+            .try_authorize(&mut request, None)
+            .ok()?;
+        let mut send = reqwest::Client::new()
+            .post(format!("{}/", t.endpoint))
+            .body(body);
+        for (name, value) in request.headers() {
+            send = send.header(name.as_str(), value.as_bytes());
+        }
+        let answer = send.send().await.ok()?;
+        if !answer.status().is_success() {
+            return None;
+        }
+        let xml = answer.text().await.ok()?;
+        let field = |name: &str| {
+            let open = format!("<{name}>");
+            let start = xml.find(&open)? + open.len();
+            let end = start + xml[start..].find('<')?;
+            Some(xml[start..end].to_string())
+        };
+        Some((
+            field("AccessKeyId")?,
+            field("SecretAccessKey")?,
+            field("SessionToken")?,
+        ))
     }
 }
 
@@ -2393,6 +2538,207 @@ mod gcs {
                 said.contains("does not exist") && said.contains("help:"),
                 "{said}"
             );
+        });
+    }
+}
+
+#[cfg(feature = "azure")]
+mod azure {
+    use std::sync::Arc;
+
+    use super::cloud::{reactor, run_prefix, skip, target, Target};
+    use crate::cloud::{AzureConfig, CloudBucket};
+    use crate::conformance::{bucket, storage, stored_disposition, Can};
+    use crate::{Bucket, ObjectStorage, Storage};
+
+    const VAR: &str = "BROCANTH_STORAGE_TEST_AZURE";
+
+    /// `http://account:key@host:port/container`: the account's URL is the
+    /// endpoint with the account as its path, as Azurite serves it.
+    fn config(t: &Target, prefix: Option<String>) -> AzureConfig {
+        let (account, key) = t.user.clone().expect("account:key before @");
+        AzureConfig {
+            endpoint: Some(format!("{}/{account}", t.endpoint)),
+            account,
+            container: t.bucket.clone(),
+            access_key: Some(key),
+            prefix,
+        }
+    }
+
+    /// Creates the container on the emulator: `object_store` has no call
+    /// that makes one, so the run sends the one REST call itself, signed
+    /// with the account key (Shared Key). 409: it is there already.
+    async fn create_container(t: &Target) {
+        let (account, key) = t.user.clone().expect("account:key before @");
+        let url = format!("{}/{account}/{}?restype=container", t.endpoint, t.bucket);
+        let date = http_date(std::time::SystemTime::now());
+        let version = "2021-08-06";
+        // PUT, eleven empty standard headers (a zero length is empty), the
+        // `x-ms-` headers, then the account and the path with the query.
+        let to_sign = format!(
+            "PUT\n\n\n\n\n\n\n\n\n\n\n\nx-ms-date:{date}\nx-ms-version:{version}\n/{account}/{account}/{}\nrestype:container",
+            t.bucket
+        );
+        let r = reqwest::Client::new()
+            .put(&url)
+            .header("x-ms-date", &date)
+            .header("x-ms-version", version)
+            .header("content-length", "0")
+            .header(
+                "authorization",
+                format!("SharedKey {account}:{}", shared_key(&key, &to_sign)),
+            )
+            .send()
+            .await
+            .expect("the emulator answers");
+        let status = r.status().as_u16();
+        assert!(
+            status == 201 || status == 409,
+            "creating the container: {status}: {}",
+            r.text().await.unwrap_or_default()
+        );
+    }
+
+    /// The Shared Key signature: HMAC-SHA256 under the decoded account key,
+    /// in base64.
+    fn shared_key(key: &str, to_sign: &str) -> String {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine;
+        use hmac::{Hmac, KeyInit, Mac};
+        let key = STANDARD.decode(key).expect("the account key is base64");
+        let mut mac = <Hmac<sha2::Sha256> as KeyInit>::new_from_slice(&key).expect("any length");
+        mac.update(to_sign.as_bytes());
+        STANDARD.encode(mac.finalize().into_bytes())
+    }
+
+    /// An HTTP date, `Sun, 06 Nov 1994 08:49:37 GMT`, with no date crate.
+    fn http_date(at: std::time::SystemTime) -> String {
+        let secs = at
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("after 1970")
+            .as_secs();
+        let (days, rest) = (secs / 86_400, secs % 86_400);
+        let weekday = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"][(days % 7) as usize];
+        // Days to a civil date (Howard Hinnant's algorithm).
+        let z = days as i64 + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z.rem_euclid(146_097);
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        let name = [
+            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+        ][(month - 1) as usize];
+        format!(
+            "{weekday}, {day:02} {name} {year} {:02}:{:02}:{:02} GMT",
+            rest / 3600,
+            rest % 3600 / 60,
+            rest % 60
+        )
+    }
+
+    #[test]
+    fn an_http_date_is_rfc_1123() {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(784_111_777);
+        assert_eq!(http_date(at), "Sun, 06 Nov 1994 08:49:37 GMT");
+    }
+
+    fn with_target(body: impl AsyncFnOnce(Target)) {
+        let Some(t) = target(VAR) else {
+            skip("Azure", VAR);
+            return;
+        };
+        reactor().block_on(async move {
+            create_container(&t).await;
+            body(t).await;
+        });
+    }
+
+    #[test]
+    fn azure_keeps_the_bucket_contract() {
+        with_target(async |t| {
+            let b = Arc::new(CloudBucket::azure(&config(&t, None)).expect("a client"));
+            bucket(
+                b,
+                &run_prefix(),
+                Can {
+                    limit: None,
+                    // `object_store` signs no override on Azure (D57).
+                    signs: false,
+                    fetch: None,
+                    big: true,
+                    create_only: true,
+                    verifies: false,
+                    disposition: true,
+                },
+            )
+            .await;
+        });
+    }
+
+    #[test]
+    fn azure_keeps_the_storage_contract_under_a_prefix() {
+        with_target(async |t| {
+            let b =
+                Arc::new(CloudBucket::azure(&config(&t, Some(run_prefix()))).expect("a client"));
+            let store = ObjectStorage::new(b.clone()).with_max_object_bytes(4096);
+            stored_disposition(&store).await;
+            assert!(!store.can_sign(), "Azure signs no download (D57)");
+            storage(
+                Arc::new(store),
+                Can {
+                    limit: Some(4096),
+                    signs: false,
+                    fetch: None,
+                    big: false,
+                    create_only: true,
+                    verifies: false,
+                    disposition: true,
+                },
+            )
+            .await;
+            assert!(b.list("").await.unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_missing_container_and_a_bad_key_fail_the_probe_with_help() {
+        with_target(async |t| {
+            let missing = CloudBucket::azure(&AzureConfig {
+                container: "brocanth-no-such-container".into(),
+                ..config(&t, None)
+            })
+            .unwrap();
+            let said = missing.probe().await.unwrap_err().to_string();
+            assert!(
+                said.contains("container \"brocanth-no-such-container\" does not exist")
+                    && said.contains("help:"),
+                "{said}"
+            );
+
+            // A key of the right shape that is not the account's.
+            let wrong = CloudBucket::azure(&AzureConfig {
+                access_key: Some("bm90LXRoZS1hY2NvdW50LWtleS1hdC1hbGwtbm90LWF0LWFsbA==".into()),
+                ..config(&t, None)
+            })
+            .unwrap();
+            let said = wrong.probe().await.unwrap_err().to_string();
+            assert!(
+                said.contains("credentials were refused") && said.contains("access_key_file"),
+                "{said}"
+            );
+
+            let unreachable = CloudBucket::azure(&AzureConfig {
+                endpoint: Some("http://127.0.0.1:9/devstoreaccount1".into()),
+                ..config(&t, None)
+            })
+            .unwrap();
+            let said = unreachable.probe().await.unwrap_err().to_string();
+            assert!(said.contains("--storage.probe=false"), "{said}");
         });
     }
 }

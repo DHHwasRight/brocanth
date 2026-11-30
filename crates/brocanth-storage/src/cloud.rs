@@ -1,8 +1,8 @@
 //! Buckets in the cloud: S3 (and S3-compatible stores) behind `s3`, Google
-//! Cloud Storage behind `gcs`.
+//! Cloud Storage behind `gcs`, Azure Blob Storage behind `azure`.
 //!
 //! One type, [`CloudBucket`], over the `object_store` crate from the Apache
-//! Arrow project: one maintained client for both clouds, on the tokio and
+//! Arrow project: one maintained client for the three clouds, on the tokio and
 //! reqwest the workspace already links. `docs/object-storage.md` §4 says
 //! why it and not the two vendor SDKs.
 //!
@@ -33,8 +33,22 @@
 //! for S3 the `AWS_*` variables, a web identity token (EKS), the container
 //! credentials (ECS) and the instance role; for GCS the application default
 //! credentials (`GOOGLE_APPLICATION_CREDENTIALS`, `gcloud`), and the
-//! metadata server (GKE workload identity, Cloud Run). A deployed service
-//! should have no key to give.
+//! metadata server (GKE workload identity, Cloud Run); for Azure the
+//! `AZURE_*` variables (a client secret, an AKS workload identity token)
+//! and the managed identity. A deployed service should have no key to give.
+//!
+//! An S3 key may come with a session token: temporary credentials from STS.
+//! An assumed role has no setting: `object_store` assumes a role only with
+//! a web identity token, from `AWS_ROLE_ARN` and
+//! `AWS_WEB_IDENTITY_TOKEN_FILE`, which the platform sets
+//! (`docs/object-storage.md` D55).
+//!
+//! # Signed URLs
+//!
+//! S3 and GCS sign a URL with response overrides inside the signature
+//! (D29). `object_store` signs no extra query pair on Azure, so an Azure
+//! bucket answers no signed URL, and `downloads = "redirect"` on it fails
+//! at start (D57).
 //!
 //! # Errors
 //!
@@ -87,6 +101,9 @@ pub struct S3Config {
     pub access_key_id: Option<String>,
     /// The secret key.
     pub secret_access_key: Option<String>,
+    /// The session token of temporary credentials (STS), with the key and
+    /// the secret. `None` for a long-lived key.
+    pub session_token: Option<String>,
     /// A folder inside the bucket: every path goes under it.
     pub prefix: Option<String>,
 }
@@ -102,6 +119,10 @@ impl std::fmt::Debug for S3Config {
             .field(
                 "secret_access_key",
                 &self.secret_access_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "<redacted>"),
             )
             .field("prefix", &self.prefix)
             .finish()
@@ -138,12 +159,50 @@ impl std::fmt::Debug for GcsConfig {
     }
 }
 
-/// A [`Bucket`] on S3 or Google Cloud Storage. Cheap to clone.
+/// An Azure Blob Storage container.
+#[derive(Clone, Default)]
+pub struct AzureConfig {
+    /// The storage account. Required.
+    pub account: String,
+    /// The container. Required.
+    pub container: String,
+    /// The account's access key. `None`: the Azure credential chain
+    /// answers (the `AZURE_*` variables, a workload identity, the managed
+    /// identity).
+    pub access_key: Option<String>,
+    /// The account's URL, for an emulator: Azurite takes
+    /// `http://127.0.0.1:10000/devstoreaccount1`. `None` means
+    /// `https://<account>.blob.core.windows.net`. An `http://` URL allows
+    /// plain HTTP.
+    pub endpoint: Option<String>,
+    /// A folder inside the container: every path goes under it.
+    pub prefix: Option<String>,
+}
+
+impl std::fmt::Debug for AzureConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AzureConfig")
+            .field("account", &self.account)
+            .field("container", &self.container)
+            .field(
+                "access_key",
+                &self.access_key.as_ref().map(|_| "<redacted>"),
+            )
+            .field("endpoint", &self.endpoint)
+            .field("prefix", &self.prefix)
+            .finish()
+    }
+}
+
+/// A [`Bucket`] on S3, Google Cloud Storage or Azure Blob Storage. Cheap to
+/// clone.
 #[derive(Clone)]
 pub struct CloudBucket {
     store: Arc<dyn ObjectStore>,
-    signer: Arc<dyn Signer>,
-    /// `s3` or `gcs`, for messages.
+    /// `None` on Azure: it cannot sign the overrides a download carries
+    /// (D57), so it signs nothing.
+    signer: Option<Arc<dyn Signer>>,
+    /// `s3`, `gcs` or `azure`, for messages.
     service: &'static str,
     bucket: String,
     /// The folder every path goes under, without a trailing `/`.
@@ -179,14 +238,31 @@ fn clean_prefix(prefix: Option<&str>) -> Result<Option<String>, StorageError> {
     Ok(Some(prefix.to_string()))
 }
 
-fn required_bucket(bucket: &str) -> Result<(), StorageError> {
-    if bucket.trim().is_empty() {
-        return Err(StorageError::backend(
-            "[storage] bucket is required\n\
-             help: set `bucket` under [storage], or pass --storage.bucket=NAME",
-        ));
+fn required(key: &str, value: &str) -> Result<(), StorageError> {
+    if value.trim().is_empty() {
+        return Err(StorageError::backend(format!(
+            "[storage] {key} is required\n\
+             help: set `{key}` under [storage], or pass --storage.{key}=NAME"
+        )));
     }
     Ok(())
+}
+
+/// A trimmed `http://` or `https://` URL, or `None` when the setting is
+/// empty. `example` goes in the `help:` line.
+#[cfg(feature = "azure")]
+fn endpoint_of(endpoint: Option<&str>, example: &str) -> Result<Option<String>, StorageError> {
+    let Some(url) = endpoint.map(str::trim).filter(|u| !u.is_empty()) else {
+        return Ok(None);
+    };
+    let url = url.trim_end_matches('/');
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(StorageError::backend(format!(
+            "[storage] endpoint is not an http:// or https:// URL\n\
+             help: set `endpoint` under [storage] to the server's URL, such as {example}"
+        )));
+    }
+    Ok(Some(url.to_string()))
 }
 
 impl CloudBucket {
@@ -201,7 +277,7 @@ impl CloudBucket {
     pub fn s3(config: &S3Config) -> Result<Self, StorageError> {
         use object_store::aws::AmazonS3Builder;
 
-        required_bucket(&config.bucket)?;
+        required("bucket", &config.bucket)?;
         let region = if config.region.trim().is_empty() {
             "us-east-1".to_string()
         } else {
@@ -233,11 +309,22 @@ impl CloudBucket {
             .secret_access_key
             .as_deref()
             .filter(|k| !k.is_empty());
+        let token = config.session_token.as_deref().filter(|t| !t.is_empty());
         match (key, secret) {
             (Some(key), Some(secret)) => {
                 builder = builder
                     .with_access_key_id(key)
                     .with_secret_access_key(secret);
+                if let Some(token) = token {
+                    builder = builder.with_token(token);
+                }
+            }
+            (None, None) if token.is_some() => {
+                return Err(StorageError::backend(
+                    "[storage] session_token needs access_key_id and secret_access_key\n\
+                     help: set the three from one set of temporary credentials, or none of \
+                     them to use the AWS credential chain",
+                ))
             }
             (None, None) => {}
             _ => {
@@ -256,7 +343,7 @@ impl CloudBucket {
         })?);
         Ok(Self {
             store: s3.clone(),
-            signer: s3,
+            signer: Some(s3),
             service: "s3",
             bucket: config.bucket.clone(),
             prefix: clean_prefix(config.prefix.as_deref())?,
@@ -274,7 +361,7 @@ impl CloudBucket {
         use object_store::gcp::{GcpCredential, GoogleCloudStorageBuilder};
         use object_store::StaticCredentialProvider;
 
-        required_bucket(&config.bucket)?;
+        required("bucket", &config.bucket)?;
         let mut builder = GoogleCloudStorageBuilder::from_env().with_bucket_name(&config.bucket);
         if let Some(json) = config
             .credentials
@@ -312,9 +399,60 @@ impl CloudBucket {
         })?);
         Ok(Self {
             store: gcs.clone(),
-            signer: gcs,
+            signer: Some(gcs),
             service: "gcs",
             bucket: config.bucket.clone(),
+            prefix: clean_prefix(config.prefix.as_deref())?,
+            endpoint,
+        })
+    }
+
+    /// An Azure Blob Storage container. Builds the client; sends nothing.
+    ///
+    /// It signs no URL: `object_store` 0.14.2 signs no response override on
+    /// Azure (`docs/object-storage.md` D57), so [`Bucket::can_sign`] is
+    /// false and [`Bucket::signed_url`] answers `None`.
+    ///
+    /// # Errors
+    /// [`StorageError::Backend`] with a `help:` line when the config cannot
+    /// make a client: no account, no container, a bad endpoint, a key that
+    /// is not base64.
+    #[cfg(feature = "azure")]
+    pub fn azure(config: &AzureConfig) -> Result<Self, StorageError> {
+        use object_store::azure::MicrosoftAzureBuilder;
+
+        required("account", &config.account)?;
+        required("container", &config.container)?;
+        let account = config.account.trim();
+        // The environment first, then the config on top, as for S3.
+        let mut builder = MicrosoftAzureBuilder::from_env()
+            .with_account(account)
+            .with_container_name(&config.container);
+        let mut endpoint = format!("https://{account}.blob.core.windows.net");
+        if let Some(url) = endpoint_of(
+            config.endpoint.as_deref(),
+            "http://127.0.0.1:10000/devstoreaccount1 for Azurite, or leave it empty for Azure",
+        )? {
+            builder = builder
+                .with_endpoint(url.clone())
+                .with_allow_http(url.starts_with("http://"));
+            endpoint = url;
+        }
+        if let Some(key) = config.access_key.as_deref().filter(|k| !k.is_empty()) {
+            builder = builder.with_access_key(key);
+        }
+        let azure = Arc::new(builder.build().map_err(|e| {
+            StorageError::backend(format!(
+                "[storage] cannot build the Azure Blob Storage client: {e}\n\
+                 help: check `account`, `container` and `endpoint` under [storage], and that \
+                 `access_key` is the account key in base64 (or empty, for the Azure credential chain)"
+            ))
+        })?);
+        Ok(Self {
+            store: azure,
+            signer: None,
+            service: "azure",
+            bucket: config.container.clone(),
             prefix: clean_prefix(config.prefix.as_deref())?,
             endpoint,
         })
@@ -350,6 +488,7 @@ impl CloudBucket {
         e: object_store::Error,
     ) -> StorageError {
         let bucket = &self.bucket;
+        let noun = self.noun();
         let text = scrub(&e.to_string(), path);
         match e {
             object_store::Error::NotFound { .. } => StorageError::NotFound,
@@ -357,38 +496,48 @@ impl CloudBucket {
             | object_store::Error::Precondition { .. } => StorageError::Exists,
             object_store::Error::PermissionDenied { .. }
             | object_store::Error::Unauthenticated { .. } => StorageError::backend(format!(
-                "[storage] {op}: the credentials were refused for bucket {bucket:?}: {text}\n\
+                "[storage] {op}: the credentials were refused for {noun} {bucket:?}: {text}\n\
                  help: {}",
                 self.credentials_help()
             )),
             // Some refusals reach the client as a plain status: S3 answers a
             // wrong secret with 403 `SignatureDoesNotMatch`.
             _ if REFUSED.iter().any(|code| text.contains(code)) => StorageError::backend(format!(
-                "[storage] {op}: the credentials were refused for bucket {bucket:?}: {text}\n\
+                "[storage] {op}: the credentials were refused for {noun} {bucket:?}: {text}\n\
                  help: {}",
                 self.credentials_help()
             )),
             _ if MISSING.iter().any(|code| text.contains(code)) => self.missing_bucket(),
             _ => StorageError::backend(format!(
-                "[storage] {op} on {} bucket {bucket:?} failed: {text}\n\
+                "[storage] {op} on {} {noun} {bucket:?} failed: {text}\n\
                  help: check that {} answers; to start without it, set --storage.probe=false",
                 self.service, self.endpoint
             )),
         }
     }
 
-    fn credentials_help(&self) -> &'static str {
-        if self.service == "s3" {
-            "check `access_key_id` and `secret_access_key_file` under [storage], or the role's policy on the bucket"
+    /// What the service calls a bucket.
+    fn noun(&self) -> &'static str {
+        if self.service == "azure" {
+            "container"
         } else {
-            "check `credentials_file` under [storage], or the service account's role on the bucket"
+            "bucket"
+        }
+    }
+
+    fn credentials_help(&self) -> &'static str {
+        match self.service {
+            "s3" => "check `access_key_id`, `secret_access_key_file` and `session_token_file` under [storage], or the role's policy on the bucket",
+            "azure" => "check `account` and `access_key_file` under [storage], or the identity's role on the container (Storage Blob Data Contributor)",
+            _ => "check `credentials_file` under [storage], or the service account's role on the bucket",
         }
     }
 
     fn missing_bucket(&self) -> StorageError {
+        let noun = self.noun();
         StorageError::backend(format!(
-            "[storage] {} bucket {:?} does not exist\n\
-             help: create it, or set --storage.bucket to one that does",
+            "[storage] {} {noun} {:?} does not exist\n\
+             help: create it, or set --storage.{noun} to one that does",
             self.service, self.bucket
         ))
     }
@@ -461,18 +610,28 @@ impl CloudBucket {
     }
 }
 
-/// What S3 and GCS say when a credential is refused, when the client
-/// passes it on as a plain status.
+/// What S3, GCS and Azure say when a credential is refused, when the
+/// client passes it on as a plain status.
 const REFUSED: &[&str] = &[
     "SignatureDoesNotMatch",
     "InvalidAccessKeyId",
+    "InvalidToken",
     "AccessDenied",
+    "AuthenticationFailed",
+    "AuthorizationFailure",
+    "AuthorizationPermissionMismatch",
     "403 Forbidden",
     "401 Unauthorized",
 ];
 
-/// What S3, GCS and the emulators say about a bucket that is not there.
-const MISSING: &[&str] = &["NoSuchBucket", "bucket does not exist", "no bucket named"];
+/// What S3, GCS, Azure and the emulators say about a bucket that is not
+/// there.
+const MISSING: &[&str] = &[
+    "NoSuchBucket",
+    "bucket does not exist",
+    "no bucket named",
+    "ContainerNotFound",
+];
 
 /// Removes the object path from a client message: a path holds an object
 /// address, and an address in an error is an address in a log. Both the
@@ -745,6 +904,10 @@ impl Bucket for CloudBucket {
                  help: give a ttl inside that window",
             ));
         }
+        // Azure: no signer (D57). `can_sign` says so at start.
+        let Some(signer) = &self.signer else {
+            return Ok(None);
+        };
         let full = self.full(path);
         let method = match method {
             SignedMethod::Get => http::Method::GET,
@@ -761,8 +924,7 @@ impl Bucket for CloudBucket {
         // `docs/object-storage.md` §9.2). A signer that cannot sign them
         // answers an error, never a URL without them.
         let options = SignedUrlOptions::new().with_query(overrides.query());
-        let url = self
-            .signer
+        let url = signer
             .signed_url_opts(method, &full, ttl, &options)
             .await
             .map_err(|e| {
@@ -779,7 +941,7 @@ impl Bucket for CloudBucket {
     }
 
     fn can_sign(&self) -> bool {
-        true
+        self.signer.is_some()
     }
 
     async fn probe(&self) -> Result<(), StorageError> {
@@ -836,6 +998,93 @@ mod tests {
             ),
             "PUT http://h/b/<object> failed"
         );
+    }
+
+    #[test]
+    fn a_debug_print_shows_no_secret() {
+        let s3 = format!(
+            "{:?}",
+            S3Config {
+                secret_access_key: Some("the-secret".into()),
+                session_token: Some("the-token".into()),
+                ..S3Config::default()
+            }
+        );
+        let azure = format!(
+            "{:?}",
+            AzureConfig {
+                access_key: Some("the-key".into()),
+                ..AzureConfig::default()
+            }
+        );
+        for (printed, secret) in [(&s3, "the-secret"), (&s3, "the-token"), (&azure, "the-key")] {
+            assert!(!printed.contains(secret), "{printed}");
+            assert!(printed.contains("<redacted>"), "{printed}");
+        }
+    }
+
+    #[cfg(feature = "s3")]
+    #[test]
+    fn a_session_token_needs_the_key_and_the_secret() {
+        let said = CloudBucket::s3(&S3Config {
+            bucket: "uploads".into(),
+            session_token: Some("token".into()),
+            ..S3Config::default()
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(
+            said.contains("session_token needs access_key_id and secret_access_key")
+                && said.contains("help:"),
+            "{said}"
+        );
+    }
+
+    #[cfg(feature = "azure")]
+    #[test]
+    fn an_azure_container_needs_an_account_and_a_name_and_signs_nothing() {
+        let config = AzureConfig {
+            account: "acct".into(),
+            container: "uploads".into(),
+            access_key: Some("a2V5".into()),
+            ..AzureConfig::default()
+        };
+        for (missing, broken) in [
+            (
+                "account",
+                AzureConfig {
+                    account: " ".into(),
+                    ..config.clone()
+                },
+            ),
+            (
+                "container",
+                AzureConfig {
+                    container: String::new(),
+                    ..config.clone()
+                },
+            ),
+            (
+                "endpoint",
+                AzureConfig {
+                    endpoint: Some("localhost:10000".into()),
+                    ..config.clone()
+                },
+            ),
+        ] {
+            let said = CloudBucket::azure(&broken).unwrap_err().to_string();
+            assert!(said.contains(missing) && said.contains("help:"), "{said}");
+        }
+        let bucket = CloudBucket::azure(&config).expect("a client");
+        assert!(!bucket.can_sign());
+        let path = ObjectPath::parse("objects/ab").unwrap();
+        let url = crate::rt::block_on(bucket.signed_url(
+            SignedMethod::Put,
+            &path,
+            Duration::from_secs(60),
+            &SignedGet::none(),
+        ));
+        assert_eq!(url.unwrap(), None);
     }
 
     #[test]

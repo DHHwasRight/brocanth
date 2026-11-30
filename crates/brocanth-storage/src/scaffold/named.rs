@@ -42,6 +42,7 @@ impl Named {
             Backend::Db => "two tables in the `db` database",
             Backend::S3 => "an S3 bucket",
             Backend::Gcs => "a Google Cloud Storage bucket",
+            Backend::Azure => "an Azure Blob Storage container",
         }
     }
 }
@@ -111,6 +112,10 @@ pub(super) fn storage_settings(stores: &[Named]) -> Vec<Setting> {
                     "No default: name the bucket, or the start stops. Two stores in one\n\
                      bucket and prefix stop the start too.",
                 ),
+                "container" => Setting::text(key(name, "container"), "", "The container.").note(
+                    "No default: name the container, or the start stops. Two stores in one\n\
+                     container and prefix stop the start too.",
+                ),
                 _ => {
                     let mut moved = setting.clone();
                     moved.key = key(name, setting.key);
@@ -128,8 +133,8 @@ pub(super) fn storage_settings(stores: &[Named]) -> Vec<Setting> {
 }
 
 /// The settings of each named store's routes, under
-/// `[storage_routes.<name>]`. `downloads` only for a cloud store, as for
-/// the default store.
+/// `[storage_routes.<name>]`. `downloads` only for a store that signs (S3,
+/// GCS), as for the default store.
 pub(super) fn routes_settings(stores: &[Named]) -> Vec<Setting> {
     let mut out = Vec::new();
     for store in stores {
@@ -155,7 +160,7 @@ pub(super) fn routes_settings(stores: &[Named]) -> Vec<Setting> {
             2_097_152,
             "The largest file this store accepts, in bytes.",
         ));
-        if store.backend.cloud() {
+        if store.backend.signs() {
             out.push(
                 Setting::text(
                     key(name, "downloads"),
@@ -214,6 +219,18 @@ fn open_call(backend: Backend) -> &'static str {
         let at = Location::gcs(
             Some(&self.settings.endpoint),
             &self.settings.bucket,
+            Some(&self.settings.prefix),
+        );
+        let named = stores::open(&self.settings, Some(at), lc)?;
+"
+        }
+        Backend::Azure => {
+            "        // The named stores, each with its own token key and at a location
+        // of its own: two stores at one location stop the start here.
+        let at = Location::azure(
+            &self.settings.account,
+            Some(&self.settings.endpoint),
+            &self.settings.container,
             Some(&self.settings.prefix),
         );
         let named = stores::open(&self.settings, Some(at), lc)?;
@@ -335,6 +352,7 @@ fn settings_type(backend: Backend) -> &'static str {
         Backend::Db => "DbSettings",
         Backend::S3 => "S3Settings",
         Backend::Gcs => "GcsSettings",
+        Backend::Azure => "AzureSettings",
     }
 }
 
@@ -367,7 +385,10 @@ fn use_line(path: &str, items: &[&str]) -> String {
 /// settings type of each backend, and the code that opens each.
 pub(super) fn stores_rs(project: &Project, default: Backend, stores: &[Named]) -> String {
     let uses = |b: Backend| stores.iter().any(|s| s.backend == b);
-    let cloud = uses(Backend::S3) || uses(Backend::Gcs);
+    // A bucket store may lack its bucket: `no_bucket`. Every cloud store
+    // has a probe.
+    let bucketed = uses(Backend::S3) || uses(Backend::Gcs);
+    let cloud = bucketed || uses(Backend::Azure);
     let db = uses(Backend::Db);
     let mut out = String::from(STORES_HEAD);
 
@@ -380,6 +401,9 @@ pub(super) fn stores_rs(project: &Project, default: Backend, stores: &[Named]) -
     out.push_str("use brocanth::plugin_api::{Lifecycle, PluginError};\n");
     out.push_str("use brocanth::plugin_context::ContextItem;\n");
     let mut clouds: Vec<&str> = Vec::new();
+    if uses(Backend::Azure) {
+        clouds.push("AzureConfig");
+    }
     if cloud {
         clouds.push("CloudBucket");
     }
@@ -458,7 +482,13 @@ pub(super) fn stores_rs(project: &Project, default: Backend, stores: &[Named]) -
     // The settings of each backend.
     let (derive, _) = settings_derive(project, "storage");
     let file = derive.contains("Deserialize");
-    for backend in [Backend::Fs, Backend::Db, Backend::S3, Backend::Gcs] {
+    for backend in [
+        Backend::Fs,
+        Backend::Db,
+        Backend::S3,
+        Backend::Gcs,
+        Backend::Azure,
+    ] {
         if !uses(backend) {
             continue;
         }
@@ -501,6 +531,9 @@ pub(super) fn stores_rs(project: &Project, default: Backend, stores: &[Named]) -
             Backend::Gcs => {
                 format!("open_gcs(\"{name}\", &settings.{name}, settings, lc, &mut at)?")
             }
+            Backend::Azure => {
+                format!("open_azure(\"{name}\", &settings.{name}, settings, lc, &mut at)?")
+            }
             Backend::Db => format!("open_db(\"{name}\", settings, &mut pending)"),
         };
         let line = format!("    let {name} = {call};\n");
@@ -538,6 +571,12 @@ pub(super) fn stores_rs(project: &Project, default: Backend, stores: &[Named]) -
     if uses(Backend::Gcs) {
         out.push_str(OPEN_GCS);
     }
+    if uses(Backend::Azure) {
+        out.push_str(OPEN_AZURE);
+    }
+    if bucketed {
+        out.push_str(NO_BUCKET);
+    }
     if cloud {
         out.push_str(CLOUD_HELPERS);
     }
@@ -564,6 +603,7 @@ fn settings_struct(backend: Backend) -> &'static str {
         Backend::Db => DB_SETTINGS,
         Backend::S3 => S3_SETTINGS,
         Backend::Gcs => GCS_SETTINGS,
+        Backend::Azure => AZURE_SETTINGS,
     }
 }
 
@@ -665,6 +705,9 @@ const S3_SETTINGS: &str = r#"
     pub access_key_id: String,
     /// The secret key. No flag: `--storage.<name>.secret_access_key_file`.
     pub secret_access_key: String,
+    /// The session token of temporary credentials. No flag:
+    /// `--storage.<name>.session_token_file`.
+    pub session_token: String,
     /// A folder inside the bucket.
     pub prefix: String,
     /// Check the bucket and the credentials before the server listens.
@@ -682,6 +725,7 @@ impl Default for S3Settings {
             path_style: true,
             access_key_id: String::new(),
             secret_access_key: String::new(),
+            session_token: String::new(),
             prefix: String::new(),
             probe: true,
             max_object_bytes: 67_108_864,
@@ -689,8 +733,8 @@ impl Default for S3Settings {
     }
 }
 
-/// Prints `<redacted>` for the secret key: a derived `Debug` would put it
-/// in a log.
+/// Prints `<redacted>` for the secret key and the session token: a derived
+/// `Debug` would put them in a log.
 impl std::fmt::Debug for S3Settings {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("S3Settings")
@@ -700,6 +744,7 @@ impl std::fmt::Debug for S3Settings {
             .field("path_style", &self.path_style)
             .field("access_key_id", &self.access_key_id)
             .field("secret_access_key", &"<redacted>")
+            .field("session_token", &"<redacted>")
             .field("prefix", &self.prefix)
             .field("probe", &self.probe)
             .field("max_object_bytes", &self.max_object_bytes)
@@ -748,6 +793,59 @@ impl std::fmt::Debug for GcsSettings {
         f.debug_struct("GcsSettings")
             .field("bucket", &self.bucket)
             .field("credentials", &"<redacted>")
+            .field("endpoint", &self.endpoint)
+            .field("prefix", &self.prefix)
+            .field("probe", &self.probe)
+            .field("max_object_bytes", &self.max_object_bytes)
+            .finish()
+    }
+}
+"#;
+
+const AZURE_SETTINGS: &str = r#"
+/// A named store in an Azure Blob Storage container.
+///
+/// @NOTE@
+@DERIVE@pub struct AzureSettings {
+    /// The storage account. No default.
+    pub account: String,
+    /// The container. No default: a named store names its container.
+    pub container: String,
+    /// The account's access key. Empty: the Azure credential chain. No
+    /// flag: `--storage.<name>.access_key_file`.
+    pub access_key: String,
+    /// The account's URL, for an emulator. Empty means Azure.
+    pub endpoint: String,
+    /// A folder inside the container.
+    pub prefix: String,
+    /// Check the container and the credentials before the server listens.
+    pub probe: bool,
+    /// The largest object stored, in bytes.
+    pub max_object_bytes: u64,
+}
+
+impl Default for AzureSettings {
+    fn default() -> Self {
+        Self {
+            account: String::new(),
+            container: String::new(),
+            access_key: String::new(),
+            endpoint: String::new(),
+            prefix: String::new(),
+            probe: true,
+            max_object_bytes: 67_108_864,
+        }
+    }
+}
+
+/// Prints `<redacted>` for the access key: a derived `Debug` would put it
+/// in a log.
+impl std::fmt::Debug for AzureSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AzureSettings")
+            .field("account", &self.account)
+            .field("container", &self.container)
+            .field("access_key", &"<redacted>")
             .field("endpoint", &self.endpoint)
             .field("prefix", &self.prefix)
             .field("probe", &self.probe)
@@ -827,6 +925,7 @@ fn open_s3(
         path_style: store.path_style,
         access_key_id: set(&store.access_key_id),
         secret_access_key: set(&store.secret_access_key),
+        session_token: set(&store.session_token),
         prefix: set(&store.prefix),
     })
     .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
@@ -887,7 +986,65 @@ fn open_gcs(
 }
 "#;
 
-const CLOUD_HELPERS: &str = r#"
+const OPEN_AZURE: &str = r#"
+/// A store in an Azure Blob Storage container. Builds the client and sends
+/// nothing; the container and the credentials are checked before the
+/// server listens.
+fn open_azure(
+    name: &'static str,
+    store: &AzureSettings,
+    settings: &super::Settings,
+    lc: &mut Lifecycle<'_>,
+    at: &mut Vec<(&'static str, Location)>,
+) -> Result<NamedStore, PluginError> {
+    // A named store has no default container or account: the start stops
+    // before the server listens, and the store refuses every call.
+    if store.account.is_empty() || store.container.is_empty() {
+        lc.ready_when(move || async move {
+            Err::<(), String>(format!(
+                "[storage.{name}] account or container is empty; a named store has no default\n\
+                 help: set `account` and `container` under [storage.{name}], or \
+                 --storage.{name}.account and --storage.{name}.container"
+            ))
+        });
+        return Ok(NamedStore {
+            store: Arc::new(Deferred::new()),
+            tokens: tokens(name, settings),
+            path: Arc::default(),
+        });
+    }
+    let bucket = CloudBucket::azure(&AzureConfig {
+        account: store.account.clone(),
+        container: store.container.clone(),
+        access_key: set(&store.access_key),
+        endpoint: set(&store.endpoint),
+        prefix: set(&store.prefix),
+    })
+    .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
+    at.push((
+        name,
+        Location::azure(
+            &store.account,
+            Some(&store.endpoint),
+            &store.container,
+            Some(&store.prefix),
+        ),
+    ));
+    let objects = ObjectStorage::new(Arc::new(bucket))
+        .with_hash_key(hash_key(settings))
+        .with_max_object_bytes(store.max_object_bytes);
+    if store.probe {
+        probe(name, objects.clone(), lc);
+    }
+    Ok(NamedStore {
+        store: Arc::new(objects),
+        tokens: tokens(name, settings),
+        path: Arc::default(),
+    })
+}
+"#;
+
+const NO_BUCKET: &str = r#"
 /// A cloud store with no bucket. A named store has no default bucket, so
 /// two stores never share one: the start stops before the server listens,
 /// with the line to add, and the store refuses every call.
@@ -904,7 +1061,9 @@ fn no_bucket(name: &'static str, settings: &super::Settings, lc: &mut Lifecycle<
         path: Arc::default(),
     }
 }
+"#;
 
+const CLOUD_HELPERS: &str = r#"
 /// `serve` awaits this once before it listens, so a bucket that is not
 /// there or a key it refuses stops the start with a `help:` line.
 fn probe(name: &'static str, objects: ObjectStorage, lc: &mut Lifecycle<'_>) {
@@ -1301,6 +1460,7 @@ fn redirect_test(bucket: &Named, stores: &[Named]) -> String {
             path_style: true,
             access_key_id: Some("key".to_string()),
             secret_access_key: Some("secret".to_string()),
+            session_token: None,
             prefix: None,
         }})
         .expect("a client");

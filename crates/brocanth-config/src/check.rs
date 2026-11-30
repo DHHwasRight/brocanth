@@ -729,7 +729,7 @@ fn deploy(
             project.has("storage-fs")
                 || (project.has("storage")
                     && !project.recorded("ObjectStore")
-                    && !["storage-db", "storage-s3", "storage-gcs"]
+                    && !["storage-db", "storage-s3", "storage-gcs", "storage-azure"]
                         .iter()
                         .any(|k| project.has(k))
                     && !project.binds("PgPool"))
@@ -1337,6 +1337,7 @@ base_url = "https://shop.example/"
             (&["storage", "storage-fs", "db"][..], true),
             (&["storage", "storage-s3"][..], false),
             (&["storage", "storage-gcs"][..], false),
+            (&["storage", "storage-azure"][..], false),
             (&["storage", "storage-db", "db"][..], false),
         ] {
             let found = deploy(&project(picks), &config, &src, &|_| None, &[]);

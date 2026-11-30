@@ -130,6 +130,32 @@ fn with_gcs_the_objects_live_in_a_bucket() {
     shape("storage-gcs", &["config", "storage", "storage-gcs"]);
 }
 
+/// With Azure: the objects live in a container. No account is the
+/// default, so the start stops until one is set; the project's own tests
+/// still build the application.
+#[test]
+fn with_azure_the_objects_live_in_a_container() {
+    shape("storage-azure", &["config", "storage", "storage-azure"]);
+}
+
+/// An Azure default store, a named Azure store, and the routes. Neither
+/// store has `downloads`: Azure signs no download (D57), so both proxy.
+#[test]
+fn named_azure_stores_proxy_their_downloads() {
+    shape(
+        "storage-azure-named",
+        &[
+            "config",
+            "middleware",
+            "middleware-csrf",
+            "storage",
+            "storage-azure",
+            "storage-routes",
+            "storage-azure@media",
+        ],
+    );
+}
+
 #[test]
 fn with_db_the_objects_live_in_postgres() {
     shape("storage-db", &["config", "db", "storage", "storage-db"]);
@@ -168,7 +194,10 @@ fn named_stores_open_beside_the_default_one() {
             // is the one cloud store, and the one with `downloads`.
             for (from, to) in [
                 ("\nbucket = \"\"\n", "\nbucket = \"assets\"\n"),
-                ("\nendpoint = \"\"\n", "\nendpoint = \"http://localhost:9000\"\n"),
+                (
+                    "\nendpoint = \"\"\n",
+                    "\nendpoint = \"http://localhost:9000\"\n",
+                ),
                 ("\ndownloads = \"proxy\"\n", "\ndownloads = \"redirect\"\n"),
             ] {
                 replace(files, "config/development.toml", from, to);

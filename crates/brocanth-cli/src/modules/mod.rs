@@ -158,12 +158,13 @@ pub const ALL: &[&dyn Module] = &[
     &brocanth_rls::scaffold::Rls,
     // Uploads, addressed by content hash, in the project's object store.
     &brocanth_storage::scaffold::FileStorage,
-    // The object store below it, one of four (`docs/object-storage.md`):
-    // a directory, the default the resolver adds; Postgres; S3; GCS.
+    // The object store below it, one of five (`docs/object-storage.md`):
+    // a directory, the default the resolver adds; Postgres; S3; GCS; Azure.
     &brocanth_storage::scaffold::StorageFs,
     &brocanth_storage::scaffold::StorageDb,
     &brocanth_storage::scaffold::StorageS3,
     &brocanth_storage::scaffold::StorageGcs,
+    &brocanth_storage::scaffold::StorageAzure,
     // Its HTTP edge, off until asked for: an upload route behind the
     // project's guard, a download route behind a file token, thumbnails.
     &brocanth_storage::scaffold::StorageRoutes,
