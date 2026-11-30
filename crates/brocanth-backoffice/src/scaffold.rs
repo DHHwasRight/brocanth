@@ -190,7 +190,14 @@ const AGENTS: &str = "\n\
     `Claim`. An identity function of the admin's data source reads the\n\
     `Claim` (`principal.downcast::<brocanth_backoffice::Claim>()`), not the\n\
     session type. Do not reach application state from a tab by any other\n\
-    path: a tab must be able to move to the backoffice service.\n";
+    path: a tab must be able to move to the backoffice service.\n\
+    \n\
+    Over the wire (`data_url` set), a call carries the session cookie and\n\
+    no claim: the application resolves the member of staff, builds the\n\
+    claim with `claim`, and refuses any row scope its own copy of the\n\
+    admin's rules would not write (`plugins::admin::configured`). Deploy\n\
+    both binaries from one build: the backoffice compares the admin's\n\
+    fingerprint at start (docs/backoffice.md §8).\n";
 
 /// `src/bin/backoffice.rs`. The generator writes the application's `mod`
 /// lines on the [`brocanth_scaffold::APP_MODS`] line, each with its
@@ -445,7 +452,9 @@ const PLUGIN_RS: &str = r#"//! The backoffice as a service of its own (docs/back
 //! - [`contract`] puts the admin's data source on the tab data contract:
 //!   `plugins::admin_panels` hands it to the admin. Each call carries the
 //!   staff member's [`Claim`]. In `src/bin/backoffice.rs` with `data_url`
-//!   set, the contract goes over HTTP to the application.
+//!   set, the contract goes over HTTP to the application: each call carries
+//!   the session cookie, and the application resolves the member of staff
+//!   and checks the row scope itself (docs/backoffice.md §8).
 //! - [`Backoffice`] checks `[backoffice]` at start, in both binaries.
 //! - [`Door`] keeps each binary to its own paths: `src/bin/backoffice.rs`
 //!   answers only the admin's mount, and this binary answers it only while
@@ -612,8 +621,8 @@ pub fn contract(data: SharedData) -> SharedData {
 
 /// The admin's tabs' end of the application's wire, in the backoffice
 /// binary when `[backoffice] data_url` is set: each tab with a data
-/// contract reads it over the wire, with the staff member's [`Claim`] on
-/// each call (docs/backoffice.md §7.6). `plugins::admin_panels` passes it to
+/// contract reads it over the wire, with the request's session on each
+/// call (docs/backoffice.md §7.6, §8). `plugins::admin_panels` passes it to
 /// `AdminConfig::panels_through`. `None` in the application binary.
 pub fn panel_wire() -> Option<Arc<dyn PanelWire>> {
     wire_client().map(|client| client.panels())

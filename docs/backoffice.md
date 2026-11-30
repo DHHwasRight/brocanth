@@ -749,7 +749,11 @@ and stops with a `help:` line when it cannot.
 
 ### 7.4 Deferred
 
-§8 proposes a design for every item below but the last.
+§8 proposes a design for every item below but the last. §8.8 says which
+are built (2026-11-30): the four data contracts, the generated wire test
+over `wire_source` (without its database half), the seam, and the image
+and the deployment. The binary that links only the admin and a client is
+not (§8.9).
 
 - A data contract for `api`, `settings`, `realtime` and `accounts`
   (§7.6: why they stay).
@@ -768,8 +772,9 @@ and stops with a `help:` line when it cannot.
 
 ## 8. A standalone backoffice binary
 
-Status: accepted (2026-11-29), not built yet. The owner took every
-recommended answer in §8.7.
+Status: accepted (2026-11-29). Phases 1, 2, 3, 5 and 6 built
+(2026-11-30, §8.8); phase 4, the standalone binary, not built (§8.9).
+The owner took every recommended answer in §8.7. ADR 16 in `PLAN.md`.
 
 This section designs the items of §7.4,
 centred on §7.7. File:line references are to `60a76298`.
@@ -1249,3 +1254,129 @@ The owner accepted each recommended answer below (2026-11-29).
    Recommended: yes, as the default of `backoffice`. Trade-off: two forms
    of `src/bin/backoffice.rs` to test. The linked form needs no
    `superuser` and no wire. The standalone form needs both.
+
+### 8.8 Built (2026-11-30)
+
+| Phase | State | Where |
+|---|---|---|
+| 1 | built | the admin's `source` (S13), the generated wire test (S14, without the database half) |
+| 2 | built | wire version 2, `Ask::Staff`, `Principals`, the caches (S4, S5, S6) |
+| 3 | built | the fingerprint, `RowCheck`, `Ask::Journal`, `next` (S7, S8, S10, S11) |
+| 4 | not built | §8.9 |
+| 5 | built | `AccountsData`, `SettingsData`, `RealtimeData`, `ApiData` (S9) |
+| 6 | built | `wire_addr`, one image, the manifest (S15, S16, S17) |
+| 7 | built for phases 1 to 6 | this section, ADR 16, the module pages |
+
+What exists:
+
+- `brocanth_backoffice::wire`: `Ask` and `Reply` of version 2,
+  `Welcome`, `SignIn`, `StaffCard`, `Principals` (with `resolve_with`,
+  `Nobody`), `Resolved`, `with_cookies`, `JournalEntry`, `RemoteJournal`,
+  `fingerprint`, `WireServer::{principals, rows, fingerprint, sign_in,
+  staff_ttl, listen}`, `WireClient::{expecting, staff_ttl, with_session,
+  staff, forget, journal, welcome, session, connected}`.
+- `brocanth_admin`: `rows::RowCheck`, `AdminConfig::{into_row_check,
+  journal_through, resource_keys, tab_keys}`.
+- The `backoffice` module: `[backoffice] staff_ttl_secs` (5) and
+  `wire_addr`; `principals`, `sign_in`, `fingerprint`, `remote_journal`;
+  `Door` builds the server from `plugins::admin::configured` and runs each
+  request of the backoffice binary inside `with_cookies`.
+- `auth-screens`: the sign-in page takes `?next=<a path on this host>`.
+- Tests: `tests/wire.rs` (the stolen secret, another member's scope, an
+  unscoped call on a scoped admin, a v1 client, the fingerprint, the card
+  cache and its TTL of 0 and "Log out", the journal match and author,
+  `wire_addr`), `tests/identity.rs` (Postgres, forced RLS: the same attack
+  reads no row; each call and a held transaction run as the session's
+  identity), a `panel_wire` test per new contract, the docker module's
+  tests (both binaries; six YAML documents parsed).
+
+Choices the code made:
+
+1. **How the session reaches the client.** The admin hands its data
+   source a principal, not a request. So the backoffice binary's server
+   wrap runs each request inside `wire::with_cookies(cookie_header, ..)`,
+   a value of that request's task, and the client sends the value of the
+   cookie `Welcome::sign_in` names. `WireClient::with_session` pins one
+   for a tool or a test. No process-wide state.
+2. **The envelope carries no `Caller`.** The tab is the operation's
+   model and the level the operation's, so the server derives both and
+   the caller cannot name them.
+3. **Which scopes the server accepts (S8).** The admin reads under more
+   rules than S8 lists. Per operation, the server compiles: `list` for a
+   count and a list; `list` or `view` for a fetch of many; for a fetch,
+   the `list`, `view`, `update` or `delete` gate, or the `view`, `update`
+   or `delete` admission of the call's key; for an update or a delete,
+   the admission of the call's key. An insert passes only when the create
+   rule admits every row. Any other scope is `Refused` with the `help:`
+   line of S8.
+4. **The admission holds no key.** `brocanth-policy` keeps the key out of
+   the admission's condition and adds it in the guarded select. So "the
+   admission of key B on key A" is the same condition, run with the
+   call's own key A: harmless. What the server refuses is another rule's
+   or another member's condition, and the test checks that.
+5. **`Begin` needs a member of staff.** A session that names nobody opens
+   no transaction, so it holds no connection.
+6. **The server's configuration.** The admin's `configured` became
+   `pub(crate)`; the wire builds it a second time and fills its cells
+   from the application's context, so the server holds the admin's rules,
+   user label and journal. `before_wire` maps the new admin file to the
+   old one: `brocanth add` rewrites an unedited file, and prints the
+   lines for an edited one.
+7. **`next` (S11).** `auth-screens` accepted no `next`. The sign-in form
+   posts to a fixed path, so the page keeps `next` in a short cookie
+   (`auth_next`, 15 minutes, `Path=/account`), and a successful sign-in
+   lands there once. Only a path on this host passes (`local_path`, and
+   no character a cookie cannot hold).
+8. **The journal (S10).** `AdminConfig::journal_through` replaces the
+   journal at build, whatever the other modules installed. The server
+   remembers each write it served for 60 seconds (at most 4 096) and
+   matches subject, model, key and kind. One write, one entry.
+9. **The caches (S6).** Both ends key by SHA-256 and keep at most 4 096
+   entries. The server also keeps a "nobody", for the same time.
+10. **The seam (S13).** It exists with `admin-model` only: without it the
+    source is an empty fixture, as before. The admin's `Later` falls back
+    to `source(None)`, the unconnected models, and its generated tests
+    pass. For an edited admin file with no `source`, `brocanth add
+    backoffice` keeps the W9 copy and prints a `help:` line.
+11. **Panel views (S9).** `settings` sends the screen's own context,
+    already redacted. `api` sends the views the two screens show, with
+    each schema named, not printed; the backoffice keeps the list after
+    its first read. `realtime` names the replica with `$HOSTNAME`.
+    `accounts` holds a page to 100 rows; a session shows the first 12
+    characters of its id.
+12. **`wire_addr` (S17).** `Door` starts the listener when it wraps the
+    application. A bad address stops the start; a taken port is logged
+    with a `help:` line, and the backoffice stays unready.
+13. **The manifest (S16).** The application's container runs `serve` with
+    the four flags; the secret is mounted with `subPath`, so a rotation
+    needs a restart. The Ingress host is `<name>.example.com` and the
+    admin's path is `/admin`, the default `mount_at`; the comment says to
+    keep them the same.
+
+### 8.9 Not built: the standalone binary (phase 4)
+
+Not started; nothing of S1, S2, S3, S12 or S18 is in the code. What the
+code showed while the other phases were built, for whoever builds it:
+
+- The admin's file names `crate::pages::{Ctx, Handler, Response}`. The
+  project's `pages::Ctx` holds `Context<plugins::Installed>`, the type of
+  the whole plugin chain. The facade needs a `Ctx` of its own with the
+  same methods (`provided`, `header`, `content_type`, `body_text`, the
+  `verb`, `path` and `query` fields) and an `Error` that takes the
+  admin's errors.
+- The admin's `Chosen(Arc<Settings>)` has a private field, so a facade
+  cannot put the admin's settings on its context without a change to the
+  admin's file (and one more pair in `before_wire`).
+- The settings loader (`layers`, `<module>_settings`, the flags and the
+  variables) is generated into `src/plugins/mod.rs` with every module's
+  `Settings`. The binary needs a loader of its own for `[admin]`,
+  `[backoffice]`, `[server]` and the probes, with the same layering.
+- The facade's copy of `admin_panels` holds late cells that name plugin
+  types (`crate::plugins::openapi::Rendered`). The tab still reads over
+  the wire, but the line does not compile without that type, so the copy
+  must drop the cell, not only the plugin.
+- `Staff::from_card` and a store-free feature of `brocanth-auth` (S4,
+  S12) are not built: the server side needs neither.
+- Open as before: the database half of the generated wire test (S14).
+  A shape lists no model, and the test cannot write a row of a model it
+  does not know. A project test can, over `wire_source`.

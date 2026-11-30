@@ -1039,3 +1039,30 @@ other reasons gets no write per upload it did not ask for. Rejected: a
 role that bypasses row-level security (it could write every table), and
 a join with `brocanth_objects` for one backend (a second code path for
 three columns).
+
+### ADR 16 — The backoffice wire carries the session; the application decides who asks and which rows.
+
+**Status:** accepted (2026-11-29); phases 1, 2, 3, 5 and 6 built
+(2026-11-30); phase 4, the standalone binary, not built. **Touches:**
+`brocanth-backoffice` (wire version 2: `Principals`, `Resolved`,
+`StaffCard`, `with_cookies`, `RemoteJournal`, `WireServer::listen`),
+`brocanth-admin` (`RowCheck`, `AdminConfig::into_row_check`,
+`journal_through`, `resource_keys`, `tab_keys`), the admin's generated
+file (`configured` is `pub(crate)`, `source`), `auth-screens` (`next`),
+the data contracts of the `accounts`, `settings`, `realtime` and `api`
+tabs, and the modules `backoffice`, `docker` and `docker-kubernetes`.
+**Design:** `docs/backoffice.md` §8 (S1 to S18).
+
+Wire version 1 ran the `Claim` and the `Scope` a call carried, so a holder
+of `service_secret` could ask as a superuser with `Scope::Unscoped`. In
+version 2 a call carries the session cookie's value and the operation,
+nothing more. The application resolves the member of staff with the rules
+of `Staff::from_cookie_header`, builds the claim itself, compiles the
+admin's row rules for that member from its own copy of the admin's
+configuration, and refuses any scope it would not write. Reason: D6 said
+the server must not trust the caller's RBAC decision, and it trusted what
+the caller said about who asks. Now a stolen secret alone reads nothing.
+The admin still compiles the scope (D4), so the screens do not change.
+Rejected: moving the scope to the data side (reverses D4 and saves no
+code, S7), and a claim signed by the application (a second key, and a
+token that outlives the session).
