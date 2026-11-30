@@ -1354,7 +1354,11 @@ Choices the code made:
     admin's path is `/admin`, the default `mount_at`; the comment says to
     keep them the same.
 
-### 8.9 Phase 4, revised (proposed)
+### 8.9 Phase 4, revised
+
+Status: accepted (2026-11-30), not built yet. The owner took every
+recommended answer in §8.9.10; answers 4 and 5 run on the laptop, not
+in remote CI.
 
 Status: proposed (2026-11-30), for the owner. Phase 4 is not started.
 File:line references are to `f65d431e`. "The generated project" is a
@@ -1591,8 +1595,8 @@ stop and come back to the owner with A.
   its own: sign up and sign in on the application, make the account a
   superuser, follow the link of the 403 page, read the index and the roles
   tab through the binary.
-- **The live run** (`mise run standalone`, nightly and on demand, as
-  `embedded`). Generate the shape into `target/generated`, build both
+- **The live run** (`mise run standalone`, an opt-in local task, like
+  `embedded`; not part of the everyday gates). Generate the shape into `target/generated`, build both
   binaries, migrate against the Postgres service, make a superuser. Start
   the application with `--backoffice.wire=true`,
   `--backoffice.embedded=false`, `--backoffice.wire_addr=127.0.0.1:3002`
@@ -1616,7 +1620,12 @@ stop and come back to the owner with A.
   and the git dependencies. The goldens of phase 6 still check the
   Dockerfile and the manifest on each pull request.
 
-#### 8.9.10 Open questions for the owner
+#### 8.9.10 Questions answered by the owner
+
+The owner accepted each recommended answer (2026-11-30). For 4 and 5
+the owner's rule applies: verification runs on the laptop, so both
+tests are the opt-in local task `mise run standalone`, run before a
+merge that touches the binary, not nightly remote jobs.
 
 1. **B (compile everything, run nothing) over A (a facade)?**
    Recommended: B. Trade-off: an admin line that reads application state
@@ -1634,10 +1643,11 @@ stop and come back to the owner with A.
    of another section in a config file. Trade-off: one image ships one
    `config/`, so a strict rule would make every config file split in two.
    A `[db]` URL in a file still stops the binary.
-4. **Where does the image test run?** Recommended: nightly and on demand.
-   Trade-off: a broken image shows up a day late. On each pull request it
-   costs a full image build and the downloads.
-5. **Where does the live run run?** Recommended: nightly and on demand,
+4. **Where does the image test run?** Answer: in `mise run standalone`,
+   on the laptop, before a merge that touches the binary or the image.
+   Trade-off: it is not in the everyday gates, because it costs a full
+   image build.
+5. **Where does the live run run?** Answer: in `mise run standalone`,
    with the image test. Trade-off as in 4; the in-process generated test
    covers the same paths without the processes.
 6. **"Log out" in the binary (S11 step 3)?** Recommended: later. The
