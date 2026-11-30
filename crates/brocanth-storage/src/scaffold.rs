@@ -49,7 +49,10 @@ use brocanth_scaffold::{
     Opt, PgPool, Project, Scaffold, Setting, Slot,
 };
 
+mod index;
 mod named;
+
+pub use index::StorageIndex;
 
 /// The scaffold's development secret. `brocanth check --deploy` finds it by
 /// its first words, and the generated plugin refuses it outside
@@ -116,6 +119,10 @@ impl Module for FileStorage {
         .requires::<ObjectStore>(
             "the files live in the project's object store; with none chosen, a directory on this machine",
         )
+        .adapts_to(
+            "storage-index",
+            "each store, default and named, is wrapped by the files index, which records each put and delete",
+        )
         .contributes::<AgentsSection>(
             Contribution::new("storage", "where the files live, and how code reaches them"),
             true,
@@ -133,16 +140,22 @@ impl Module for FileStorage {
         // The named stores (`docs/object-storage.md` §9.1). None: every
         // line below is what a one-store project always had.
         let stores = named::stores(project, Some(s));
-        let plugin = named::plugin_rs(plugin_rs(project, backend), backend, &stores);
+        let mut plugin = named::plugin_rs(plugin_rs(project, backend), backend, &stores);
+        // The files index wraps each store (`docs/object-storage.md` D39).
+        let indexed = project.has("storage-index");
+        if indexed {
+            plugin = index::storage_plugin(plugin, backend, &stores);
+        }
         s.file(
             "src/plugins/storage/mod.rs",
             redact_secrets(&plugin, &settings(backend)),
         );
         if !stores.is_empty() {
-            s.file(
-                "src/plugins/storage/stores.rs",
-                named::stores_rs(project, backend, &stores),
-            );
+            let mut file = named::stores_rs(project, backend, &stores);
+            if indexed {
+                file = index::stores_file(file, &stores);
+            }
+            s.file("src/plugins/storage/stores.rs", file);
         }
         s.at(Slot::PluginsMod).line("pub mod storage;");
         // What makes the store a thing the project reads rather than a
@@ -1153,6 +1166,10 @@ impl Module for StorageRoutes {
             "`&fmt=` converts a thumbnail to a format `formats` lists, and `max_pixels` caps the source",
         )
         .adapts_to(
+            "storage-index",
+            "the plugin tells the Files tab whether `dedupe` is on, and each guard names the uploader the index records",
+        )
+        .adapts_to(
             "storage-s3",
             "`downloads` and `signed_ttl`: a download may redirect to a signed URL of the bucket",
         )
@@ -1219,14 +1236,15 @@ impl Module for StorageRoutes {
         // named store's `downloads` follows its own provider.
         let cloud = project.chosen("storage-s3") || project.chosen("storage-gcs");
         let stores = named::stores(project, None);
-        s.file(
-            "src/plugins/storage_routes/mod.rs",
-            named::routes_rs(
-                routes_rs(project, thumbnails, image, cloud),
-                project,
-                &stores,
-            ),
+        let mut plugin = named::routes_rs(
+            routes_rs(project, thumbnails, image, cloud),
+            project,
+            &stores,
         );
+        if project.has("storage-index") {
+            plugin = index::routes_plugin(plugin, &stores);
+        }
+        s.file("src/plugins/storage_routes/mod.rs", plugin);
         s.at(Slot::PluginsMod).line("pub mod storage_routes;");
         configurable_hooking(
             s,

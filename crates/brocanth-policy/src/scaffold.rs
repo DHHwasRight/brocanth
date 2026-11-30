@@ -85,6 +85,10 @@ impl Module for Authorisation {
             "notifications",
             "with `rls`, `Visitor` gets `account`, the signed-in account as text, which the notifications' `#[db]` policy reads",
         )
+        .adapts_to(
+            "storage-index",
+            "`Visitor` gets `account`, the signed-in account as text, which the files policy compares with a file's owner",
+        )
         .asked_in(
             "doors",
             "Authorisation rules that compile into the WHERE clause",
@@ -131,8 +135,12 @@ fn plugin_rs(project: &Project) -> String {
     // With `notifications` and `rls`, its `#[db]` policy compares the text
     // `account` column with the request's account: an attribute of the
     // same type, so the database compares text with text.
+    // With `storage-index`, its `FilePolicy` compares the text `owner`
+    // column with it, with or without `rls`.
     let account = if project.has("rls") && project.has("notifications") {
         ACCOUNT_ATTR
+    } else if project.has("storage-index") {
+        ACCOUNT_ATTR_FILES
     } else {
         ""
     };
@@ -485,6 +493,14 @@ mod tests {{
 "##
     )
 }
+
+/// With `storage-index` and no `notifications` under `rls`: the attribute
+/// the files policy reads.
+const ACCOUNT_ATTR_FILES: &str = r#"
+    /// The signed-in account as text, as `brocanth-auth` stores it. The
+    /// files policy (`storage-index`) compares a file's owner with it.
+    #[attr]
+    pub account: Option<String>,"#;
 
 /// With `notifications` and `rls`: the attribute its `#[db]` policy reads.
 /// `account_id` is the example's `i64`; the notifications store the account

@@ -328,6 +328,9 @@ pub struct Manifest {
     /// `crates/brocanth-cli/tests/manifest_tables.rs` compares the list
     /// with the crate's `CREATE TABLE` statements.
     pub tables: Vec<&'static str>,
+    /// What `brocanth add` says after it added this module. Set with
+    /// [`Manifest::added`].
+    pub added: Option<&'static str>,
 }
 
 /// A fact a module gives other modules to read: a name, the values and what
@@ -377,7 +380,18 @@ impl Manifest {
             collects: Vec::new(),
             exports: Vec::new(),
             tables: Vec::new(),
+            added: None,
         }
+    }
+
+    /// A `help:` line `brocanth add` prints after it added this module:
+    /// work the project still has to do that no file can do for it, such
+    /// as a backfill of rows for data stored before the module. Set it
+    /// only when the step is real: every line here is a line a person
+    /// reads.
+    pub fn added(mut self, help: &'static str) -> Self {
+        self.added = Some(help);
+        self
     }
 
     /// Give the Kind `K`, and say what is given.

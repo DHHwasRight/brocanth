@@ -182,7 +182,7 @@ puts the crate in a new project.
 | [`brocanth-cache`](crates/brocanth-cache/README.md) | A cache on unlogged Postgres tables, with tags; `MemoryCache` for tests and development | `cache`, `cache-memory` |
 | [`brocanth-cache-redis`](crates/brocanth-cache-redis/README.md) | The cache on Redis or Valkey, behind the same `Cache` trait | `cache-redis` |
 | [`brocanth-cache-conformance`](crates/brocanth-cache-conformance/README.md) | The `Cache` contract as a test suite for any backend | |
-| [`brocanth-storage`](crates/brocanth-storage/README.md) | File storage: one trait over a local disk, S3, GCS, Azure or Postgres, content-addressed names, image variants | `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes` |
+| [`brocanth-storage`](crates/brocanth-storage/README.md) | File storage: one trait over a local disk, S3, GCS, Azure or Postgres, content-addressed names, image variants | `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-index` |
 | [`brocanth-auth`](crates/brocanth-auth/README.md) | argon2id accounts, server-side sessions, OAuth 2.0 and OIDC with PKCE | `auth` |
 | [`brocanth-policy`](crates/brocanth-policy/README.md) | Typed predicates: SQL for a list, evaluation for one row | `policy` |
 | [`brocanth-policy-macros`](crates/brocanth-policy-macros/README.md) | The `policy!` macro, re-exported by `brocanth-policy` behind `macro` | |

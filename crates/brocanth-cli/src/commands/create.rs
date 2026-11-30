@@ -6410,6 +6410,10 @@ mod tests {
                     "storage-s3",
                     "storage-gcs",
                     "storage-azure",
+                    // The files index has a shape of its own (brocanth-storage
+                    // tests/scaffold_index.rs), and `everything` keeps the
+                    // files it had (`docs/object-storage.md` §10.6).
+                    "storage-index",
                 ]
                 .contains(key)
             })
@@ -7903,7 +7907,7 @@ mod tests {
             .1;
         assert!(
             full.contains(
-                "**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `static` —"
+                "**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `static` —"
             ),
             "{full}"
         );

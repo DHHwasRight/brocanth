@@ -22,7 +22,7 @@ pub(super) struct Named {
 
 impl Named {
     /// `public` -> `Public`, for the guard's type.
-    fn camel(&self) -> String {
+    pub(super) fn camel(&self) -> String {
         self.name
             .split('_')
             .map(|part| {

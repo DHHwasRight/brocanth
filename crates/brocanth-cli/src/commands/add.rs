@@ -539,6 +539,13 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
         crate::ui::paint(crate::ui::PLAIN, "added"),
         crate::ui::paint(ACCENT, said.join(", "))
     ));
+    // What a module still asks of the project after its files are in
+    // (`Manifest::added`): a backfill, say.
+    for key in &adding {
+        if let Some(help) = create::about(key).added {
+            ui.note(format!("  {}", crate::ui::paint(DIM, help)));
+        }
+    }
     ui.gap();
     let mut next = Table::new().indent(4);
     next.row(vec![

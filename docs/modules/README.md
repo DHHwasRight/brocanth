@@ -97,6 +97,7 @@ A hyphenated key (`parent-child`) is part of the module before the dash.
 | [`storage-azure`](storage-azure.md) | the object store is an Azure Blob Storage container; checked at start | Enhancer | storage |
 | [`storage-routes`](storage-routes.md) | POST /files and GET /files/{address}?token=: uploads your guard allows, downloads behind a file token | Middleware | storage |
 | [`storage-thumbnails`](storage-thumbnails.md) | ?thumb=WxH on the file routes, in listed sizes, rendered once each; links four image decoders | Middleware | storage |
+| [`storage-index`](storage-index.md) | a row per stored file in Postgres: a Files tab per store, and a reconcile command | Enhancer | storage |
 | [`image`](image.md) | thumbnails converted on request (&fmt=webp), a pixel cap against decompression bombs, a srcset helper | Renderer |  |
 | [`input`](input.md) | a form or a JSON body, read into a struct, with every fault at once | Enhancer, Renderer |  |
 | [`client`](client.md) | a subcommand that calls this application's own API, built from its routes | Enhancer |  |

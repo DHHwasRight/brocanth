@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/storage_routes.rs`. A setting is 
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`storage-thumbnails`](storage-thumbnails.md): `?thumb=WxH` answers in the sizes `thumb_sizes` lists; [`image`](image.md): `&fmt=` converts a thumbnail to a format `formats` lists, and `max_pixels` caps the source; [`storage-s3`](storage-s3.md): `downloads` and `signed_ttl`: a download may redirect to a signed URL of the bucket; [`storage-gcs`](storage-gcs.md): `downloads` and `signed_ttl`: a download may redirect to a signed URL of the bucket |
+| Adapts to | [`storage-thumbnails`](storage-thumbnails.md): `?thumb=WxH` answers in the sizes `thumb_sizes` lists; [`image`](image.md): `&fmt=` converts a thumbnail to a format `formats` lists, and `max_pixels` caps the source; [`storage-index`](storage-index.md): the plugin tells the Files tab whether `dedupe` is on, and each guard names the uploader the index records; [`storage-s3`](storage-s3.md): `downloads` and `signed_ttl`: a download may redirect to a signed URL of the bucket; [`storage-gcs`](storage-gcs.md): `downloads` and `signed_ttl`: a download may redirect to a signed URL of the bucket |
 | Contributes | `AgentsSection` `storage-routes`: which file routes exist, and how a file is served |
 | Collects | none |
 | Exports | none |

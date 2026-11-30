@@ -79,6 +79,10 @@ const SOURCES: &[Row] = &[
         files: &["brocanth-storage/src/postgres/sql.rs"],
     },
     Row {
+        key: "storage-index",
+        files: &["brocanth-storage/src/index.rs"],
+    },
+    Row {
         key: "webhooks-in",
         files: &["brocanth-webhooks/src/postgres.rs"],
     },

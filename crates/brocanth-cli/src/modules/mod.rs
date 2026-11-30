@@ -172,6 +172,10 @@ pub const ALL: &[&dyn Module] = &[
     // Thumbnails in another format, a lower pixel cap and a srcset helper.
     // No dependency of its own: the encoders come with the decoders.
     &brocanth_storage::scaffold::Image,
+    // A row per stored file in Postgres, off until asked for: the Files tab
+    // of each store and the reconcile command (`docs/object-storage.md`
+    // §10).
+    &brocanth_storage::scaffold::StorageIndex,
     // The five edge hooks. The first crate in the workspace whose whole
     // job is to implement `HookSource`: the pipeline was there, tested,
     // and every implementation of it was a test fixture.

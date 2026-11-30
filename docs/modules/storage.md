@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/storage.rs`. A setting is read at
 | Provides | none |
 | Requires | `ObjectStore` (an object store): the files live in the project's object store; with none chosen, a directory on this machine; providers: [`storage-fs`](storage-fs.md), [`storage-db`](storage-db.md), [`storage-s3`](storage-s3.md), [`storage-gcs`](storage-gcs.md), [`storage-azure`](storage-azure.md) |
 | Uses | none |
-| Adapts to | none |
+| Adapts to | [`storage-index`](storage-index.md): each store, default and named, is wrapped by the files index, which records each put and delete |
 | Contributes | `AgentsSection` `storage`: where the files live, and how code reaches them |
 | Collects | none |
 | Exports | none |

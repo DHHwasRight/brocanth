@@ -72,6 +72,10 @@ impl Module for Rls {
             "notifications",
             "with `policy`, `schema()` takes the policies of the function `notifications` exports as `db_policies`, and the identity test expects its `account` key",
         )
+        .adapts_to(
+            "storage-index",
+            "with `policy`, `schema()` takes the policies of `brocanth_files` that `storage-index` exports as `db_policies`, with its `storage_index` role, and the identity test expects the `account` key",
+        )
         .krate(
             Dep::brocanth("brocanth-rls")
                 .note("roles, grants and policies in Rust, diffed into migrations"),
@@ -157,14 +161,16 @@ fn schema_rs(project: &Project) -> String {
     // A module with a `#[db]` policy of its own writes a function
     // `fn(&Role) -> RulePolicies` beside it and exports its path: the
     // policy, its table and its sequence have one home, in that module.
-    let theirs = project
-        .export("notifications", "db_policies")
-        .unwrap_or_default();
+    let theirs: Vec<&str> = ["notifications", "storage-index"]
+        .iter()
+        .flat_map(|key| project.export(key, "db_policies").unwrap_or_default())
+        .copied()
+        .collect();
     let schema = match theirs.is_empty() {
         true => SCHEMA_FN_POLICY.replace("@SCHEMA_BODY@", SCHEMA_BODY_ONE),
         false => {
             let mut body = SCHEMA_BODY_MANY.to_string();
-            for policies in theirs {
+            for policies in &theirs {
                 body.push_str(&format!("        .policies({policies}(&app_user()))\n"));
             }
             SCHEMA_FN_POLICY.replace("@SCHEMA_BODY@", &body)

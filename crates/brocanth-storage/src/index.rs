@@ -47,7 +47,7 @@
 //! restore. [`reconcile`] finds each kind and repairs it on request (D42).
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use brocanth_db::sqlx::postgres::{PgArguments, PgRow};
 use brocanth_db::sqlx::query::QueryAs;
@@ -58,6 +58,7 @@ use brocanth_policy::{Condition, Value};
 use crate::error::StorageError;
 use crate::key::{ObjectKey, KEY_BYTES};
 use crate::meta::ObjectMeta;
+use crate::storage::Storage;
 
 mod indexed;
 mod reconcile;
@@ -250,6 +251,30 @@ pub struct FilesPage {
 pub struct FileIndex {
     db: Arc<OnceLock<Db>>,
     writer: Option<Arc<DbIdentity>>,
+    stores: Arc<Mutex<Vec<Registered>>>,
+}
+
+/// One store [`FileIndex::wrap`] wrapped: its name, the wrapped store, and
+/// where its objects are listed from.
+#[derive(Clone)]
+pub struct Registered {
+    /// The store name its rows carry.
+    pub name: String,
+    /// The store, wrapped by [`Indexed`].
+    pub store: Arc<dyn Storage>,
+    /// Where its objects are listed from. `None` for a store whose backend
+    /// opens late (`storage-db`, behind a `Deferred`): its objects are in
+    /// the index's own database ([`FileIndex::postgres_inventory`], D53).
+    pub inventory: Option<Inventory>,
+}
+
+impl std::fmt::Debug for Registered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registered")
+            .field("name", &self.name)
+            .field("inventory", &self.inventory)
+            .finish_non_exhaustive()
+    }
 }
 
 impl std::fmt::Debug for FileIndex {
@@ -274,6 +299,7 @@ impl FileIndex {
         FileIndex {
             db: Arc::new(OnceLock::new()),
             writer: None,
+            stores: Arc::default(),
         }
     }
 
@@ -294,6 +320,53 @@ impl FileIndex {
     pub fn as_writer(mut self, identity: DbIdentity) -> FileIndex {
         self.writer = Some(Arc::new(identity));
         self
+    }
+
+    /// `store`, wrapped by [`Indexed`] with the name `name`, as the
+    /// application holds it, and remembered with `inventory` for the
+    /// reconcile ([`FileIndex::registered`]). The generated storage plugin
+    /// wraps each store, default and named, with it.
+    pub fn wrap(
+        &self,
+        name: &str,
+        store: Arc<dyn Storage>,
+        inventory: Option<Inventory>,
+    ) -> Arc<dyn Storage> {
+        let wrapped: Arc<dyn Storage> = Arc::new(Indexed::new(store, name, self.clone()));
+        let mut stores = self.stores.lock().unwrap_or_else(|e| e.into_inner());
+        stores.retain(|s| s.name != name);
+        stores.push(Registered {
+            name: name.to_string(),
+            store: Arc::clone(&wrapped),
+            inventory,
+        });
+        wrapped
+    }
+
+    /// Every store [`FileIndex::wrap`] wrapped, in the order it wrapped
+    /// them.
+    pub fn registered(&self) -> Vec<Registered> {
+        self.stores
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// The registered store called `name`.
+    pub fn store(&self, name: &str) -> Option<Arc<dyn Storage>> {
+        self.registered()
+            .into_iter()
+            .find(|s| s.name == name)
+            .map(|s| s.store)
+    }
+
+    /// The objects of a `PgStorage` on this index's own pool: the
+    /// inventory of a store registered with none (D53).
+    ///
+    /// # Errors
+    /// [`StorageError::Backend`] when the pool has not arrived.
+    pub fn postgres_inventory(&self) -> Result<Inventory, StorageError> {
+        Ok(Inventory::postgres(self.db()?.pool().clone()))
     }
 
     fn db(&self) -> Result<&Db, StorageError> {
