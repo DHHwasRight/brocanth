@@ -332,12 +332,12 @@ an upload in parts (it has no XML multipart API). Real GCS has both.
 
 ## 8. Deferred
 
-- Named bindings (two stores in one project).
-- A download route that redirects to a signed URL, with response
-  overrides for `Content-Disposition` and the media type.
+Built since v1: named stores and the signed redirect (§9), the files
+index and the Files tab (§10), Azure and S3 session tokens (§11).
+
 - Streaming through `Storage` and the upload route.
-- A metadata index in Postgres, and the backoffice Files tab on it.
-  Proposed in §10.
+- A sweep for uploads no record uses, a change of a file's owner, and a
+  total count in the Files tab (§10.8, answers 4, 6 and 7).
 - An S3 role assumed from a key (`sts:AssumeRole`) from settings. A web
   identity role comes from the environment (D55).
 - A signed URL on Azure, and so the redirect (D57).
