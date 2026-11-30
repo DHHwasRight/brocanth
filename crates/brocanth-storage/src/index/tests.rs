@@ -579,27 +579,7 @@ fn the_reconcile_lists_a_postgres_store_from_its_table() {
     });
 }
 
-/// `http://key:secret@host:port/bucket`, as its parts, and a prefix of its
-/// own: the same variables as the conformance runs.
-#[cfg(any(feature = "s3", feature = "gcs"))]
-fn cloud_target(var: &str) -> Option<(String, Option<(String, String)>, String)> {
-    let raw = std::env::var(var).ok().filter(|v| !v.trim().is_empty())?;
-    let (scheme, rest) = raw.split_once("://")?;
-    let (authority, bucket) = rest.split_once('/')?;
-    let (user, host) = match authority.rsplit_once('@') {
-        Some((user, host)) => {
-            let (k, s) = user.split_once(':')?;
-            (Some((k.to_string(), s.to_string())), host)
-        }
-        None => (None, authority),
-    };
-    Some((
-        format!("{scheme}://{host}"),
-        user,
-        bucket.trim_end_matches('/').to_string(),
-    ))
-}
-
+/// A prefix of its own, under the bucket the conformance runs name.
 #[cfg(any(feature = "s3", feature = "gcs", feature = "azure"))]
 fn run_prefix() -> String {
     format!("index-{}", &ObjectKey::random().unwrap().to_hex()[..16])
@@ -609,7 +589,13 @@ fn run_prefix() -> String {
 #[test]
 fn the_reconcile_lists_an_s3_bucket_by_shard() {
     use crate::cloud::{CloudBucket, S3Config};
-    let Some((endpoint, user, bucket)) = cloud_target("BROCANTH_STORAGE_TEST_S3") else {
+    use crate::tests::cloud::{target, Target};
+    let Some(Target {
+        endpoint,
+        user,
+        bucket,
+    }) = target("BROCANTH_STORAGE_TEST_S3")
+    else {
         skip("reconcile_s3 (and BROCANTH_STORAGE_TEST_S3)");
         return;
     };
@@ -687,7 +673,11 @@ fn the_reconcile_lists_an_azure_container_by_shard() {
 #[test]
 fn the_reconcile_lists_a_gcs_bucket_by_shard() {
     use crate::cloud::{CloudBucket, GcsConfig};
-    let Some((endpoint, _, bucket)) = cloud_target("BROCANTH_STORAGE_TEST_GCS") else {
+    use crate::tests::cloud::{target, Target};
+    let Some(Target {
+        endpoint, bucket, ..
+    }) = target("BROCANTH_STORAGE_TEST_GCS")
+    else {
         skip("reconcile_gcs (and BROCANTH_STORAGE_TEST_GCS)");
         return;
     };
