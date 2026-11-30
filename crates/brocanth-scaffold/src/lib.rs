@@ -1263,6 +1263,9 @@ pub struct Project<'a> {
     /// Every key asked about, in order, for the test that holds a module
     /// to its [`Manifest::may_ask`].
     asked: std::cell::RefCell<Vec<String>>,
+    /// Whether the brocanth crates are path dependencies: `brocanth create
+    /// --brocanth-path`.
+    path_dependencies: bool,
 }
 
 impl<'a> Project<'a> {
@@ -1283,7 +1286,23 @@ impl<'a> Project<'a> {
             asked_kinds: std::cell::RefCell::new(Vec::new()),
             unknown: std::cell::RefCell::new(Vec::new()),
             asked: std::cell::RefCell::new(Vec::new()),
+            path_dependencies: false,
         }
+    }
+
+    /// Say that the brocanth crates are path dependencies, on a local
+    /// checkout (`brocanth create --brocanth-path`), and not git or
+    /// registry ones. The CLI passes it; a view without it has none.
+    pub fn with_path_dependencies(mut self, path_dependencies: bool) -> Self {
+        self.path_dependencies = path_dependencies;
+        self
+    }
+
+    /// Whether the brocanth crates are path dependencies. A module that
+    /// builds outside cargo, such as a container image, reads it: a path
+    /// is not a source every tool can fetch.
+    pub fn path_dependencies(&self) -> bool {
+        self.path_dependencies
     }
 
     /// Give the view the mount options of the modules: `(module key, option

@@ -14,7 +14,8 @@
 # 2. The image. A project generated for a build names this checkout by
 #    absolute path, outside the Docker build context, so the test copies
 #    `git archive HEAD` into the project as `vendor/brocanth` and points
-#    the manifest there. It builds the image, runs both binaries from it
+#    the manifest there, as the Dockerfile's header says. It builds the
+#    image from the generated Dockerfile, runs both binaries from it
 #    beside Postgres, and checks them with curl. `BROCANTH_STANDALONE_IMAGE=0`
 #    skips it.
 #
@@ -248,17 +249,10 @@ sed -i.bak -e "s|$root/crates/|vendor/brocanth/crates/|g" -e '/^\[workspace\]$/d
   "$context/Cargo.toml"
 rm -f "$context/Cargo.toml.bak"
 grep -q 'path = "/' "$context/Cargo.toml" && fail "the manifest still names a path outside the build context"
-# cargo-chef's recipe holds the project's workspace and no path dependency
-# outside it, so `cargo chef cook` cannot find the vendored crates. The
-# test builds without the cache stages: the builder's `cargo build` and
-# the runtime stage are the generated ones, line for line.
-sed -i.bak -e '/^RUN cargo install cargo-chef --locked$/d' \
-  -e '/^FROM chef AS planner$/,/^FROM chef AS builder$/{' -e '/^FROM chef AS builder$/!d' -e '}' \
-  -e '/^COPY --from=planner /d' -e '/cargo chef cook/d' "$context/Dockerfile"
-rm -f "$context/Dockerfile.bak"
-grep -q 'chef cook\|chef prepare' "$context/Dockerfile" && fail "the Dockerfile still cooks a recipe"
-grep -q 'cargo build --release --bin my-blog --bin backoffice' "$context/Dockerfile" \
-  || fail "the Dockerfile does not build both binaries"
+# The generated Dockerfile, unchanged: a project generated with
+# --brocanth-path gets the form without cargo-chef, which builds every path
+# dependency inside the context.
+cmp -s "$project/Dockerfile" "$context/Dockerfile" || fail "the image's Dockerfile is not the generated one"
 docker build -t "$id:test" "$context"
 
 docker network create "$id-net" >/dev/null

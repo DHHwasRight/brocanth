@@ -5,6 +5,14 @@
 //! way to ship among several, and a project that deploys some other way
 //! should not carry a Dockerfile nobody builds.
 //!
+//! With path dependencies (`brocanth create --brocanth-path`), the builder
+//! does without cargo-chef: its recipe holds no path dependency outside the
+//! project's workspace, so `cargo chef cook` cannot build a project whose
+//! brocanth checkout was copied into the context. That form copies the
+//! whole context and runs one `cargo build` with cargo's caches on BuildKit
+//! cache mounts. Every other project keeps cargo-chef, whose dependency
+//! layer a CI cache keeps (docs/backoffice.md §8.9.11, item 14).
+//!
 //! The Dockerfile's text depends on the project name and on one module: a
 //! serve-only binary ignores the `serve` argument, and the config and
 //! migrations directories are made empty when there are none. The health
@@ -80,7 +88,15 @@ impl Module for Docker {
                 String::new()
             }
         };
+        let (note, stages, out) = if project.path_dependencies() {
+            (PATH_NOTE, PATH_STAGES, "/out")
+        } else {
+            (CHEF_NOTE, CHEF_STAGES, "/app/target/release")
+        };
         let dockerfile = DOCKERFILE
+            .replace("@BUILD_NOTE@", note)
+            .replace("@BUILD_STAGES@", stages)
+            .replace("@OUT@", out)
             .replace("@POSTGRES_RUN@", &pick(POSTGRES_RUN))
             .replace("@POSTGRES_STAGES@", &pick(&postgres_stages()))
             .replace("@POSTGRES_BUNDLE@", &pick(POSTGRES_BUNDLE))
@@ -97,8 +113,10 @@ impl Module for Docker {
         let dockerfile = dockerfile
             .replace("@BACKOFFICE_RUN@", &office(BACKOFFICE_RUN))
             .replace("@BACKOFFICE_BIN@", &office(" --bin backoffice"))
+            .replace("@BACKOFFICE_OUT@", &office(" target/release/backoffice"))
             .replace("@BACKOFFICE_COPY@", &office(BACKOFFICE_COPY))
-            .replace("@BACKOFFICE_ENV@", &office(BACKOFFICE_ENV));
+            .replace("@BACKOFFICE_ENV@", &office(BACKOFFICE_ENV))
+            .replace("@OUT@", out);
         s.file(
             "Dockerfile",
             fill(&dockerfile, project).replace("@CURL@", curl),
@@ -183,8 +201,7 @@ const BACKOFFICE_RUN: &str = "
 #   docker run --rm -p 3001:3000 @NAME@ /app/backoffice    # the backoffice alone";
 
 /// The runtime's copy of the second binary, with `backoffice`.
-const BACKOFFICE_COPY: &str =
-    "COPY --from=builder /app/target/release/backoffice /app/backoffice\n";
+const BACKOFFICE_COPY: &str = "COPY --from=builder @OUT@/backoffice /app/backoffice\n";
 
 /// The runtime's environment, with `backoffice`: the second binary listens
 /// where the application does, inside its own container (S15).
@@ -468,33 +485,10 @@ const DOCKERFILE: &str = r#"# syntax=docker/dockerfile:1
 #   docker build -t @NAME@ .
 #   docker run --rm -p 3000:3000@POSTGRES_RUN@ @NAME@@BACKOFFICE_RUN@
 #
-# Three stages. `planner` reduces the manifests to a recipe. `builder` builds
-# the dependencies from the recipe, in a layer that stays cached until
-# Cargo.toml or Cargo.lock changes, and then builds the application. The
-# runtime holds the binary, the config directory, the migrations directory
-# (`migrate up` reads SQL migrations from it) and nothing else.
-#
-# Dependencies on a path outside this directory (`brocanth create
-# --brocanth-path`) are not in the build context, and the build fails. Build
-# from git dependencies, or add the checkout to the context.
-
+@BUILD_NOTE@
 ARG RUST_VERSION=@RUST_VERSION@
 @POSTGRES_STAGES@
-FROM rust:${RUST_VERSION}-slim-bookworm AS chef
-RUN cargo install cargo-chef --locked
-WORKDIR /app
-
-FROM chef AS planner
-COPY . .
-RUN cargo chef prepare --recipe-path recipe.json
-
-FROM chef AS builder
-COPY --from=planner /app/recipe.json recipe.json
-@POSTGRES_BUNDLE@RUN cargo chef cook --release --recipe-path recipe.json
-COPY . .
-RUN cargo build --release --bin @NAME@@BACKOFFICE_BIN@ \
- && mkdir -p config migrations
-
+@BUILD_STAGES@
 FROM debian:bookworm-slim AS runtime
 # ca-certificates for TLS to a database or an API; curl for HEALTHCHECK.
 RUN apt-get update \
@@ -502,7 +496,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin app
 @POSTGRES_VOLUME@WORKDIR /app
-COPY --from=builder /app/target/release/@NAME@ /app/@NAME@
+COPY --from=builder @OUT@/@NAME@ /app/@NAME@
 @BACKOFFICE_COPY@COPY --from=builder /app/config /app/config
 COPY --from=builder /app/migrations /app/migrations
 USER 10001
@@ -526,6 +520,69 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
 STOPSIGNAL SIGTERM
 CMD ["/app/@NAME@", "serve"]
 "#;
+
+/// The header's account of the build, with cargo-chef.
+const CHEF_NOTE: &str =
+    "# Three stages. `planner` reduces the manifests to a recipe. `builder` builds
+# the dependencies from the recipe, in a layer that stays cached until
+# Cargo.toml or Cargo.lock changes, and then builds the application. The
+# runtime holds the binary, the config directory, the migrations directory
+# (`migrate up` reads SQL migrations from it) and nothing else.
+#
+# Dependencies on a path outside this directory (`brocanth create
+# --brocanth-path`) are not in the build context, and cargo-chef cannot cook
+# a path dependency outside the project's workspace. Build from git
+# dependencies; `brocanth create --brocanth-path` writes a Dockerfile
+# without cargo-chef.
+";
+
+/// The build stages, with cargo-chef.
+const CHEF_STAGES: &str = "FROM rust:${RUST_VERSION}-slim-bookworm AS chef
+RUN cargo install cargo-chef --locked
+WORKDIR /app
+
+FROM chef AS planner
+COPY . .
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS builder
+COPY --from=planner /app/recipe.json recipe.json
+@POSTGRES_BUNDLE@RUN cargo chef cook --release --recipe-path recipe.json
+COPY . .
+RUN cargo build --release --bin @NAME@@BACKOFFICE_BIN@ \\
+ && mkdir -p config migrations
+";
+
+/// The header's account of the build, with path dependencies.
+const PATH_NOTE: &str = "# Two stages. `builder` copies the whole build context and runs one
+# `cargo build`, with cargo's registry and the target directory on BuildKit
+# cache mounts. The runtime holds the binary, the config directory, the
+# migrations directory (`migrate up` reads SQL migrations from it) and
+# nothing else.
+#
+# This project depends on brocanth by path (`brocanth create
+# --brocanth-path`). cargo-chef cannot cook a path dependency outside the
+# project's workspace, so this file does without it. The checkout is not in
+# the build context: copy it in, such as at vendor/brocanth, and point the
+# manifest's paths there. A cache mount is not part of the image, so a CI
+# runner that starts empty compiles the dependencies on each build. With git
+# dependencies, `brocanth create` writes a cargo-chef Dockerfile, whose
+# dependency layer a CI cache keeps.
+";
+
+/// The build stage, with path dependencies: no recipe, cache mounts.
+const PATH_STAGES: &str = "FROM rust:${RUST_VERSION}-slim-bookworm AS builder
+WORKDIR /app
+@POSTGRES_BUNDLE@COPY . .
+# The binaries are copied out of the mounted target to /out: the mount is
+# gone when the step ends.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \\
+    --mount=type=cache,target=/usr/local/cargo/git \\
+    --mount=type=cache,target=/app/target,sharing=locked \\
+    cargo build --release --bin @NAME@@BACKOFFICE_BIN@ \\
+ && mkdir -p /out config migrations \\
+ && cp target/release/@NAME@@BACKOFFICE_OUT@ /out/
+";
 
 /// What the build context does not need.
 const DOCKERIGNORE: &str = "/target
@@ -618,8 +675,20 @@ mod tests {
     const YAML: &str = "deploy/kubernetes.yaml";
 
     fn written(module: &dyn Module, name: &str, on: &[&str], path: &str) -> String {
+        written_with(module, name, on, path, false)
+    }
+
+    /// `written`, for a project whose brocanth crates are path dependencies
+    /// when `pathed`.
+    fn written_with(
+        module: &dyn Module,
+        name: &str,
+        on: &[&str],
+        path: &str,
+        pathed: bool,
+    ) -> String {
         let known = crate::modules::keys();
-        let project = Project::new(name, "Demo", on, &known);
+        let project = Project::new(name, "Demo", on, &known).with_path_dependencies(pathed);
         let mut s = Scaffold::new();
         module.contribute(&project, &mut s);
         let text = s
@@ -680,6 +749,67 @@ mod tests {
         assert!(!with.contains('@'), "a placeholder was left behind: {with}");
         let without = written(&Docker, "blog", &["admin"], "Dockerfile");
         assert!(!without.contains("backoffice"), "{without}");
+    }
+
+    /// With git or registry dependencies, the image caches the dependencies
+    /// in cargo-chef's cooked layer, which a CI cache keeps.
+    #[test]
+    fn the_image_cooks_its_dependencies_with_cargo_chef() {
+        let file = written(&Docker, "blog", &["admin", "backoffice"], "Dockerfile");
+        for line in [
+            "RUN cargo install cargo-chef --locked",
+            "RUN cargo chef prepare --recipe-path recipe.json",
+            "RUN cargo chef cook --release --recipe-path recipe.json",
+            "COPY --from=builder /app/target/release/blog /app/blog",
+        ] {
+            assert!(file.contains(line), "{line}: {file}");
+        }
+        assert!(!file.contains("--mount=type=cache"), "{file}");
+        assert!(!file.contains('@'), "a placeholder was left behind: {file}");
+    }
+
+    /// With path dependencies (`--brocanth-path`), a path dependency inside
+    /// the build context builds: no stage reduces the manifests to a
+    /// recipe, which would hold only the project's own workspace
+    /// (docs/backoffice.md §8.9.11, item 14). The builder copies the whole
+    /// context, builds once with cargo's caches on cache mounts, and copies
+    /// the binaries out of the mounted target.
+    #[test]
+    fn with_path_dependencies_the_image_builds_without_a_recipe() {
+        let on = ["db", "db-embedded-prod", "admin", "backoffice"];
+        let file = written_with(&Docker, "blog", &on, "Dockerfile", true);
+        assert!(!file.contains("cargo chef"), "{file}");
+        assert!(!file.contains("cargo install"), "{file}");
+        assert!(!file.contains("recipe.json"), "{file}");
+        let copy = file
+            .find("COPY . .")
+            .expect("the builder copies the context");
+        let build = file
+            .find("cargo build --release --bin blog --bin backoffice")
+            .expect("the builder builds both binaries");
+        assert!(copy < build, "{file}");
+        for mount in [
+            "--mount=type=cache,target=/usr/local/cargo/registry",
+            "--mount=type=cache,target=/usr/local/cargo/git",
+            "--mount=type=cache,target=/app/target",
+        ] {
+            assert!(file.contains(mount), "{mount}: {file}");
+        }
+        for line in [
+            "cp target/release/blog target/release/backoffice /out/",
+            "COPY --from=builder /out/blog /app/blog",
+            "COPY --from=builder /out/backoffice /app/backoffice",
+            "ENV BROCANTH_POSTGRES_BUNDLE=",
+        ] {
+            assert!(file.contains(line), "{line}: {file}");
+        }
+        assert!(!file.contains('@'), "a placeholder was left behind: {file}");
+        let plain = written_with(&Docker, "blog", &[], "Dockerfile", true);
+        assert!(plain.contains("cp target/release/blog /out/"), "{plain}");
+        assert!(
+            !plain.contains('@'),
+            "a placeholder was left behind: {plain}"
+        );
     }
 
     /// Each YAML document of the manifest, parsed.

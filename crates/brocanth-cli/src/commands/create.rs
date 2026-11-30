@@ -1048,7 +1048,8 @@ pub(crate) fn contributions(a: &Answers) -> Result<brocanth_scaffold::Scaffold, 
         .with_mounts(&mounts)
         .with_bindings(&bindings)
         .with_named(&named, &named_only)
-        .with_exports(&exports);
+        .with_exports(&exports)
+        .with_path_dependencies(a.local.is_some());
     let order = brocanth_scaffold::order(&enabled, |key| crate::resolve::after(key, &a.picks))
         .map_err(|stuck| {
             vec![Diagnostic::error(
@@ -8468,6 +8469,27 @@ mod tests {
             .unwrap_or_else(|| panic!("{manifest}"));
         assert!(line.contains("git = "), "{line}");
         assert!(!line.contains("path = "), "{line}");
+    }
+
+    /// `--brocanth-path` reaches the modules: the Dockerfile of a project
+    /// with path dependencies builds without cargo-chef, which cannot cook
+    /// them, and the one of a project with git dependencies keeps it.
+    #[test]
+    fn a_local_checkout_writes_a_dockerfile_without_cargo_chef() {
+        let dockerfile = |a: &Answers| {
+            scaffold(a)
+                .expect("the modules agree")
+                .into_iter()
+                .find(|(path, _)| path == "Dockerfile")
+                .map(|(_, text)| text)
+                .expect("docker writes a Dockerfile")
+        };
+        let mut a = answers(&["docker"]);
+        assert!(dockerfile(&a).contains("cargo chef cook"));
+        a.local = Some("/somewhere/brocanth/crates/brocanth".to_string());
+        let pathed = dockerfile(&a);
+        assert!(!pathed.contains("cargo chef"), "{pathed}");
+        assert!(pathed.contains("--mount=type=cache"), "{pathed}");
     }
 
     /// The scaffold, built for real.

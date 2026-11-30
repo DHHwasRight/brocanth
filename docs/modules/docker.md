@@ -44,6 +44,27 @@ Files:
 - `.dockerignore`
 - `Dockerfile`
 
+## How it builds
+
+With git or registry dependencies, the default, the Dockerfile uses
+cargo-chef. `planner` reduces the manifests to a recipe, and `builder`
+cooks the dependencies from it in a layer that stays cached until
+`Cargo.toml` or `Cargo.lock` changes. A CI cache keeps that layer.
+
+With `brocanth create --brocanth-path`, the brocanth crates are path
+dependencies, and cargo-chef cannot cook a path dependency outside the
+project's workspace. The Dockerfile then has no recipe: the builder copies
+the whole build context and runs one `cargo build`, with cargo's registry
+and the target directory on BuildKit cache mounts, and copies the binaries
+out to `/out`. The checkout must be in the context: copy it in (for
+example at `vendor/brocanth`) and point the manifest's paths there.
+
+Reason: the owner chose to keep cargo-chef's cached dependency layer in CI
+for a normal project. A cache mount is not part of the image, so a CI
+runner that starts empty compiles every dependency on each build; only a
+project built from a local checkout pays that. See
+[docs/backoffice.md](../backoffice.md) §8.9.11, item 14.
+
 ## With `db-embedded-prod`
 
 The image carries Postgres, and the data lives on a volume:

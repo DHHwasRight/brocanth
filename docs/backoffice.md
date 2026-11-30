@@ -1748,14 +1748,10 @@ Choices the code made:
     application runs in the development environment. Past §8.9.9, it also
     reads the roles, flags and api tabs through the backoffice, and checks
     that a `[db]` flag stops the backoffice with a `help:` line.
-12. **The image test.** Two changes from §8.9.9, both in the test's copy
-    of the project and none in the CLI. The workspace takes `zod` from a
-    sibling checkout, so `zod` goes in too, at `vendor/zod`. And
-    cargo-chef's recipe holds no path dependency outside the project's
-    workspace, so `cargo chef cook` cannot find the vendored crates: the
-    test's copy of the Dockerfile drops the two cache stages. The builder's
-    `cargo build --bin my-blog --bin backoffice` and the runtime stage are
-    the generated lines; the goldens check the rest. The application's
+12. **The image test.** One change from §8.9.9, in the test's copy of the
+    project and none in the CLI: the workspace takes `zod` from a sibling
+    checkout, so `zod` goes in too, at `vendor/zod`. The test builds the
+    generated Dockerfile unchanged (added 2026-11-30; see 14). The application's
     container runs in the image's development environment, because in
     production its mail refuses the `log` transport and the test has no
     SMTP server; the backoffice's container keeps production.
@@ -1787,9 +1783,29 @@ Choices the code made:
     the binaries do; the generated test runs `Office::new` on
     `config/backoffice.toml`.
 
+14. **The image of a project with path dependencies** (added
+    2026-11-30, owner's decision 2026-12-02). The generated Dockerfile
+    uses cargo-chef. Its recipe holds the project's workspace and no path
+    dependency outside it, so `cargo chef cook` failed on a project whose
+    brocanth crates are vendored in the context. Now the generator writes
+    one of two forms:
+    - With git or registry dependencies, the default: cargo-chef, as
+      before. The header now says why a path dependency fails, and that
+      `--brocanth-path` writes the other form.
+    - With `brocanth create --brocanth-path` (`Project::path_dependencies`):
+      no recipe. The builder copies the whole context and runs one `cargo
+      build`, with cargo's registry and the target directory on BuildKit
+      cache mounts, and copies the binaries out to `/out`. The header says
+      to copy the checkout into the context and point the manifest there.
+      `mise run standalone` builds this form unchanged.
+
+    Reason (the owner's): a normal project keeps cargo-chef's cooked
+    dependency layer, which the generated CI `image` job takes from its
+    cache (`cache-from: type=gha`). A cache mount is not part of the image,
+    so with mounts alone a CI runner that starts empty would compile every
+    dependency on each run. Only a project built from a local checkout
+    pays that cost, and it cannot use cargo-chef at all.
+
 Left open, for the owner:
 
 - "Log out" in the binary (answer 6) is not built.
-- The generated Dockerfile cannot build a project whose brocanth crates
-  are path dependencies (12 above): a release image is built from the
-  git dependencies.

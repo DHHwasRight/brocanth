@@ -49,9 +49,9 @@ generates the `backoffice-standalone` shape into
 container (the probes, the 403 page and its sign-in link, a sign-in, the
 admin and its tabs through the backoffice, a restart of the
 application), then builds the image from `git archive HEAD` copied in as
-`vendor/brocanth` (and `../zod` as `vendor/zod`), with cargo-chef's cache
-stages taken out of the test's copy of the Dockerfile, and checks both
-containers. Commit first: the image builds the committed tree. It removes its containers, network and image;
+`vendor/brocanth` (and `../zod` as `vendor/zod`), with the generated
+Dockerfile unchanged (the form without cargo-chef that `--brocanth-path`
+gets), and checks both containers. Commit first: the image builds the committed tree. It removes its containers, network and image;
 the base images stay in Docker's cache. `BROCANTH_STANDALONE_IMAGE=0`
 skips the image.
 
