@@ -18,8 +18,10 @@ use brocanth_admin::model::{ModelDescriptor, PrimaryKey, Value};
 use brocanth_admin::policy::{AllowAllUnsafeForDevelopment, Principal};
 use brocanth_admin::{discover, Admin, AdminConfig, Discovery, ListQuery};
 use brocanth_admin_model::{admin_source, DbIdentity};
-use brocanth_backoffice::wire::{ServiceSecret, WireClient, WireServer};
-use brocanth_backoffice::{Claim, Contracted, InProcess, Json};
+use brocanth_backoffice::wire::{Ask, Reply, Resolved, ServiceSecret, WireClient, WireServer};
+use brocanth_backoffice::{
+    Claim, Contracted, ErrorKind, InProcess, Json, Op, Read, Scope as TabScope, StaffCard,
+};
 use brocanth_db::sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use brocanth_model::sea_orm::{
     ConnectionTrait, Database, DatabaseConnection, SqlxPostgresConnector,
@@ -347,11 +349,24 @@ async fn the_admin_lists_only_the_rows_of_the_staff_member_who_asks() {
     db.drop_all().await;
 }
 
-/// The admin's end over HTTP: the application's half serves the source on
-/// a socket, on this runtime, which owns the pool's connections.
-async fn over_the_wire(db: &Forced) -> (SharedData, WireServer, brocanth_server::Stopper) {
-    let secret = ServiceSecret::parse("a-service-secret-of-thirty-two-bytes-or-more").unwrap();
-    let server = WireServer::new(db.source(), secret.clone());
+const SECRET: &str = "a-service-secret-of-thirty-two-bytes-or-more";
+
+/// The application's sessions: `"7"` and `"8"` name two members of staff;
+/// any other value is nobody.
+fn sessions(session: &str) -> Option<Resolved> {
+    matches!(session, "7" | "8").then(|| {
+        Resolved::of_card(StaffCard {
+            account: session.to_string(),
+            permissions: vec!["post.edit".to_string()],
+            roles: vec!["editor".to_string()],
+            ..StaffCard::default()
+        })
+    })
+}
+
+/// The application's half on a socket, on this runtime, which owns the
+/// pool's connections: its base URL, the server and what stops it.
+async fn serving(server: WireServer) -> (String, WireServer, brocanth_server::Stopper) {
     let listening = brocanth_server::Server::bind("127.0.0.1:0")
         .await
         .expect("a port");
@@ -362,13 +377,33 @@ async fn over_the_wire(db: &Forced) -> (SharedData, WireServer, brocanth_server:
         let server = serving.clone();
         async move { server.handle(request).await }
     }));
+    (base, server, stopper)
+}
+
+/// The admin's end over HTTP. The application resolves each session; its
+/// admin has no row policy for `post` and runs unscoped, so the database's
+/// policy is the row rule.
+async fn over_the_wire(db: &Forced) -> (WireClient, WireServer, brocanth_server::Stopper) {
+    let secret = ServiceSecret::parse(SECRET).unwrap();
+    let server = WireServer::new(db.source(), secret.clone())
+        .principals(Arc::new(sessions))
+        .rows(
+            AdminConfig::new()
+                .unscoped_rows_unsafe_for_development()
+                .into_row_check(),
+        );
+    let (base, server, stopper) = serving(server).await;
     let client = WireClient::connect(&base, secret)
         .await
         .expect("it connects");
-    let data = Contracted::over(client.shared())
-        .claim(staff_claim)
-        .shared();
-    (data, server, stopper)
+    (client, server, stopper)
+}
+
+/// The admin's end, every call carrying `session`.
+fn bound(client: &WireClient, session: &str) -> SharedData {
+    Contracted::over(client.with_session(session).shared())
+        .for_request(&RequestCx::new(Principal::anonymous()))
+        .expect("bound")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -376,12 +411,11 @@ async fn over_the_wire_each_call_and_transaction_runs_as_the_claims_identity() {
     let Some(db) = Forced::new().await else {
         return;
     };
-    let (data, server, stopper) = over_the_wire(&db).await;
+    let (client, server, stopper) = over_the_wire(&db).await;
+    let data = bound(&client, "");
     let model = post(&*data);
-    static SEVEN: i64 = 7;
-    static EIGHT: i64 = 8;
-    let seven = as_staff(&data, &SEVEN);
-    let eight = as_staff(&data, &EIGHT);
+    let seven = bound(&client, "7");
+    let eight = bound(&client, "8");
 
     let count = |data: SharedData| {
         let model = model.clone();
@@ -389,8 +423,7 @@ async fn over_the_wire_each_call_and_transaction_runs_as_the_claims_identity() {
     };
     assert_eq!(count(Arc::clone(&seven)).await.unwrap(), 2);
     assert_eq!(count(Arc::clone(&eight)).await.unwrap(), 1);
-    // Nobody: the wire's data side refuses the claim before the database
-    // sees it.
+    // Nobody: the wire refuses the session before the database sees it.
     assert!(count(Arc::clone(&data)).await.is_err());
     let eights = PrimaryKey::single("id", 3);
     assert!(seven
@@ -438,6 +471,85 @@ async fn over_the_wire_each_call_and_transaction_runs_as_the_claims_identity() {
     tx.commit().await.expect("a commit");
     assert_eq!(count(Arc::clone(&seven)).await.unwrap(), 3);
     assert_eq!(count(eight).await.unwrap(), 1);
+
+    stopper.stop();
+    db.drop_all().await;
+}
+
+/// A holder of the service secret, with no live staff session, reads no
+/// row: it cannot send a claim (wire version 2), and the application
+/// refuses `Scope::Unscoped` when its own admin scopes the model
+/// (docs/backoffice.md §8, S5, S8). On Postgres, over a table that holds
+/// rows, so a refusal is the only way no row comes back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stolen_secret_without_a_staff_session_reads_no_row() {
+    use brocanth_backoffice::wire::{sign, NONCE_HEADER, PATH, SIGNATURE_HEADER, TIME_HEADER};
+
+    let Some(db) = Forced::new().await else {
+        return;
+    };
+    let secret = ServiceSecret::parse(SECRET).unwrap();
+    // The application as it ships: no unscoped switch.
+    let server = WireServer::new(db.source(), secret.clone())
+        .principals(Arc::new(sessions))
+        .rows(AdminConfig::new().into_row_check());
+    let (base, _server, stopper) = serving(server).await;
+
+    let send = |body: Vec<u8>| {
+        let base = base.clone();
+        let secret = secret.clone();
+        async move {
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs();
+            let signed = sign(&secret, PATH, &body, time);
+            let response = reqwest::Client::new()
+                .post(format!("{base}{PATH}"))
+                .header(TIME_HEADER, &signed.time)
+                .header(NONCE_HEADER, &signed.nonce)
+                .header(SIGNATURE_HEADER, &signed.signature)
+                .body(body)
+                .send()
+                .await
+                .expect("it answers");
+            let status = response.status().as_u16();
+            (status, response.text().await.unwrap_or_default())
+        }
+    };
+    let list = || {
+        Op::Read(Read::List {
+            model: "post".into(),
+            offset: 0,
+            limit: 100,
+            search: brocanth_backoffice::Search::default(),
+            sort: None,
+            filter: None,
+            scope: TabScope::Unscoped,
+        })
+    };
+
+    // The version 1 attack: a superuser claim and no row rule, signed.
+    let v1 = br#"{"Call":{"caller":{"tab":"post","level":"Read","claim":{"subject":"7","superuser":true,"grants":[]}},"op":{"Read":{"List":{"model":"post","offset":0,"limit":100,"search":{"term":"","columns":[]},"sort":null,"filter":null,"scope":"Unscoped"}}}}}"#;
+    let (status, text) = send(v1.to_vec()).await;
+    assert_eq!(status, 400, "{text}");
+    assert!(!text.contains("seven"), "{text}");
+
+    // Version 2: no session, a session that names nobody, and a live staff
+    // session asking for every row of an admin that scopes them.
+    for session in ["", "a-customer-session", "7"] {
+        let ask = Ask::Call {
+            session: session.into(),
+            op: list(),
+        };
+        let (status, text) = send(serde_json::to_vec(&ask).unwrap()).await;
+        assert_eq!(status, 200, "{text}");
+        let replied: Result<Reply, brocanth_backoffice::TabError> =
+            serde_json::from_str(&text).expect("an answer");
+        let refused = replied.expect_err("no row");
+        assert_eq!(refused.kind, ErrorKind::Refused, "{session:?}: {refused}");
+        assert!(!text.contains("seven"), "{text}");
+    }
 
     stopper.stop();
     db.drop_all().await;

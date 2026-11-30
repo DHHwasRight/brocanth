@@ -1,29 +1,31 @@
-//! The tab data contract over HTTP (docs/backoffice.md §7.5): two
+//! The tab data contract over HTTP (docs/backoffice.md §7.5, §8): two
 //! applications in one test.
 //!
 //! The application's half, a `WireServer` over the admin's in-memory
 //! fixture, listens on a real socket in a runtime of its own. The
 //! backoffice's half, a `WireClient`, reaches it through HTTP: every call,
-//! every transaction and every panel call crosses the socket, signed. The
+//! every transaction and every panel call crosses the socket, signed, and
+//! carries a session that the server resolves itself (wire version 2). The
 //! admin's screens run over it through `TestClient`.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brocanth::plugin_api::Plugin as _;
 use brocanth::plugin_app::AppBuilder;
-use brocanth::plugin_hooks::{Request as HookRequest, RequestState};
 use brocanth_admin::data::{AdminData, RequestCx, Scope, Search, SharedData};
+use brocanth_admin::journal::AdminWrite;
 use brocanth_admin::model::{ModelDescriptor, PrimaryKey, Value};
 use brocanth_admin::panel::remote::PanelWire;
-use brocanth_admin::policy::{policy_fn, Level, Principal};
+use brocanth_admin::policy::{policy_fn, Principal};
+use brocanth_admin::rows::RowCheck;
 use brocanth_admin::{discover, AdminConfig, AdminPlugin, AdminSetup, Discovery, Fixture};
 use brocanth_backoffice::wire::{
-    self, Ask, ServiceSecret, WireClient, WireServer, NONCE_HEADER, PATH, SIGNATURE_HEADER,
-    TIME_HEADER,
+    self, with_cookies, Ask, Change, JournalEntry, Replied, Reply, Resolved, ServiceSecret, SignIn,
+    WireClient, WireServer, Wrote, NONCE_HEADER, PATH, SIGNATURE_HEADER, TIME_HEADER,
 };
 use brocanth_backoffice::{
-    Call, Caller, Claim, Contracted, ErrorKind, Op, Read, Scope as TabScope, Search as TabSearch,
+    Claim, Contracted, ErrorKind, Op, Read, Scope as TabScope, Search as TabSearch, StaffCard,
     TabData, Write,
 };
 use brocanth_flags::admin::{FlagsData, FlagsPanel, FlagsServe, RemoteFlags};
@@ -32,6 +34,7 @@ use brocanth_server::{Response, Server, Stopper};
 use brocanth_test::{TestClient, TestRequest};
 
 const SECRET: &str = "a-service-secret-of-thirty-two-bytes-or-more";
+const COOKIE: &str = "session";
 
 fn secret() -> ServiceSecret {
     ServiceSecret::parse(SECRET).expect("long enough")
@@ -85,6 +88,56 @@ fn serve(server: WireServer) -> Serving {
     }
 }
 
+fn card(account: &str, superuser: bool, permissions: &[&str]) -> StaffCard {
+    StaffCard {
+        account: account.to_string(),
+        email: Some(format!("staff{account}@example.com")),
+        email_verified: true,
+        superuser,
+        roles: vec!["staff".to_string()],
+        permissions: permissions.iter().map(ToString::to_string).collect(),
+    }
+}
+
+/// The application's sessions: the value of each session cookie, and the
+/// member of staff it names. Any other value is nobody: no session, a dead
+/// one, or an account that is not staff.
+fn sessions(session: &str) -> Option<Resolved> {
+    let card = match session {
+        "reader" => card("1", false, &["post.read", "user.read", "flags.read"]),
+        "editor" => card("2", false, &["post.edit", "user.read", "flags.edit"]),
+        "other-editor" => card("9", false, &["post.edit"]),
+        "super" => card("3", true, &[]),
+        _ => return None,
+    };
+    Some(Resolved::of_card(card))
+}
+
+fn sign_in() -> SignIn {
+    SignIn {
+        cookie: COOKIE.to_string(),
+        ..SignIn::default()
+    }
+}
+
+/// The rows of an admin that scopes nothing: the fixture has no entity to
+/// write a row policy over, so the application's admin runs unscoped, as
+/// the backoffice's does.
+fn unscoped() -> RowCheck {
+    AdminConfig::new()
+        .unscoped_rows_unsafe_for_development()
+        .into_row_check()
+}
+
+/// The application's half over `fixture`, with its sessions and an admin
+/// that scopes nothing.
+fn application(fixture: Arc<Fixture>) -> WireServer {
+    WireServer::new(fixture, secret())
+        .principals(Arc::new(sessions))
+        .rows(unscoped())
+        .sign_in(sign_in())
+}
+
 fn post(data: &dyn AdminData) -> ModelDescriptor {
     discover(data.registry(), &Discovery::new())
         .into_iter()
@@ -99,20 +152,11 @@ fn everything() -> Search<'static> {
     }
 }
 
-/// The admin's end over the wire, bound to `claim` as a request would bind
-/// it.
-fn bound(client: &WireClient, claim: &Claim) -> SharedData {
-    Contracted::over(client.clone().shared())
-        .for_request(&RequestCx::new(Principal::new(claim)))
+/// The admin's end over the wire, with every call carrying `session`.
+fn bound(client: &WireClient, session: &str) -> SharedData {
+    Contracted::over(client.with_session(session).shared())
+        .for_request(&RequestCx::new(Principal::anonymous()))
         .expect("a bound source")
-}
-
-fn editor() -> Claim {
-    Claim::staff("2", false, ["post.edit", "user.read"])
-}
-
-fn reader() -> Claim {
-    Claim::staff("1", false, ["post.read"])
 }
 
 async fn title(data: &dyn AdminData, id: &PrimaryKey) -> Option<String> {
@@ -133,17 +177,60 @@ fn new_post(title: &str) -> Vec<(String, Value)> {
     ]
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// One request signed with the service secret, as a holder of the secret
+/// would send it by hand: the status and the answer.
+async fn signed(base: &str, body: &[u8]) -> (u16, Option<Replied>) {
+    let signed = wire::sign(&secret(), PATH, body, unix_now());
+    let response = reqwest::Client::new()
+        .post(format!("{base}{PATH}"))
+        .header(TIME_HEADER, &signed.time)
+        .header(NONCE_HEADER, &signed.nonce)
+        .header(SIGNATURE_HEADER, &signed.signature)
+        .body(body.to_vec())
+        .send()
+        .await
+        .expect("it answers");
+    let status = response.status().as_u16();
+    let bytes = response.bytes().await.unwrap_or_default();
+    (status, serde_json::from_slice(&bytes).ok())
+}
+
+async fn ask(base: &str, ask: &Ask) -> Replied {
+    let (_, replied) = signed(base, &serde_json::to_vec(ask).unwrap()).await;
+    replied.expect("a signed answer")
+}
+
+fn list_all(scope: TabScope) -> Op {
+    Op::Read(Read::List {
+        model: "post".into(),
+        offset: 0,
+        limit: 100,
+        search: TabSearch::default(),
+        sort: None,
+        filter: None,
+        scope,
+    })
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn each_read_and_write_crosses_the_socket() {
     let fixture = Arc::new(Fixture::blog());
-    let serving = serve(WireServer::new(fixture.clone(), secret()));
+    let serving = serve(application(fixture.clone()));
     let client = WireClient::connect(&serving.base, secret())
         .await
         .expect("it connects");
     assert_eq!(client.registry(), fixture.registry(), "read at connect");
     assert!(client.check().is_ok());
+    assert_eq!(client.welcome().expect("welcomed").sign_in, sign_in());
 
-    let data = bound(&client, &editor());
+    let data = bound(&client, "editor");
     let model = post(&*data);
     let count = data
         .count(&model, everything(), Scope::Unscoped)
@@ -197,14 +284,39 @@ async fn each_read_and_write_crosses_the_socket() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_session_of_the_request_crosses_the_socket() {
+    let serving = serve(application(Arc::new(Fixture::blog())));
+    let client = WireClient::connect(&serving.base, secret())
+        .await
+        .expect("it connects");
+    let data = Contracted::over(client.clone().shared())
+        .for_request(&RequestCx::new(Principal::anonymous()))
+        .expect("bound");
+    let model = post(&*data);
+    // The request's cookie names the member of staff, not the principal.
+    let read = with_cookies(Some("theme=dark; session=reader".into()), async {
+        data.count(&model, everything(), Scope::Unscoped).await
+    })
+    .await;
+    assert!(read.is_ok(), "{read:?}");
+    let nobody = data.count(&model, everything(), Scope::Unscoped).await;
+    assert!(nobody.is_err(), "no request, no session");
+    let other = with_cookies(Some("other=reader".into()), async {
+        data.count(&model, everything(), Scope::Unscoped).await
+    })
+    .await;
+    assert!(other.is_err(), "only the cookie the application named");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_transaction_is_held_between_requests() {
     let fixture = Arc::new(Fixture::blog());
-    let server = WireServer::new(fixture.clone(), secret());
+    let server = application(fixture.clone());
     let serving = serve(server.clone());
     let client = WireClient::connect(&serving.base, secret())
         .await
         .expect("it connects");
-    let data = bound(&client, &editor());
+    let data = bound(&client, "editor");
     let model = post(&*data);
     let one = PrimaryKey::single("id", 1);
     let rename = |name: &str| vec![("title".to_string(), Value::from(name))];
@@ -244,6 +356,10 @@ async fn a_transaction_is_held_between_requests() {
     drop(tx);
     wait_until(|| server.open_transactions() == 0).await;
     assert_eq!(title(&*fixture, &one).await.as_deref(), Some("Kept"));
+
+    // Nobody opens none.
+    let refused = bound(&client, "").begin().await.err().expect("nobody");
+    assert!(refused.to_string().contains("sign in"), "{refused}");
 }
 
 async fn wait_until(done: impl Fn() -> bool) {
@@ -259,16 +375,17 @@ async fn wait_until(done: impl Fn() -> bool) {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_idle_transaction_rolls_back_and_the_cap_holds() {
     let fixture = Arc::new(Fixture::blog());
-    let server = WireServer::new(fixture.clone(), secret()).holding(Duration::from_millis(200), 2);
+    let server = application(fixture.clone()).holding(Duration::from_millis(200), 2);
     let serving = serve(server.clone());
     let client = WireClient::connect(&serving.base, secret())
         .await
         .expect("it connects");
-    let claim = editor();
+    let editor = client.with_session("editor");
+    let claim = Claim::anonymous();
 
-    let first = client.begin(&claim).await.expect("one");
-    let _second = client.begin(&claim).await.expect("two");
-    let third = client.begin(&claim).await.err().expect("past the cap");
+    let first = editor.begin(&claim).await.expect("one");
+    let _second = editor.begin(&claim).await.expect("two");
+    let third = editor.begin(&claim).await.err().expect("past the cap");
     assert!(third.message.contains("2 open transactions"), "{third}");
     assert!(third.to_string().contains("tx_max"), "{third}");
 
@@ -281,10 +398,10 @@ async fn an_idle_transaction_rolls_back_and_the_cap_holds() {
         values: vec![("title".into(), "Late".into())],
         scope: TabScope::Unscoped,
     };
-    let caller = Caller {
+    let caller = brocanth_backoffice::Caller {
         tab: "post".into(),
-        level: Level::Edit,
-        claim: claim.clone(),
+        level: brocanth_backoffice::Level::Edit,
+        claim,
     };
     let gone = first.call(caller, write).await.expect_err("timed out");
     assert!(gone.message.contains("rolled back"), "{gone}");
@@ -299,15 +416,14 @@ async fn an_idle_transaction_rolls_back_and_the_cap_holds() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_data_side_checks_every_grant_on_the_wire() {
     let fixture = Arc::new(Fixture::blog());
-    let server = WireServer::new(fixture.clone(), secret());
-    let serving = serve(server.clone());
+    let serving = serve(application(fixture.clone()));
     let client = WireClient::connect(&serving.base, secret())
         .await
         .expect("it connects");
-    let model = post(&*bound(&client, &reader()));
+    let model = post(&*bound(&client, "reader"));
 
     // A reader reads, and cannot write.
-    let as_reader = bound(&client, &reader());
+    let as_reader = bound(&client, "reader");
     assert!(as_reader
         .count(&model, everything(), Scope::Unscoped)
         .await
@@ -318,45 +434,509 @@ async fn the_data_side_checks_every_grant_on_the_wire() {
         .expect_err("a reader does not write");
     assert!(refused.to_string().contains("post.edit"), "{refused}");
 
-    // Nobody reads nothing: the wire turns the check on, always.
-    let call = Call {
-        caller: Caller {
-            tab: "post".into(),
-            level: Level::Read,
-            claim: Claim::anonymous(),
-        },
-        op: Op::Read(Read::Count {
-            model: "post".into(),
-            search: TabSearch::default(),
-            scope: TabScope::Unscoped,
-        }),
-    };
-    let nobody = client.call(call).await.expect_err("refused");
-    assert_eq!(nobody.kind, ErrorKind::Refused);
+    // Nobody reads nothing: no session, or one that names nobody.
+    for session in ["", "a-dead-session"] {
+        let nobody = ask(
+            &serving.base,
+            &Ask::Call {
+                session: session.into(),
+                op: list_all(TabScope::Unscoped),
+            },
+        )
+        .await
+        .expect_err("refused");
+        assert_eq!(nobody.kind, ErrorKind::Refused, "{session:?}");
+    }
 
-    // A transaction belongs to the subject that opened it.
-    let mut tx = client.begin(&editor()).await.expect("a transaction");
-    let other = Caller {
-        tab: "post".into(),
-        level: Level::Edit,
-        claim: Claim::staff("9", false, ["post.edit"]),
+    // A transaction belongs to the member of staff who opened it.
+    let Ok(Reply::Opened { tx }) = ask(
+        &serving.base,
+        &Ask::Begin {
+            session: "editor".into(),
+        },
+    )
+    .await
+    else {
+        panic!("the editor opens a transaction");
     };
     let write = Write::Delete {
         model: "post".into(),
         key: PrimaryKey::single("id", 1),
         scope: TabScope::Unscoped,
     };
-    let stolen = tx.call(other, write).await.expect_err("another subject");
+    let stolen = ask(
+        &serving.base,
+        &Ask::InTx {
+            tx: tx.clone(),
+            session: "other-editor".into(),
+            write,
+        },
+    )
+    .await
+    .expect_err("another member of staff");
     assert_eq!(stolen.kind, ErrorKind::Refused);
-    tx.rollback().await.expect("still open for its owner");
+    assert!(matches!(
+        ask(&serving.base, &Ask::Rollback { tx }).await,
+        Ok(Reply::Answer(_))
+    ));
     assert!(title(&*fixture, &PrimaryKey::single("id", 1))
         .await
         .is_some());
 }
 
+/// The weakness wire version 1 had: a holder of the service secret sent a
+/// superuser claim and `Scope::Unscoped`, and the server ran it. In
+/// version 2 the claim does not cross; the application resolves the session
+/// and checks the scope against its own rules (docs/backoffice.md §8, S5,
+/// S8).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_bad_secret_is_refused_at_connect_and_per_request() {
-    let serving = serve(WireServer::new(Arc::new(Fixture::blog()), secret()));
+async fn the_stolen_secret_alone_reads_no_row() {
+    // An application whose admin scopes its rows: no model has a row
+    // policy here, and nothing is unscoped, so no scope is one it writes.
+    let scoped = WireServer::new(Arc::new(Fixture::blog()), secret())
+        .principals(Arc::new(sessions))
+        .rows(AdminConfig::new().into_row_check())
+        .sign_in(sign_in());
+    let serving = serve(scoped);
+
+    // A version 1 call, signed: a superuser claim and no row rule. The
+    // body does not decode as version 2, and nothing runs.
+    let v1 = br#"{"Call":{"caller":{"tab":"post","level":"Read","claim":{"subject":"1","superuser":true,"grants":[]}},"op":{"Read":{"List":{"model":"post","offset":0,"limit":100,"search":{"term":"","columns":[]},"sort":null,"filter":null,"scope":"Unscoped"}}}}}"#;
+    let (status, replied) = signed(&serving.base, v1).await;
+    assert_eq!(status, 400);
+    assert!(
+        matches!(replied, Some(Err(ref e)) if e.kind == ErrorKind::Protocol),
+        "{replied:?}"
+    );
+
+    // Version 2, with no session and with a session of somebody who is not
+    // staff: refused before any row.
+    for session in ["", "a-customer-session"] {
+        let refused = ask(
+            &serving.base,
+            &Ask::Call {
+                session: session.into(),
+                op: list_all(TabScope::Unscoped),
+            },
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(ref e) if e.kind == ErrorKind::Refused),
+            "{refused:?}"
+        );
+    }
+
+    // Even a superuser's live session cannot widen the scope: the
+    // application's admin scopes every row, so `Unscoped` is refused.
+    let refused = ask(
+        &serving.base,
+        &Ask::Call {
+            session: "super".into(),
+            op: list_all(TabScope::Unscoped),
+        },
+    )
+    .await
+    .expect_err("an unscoped list on a scoped admin");
+    assert_eq!(refused.kind, ErrorKind::Refused);
+    assert!(refused.to_string().contains("one build"), "{refused}");
+
+    // A panel call and a transaction with no live session: refused too.
+    assert!(ask(
+        &serving.base,
+        &Ask::Begin {
+            session: "a-customer-session".into()
+        }
+    )
+    .await
+    .is_err());
+}
+
+/// A row policy over the fixture's `post` table, for a scope check. Its
+/// subject is the claim, as `Resolved::of_card` makes it.
+mod rows {
+    use brocanth_admin::row_policy::{Column, Entity, EntityPred, Ident, Policy, Pred};
+    use brocanth_admin::AdminResource;
+    use brocanth_backoffice::Claim;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Col {
+        Id,
+        AuthorId,
+    }
+
+    impl Column for Col {
+        const ALL: &'static [Self] = &[Col::Id, Col::AuthorId];
+        fn name(&self) -> &'static str {
+            match self {
+                Col::Id => "id",
+                Col::AuthorId => "author_id",
+            }
+        }
+    }
+
+    pub struct PostTable;
+
+    impl Entity for PostTable {
+        type Column = Col;
+        const TABLE: Ident = Ident::must("post");
+        const PRIMARY_KEY: Col = Col::Id;
+    }
+
+    /// Each member of staff reads and changes the posts they wrote.
+    pub struct Own;
+
+    fn author(claim: &Claim) -> i64 {
+        claim
+            .subject
+            .as_deref()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(-1)
+    }
+
+    impl Policy for Own {
+        type Entity = PostTable;
+        type Subject = Claim;
+        fn list(&self, claim: &Claim) -> EntityPred<PostTable> {
+            Pred::eq(Col::AuthorId, author(claim))
+        }
+        fn update(&self, claim: &Claim) -> EntityPred<PostTable> {
+            self.list(claim)
+        }
+    }
+
+    pub struct Posts;
+
+    impl AdminResource for Posts {
+        type Entity = PostTable;
+        type Subject = Claim;
+        type Policy = Own;
+        const MODEL: &'static str = "post";
+        fn policy(&self) -> &Own {
+            &Own
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scope_the_application_would_not_write_is_refused() {
+    use brocanth_admin::row_policy::Dialect;
+    use brocanth_admin::rows::AdminResource as _;
+
+    let server = WireServer::new(Arc::new(Fixture::blog()), secret())
+        .principals(Arc::new(sessions))
+        .rows(AdminConfig::new().resource(rows::Posts).into_row_check())
+        .sign_in(sign_in());
+    let serving = serve(server);
+
+    // What the editor's own rules compile to, and another member's.
+    let editor = Claim::staff("2", false, ["post.edit"]);
+    let other = Claim::staff("9", false, ["post.edit"]);
+    let list_of = |claim: &Claim| {
+        use brocanth_admin::row_policy::Policy as _;
+        rows::Own
+            .list(claim)
+            .condition::<rows::PostTable>(Dialect::Postgres)
+            .expect("it compiles")
+    };
+    let _ = rows::Posts::MODEL;
+
+    // Another member's condition, sent with the editor's session.
+    let refused = ask(
+        &serving.base,
+        &Ask::Call {
+            session: "editor".into(),
+            op: list_all(TabScope::Where(list_of(&other))),
+        },
+    )
+    .await
+    .expect_err("another member's rule");
+    assert_eq!(refused.kind, ErrorKind::Refused);
+    assert!(refused.to_string().contains("one build"), "{refused}");
+
+    // Unscoped, on a model with a row policy.
+    let refused = ask(
+        &serving.base,
+        &Ask::Call {
+            session: "editor".into(),
+            op: list_all(TabScope::Unscoped),
+        },
+    )
+    .await
+    .expect_err("unscoped");
+    assert_eq!(refused.kind, ErrorKind::Refused);
+
+    // A guarded update of key 1, carrying another member's admission. An
+    // admission's condition does not hold the key: the server runs it with
+    // the call's own key, so what it checks is whose rule it is.
+    use brocanth_admin::row_policy::Policy as _;
+    let admission_of = |claim: &Claim| {
+        rows::Own
+            .update(claim)
+            .admission::<rows::PostTable>(
+                Dialect::Postgres,
+                brocanth_admin::row_policy::Value::Int(1),
+            )
+            .expect("it compiles")
+            .condition()
+            .clone()
+    };
+    let refused = ask(
+        &serving.base,
+        &Ask::Call {
+            session: "editor".into(),
+            op: Op::Write(Write::Update {
+                model: "post".into(),
+                key: PrimaryKey::single("id", 1),
+                values: vec![("title".into(), "Moved".into())],
+                scope: TabScope::Where(admission_of(&other)),
+            }),
+        },
+    )
+    .await
+    .expect_err("another member's admission");
+    assert_eq!(refused.kind, ErrorKind::Refused, "{refused}");
+
+    // The editor's own rule passes the check and reaches the data side,
+    // which may answer as it can: whatever it says, it is not a refusal.
+    let passed = ask(
+        &serving.base,
+        &Ask::Call {
+            session: "editor".into(),
+            op: list_all(TabScope::Where(list_of(&editor))),
+        },
+    )
+    .await;
+    assert!(
+        !matches!(passed, Err(ref e) if e.kind == ErrorKind::Refused),
+        "{passed:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_resolves_to_its_card_and_the_card_is_kept_for_its_time() {
+    // The application's sessions, with a role an operator can revoke.
+    let granted = Arc::new(Mutex::new(vec!["post.read".to_string()]));
+    let roles = Arc::clone(&granted);
+    let principals = move |session: &str| {
+        (session == "ada").then(|| {
+            let held = roles.lock().unwrap().clone();
+            let held: Vec<&str> = held.iter().map(String::as_str).collect();
+            Resolved::of_card(card("5", false, &held))
+        })
+    };
+    // The server keeps nothing, so what the client keeps is what is seen.
+    let server = WireServer::new(Arc::new(Fixture::blog()), secret())
+        .principals(Arc::new(principals))
+        .staff_ttl(Duration::ZERO)
+        .sign_in(sign_in());
+    let serving = serve(server);
+
+    let client = WireClient::lazy(&serving.base, Some(SECRET))
+        .staff_ttl(Duration::from_millis(300))
+        .connected()
+        .await
+        .expect("it connects");
+    let ada = client
+        .staff("ada")
+        .await
+        .expect("an answer")
+        .expect("staff");
+    assert_eq!(ada.account, "5");
+    assert_eq!(ada.permissions, ["post.read"]);
+    assert_eq!(client.staff("a-customer").await.expect("an answer"), None);
+    assert_eq!(client.staff("").await.expect("an answer"), None);
+
+    // Revoked on the application: the binary acts after its time, not
+    // before.
+    granted.lock().unwrap().clear();
+    let kept = client.staff("ada").await.unwrap().unwrap();
+    assert_eq!(kept.permissions, ["post.read"], "within the time to live");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let now = client.staff("ada").await.unwrap().unwrap();
+    assert!(now.permissions.is_empty(), "after it");
+
+    // "Log out" drops the entry at once.
+    granted.lock().unwrap().push("post.edit".into());
+    let _ = client.staff("ada").await.unwrap();
+    granted.lock().unwrap().clear();
+    client.forget("ada");
+    assert!(client
+        .staff("ada")
+        .await
+        .unwrap()
+        .unwrap()
+        .permissions
+        .is_empty());
+
+    // A time of zero asks each time.
+    let eager = WireClient::lazy(&serving.base, Some(SECRET)).staff_ttl(Duration::ZERO);
+    granted.lock().unwrap().push("post.edit".into());
+    assert_eq!(
+        eager.staff("ada").await.unwrap().unwrap().permissions,
+        ["post.edit"]
+    );
+    granted.lock().unwrap().clear();
+    assert!(eager
+        .staff("ada")
+        .await
+        .unwrap()
+        .unwrap()
+        .permissions
+        .is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_fingerprint_that_differs_fails_the_check() {
+    let serving = serve(application(Arc::new(Fixture::blog())).fingerprint("0.1.0; models: post"));
+    let same = WireClient::lazy(&serving.base, Some(SECRET))
+        .expecting(|| "0.1.0; models: post".to_string());
+    assert!(same.check().is_ok());
+    let other = WireClient::lazy(&serving.base, Some(SECRET))
+        .expecting(|| "0.1.0; models: post,user".to_string());
+    let error = other.check().expect_err("another build");
+    assert!(
+        error
+            .to_string()
+            .contains("help: deploy the application and the backoffice from one build"),
+        "{error}"
+    );
+}
+
+/// What the journal heard: who, the model and the key.
+type Heard = (Option<String>, String, String);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_journal_names_the_author_from_the_session_and_matches_a_write() {
+    let heard: Arc<Mutex<Vec<Heard>>> = Arc::default();
+    let into = Arc::clone(&heard);
+    let rows = AdminConfig::new()
+        .unscoped_rows_unsafe_for_development()
+        .user_label(|who| {
+            who.downcast::<Claim>()
+                .and_then(|claim| claim.subject.clone())
+                .map(|id| format!("staff {id}"))
+        })
+        .journal(move |write: &AdminWrite<'_>| {
+            into.lock().unwrap().push((
+                write.who.map(str::to_string),
+                write.model.to_string(),
+                write.key.to_string(),
+            ));
+        })
+        .into_row_check();
+    let fixture = Arc::new(Fixture::blog());
+    let server = WireServer::new(fixture.clone(), secret())
+        .principals(Arc::new(sessions))
+        .rows(rows)
+        .sign_in(sign_in());
+    let serving = serve(server);
+    let entry = |key: &str| JournalEntry {
+        who: Some("somebody else".into()),
+        model: "post".into(),
+        table: "post".into(),
+        key: key.into(),
+        label: "One".into(),
+        kind: Wrote::Updated,
+        fields: vec![Change {
+            name: "title".into(),
+            before: Some("a".into()),
+            after: Some("b".into()),
+        }],
+    };
+
+    // No write matches: refused, and nothing is recorded.
+    let refused = ask(
+        &serving.base,
+        &Ask::Journal {
+            session: "editor".into(),
+            entry: entry("1"),
+        },
+    )
+    .await
+    .expect_err("no write");
+    assert_eq!(refused.kind, ErrorKind::Refused);
+
+    // The editor writes, and the entry for that write is recorded, named
+    // by the application's label and not the entry's.
+    let client = WireClient::connect(&serving.base, secret())
+        .await
+        .expect("it connects");
+    let data = bound(&client, "editor");
+    let model = post(&*data);
+    data.update(
+        &model,
+        &PrimaryKey::single("id", 1),
+        &[("title".into(), "b".into())],
+        Scope::Unscoped,
+    )
+    .await
+    .expect("an update");
+    // Another member of staff cannot claim it.
+    assert!(ask(
+        &serving.base,
+        &Ask::Journal {
+            session: "other-editor".into(),
+            entry: entry("1"),
+        },
+    )
+    .await
+    .is_err());
+    assert!(matches!(
+        ask(
+            &serving.base,
+            &Ask::Journal {
+                session: "editor".into(),
+                entry: entry("1"),
+            },
+        )
+        .await,
+        Ok(Reply::Recorded)
+    ));
+    assert_eq!(
+        heard.lock().unwrap().as_slice(),
+        [(Some("staff 2".into()), "post".into(), "1".into())]
+    );
+    // One write, one entry.
+    assert!(ask(
+        &serving.base,
+        &Ask::Journal {
+            session: "editor".into(),
+            entry: entry("1"),
+        },
+    )
+    .await
+    .is_err());
+
+    // The binary's journal sends the same entry with the request's session.
+    use brocanth_admin::journal::Journal as _;
+    let journal = client.journal();
+    data.update(
+        &model,
+        &PrimaryKey::single("id", 2),
+        &[("title".into(), "c".into())],
+        Scope::Unscoped,
+    )
+    .await
+    .expect("an update");
+    with_cookies(Some("session=editor".into()), async {
+        journal.record(&AdminWrite {
+            who: Some("forged"),
+            model: "post",
+            table: "post",
+            key: "2",
+            label: "Two",
+            kind: brocanth_admin::journal::Written::Updated,
+            fields: &[],
+        });
+    })
+    .await;
+    wait_until(|| heard.lock().unwrap().len() == 2).await;
+    assert_eq!(heard.lock().unwrap()[1].0.as_deref(), Some("staff 2"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_secret_and_another_version_are_refused_at_connect() {
+    let serving = serve(application(Arc::new(Fixture::blog())));
 
     // Another secret: the server refuses the request.
     let other = ServiceSecret::parse("another-secret-of-thirty-two-bytes-long").expect("long");
@@ -365,6 +945,14 @@ async fn a_bad_secret_is_refused_at_connect_and_per_request() {
         .expect_err("another secret");
     assert_eq!(refused.kind, ErrorKind::Refused);
     assert!(refused.to_string().contains("service_secret"), "{refused}");
+
+    // A client of wire version 1: refused, with what to do.
+    let old = ask(&serving.base, &Ask::Hello { version: 1 })
+        .await
+        .expect_err("version 1");
+    assert_eq!(old.kind, ErrorKind::Protocol);
+    assert!(old.to_string().contains("version 1"), "{old}");
+    assert!(old.to_string().contains("help:"), "{old}");
 
     // A client with no secret, or a short one, fails its check at start,
     // before it sends anything.
@@ -405,16 +993,9 @@ async fn raw(base: &str, headers: &[(&str, &str)], body: &[u8]) -> (u16, String)
     (status, response.text().await.unwrap_or_default())
 }
 
-fn unix_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unsigned_a_stale_and_a_replayed_request_are_refused() {
-    let serving = serve(WireServer::new(Arc::new(Fixture::blog()), secret()));
+    let serving = serve(application(Arc::new(Fixture::blog())));
     let body = serde_json::to_vec(&Ask::Hello {
         version: wire::VERSION,
     })
@@ -453,7 +1034,7 @@ async fn an_unsigned_a_stale_and_a_replayed_request_are_refused() {
         (NONCE_HEADER, other.nonce.as_str()),
         (SIGNATURE_HEADER, other.signature.as_str()),
     ];
-    let forged = br#"{"Begin":{"subject":"1","superuser":true,"grants":[]}}"#;
+    let forged = br#"{"Begin":{"session":"super"}}"#;
     assert_eq!(raw(&serving.base, &headers, forged).await.0, 401);
 
     // Another verb.
@@ -465,59 +1046,26 @@ async fn an_unsigned_a_stale_and_a_replayed_request_are_refused() {
 
 // -- the admin's screens over the wire -----------------------------------
 
-/// A member of staff, as a session would give one.
-struct Staff {
-    claim: Claim,
-}
-
-fn principal<'a>(request: &'a HookRequest, _: &'a RequestState) -> Principal<'a> {
-    static READER: std::sync::LazyLock<Staff> = std::sync::LazyLock::new(|| Staff {
-        claim: Claim::staff("1", false, ["post.read", "user.read", "flags.read"]),
-    });
-    static EDITOR: std::sync::LazyLock<Staff> = std::sync::LazyLock::new(|| Staff {
-        claim: Claim::staff("2", false, ["post.edit", "user.read", "flags.edit"]),
-    });
-    match request
-        .headers()
-        .get("x-staff")
-        .and_then(|v| v.to_str().ok())
-    {
-        Some("reader") => Principal::new(&*READER),
-        Some("editor") => Principal::new(&*EDITOR),
-        _ => Principal::anonymous(),
-    }
-}
-
-fn claim(principal: &Principal<'_>) -> Claim {
-    principal
-        .downcast::<Staff>()
-        .map_or_else(Claim::anonymous, |staff| staff.claim.clone())
-}
-
 /// The backoffice: the admin, its rows and its flags tab over the wire, and
 /// a policy that lets everybody in, so every refusal below is the data
-/// side's.
+/// side's. Who asks is the request's session cookie.
 fn backoffice(
     client: &WireClient,
 ) -> TestClient<impl Sized + 'static, brocanth::plugin_hooks::NoHooks> {
     let tabs = client.clone();
-    let panels: Arc<dyn PanelWire> = client.panels(claim);
+    let panels: Arc<dyn PanelWire> = client.panels();
     let config = AdminConfig::new()
         .at("/admin")
         .discovering(Discovery::new().under("blog::models"))
         .unscoped_rows_unsafe_for_development()
         .with_policy(policy_fn(|_: &Principal<'_>, _| true))
         .panel(FlagsPanel::over(Arc::new(RemoteFlags::new(panels)), &[]))
-        .data_through(move |_local| {
-            Contracted::over(tabs.clone().shared())
-                .claim(claim)
-                .shared()
-        });
+        .data_through(move |_local| Contracted::over(tabs.clone().shared()).shared());
     let mut app = AppBuilder::new()
         .plugin(AdminPlugin::new(
             // The backoffice's own source is never read: `data_through`
             // replaces it with the wire.
-            AdminSetup::new(Arc::new(Fixture::new()), config).principal(principal),
+            AdminSetup::new(Arc::new(Fixture::new()), config),
         ))
         .build()
         .expect("an application");
@@ -526,12 +1074,23 @@ fn backoffice(
     TestClient::new(app)
 }
 
+/// `request`, sent as the browser of `session` sends it: the binary's
+/// server wrap runs it inside `with_cookies`.
+async fn as_session<C: Sized + 'static>(
+    admin: &TestClient<C, brocanth::plugin_hooks::NoHooks>,
+    session: &str,
+    request: TestRequest,
+) -> brocanth_test::TestResponse {
+    let cookies = (!session.is_empty()).then(|| format!("{COOKIE}={session}"));
+    with_cookies(cookies, admin.send_async(request)).await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_admin_screens_run_over_the_wire() {
     let fixture = Arc::new(Fixture::blog());
     let flags = Flags::with_store(Arc::new(MemoryStore::new()));
     flags.set("beta", Rule::everyone()).await.expect("stored");
-    let server = WireServer::new(fixture.clone(), secret())
+    let server = application(fixture.clone())
         .panel("flags", FlagsServe::new(Arc::new(flags.clone())).shared());
     let serving = serve(server);
     let client = WireClient::connect(&serving.base, secret())
@@ -539,9 +1098,7 @@ async fn the_admin_screens_run_over_the_wire() {
         .expect("it connects");
     let admin = backoffice(&client);
 
-    let list = admin
-        .send_async(TestRequest::get("/admin/post").header("x-staff", "reader"))
-        .await;
+    let list = as_session(&admin, "reader", TestRequest::get("/admin/post")).await;
     assert_eq!(list.status(), 200, "{}", list.text());
     list.html().assert_text("On the Analytical Engine");
 
@@ -553,13 +1110,12 @@ async fn the_admin_screens_run_over_the_wire() {
         ("views", "1843"),
         ("published_at", "1843-10-01"),
     ];
-    let refused = admin
-        .send_async(
-            TestRequest::post("/admin/post/1")
-                .header("x-staff", "reader")
-                .form(&edit),
-        )
-        .await;
+    let refused = as_session(
+        &admin,
+        "reader",
+        TestRequest::post("/admin/post/1").form(&edit),
+    )
+    .await;
     assert_ne!(
         refused.status(),
         303,
@@ -570,13 +1126,12 @@ async fn the_admin_screens_run_over_the_wire() {
         title(&*fixture, &one).await.as_deref(),
         Some("On the Analytical Engine")
     );
-    let saved = admin
-        .send_async(
-            TestRequest::post("/admin/post/1")
-                .header("x-staff", "editor")
-                .form(&edit),
-        )
-        .await;
+    let saved = as_session(
+        &admin,
+        "editor",
+        TestRequest::post("/admin/post/1").form(&edit),
+    )
+    .await;
     assert_eq!(saved.status(), 303);
     assert_eq!(
         title(&*fixture, &one).await.as_deref(),
@@ -584,12 +1139,10 @@ async fn the_admin_screens_run_over_the_wire() {
     );
 
     // The flags tab reads the application's flags over the wire.
-    let tab = admin
-        .send_async(TestRequest::get("/admin/flags").header("x-staff", "reader"))
-        .await;
+    let tab = as_session(&admin, "reader", TestRequest::get("/admin/flags")).await;
     assert_eq!(tab.status(), 200, "{}", tab.text());
     tab.html().assert_text("beta");
-    let nobody = admin.send_async(TestRequest::get("/admin/flags")).await;
+    let nobody = as_session(&admin, "", TestRequest::get("/admin/flags")).await;
     assert!(
         nobody.text().contains("could not be read"),
         "the data side refuses nobody: {}",
@@ -600,39 +1153,33 @@ async fn the_admin_screens_run_over_the_wire() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_panel_call_crosses_the_wire_with_its_grant_checked() {
     let flags = Flags::with_store(Arc::new(MemoryStore::new()));
-    let server = WireServer::new(Arc::new(Fixture::blog()), secret())
+    let server = application(Arc::new(Fixture::blog()))
         .panel("flags", FlagsServe::new(Arc::new(flags.clone())).shared());
     let serving = serve(server);
     let client = WireClient::connect(&serving.base, secret())
         .await
         .expect("it connects");
-    let remote = RemoteFlags::new(client.panels(|principal: &Principal<'_>| {
-        principal
-            .downcast::<Claim>()
-            .cloned()
-            .unwrap_or_else(Claim::anonymous)
-    }));
-    let editor = Claim::staff("2", false, ["flags.edit"]);
-    let reader = Claim::staff("1", false, ["flags.read"]);
+    let as_editor = RemoteFlags::new(client.with_session("editor").panels());
+    let as_reader = RemoteFlags::new(client.with_session("reader").panels());
+    let nobody = RemoteFlags::new(client.panels());
+    // The principal does not cross: the session decides.
+    let anyone = Principal::anonymous();
 
-    remote
-        .set(&Principal::new(&editor), "beta", Rule::percent(25))
+    as_editor
+        .set(&anyone, "beta", Rule::percent(25))
         .await
         .expect("an editor sets a rule");
     assert_eq!(flags.rule("beta"), Some(Rule::percent(25)));
-    let view = remote
-        .read(&Principal::new(&reader))
-        .await
-        .expect("a reader reads");
+    let view = as_reader.read(&anyone).await.expect("a reader reads");
     assert_eq!(view.rule("beta"), Some(&Rule::percent(25)));
-    let refused = remote
-        .remove(&Principal::new(&reader), "beta")
+    let refused = as_reader
+        .remove(&anyone, "beta")
         .await
         .expect_err("a reader does not write");
     assert!(refused.contains("flags.edit"), "{refused}");
-    assert!(remote.read(&Principal::anonymous()).await.is_err());
-    remote
-        .remove(&Principal::new(&editor), "beta")
+    assert!(nobody.read(&anyone).await.is_err());
+    as_editor
+        .remove(&anyone, "beta")
         .await
         .expect("an editor removes it");
     assert_eq!(flags.rule("beta"), None);
@@ -650,8 +1197,8 @@ async fn each_tab_serves_itself_over_the_wire() {
 
     let flags = Flags::with_store(Arc::new(MemoryStore::new()));
     flags.set("beta", Rule::everyone()).await.expect("stored");
-    let application = AdminConfig::new().panel(FlagsPanel::new(flags.clone(), &[]));
-    let served = application.panel_serves();
+    let application_config = AdminConfig::new().panel(FlagsPanel::new(flags.clone(), &[]));
+    let served = application_config.panel_serves();
     assert_eq!(
         served
             .iter()
@@ -660,7 +1207,7 @@ async fn each_tab_serves_itself_over_the_wire() {
         ["flags"]
     );
     let server = served.into_iter().fold(
-        WireServer::new(Arc::new(Fixture::blog()), secret()),
+        application(Arc::new(Fixture::blog())),
         |server, (tab, serve)| server.panel(tab, serve),
     );
     let serving = serve(server);
@@ -669,40 +1216,28 @@ async fn each_tab_serves_itself_over_the_wire() {
         .expect("it connects");
     let config = AdminConfig::new()
         .panel(FlagsPanel::late(Late::new(), &[]))
-        .panels_through(client.panels(claim))
+        .panels_through(client.panels())
         .unscoped_rows_unsafe_for_development()
         .with_policy(policy_fn(|_: &Principal<'_>, _| true));
     let admin = Admin::try_new(Arc::new(Fixture::blog()), config).expect("the admin builds");
-    let reader = Staff {
-        claim: Claim::staff("1", false, ["flags.read"]),
-    };
-    let editor = Staff {
-        claim: Claim::staff("2", false, ["flags.edit"]),
+    let dispatch = |session: &'static str, verb: &'static str, path: &'static str, form| {
+        let admin = &admin;
+        with_cookies(Some(format!("{COOKIE}={session}")), async move {
+            admin
+                .dispatch(Principal::anonymous(), verb, path, "", &form)
+                .await
+        })
     };
 
-    let page = admin
-        .dispatch(
-            Principal::new(&reader),
-            "GET",
-            "/admin/flags",
-            "",
-            &Submission::default(),
-        )
+    let page = dispatch("reader", "GET", "/admin/flags", Submission::default())
         .await
         .expect("the tab");
     assert!(
         page.html().is_some_and(|html| html.contains("beta")),
         "{page:?}"
     );
-    let form = Submission::from_pairs([("percent", "25")]);
-    admin
-        .dispatch(
-            Principal::new(&reader),
-            "POST",
-            "/admin/flags/beta",
-            "",
-            &form,
-        )
+    let form = || Submission::from_pairs([("percent", "25")]);
+    dispatch("reader", "POST", "/admin/flags/beta", form())
         .await
         .expect("a page");
     assert_eq!(
@@ -710,14 +1245,7 @@ async fn each_tab_serves_itself_over_the_wire() {
         Some(Rule::everyone()),
         "the data side refuses a reader's write"
     );
-    let saved = admin
-        .dispatch(
-            Principal::new(&editor),
-            "POST",
-            "/admin/flags/beta",
-            "",
-            &form,
-        )
+    let saved = dispatch("editor", "POST", "/admin/flags/beta", form())
         .await
         .expect("a page");
     assert_eq!(saved.status(), 303);

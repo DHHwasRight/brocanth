@@ -2765,7 +2765,9 @@ impl Plugin for AdminSettings {
 
 /// The admin's configuration under `prefix`, and the cells its tabs read.
 /// `mount` builds it, and `AdminSettings::configure` builds it to check it.
-fn configured(prefix: &str) -> (AdminConfig, LateCells<Ctx>) {
+/// The backoffice wire builds it too, to check each call's row scope
+/// against these rules (docs/backoffice.md §8, S8).
+pub(crate) fn configured(prefix: &str) -> (AdminConfig, LateCells<Ctx>) {
     // The titles, the link and the theme come with the first request: see
     // `Later`.
     let mut config = AdminConfig::new().at(prefix);

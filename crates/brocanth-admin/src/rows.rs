@@ -485,3 +485,152 @@ impl Rules<'_> {
         }
     }
 }
+
+/// The row rules of one configuration, for a data side in another process:
+/// the backoffice wire's server (docs/backoffice.md §8, S8).
+///
+/// The admin compiles the row scope and sends it with each call (D4). A
+/// server that runs a call from another process must not run a condition
+/// it would not write itself. So it builds the admin's configuration a
+/// second time ([`AdminConfig::into_row_check`]), compiles its rules for
+/// the principal it resolved, and compares the result with the scope the
+/// call carried: the SQL text, the binds and the dialect.
+///
+/// It also keeps the configuration's [`AdminConfig::user_label`] and
+/// [`AdminConfig::journal`], so the server names a write's author and
+/// records the write itself (S10).
+///
+/// [`AdminConfig::into_row_check`]: crate::AdminConfig::into_row_check
+/// [`AdminConfig::user_label`]: crate::AdminConfig::user_label
+/// [`AdminConfig::journal`]: crate::AdminConfig::journal
+pub struct RowCheck {
+    rules: Vec<Arc<dyn RowRules>>,
+    unscoped: bool,
+    label: Option<crate::config::UserLabelFn>,
+    journal: Option<Arc<dyn crate::journal::Journal>>,
+}
+
+impl std::fmt::Debug for RowCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RowCheck")
+            .field(
+                "resources",
+                &self.rules.iter().map(|r| r.model()).collect::<Vec<_>>(),
+            )
+            .field("unscoped", &self.unscoped)
+            .field("journal", &self.journal.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RowCheck {
+    pub(crate) fn new(
+        rules: Vec<Arc<dyn RowRules>>,
+        unscoped: bool,
+        label: Option<crate::config::UserLabelFn>,
+        journal: Option<Arc<dyn crate::journal::Journal>>,
+    ) -> RowCheck {
+        RowCheck {
+            rules,
+            unscoped,
+            label,
+            journal,
+        }
+    }
+
+    /// A check with no resource, which refuses every scope: what a server
+    /// holds until it is given the admin's configuration.
+    pub fn refusing() -> RowCheck {
+        RowCheck::new(Vec::new(), false, None, None)
+    }
+
+    fn rules(&self, model: &str) -> Rules<'_> {
+        match self.rules.iter().find(|rules| rules.model() == model) {
+            Some(rules) => Rules::Resource(rules.as_ref()),
+            None if self.unscoped => Rules::Unscoped,
+            None => Rules::Missing,
+        }
+    }
+
+    /// Whether `sent` is a scope this configuration compiles for
+    /// `principal` on `model`: the gate of one of `gates`, or the admission
+    /// of one of `admissions` for `key`. A shut rule admits no scope.
+    ///
+    /// # Errors
+    ///
+    /// A rule that does not compile.
+    pub fn admits(
+        &self,
+        principal: &Principal<'_>,
+        model: &str,
+        gates: &[RowAction],
+        admissions: &[RowAction],
+        key: Option<&PrimaryKey>,
+        sent: Scope<'_>,
+    ) -> Result<bool, CompileError> {
+        let rules = self.rules(model);
+        for action in gates {
+            if let Some(scope) = rules.gate(principal, *action)?.scope() {
+                if same(scope, sent) {
+                    return Ok(true);
+                }
+            }
+        }
+        let Some(key) = key else {
+            return Ok(false);
+        };
+        for action in admissions {
+            if let Some(pending) = rules.admission(principal, *action, key)? {
+                if same(pending.scope(), sent) {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether the create rule admits every row for `principal`: the only
+    /// create rule the admin writes through (see the module's doc).
+    ///
+    /// # Errors
+    ///
+    /// A rule that does not compile.
+    pub fn admits_create(
+        &self,
+        principal: &Principal<'_>,
+        model: &str,
+    ) -> Result<bool, CompileError> {
+        Ok(self
+            .rules(model)
+            .gate(principal, RowAction::Create)?
+            .admits_everything())
+    }
+
+    /// Whether a model with no resource reads every row here: the
+    /// configuration called
+    /// [`unscoped_rows_unsafe_for_development`](crate::AdminConfig::unscoped_rows_unsafe_for_development).
+    pub fn is_unscoped(&self) -> bool {
+        self.unscoped
+    }
+
+    /// Who `principal` is, as the configuration's
+    /// [`user_label`](crate::AdminConfig::user_label) names them.
+    pub fn label(&self, principal: &Principal<'_>) -> Option<String> {
+        self.label.as_ref().and_then(|label| label(principal))
+    }
+
+    /// The configuration's journal, when it has one.
+    pub fn journal(&self) -> Option<&Arc<dyn crate::journal::Journal>> {
+        self.journal.as_ref()
+    }
+}
+
+/// Two scopes are one when both are unscoped, or when both carry the same
+/// SQL text, binds and dialect.
+fn same(expected: Scope<'_>, sent: Scope<'_>) -> bool {
+    match (expected, sent) {
+        (Scope::Unscoped, Scope::Unscoped) => true,
+        (Scope::Where(expected), Scope::Where(sent)) => expected == sent,
+        _ => false,
+    }
+}

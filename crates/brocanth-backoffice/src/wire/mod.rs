@@ -1,29 +1,45 @@
-//! The tab data contract over HTTP (docs/backoffice.md §7.5).
+//! The tab data contract over HTTP (docs/backoffice.md §7.5, §8).
 //!
 //! The application serves it with a [`WireServer`]: `POST` [`PATH`], each
-//! request signed with the service secret, each call run by
-//! `InProcess::enforcing_grants()` as the claim's database identity. The
-//! backoffice binary calls it with a [`WireClient`], a [`TabData`] like any
-//! other, so `Contracted` puts the admin on it unchanged.
+//! request signed with the service secret. Wire version 2 carries no claim:
+//! every call carries the session cookie's value, and the application
+//! resolves the member of staff itself ([`Principals`]), builds the claim,
+//! checks the row scope against its own compile of the admin's rules, and
+//! runs the call by `InProcess::enforcing_grants()` as that member's
+//! database identity (§8, S4, S5, S8). The backoffice binary calls it with
+//! a [`WireClient`], a [`TabData`] like any other, so `Contracted` puts the
+//! admin on it unchanged.
 //!
 //! ```text
 //! backoffice binary                          application
 //! Contracted -> WireClient --POST /_backoffice/wire--> WireServer -> InProcess -> AdminData
 //!                 signed: HMAC-SHA256(secret, time, nonce, path, body)
+//!                 body:   the session and the operation; no claim
 //! ```
 //!
 //! The body is an [`Ask`] in JSON; the answer is `Result<Reply, TabError>`
 //! in JSON, signed over the request's nonce. The codec is the one
 //! [`crate::Json`] proves in one process.
 //!
+//! The binary takes the session from the request it serves: its server
+//! wrap runs each request inside [`with_cookies`], and the client reads the
+//! cookie that [`Welcome::sign_in`] names.
+//!
 //! [`TabData`]: crate::TabData
 
+mod cache;
 mod client;
+mod journal;
+mod principals;
 mod server;
+mod session;
 mod sign;
 
 pub use client::{WireClient, WirePanels};
+pub use journal::{Change, JournalEntry, RemoteJournal, Wrote, JOURNAL_QUEUE};
+pub use principals::{resolve_with, Nobody, Principals, Resolved, Resolving};
 pub use server::WireServer;
+pub use session::{cookie_value, cookies, with_cookies};
 pub use sign::{sign, ServiceSecret, Signed};
 
 use std::time::Duration;
@@ -31,13 +47,16 @@ use std::time::Duration;
 use brocanth_admin::discovery::RegistryEntry;
 use serde::{Deserialize, Serialize};
 
-use crate::contract::{Answer, Call, Caller, Claim, TabError, Write};
+use crate::contract::{Answer, Op, StaffCard, TabError, Write};
 
 /// The path the application answers the wire at.
 pub const PATH: &str = "/_backoffice/wire";
 
-/// The protocol's version. `Hello` carries it; the client refuses another.
-pub const VERSION: u32 = 1;
+/// The protocol's version. `Hello` carries it; each end refuses another.
+///
+/// 2: every call carries the session, not a claim (docs/backoffice.md §8,
+/// S5).
+pub const VERSION: u32 = 2;
 
 /// The header that carries the time of signing, in Unix seconds.
 pub const TIME_HEADER: &str = "x-backoffice-time";
@@ -58,24 +77,53 @@ pub const TX_TIMEOUT: Duration = Duration::from_secs(30);
 /// else: `[backoffice] tx_max`.
 pub const TX_MAX: usize = 32;
 
+/// How long each end keeps a resolved member of staff, when nothing says
+/// else: `[backoffice] staff_ttl_secs` (S6). Zero keeps none.
+pub const STAFF_TTL: Duration = Duration::from_secs(5);
+
+/// The most members of staff each end keeps; past it the oldest goes (S6).
+pub const STAFF_CACHE: usize = 4_096;
+
+/// How long the server remembers a write it served, so that a journal
+/// entry for it can match (S10).
+pub const JOURNAL_WINDOW: Duration = Duration::from_secs(60);
+
 /// What the backoffice asks, as the body of one request.
+///
+/// `session` is the value of the session cookie that [`Welcome::sign_in`]
+/// names, as the browser sent it to the backoffice. Empty is nobody.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Ask {
-    /// The first request: the registry and the data side's check (W7).
+    /// The first request: the registry, the data side's check, the
+    /// configuration's fingerprint and where staff sign in (W7, S7, S11).
     Hello {
         /// The client's [`VERSION`].
         version: u32,
     },
-    /// One call outside a transaction.
-    Call(Call),
-    /// Opens a transaction for the claim.
-    Begin(Claim),
+    /// Who a session is: a member of staff, or nobody (S4).
+    Staff {
+        /// The session.
+        session: String,
+    },
+    /// One call outside a transaction. The tab is the operation's model,
+    /// and the level is the operation's.
+    Call {
+        /// Who asks.
+        session: String,
+        /// What.
+        op: Op,
+    },
+    /// Opens a transaction for the session's member of staff.
+    Begin {
+        /// Who asks.
+        session: String,
+    },
     /// One write inside a transaction the server holds.
     InTx {
         /// The id `Begin` answered.
         tx: String,
-        /// Who asks. The subject must be the one that opened it.
-        caller: Caller,
+        /// Who asks. It must be the member of staff who opened it.
+        session: String,
         /// The write.
         write: Write,
     },
@@ -94,24 +142,65 @@ pub enum Ask {
         /// The panel's tab: its RBAC resource.
         tab: String,
         /// Who asks.
-        claim: Claim,
+        session: String,
         /// The panel's call, as the panel's crate encodes it.
         call: String,
     },
+    /// One write the backoffice made, for the application's journal (S10).
+    Journal {
+        /// Who made it. The application names the author from it.
+        session: String,
+        /// The write.
+        entry: JournalEntry,
+    },
+}
+
+/// Where staff sign in, as the application tells the backoffice (S4,
+/// S11).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignIn {
+    /// The session cookie's name. Empty: the application has no sessions.
+    pub cookie: String,
+    /// The application's sign-in page. The backoffice links to it with
+    /// `?next=<the path asked for>`.
+    pub login_path: String,
+    /// Where the backoffice posts to sign out.
+    pub logout_path: String,
+}
+
+impl Default for SignIn {
+    fn default() -> Self {
+        SignIn {
+            cookie: String::new(),
+            login_path: "/account/signin".to_string(),
+            logout_path: "/account/signout".to_string(),
+        }
+    }
+}
+
+/// What the application answers `Hello` with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Welcome {
+    /// The server's [`VERSION`].
+    pub version: u32,
+    /// Every model the data side holds.
+    pub registry: Vec<RegistryEntry>,
+    /// The data side's start-time check: `None` when it passed.
+    pub check: Option<TabError>,
+    /// The fingerprint of the admin's configuration in the application
+    /// (S7). The backoffice compares it with its own.
+    pub fingerprint: String,
+    /// Where staff sign in.
+    pub sign_in: SignIn,
 }
 
 /// What the application answers, when the answer is not an error.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Reply {
     /// To `Hello`.
-    Hello {
-        /// The server's [`VERSION`].
-        version: u32,
-        /// Every model the data side holds.
-        registry: Vec<RegistryEntry>,
-        /// The data side's start-time check: `None` when it passed.
-        check: Option<TabError>,
-    },
+    Hello(Welcome),
+    /// To `Staff`: the member of staff, or `None`.
+    Staff(Option<StaffCard>),
     /// To a call, a write in a transaction, a commit or a rollback.
     Answer(Answer),
     /// To `Begin`: the transaction's id.
@@ -121,10 +210,24 @@ pub enum Reply {
     },
     /// To a panel's call: the panel's answer, as its JSON text.
     Panel(String),
+    /// To `Journal`: the application took the entry.
+    Recorded,
 }
 
 /// What a call through the wire answers the client with.
 pub type Replied = Result<Reply, TabError>;
+
+/// The fingerprint of an admin's configuration (S7): the package version,
+/// and the model, resource and tab keys, on one line. Both binaries compute
+/// it from the same code; a difference stops the backoffice's start.
+pub fn fingerprint(config: &brocanth_admin::AdminConfig, version: &str) -> String {
+    format!(
+        "{version}; models: {}; resources: {}; tabs: {}",
+        config.configured_keys().join(","),
+        config.resource_keys().join(","),
+        config.tab_keys().join(",")
+    )
+}
 
 /// Checks the wire's settings at start, in both binaries (W3), and
 /// returns the secret when either half is on.
@@ -202,6 +305,7 @@ pub fn check_url(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contract::{Read, Search};
 
     const SECRET: &str = "0123456789abcdef0123456789abcdef";
 
@@ -252,19 +356,68 @@ mod tests {
     fn every_ask_and_reply_survives_json() {
         let asks = [
             Ask::Hello { version: VERSION },
-            Ask::Begin(Claim::staff("7", false, ["post.edit"])),
+            Ask::Staff {
+                session: "s".into(),
+            },
+            Ask::Call {
+                session: "s".into(),
+                op: Op::Read(Read::Count {
+                    model: "post".into(),
+                    search: Search::default(),
+                    scope: crate::contract::Scope::Unscoped,
+                }),
+            },
+            Ask::Begin {
+                session: "s".into(),
+            },
             Ask::Commit { tx: "a".into() },
             Ask::Rollback { tx: "a".into() },
             Ask::Panel {
                 tab: "flags".into(),
-                claim: Claim::anonymous(),
+                session: String::new(),
                 call: "\"Read\"".into(),
+            },
+            Ask::Journal {
+                session: "s".into(),
+                entry: JournalEntry {
+                    who: Some("forged".into()),
+                    model: "post".into(),
+                    table: "posts".into(),
+                    key: "1".into(),
+                    label: "One".into(),
+                    kind: Wrote::Updated,
+                    fields: vec![Change {
+                        name: "title".into(),
+                        before: Some("a".into()),
+                        after: None,
+                    }],
+                },
             },
         ];
         for ask in asks {
             assert_eq!(crate::json::trip(&ask).expect("trips"), ask);
         }
-        let reply: Replied = Ok(Reply::Opened { tx: "id".into() });
-        assert_eq!(crate::json::trip(&reply).expect("trips"), reply);
+        let replies: [Replied; 4] = [
+            Ok(Reply::Opened { tx: "id".into() }),
+            Ok(Reply::Staff(Some(StaffCard {
+                account: "7".into(),
+                email: Some("ada@example.com".into()),
+                email_verified: true,
+                superuser: false,
+                roles: vec!["editor".into()],
+                permissions: vec!["post.edit".into()],
+            }))),
+            Ok(Reply::Recorded),
+            Ok(Reply::Hello(Welcome {
+                version: VERSION,
+                registry: Vec::new(),
+                check: None,
+                fingerprint: "0.1.0; models: ; resources: ; tabs: ".into(),
+                sign_in: SignIn::default(),
+            })),
+        ];
+        for reply in replies {
+            assert_eq!(crate::json::trip(&reply).expect("trips"), reply);
+        }
     }
 }

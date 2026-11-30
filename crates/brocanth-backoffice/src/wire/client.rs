@@ -1,5 +1,6 @@
 //! The backoffice's half of the wire: a [`TabData`] that sends each call
-//! to the application (W7, W8).
+//! to the application (W7, W8), with the session of the request it serves
+//! (S4, S5).
 
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -9,30 +10,43 @@ use brocanth_admin::discovery::RegistryEntry;
 use brocanth_admin::panel::remote::PanelWire;
 use brocanth_admin::policy::Principal;
 
+use super::cache::Cards;
+use super::journal::{JournalEntry, RemoteJournal};
+use super::session::{cookie_value, cookies};
 use super::sign::{now, sign, ServiceSecret};
 use super::{
-    check_url, Ask, Replied, Reply, NONCE_HEADER, PATH, SIGNATURE_HEADER, TIME_HEADER, VERSION,
+    check_url, Ask, Replied, Reply, Welcome, NONCE_HEADER, PATH, SIGNATURE_HEADER, STAFF_TTL,
+    TIME_HEADER, VERSION,
 };
-use crate::client::ClaimFn;
 use crate::contract::{
-    Answer, Call, Caller, Claim, ErrorKind, SharedTabs, TabData, TabError, TabTransaction, Write,
+    Answer, Call, Caller, Claim, ErrorKind, SharedTabs, StaffCard, TabData, TabError,
+    TabTransaction, Write,
 };
 
 /// How long one request may take, connect included.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
+/// What the client compares the application's fingerprint with (S7).
+type Expect = Box<dyn Fn() -> String + Send + Sync>;
+
 /// A [`TabData`] over HTTP: the backoffice's half of the wire.
 ///
-/// Its first request is `Hello`, which reads the registry and the data
-/// side's check once (W7). [`WireClient::connect`] sends it before it
-/// returns; [`WireClient::lazy`] sends it when the admin first asks for the
-/// registry or the check, on a thread of its own, because the admin builds
-/// synchronously. Either way a failure is the client's
-/// [`TabData::check`] error, so the admin's start-time check stops the
-/// start with it.
+/// Its first request is `Hello`, which reads the registry, the data side's
+/// check, the configuration's fingerprint and where staff sign in, once
+/// (W7). [`WireClient::connect`] sends it before it returns;
+/// [`WireClient::lazy`] sends it when the admin first asks for the registry
+/// or the check, on a thread of its own, because the admin builds
+/// synchronously. Either way a failure is the client's [`TabData::check`]
+/// error, so the admin's start-time check stops the start with it.
+///
+/// Each call carries the session of the request this task serves
+/// ([`super::with_cookies`]), never a claim: the application decides who
+/// asks.
 #[derive(Clone)]
 pub struct WireClient {
     inner: Arc<Inner>,
+    /// A session every call of this handle carries, whatever the request.
+    pinned: Option<Arc<str>>,
 }
 
 impl std::fmt::Debug for WireClient {
@@ -49,14 +63,11 @@ struct Inner {
     /// The secret, or why there is none to use.
     secret: Result<ServiceSecret, TabError>,
     http: reqwest::Client,
-    hello: OnceLock<Result<Hello, TabError>>,
-}
-
-/// What `Hello` answered.
-#[derive(Clone)]
-struct Hello {
-    registry: Vec<RegistryEntry>,
-    check: Option<TabError>,
+    hello: OnceLock<Result<Welcome, TabError>>,
+    /// This build's own fingerprint, computed when `Hello` is answered.
+    expect: Option<Expect>,
+    /// The members of staff this binary resolved, for `staff_ttl` (S6).
+    cards: Cards<Option<StaffCard>>,
 }
 
 impl WireClient {
@@ -69,12 +80,23 @@ impl WireClient {
     /// speaks another version; with a `help:` line.
     pub async fn connect(base: &str, secret: ServiceSecret) -> Result<WireClient, TabError> {
         let client = WireClient::build(base, Ok(secret));
-        let hello = client.inner.hello().await;
-        let failed = hello.as_ref().err().cloned();
-        let _ = client.inner.hello.set(hello);
-        match failed {
-            Some(error) => Err(error),
-            None => Ok(client),
+        client.connected().await
+    }
+
+    /// Sends `Hello` now, when nobody did, and answers this client once it
+    /// passed.
+    ///
+    /// # Errors
+    ///
+    /// As [`WireClient::connect`], and a fingerprint that differs (S7).
+    pub async fn connected(self) -> Result<WireClient, TabError> {
+        if self.inner.hello.get().is_none() {
+            let hello = self.inner.hello_with(&self.inner.http).await;
+            let _ = self.inner.hello.set(hello);
+        }
+        match self.inner.hello.get() {
+            Some(Err(error)) => Err(error.clone()),
+            _ => Ok(self),
         }
     }
 
@@ -117,7 +139,46 @@ impl WireClient {
                 secret,
                 http,
                 hello: OnceLock::new(),
+                expect: None,
+                cards: Cards::new(STAFF_TTL),
             }),
+            pinned: None,
+        }
+    }
+
+    fn inner_mut(&mut self) -> &mut Inner {
+        Arc::get_mut(&mut self.inner).expect("a wire client is configured before it is cloned")
+    }
+
+    /// Compares the application's fingerprint with `own()`, this build's,
+    /// when `Hello` is answered (S7). A difference is the check's error, so
+    /// the start stops.
+    ///
+    /// # Panics
+    ///
+    /// When this client was cloned already: configure it first.
+    pub fn expecting(mut self, own: impl Fn() -> String + Send + Sync + 'static) -> WireClient {
+        self.inner_mut().expect = Some(Box::new(own));
+        self
+    }
+
+    /// Keeps a resolved member of staff for `ttl`, at most (S6). Zero asks
+    /// the application each time.
+    ///
+    /// # Panics
+    ///
+    /// When this client was cloned already: configure it first.
+    pub fn staff_ttl(mut self, ttl: Duration) -> WireClient {
+        self.inner_mut().cards = Cards::new(ttl);
+        self
+    }
+
+    /// This client, with every call carrying `session` whatever request it
+    /// serves: for a tool that acts as one member of staff, or a test.
+    pub fn with_session(&self, session: impl Into<String>) -> WireClient {
+        WireClient {
+            inner: Arc::clone(&self.inner),
+            pinned: Some(Arc::from(session.into())),
         }
     }
 
@@ -126,21 +187,95 @@ impl WireClient {
         Arc::new(self)
     }
 
-    /// The panels' end of the wire (§7.6): each call carries the claim
-    /// `claim_of` builds from the request's principal.
-    pub fn panels(
-        &self,
-        claim_of: impl for<'p> Fn(&Principal<'p>) -> Claim + Send + Sync + 'static,
-    ) -> Arc<dyn PanelWire> {
+    /// The panels' end of the wire (§7.6): each call carries the session
+    /// of the request it serves.
+    pub fn panels(&self) -> Arc<dyn PanelWire> {
         Arc::new(WirePanels {
-            inner: Arc::clone(&self.inner),
-            claim_of: Arc::new(claim_of),
+            client: self.clone(),
         })
+    }
+
+    /// The journal of the backoffice binary: each write the admin makes
+    /// goes to the application, which records it (S10).
+    pub fn journal(&self) -> Arc<RemoteJournal> {
+        Arc::new(RemoteJournal::new(self.clone()))
+    }
+
+    /// What `Hello` answered: the registry, the fingerprint, and where staff
+    /// sign in.
+    ///
+    /// # Errors
+    ///
+    /// The connect's error.
+    pub fn welcome(&self) -> Result<&Welcome, TabError> {
+        self.hello()
+    }
+
+    /// The session every call of this task carries: the pinned one, or the
+    /// value of the application's session cookie in the request this task
+    /// serves. Empty for nobody.
+    pub fn session(&self) -> String {
+        if let Some(pinned) = &self.pinned {
+            return pinned.to_string();
+        }
+        let Some(header) = cookies() else {
+            return String::new();
+        };
+        let Ok(welcome) = self.hello() else {
+            return String::new();
+        };
+        cookie_value(&header, &welcome.sign_in.cookie).unwrap_or_default()
+    }
+
+    /// The member of staff behind `session`, as the application resolves it
+    /// (S4), kept for `staff_ttl` (S6). `None` for nobody.
+    ///
+    /// # Errors
+    ///
+    /// When the application cannot answer.
+    pub async fn staff(&self, session: &str) -> Result<Option<StaffCard>, TabError> {
+        if session.is_empty() {
+            return Ok(None);
+        }
+        if let Some(card) = self.inner.cards.get(session) {
+            return Ok(card);
+        }
+        let ask = Ask::Staff {
+            session: session.to_string(),
+        };
+        match self.inner.send(&ask).await? {
+            Reply::Staff(card) => {
+                self.inner.cards.put(session, card.clone());
+                Ok(card)
+            }
+            _ => Err(TabError::protocol(
+                "the application did not answer `Staff` with a member of staff",
+            )),
+        }
+    }
+
+    /// Drops what this client keeps for `session`: "Log out" calls it
+    /// before it redirects (S6).
+    pub fn forget(&self, session: &str) {
+        self.inner.cards.forget(session);
+    }
+
+    pub(crate) async fn send_journal(
+        &self,
+        session: String,
+        entry: JournalEntry,
+    ) -> Result<(), TabError> {
+        match self.inner.send(&Ask::Journal { session, entry }).await? {
+            Reply::Recorded => Ok(()),
+            _ => Err(TabError::protocol(
+                "the application did not answer a journal entry",
+            )),
+        }
     }
 
     /// `Hello`'s answer: read once, on a thread of its own when nobody
     /// connected first.
-    fn hello(&self) -> Result<&Hello, TabError> {
+    fn hello(&self) -> Result<&Welcome, TabError> {
         self.inner
             .hello
             .get_or_init(|| {
@@ -186,27 +321,39 @@ fn config_error(message: String) -> TabError {
 }
 
 impl Inner {
-    async fn hello(&self) -> Result<Hello, TabError> {
-        self.hello_with(&self.http).await
-    }
-
-    async fn hello_with(&self, http: &reqwest::Client) -> Result<Hello, TabError> {
-        match self
+    async fn hello_with(&self, http: &reqwest::Client) -> Result<Welcome, TabError> {
+        let welcome = match self
             .send_with(http, &Ask::Hello { version: VERSION })
             .await?
         {
-            Reply::Hello {
-                version,
-                registry,
-                check,
-            } if version == VERSION => Ok(Hello { registry, check }),
-            Reply::Hello { version, .. } => Err(TabError::protocol(format!(
-                "the application speaks wire version {version}, and the backoffice {VERSION}"
-            ))),
-            _ => Err(TabError::protocol(
-                "the application did not answer `Hello` with its registry",
-            )),
+            Reply::Hello(welcome) if welcome.version == VERSION => welcome,
+            Reply::Hello(welcome) => {
+                return Err(TabError::protocol(format!(
+                    "the application speaks wire version {}, and the backoffice {VERSION}",
+                    welcome.version
+                )))
+            }
+            _ => {
+                return Err(TabError::protocol(
+                    "the application did not answer `Hello` with its registry",
+                ))
+            }
+        };
+        if let Some(expect) = &self.expect {
+            let own = expect();
+            if own != welcome.fingerprint {
+                return Err(TabError::new(
+                    ErrorKind::Protocol,
+                    format!(
+                        "the application's admin is not this backoffice's: the application has \
+                         `{}`, and the backoffice `{own}`",
+                        welcome.fingerprint
+                    ),
+                    "deploy the application and the backoffice from one build",
+                ));
+            }
         }
+        Ok(welcome)
     }
 
     async fn send(&self, ask: &Ask) -> Result<Reply, TabError> {
@@ -252,7 +399,10 @@ impl Inner {
                 if secret.verifies_reply(&signed.nonce, status, &bytes, &signature) =>
             {
                 let replied: Replied = serde_json::from_slice(&bytes).map_err(|e| {
-                    TabError::protocol(format!("an answer of the application did not decode: {e}"))
+                    TabError::protocol(format!(
+                        "an answer of the application did not decode: {e}\nthe application may \
+                         speak another version of the wire"
+                    ))
                 })?;
                 replied
             }
@@ -303,9 +453,15 @@ impl TabData for WireClient {
         }
     }
 
+    /// Sends the operation with this task's session. The call's claim
+    /// stays here: the application builds its own (S5).
     async fn call(&self, call: Call) -> Result<Answer, TabError> {
         let name = call.op.name();
-        match self.inner.send(&Ask::Call(call)).await? {
+        let ask = Ask::Call {
+            session: self.session(),
+            op: call.op,
+        };
+        match self.inner.send(&ask).await? {
             Reply::Answer(answer) => Ok(answer),
             _ => Err(TabError::protocol(format!(
                 "the application did not answer `{name}` with an answer"
@@ -313,11 +469,16 @@ impl TabData for WireClient {
         }
     }
 
-    async fn begin(&self, claim: &Claim) -> Result<Box<dyn TabTransaction>, TabError> {
-        match self.inner.send(&Ask::Begin(claim.clone())).await? {
+    async fn begin(&self, _claim: &Claim) -> Result<Box<dyn TabTransaction>, TabError> {
+        let session = self.session();
+        let ask = Ask::Begin {
+            session: session.clone(),
+        };
+        match self.inner.send(&ask).await? {
             Reply::Opened { tx } => Ok(Box::new(WireTransaction {
                 inner: Arc::clone(&self.inner),
                 id: tx,
+                session,
                 open: true,
             })),
             _ => Err(TabError::protocol(
@@ -327,10 +488,12 @@ impl TabData for WireClient {
     }
 }
 
-/// A transaction the application holds (W6).
+/// A transaction the application holds (W6), for the session that opened
+/// it.
 struct WireTransaction {
     inner: Arc<Inner>,
     id: String,
+    session: String,
     open: bool,
 }
 
@@ -348,10 +511,10 @@ impl WireTransaction {
 
 #[async_trait]
 impl TabTransaction for WireTransaction {
-    async fn call(&mut self, caller: Caller, write: Write) -> Result<Answer, TabError> {
+    async fn call(&mut self, _caller: Caller, write: Write) -> Result<Answer, TabError> {
         let ask = Ask::InTx {
             tx: self.id.clone(),
-            caller,
+            session: self.session.clone(),
             write,
         };
         match self.inner.send(&ask).await? {
@@ -391,29 +554,28 @@ impl Drop for WireTransaction {
 }
 
 /// The panels' end of the wire (§7.6, P2): a [`PanelWire`] that sends
-/// `Ask::Panel` with the request's claim.
+/// `Ask::Panel` with the session of the request it serves.
 pub struct WirePanels {
-    inner: Arc<Inner>,
-    claim_of: ClaimFn,
+    client: WireClient,
 }
 
 impl std::fmt::Debug for WirePanels {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WirePanels")
-            .field("url", &self.inner.url)
+            .field("url", &self.client.inner.url)
             .finish_non_exhaustive()
     }
 }
 
 #[async_trait]
 impl PanelWire for WirePanels {
-    async fn send(&self, who: &Principal<'_>, tab: &str, call: String) -> Result<String, String> {
+    async fn send(&self, _who: &Principal<'_>, tab: &str, call: String) -> Result<String, String> {
         let ask = Ask::Panel {
             tab: tab.to_string(),
-            claim: (self.claim_of)(who),
+            session: self.client.session(),
             call,
         };
-        match self.inner.send(&ask).await {
+        match self.client.inner.send(&ask).await {
             Ok(Reply::Panel(answer)) => Ok(answer),
             Ok(_) => {
                 Err(TabError::protocol("the application did not answer a panel call").to_string())

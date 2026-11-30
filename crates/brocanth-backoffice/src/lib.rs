@@ -62,8 +62,8 @@ pub use brocanth_admin::policy::Level;
 pub use client::{ClaimFn, Contracted};
 #[cfg(feature = "runtime")]
 pub use contract::{
-    Answer, Call, Caller, Claim, ErrorKind, Op, Read, Scope, Search, SharedTabs, TabData, TabError,
-    TabTransaction, Write,
+    Answer, Call, Caller, Claim, ErrorKind, Op, Read, Scope, Search, SharedTabs, StaffCard,
+    TabData, TabError, TabTransaction, Write,
 };
 #[cfg(feature = "runtime")]
 pub use gate::{check_addr, Gate, Role};

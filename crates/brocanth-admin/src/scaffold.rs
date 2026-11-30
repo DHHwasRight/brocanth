@@ -620,6 +620,14 @@ pub fn before_late(text: &str) -> String {
 }
 
 /// `text`, the admin file as the generator writes it now, as the generator
+/// wrote it before the backoffice wire read the admin's configuration
+/// (`configured` was private). What `brocanth add` compares an old file
+/// with, to rewrite one nobody edited.
+pub fn before_wire(text: &str) -> String {
+    text.replace(CONFIGURED_HEAD, CONFIGURED_HEAD_BEFORE_WIRE)
+}
+
+/// `text`, the admin file as the generator writes it now, as the generator
 /// wrote it while the settings were a process-wide `static CHOSEN` and the
 /// admin without `admin-model` was built in `mount`.
 fn before_chosen(text: &str) -> String {
@@ -627,6 +635,7 @@ fn before_chosen(text: &str) -> String {
     if !text.contains(PLUGIN_NOW) {
         return text.to_string();
     }
+    let text = &before_wire(text);
     // The staff identity came later than every older form: an older file
     // has the plain ORM source.
     let text = &text
@@ -641,9 +650,9 @@ fn before_chosen(text: &str) -> String {
         .replace("@CHECK_SOURCE@", CHECK_SOURCE);
     let mut out = text.to_string();
     // `configured`'s body goes back to the top of `mount`.
-    if let Some(start) = out.find(CONFIGURED_HEAD) {
+    if let Some(start) = out.find(CONFIGURED_HEAD_BEFORE_WIRE) {
         if let Some(len) = out[start..].find(CONFIGURED_TAIL) {
-            let body = out[start + CONFIGURED_HEAD.len()..start + len].to_string();
+            let body = out[start + CONFIGURED_HEAD_BEFORE_WIRE.len()..start + len].to_string();
             out.replace_range(start..start + len + CONFIGURED_TAIL.len(), "");
             out = out.replacen(CONFIGURED_CALL, &body, 1);
         }
@@ -818,9 +827,19 @@ const CHECK_SOURCE_ORM: &str = "    Arc::new(models::Models::unconnected(
         brocanth_model::sea_orm::DbBackend::Postgres,
     ))\n";
 
-/// `configured`, the admin's configuration that `mount` and the start-time
-/// check share: its signature.
+/// `configured`, the admin's configuration that `mount`, the start-time
+/// check and the backoffice wire share: its signature.
 const CONFIGURED_HEAD: &str =
+    "/// The admin's configuration under `prefix`, and the cells its tabs read.
+/// `mount` builds it, and `AdminSettings::configure` builds it to check it.
+/// The backoffice wire builds it too, to check each call's row scope
+/// against these rules (docs/backoffice.md §8, S8).
+pub(crate) fn configured(prefix: &str) -> (AdminConfig, LateCells<Ctx>) {
+";
+
+/// [`CONFIGURED_HEAD`] as the generator wrote it before the backoffice wire
+/// read the admin's configuration.
+const CONFIGURED_HEAD_BEFORE_WIRE: &str =
     "/// The admin's configuration under `prefix`, and the cells its tabs read.
 /// `mount` builds it, and `AdminSettings::configure` builds it to check it.
 fn configured(prefix: &str) -> (AdminConfig, LateCells<Ctx>) {

@@ -465,7 +465,7 @@ impl Admin {
             }
         }
         let actions = std::mem::take(&mut config.actions);
-        let journal = config.journal.take();
+        let journal = config.take_journal();
         let record_links = std::mem::take(&mut config.record_links);
         let wire = config.take_panel_wire();
         let panels: Vec<std::sync::Arc<dyn Panel>> = match wire {

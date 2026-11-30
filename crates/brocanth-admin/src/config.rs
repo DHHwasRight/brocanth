@@ -839,6 +839,7 @@ pub struct AdminConfig {
     pub(crate) record_links: Vec<(String, crate::journal::RecordLinkFn)>,
     data_through: Option<DataThrough>,
     panel_wire: Option<std::sync::Arc<dyn crate::panel::remote::PanelWire>>,
+    journal_through: Option<std::sync::Arc<dyn crate::journal::Journal>>,
 }
 
 /// What [`AdminConfig::data_through`] keeps: a map from the data source the
@@ -898,6 +899,7 @@ impl AdminConfig {
             record_links: Vec::new(),
             data_through: None,
             panel_wire: None,
+            journal_through: None,
         }
     }
 
@@ -945,6 +947,14 @@ impl AdminConfig {
             .iter()
             .filter_map(|panel| panel.serve().map(|serve| (panel.key().to_string(), serve)))
             .collect()
+    }
+
+    /// The journal every write goes to: [`AdminConfig::journal_through`]'s,
+    /// or else [`AdminConfig::journal`]'s. [`Admin::try_new`](crate::Admin::try_new)
+    /// calls this once.
+    pub(crate) fn take_journal(&mut self) -> Option<std::sync::Arc<dyn crate::journal::Journal>> {
+        let journal = self.journal.take();
+        self.journal_through.take().or(journal)
     }
 
     /// Takes the wire [`AdminConfig::panels_through`] set out.
@@ -1164,6 +1174,19 @@ impl AdminConfig {
         self
     }
 
+    /// Records every write to `journal`, whatever [`AdminConfig::journal`]
+    /// said, before or after this call.
+    ///
+    /// [`Admin::try_new`](crate::Admin::try_new) applies it. The
+    /// `backoffice` module calls it in the backoffice binary when
+    /// `[backoffice] data_url` is set: the application records each write
+    /// that binary makes, and names its author (docs/backoffice.md §8,
+    /// S10). A second call replaces the first.
+    pub fn journal_through(mut self, journal: std::sync::Arc<dyn crate::journal::Journal>) -> Self {
+        self.journal_through = Some(journal);
+        self
+    }
+
     /// Adds a link to every record's detail screen. `href` is asked per
     /// record; `None` draws no link on that record.
     ///
@@ -1280,5 +1303,32 @@ impl AdminConfig {
     /// The keys that were configured.
     pub fn configured_keys(&self) -> Vec<&str> {
         self.models.keys().map(String::as_str).collect()
+    }
+
+    /// The model keys that have a row policy
+    /// ([`AdminConfig::resource`]), sorted.
+    pub fn resource_keys(&self) -> Vec<&str> {
+        let mut keys: Vec<&str> = self.resources.iter().map(|r| r.model()).collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// The keys of the tabs, in the order they were added.
+    pub fn tab_keys(&self) -> Vec<&str> {
+        self.panels.iter().map(|panel| panel.key()).collect()
+    }
+
+    /// The configuration's row rules, its user label and its journal, for
+    /// a data side in another process: the backoffice wire's server builds
+    /// the admin's configuration a second time and keeps these
+    /// (docs/backoffice.md §8, S8 and S10). See [`crate::rows::RowCheck`].
+    pub fn into_row_check(mut self) -> crate::rows::RowCheck {
+        let rules = self.take_resources();
+        crate::rows::RowCheck::new(
+            rules,
+            self.unscoped_rows,
+            self.user_label.take(),
+            self.journal.take(),
+        )
     }
 }

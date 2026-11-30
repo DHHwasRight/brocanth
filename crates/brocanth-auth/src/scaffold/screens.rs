@@ -443,6 +443,72 @@ pub fn form<T: zod::Entry>(ctx: &Ctx) -> Result<Option<T>, Error> {
     }
 }
 
+/// The cookie that holds where a sign-in was asked from: the `next` of the
+/// sign-in page, a path on this host. The backoffice's 403 page links to
+/// the sign-in page with it (docs/backoffice.md §8, S11).
+pub const NEXT: &str = "auth_next";
+
+/// `next`, when it is a path on this host ([`local_path`]) that a cookie
+/// can hold: no `\`, space, `;`, `,` or `"`, and at most 2048 bytes.
+/// Anything else, such as `//evil.example` or `https://...`, is `None`,
+/// and a sign-in lands where it always does.
+pub fn next_path(next: &str) -> Option<&str> {
+    local_path(Some(next)).filter(|path| {
+        path.len() <= 2048
+            && !path
+                .chars()
+                .any(|c| matches!(c, '\\' | ' ' | ';' | ',' | '"'))
+    })
+}
+
+/// The `next` of a query string, decoded, when it is a path on this host.
+pub fn next_of(query: &str) -> Option<String> {
+    let raw = query
+        .split('&')
+        .find_map(|pair| pair.strip_prefix("next="))?;
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'%' if at + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[at + 1..at + 3]).ok()?;
+                decoded.push(u8::from_str_radix(hex, 16).ok()?);
+                at += 3;
+            }
+            b'%' => return None,
+            b'+' => {
+                decoded.push(b' ');
+                at += 1;
+            }
+            byte => {
+                decoded.push(byte);
+                at += 1;
+            }
+        }
+    }
+    let next = String::from_utf8(decoded).ok()?;
+    next_path(&next).map(str::to_string)
+}
+
+/// The cookie that keeps the sign-in page's `next` until the sign-in ends,
+/// when the page was opened with one that is a path on this host.
+pub fn next_cookie(ctx: &Ctx) -> Option<String> {
+    let next = next_of(&ctx.query)?;
+    Some(format!(
+        "{NEXT}={next}; Path=/account; Max-Age=900; HttpOnly; SameSite=Lax"
+    ))
+}
+
+/// Where a sign-in lands: the sign-in page's `next`, when it was a path on
+/// this host, or `after_sign_in`.
+fn landing(ctx: &Ctx) -> String {
+    let after = @AFTER@;
+    cookie(ctx, NEXT)
+        .and_then(|next| next_path(&next).map(str::to_string))
+        .unwrap_or_else(|| after.to_string())
+}
+
 /// One cookie of the request, by name.
 pub fn cookie(ctx: &Ctx, name: &str) -> Option<String> {
     ctx.headers()
@@ -538,11 +604,16 @@ pub async fn admit(ctx: &mut Ctx, auth: &Services, proof: Verified) -> Result<Re
                 .begin_with_factors(admitted, before.as_ref())
                 .await?;
             flash(ctx, Level::Success, "You are signed in.");
-            Ok(see_other(@AFTER@)
+            // The sign-in page's `next` is used once.
+            let used = format!("{NEXT}=; Path=/account; Max-Age=0; HttpOnly; SameSite=Lax");
+            Ok(see_other(&landing(ctx))
                 .with_header("set-cookie", started.cookie.to_string())
+                .with_header("set-cookie", used)
                 .with_header(
                     "set-cookie",
-                    format!("{PENDING}=; Path=/account; Max-Age=0; HttpOnly; SameSite=Strict{secure}"),
+                    format!(
+                        "{PENDING}=; Path=/account; Max-Age=0; HttpOnly; SameSite=Strict{secure}"
+                    ),
                 ))
         }
         Admission::Incomplete { proof, .. } => {
@@ -693,6 +764,43 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_next_path_on_this_host_is_where_sign_in_lands() {
+        let mut browser = Browser::new().await;
+        browser.sign_up("ada@example.com").await;
+        let mut opened = Request::new(Verb::Get, "/account/signin");
+        opened.query = "next=%2Fadmin%2Fpost%3Fpage%3D2".to_string();
+        assert_eq!(browser.send(opened).await.status, 200);
+        let signed_in = browser.sign_in("ada@example.com", PASSWORD).await;
+        assert_eq!(signed_in.status, 303);
+        assert_eq!(signed_in.header("location"), Some("/admin/post?page=2"));
+        assert!(browser.cookie(super::NEXT).is_none(), "used once");
+
+        // Another host, or a path that names one, is not a `next`.
+        for query in [
+            "next=%2F%2Fevil.example",
+            "next=https%3A%2F%2Fevil.example",
+            "next=%2F%5Cevil.example",
+        ] {
+            browser.post("/account/signout", "").await;
+            let mut opened = Request::new(Verb::Get, "/account/signin");
+            opened.query = query.to_string();
+            browser.send(opened).await;
+            let signed_in = browser.sign_in("ada@example.com", PASSWORD).await;
+            assert_eq!(
+                signed_in.header("location"),
+                Some(crate::modules::auth_screens::MODULE.after_sign_in),
+                "{query}"
+            );
+        }
+        assert_eq!(super::next_path("/admin"), Some("/admin"));
+        assert_eq!(super::next_path("//evil.example"), None);
+        assert_eq!(
+            super::next_of("a=1&next=%2Fadmin").as_deref(),
+            Some("/admin")
+        );
     }
 
     #[tokio::test]
@@ -1545,8 +1653,15 @@ pub struct Credentials {
 /// with no password: which one it was is what an attacker wants.
 const WRONG: &str = "That email and password do not match an account.";
 
+/// The form. Opened with `?next=<a path on this host>`, the sign-in lands
+/// there (docs/backoffice.md §8, S11).
 pub fn handle(ctx: &mut Ctx) -> Result<Response, Error> {
-    again(ctx, "", "", 200)
+    let next = screens::next_cookie(ctx);
+    let page = again(ctx, "", "", 200)?;
+    Ok(match next {
+        Some(cookie) => page.with_header("set-cookie", cookie),
+        None => page,
+    })
 }
 
 pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {

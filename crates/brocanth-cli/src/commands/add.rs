@@ -291,6 +291,28 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
                     by_hand.push((path.clone(), owned::diff(current, text)));
                 }
             }
+            // The admin's file from before the backoffice wire read its
+            // configuration: rewritten when nobody edited it. Edited, the
+            // lines to change are printed: the wire checks each call's row
+            // scope against `configured` (docs/backoffice.md §8, S8), so
+            // the project does not build until they are in.
+            Kind::Theirs
+                if path == ADMIN_FILE
+                    && after_picks.contains(&"backoffice")
+                    && text.contains(CONFIGURED_SEAM)
+                    && on_disk.as_deref().is_some_and(|current| {
+                        current != text
+                            && current.contains(PANELS_CALL)
+                            && !current.contains(CONFIGURED_SEAM)
+                    }) =>
+            {
+                let current = on_disk.as_deref().unwrap_or_default();
+                if old_admin(text).iter().any(|old| old == current) {
+                    writes.push((full, text.clone(), "rewritten"));
+                } else {
+                    by_hand.push((path.clone(), owned::diff(current, text)));
+                }
+            }
             Kind::Owned => {
                 // The lines below `owned::YOURS` are the developer's, and
                 // they come along into the rewritten file.
@@ -505,7 +527,9 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
     for (path, patch) in &by_hand {
         ui.gap();
         ui.warn(format!("{path} is yours, and one line belongs in it"));
-        let why = if path == ADMIN_FILE {
+        let why = if path == ADMIN_FILE && patch.contains(CONFIGURED_SEAM) {
+            "help: make `configured` pub(crate): the backoffice wire builds the admin's configuration to check each call's row scope"
+        } else if path == ADMIN_FILE {
             "without it the tabs of other modules stay as they are, and src/modules/ does not reach them"
         } else {
             "a mount is a decision, so the generator does not make it"
@@ -561,6 +585,9 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
 /// The admin's own file.
 const ADMIN_FILE: &str = "src/plugins/admin/mod.rs";
 
+/// The admin's configuration, as the backoffice wire reads it.
+const CONFIGURED_SEAM: &str = "pub(crate) fn configured(";
+
 /// The line that reads the tabs of other modules into the admin, with the
 /// late cells the tabs read their handles from.
 const PANELS_CALL: &str = "crate::plugins::admin_panels(config, &mut late)";
@@ -570,12 +597,15 @@ const PANELS_CALL: &str = "crate::plugins::admin_panels(config, &mut late)";
 /// `plugins::admin_panels`, with no tab and with the analytics tab without
 /// a guard.
 fn old_admin(text: &str) -> Vec<String> {
-    use brocanth_admin::scaffold::{before_late, LEGACY_ANALYTICS_PANEL, PANELS_BEFORE_LATE};
+    use brocanth_admin::scaffold::{
+        before_late, before_wire, LEGACY_ANALYTICS_PANEL, PANELS_BEFORE_LATE,
+    };
     let late = before_late(text);
     vec![
         late.replace(PANELS_BEFORE_LATE, ""),
         late.replace(PANELS_BEFORE_LATE, LEGACY_ANALYTICS_PANEL),
         late,
+        before_wire(text),
     ]
 }
 

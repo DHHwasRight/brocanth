@@ -118,6 +118,40 @@ impl Claim {
     }
 }
 
+/// A member of staff, as the application tells the backoffice binary
+/// (docs/backoffice.md §8, S4): no password hash and no session record.
+///
+/// The binary builds its principal from it (`brocanth_auth::Staff::from_card`
+/// with `superuser`), so the admin's policy and a row policy whose subject
+/// is the staff type run unchanged there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaffCard {
+    /// The account id.
+    pub account: String,
+    /// The account's address, when it has one.
+    pub email: Option<String>,
+    /// Whether the account proved its address.
+    pub email_verified: bool,
+    /// Whether the account is a superuser.
+    pub superuser: bool,
+    /// The names of its roles.
+    pub roles: Vec<String>,
+    /// Every permission its roles grant.
+    pub permissions: Vec<String>,
+}
+
+impl StaffCard {
+    /// The claim of this member of staff: their account, the superuser
+    /// flag and their permission strings.
+    pub fn claim(&self) -> Claim {
+        Claim::staff(
+            self.account.clone(),
+            self.superuser,
+            self.permissions.iter().cloned(),
+        )
+    }
+}
+
 /// Who asks, and for what: the tab, which is the RBAC resource, and the
 /// level the call needs on it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -199,7 +199,7 @@ pub use data::{
 #[cfg(feature = "runtime")]
 pub use inline::Inline;
 #[cfg(feature = "runtime")]
-pub use rows::{AdminResource, RowAction};
+pub use rows::{AdminResource, RowAction, RowCheck};
 
 /// Re-exported so an [`AdminResource`] and its policy name one crate.
 #[cfg(feature = "runtime")]

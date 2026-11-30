@@ -140,6 +140,11 @@ fn settings() -> Vec<Setting> {
             32,
             "The most transactions the application holds open for the wire at once.",
         ),
+        Setting::integer(
+            "staff_ttl_secs",
+            5,
+            "Seconds each binary keeps a member of staff the wire resolved. 0 asks the application each time.",
+        ),
     ]
 }
 
@@ -153,6 +158,11 @@ const DATA_THROUGH: &str =
     // data contract reads it over the wire too (docs/backoffice.md §7.6).
     if let Some(wire) = crate::plugins::backoffice::panel_wire() {
         config = config.panels_through(wire);
+    }
+    // There, the application records each write the admin makes, and
+    // names its author (docs/backoffice.md §8, S10).
+    if let Some(journal) = crate::plugins::backoffice::remote_journal() {
+        config = config.journal_through(journal);
     }
 ";
 
@@ -256,6 +266,80 @@ fn claim(principal: &Principal<'_>) -> Claim {
 }
 "#;
 
+/// `principals` and `sign_in`, without `superuser`: the wire knows nobody.
+const PRINCIPALS: &str = r#"/// Who a session of the wire is: nobody. There is no staff type to read
+/// (docs/backoffice.md §8, S4). With `superuser`, this reads the session
+/// as `superuser::staff` does.
+fn principals(_ctx: &Ctx) -> Arc<dyn brocanth_backoffice::wire::Principals> {
+    Arc::new(brocanth_backoffice::wire::Nobody)
+}
+
+/// Where staff sign in: this application has no session cookie.
+fn sign_in(_ctx: &Ctx) -> brocanth_backoffice::wire::SignIn {
+    brocanth_backoffice::wire::SignIn::default()
+}
+"#;
+
+/// `principals` and `sign_in`, with `superuser`: the member of staff behind
+/// the session cookie of `auth`.
+const PRINCIPALS_STAFF: &str = r#"/// Who a session of the wire is: the member of staff behind that session
+/// cookie, by the rules `superuser::staff` reads one with (no session, a
+/// dead one, a pre-login one, an impersonated one or an account that is not
+/// staff is nobody), and the claim [`claim`] builds for them
+/// (docs/backoffice.md §8, S4, S5).
+fn principals(ctx: &Ctx) -> Arc<dyn brocanth_backoffice::wire::Principals> {
+    let Some(auth) = ctx.provided::<crate::plugins::auth::Services, _>().cloned() else {
+        return Arc::new(brocanth_backoffice::wire::Nobody);
+    };
+    brocanth_backoffice::wire::resolve_with(move |session| {
+        let auth = auth.clone();
+        Box::pin(async move {
+            let header = format!("{}={session}", auth.sessions().config().cookie_name);
+            let staff = brocanth_auth::Staff::from_cookie_header(&auth, &header)
+                .await
+                .map_err(|e| {
+                    brocanth_backoffice::TabError::new(
+                        brocanth_backoffice::ErrorKind::Backend,
+                        format!("superuser: {e}"),
+                        "check that the auth store answers",
+                    )
+                })?;
+            Ok(staff.map(|staff| {
+                let claim = claim(&Principal::new(&staff));
+                brocanth_backoffice::wire::Resolved::new(card(&staff), claim, staff)
+            }))
+        })
+    })
+}
+
+/// What the backoffice binary may see of a member of staff: no password
+/// hash and no session record.
+fn card(staff: &brocanth_auth::Staff) -> brocanth_backoffice::StaffCard {
+    let account = staff.account();
+    brocanth_backoffice::StaffCard {
+        account: account.id.to_string(),
+        email: account.email.as_ref().map(ToString::to_string),
+        email_verified: account.email_verified,
+        superuser: staff.is_superuser(),
+        roles: staff.roles().to_vec(),
+        permissions: staff.permissions().iter().cloned().collect(),
+    }
+}
+
+/// Where staff sign in: the session cookie of `auth`, and the pages of
+/// `auth-screens` (docs/backoffice.md §8, S11).
+fn sign_in(ctx: &Ctx) -> brocanth_backoffice::wire::SignIn {
+    let cookie = ctx
+        .provided::<crate::plugins::auth::Services, _>()
+        .map(|auth| auth.sessions().config().cookie_name.clone())
+        .unwrap_or_default();
+    brocanth_backoffice::wire::SignIn {
+        cookie,
+        ..brocanth_backoffice::wire::SignIn::default()
+    }
+}
+"#;
+
 /// The wire's data side without `admin-model`: the admin's in-memory
 /// source.
 const WIRE_SOURCE: &str = r#"/// The admin's data source, as the wire serves it (docs/backoffice.md
@@ -314,6 +398,14 @@ fn plugin_rs(project: &Project) -> String {
             } else {
                 CLAIM
             },
+        )
+        .replace(
+            "@PRINCIPALS@",
+            if project.has("superuser") {
+                PRINCIPALS_STAFF
+            } else {
+                PRINCIPALS
+            },
         );
     redact_secrets(&file, &settings())
 }
@@ -371,6 +463,9 @@ pub struct Settings {
     pub tx_timeout_secs: u64,
     /// The most transactions the application holds open for the wire.
     pub tx_max: usize,
+    /// Seconds each binary keeps a member of staff the wire resolved. 0
+    /// asks the application each time.
+    pub staff_ttl_secs: u64,
 }
 
 impl Default for Settings {
@@ -383,6 +478,7 @@ impl Default for Settings {
             service_secret: None,
             tx_timeout_secs: 30,
             tx_max: 32,
+            staff_ttl_secs: 5,
         }
     }
 }
@@ -392,6 +488,8 @@ struct Chosen {
     gate: Gate,
     /// The wire's secret and its limits, when this binary serves it.
     wire: Option<(ServiceSecret, Duration, usize)>,
+    /// How long the wire keeps a member of staff it resolved.
+    staff_ttl: Duration,
 }
 
 /// Checks `[backoffice]` when the application is built, in both binaries,
@@ -439,7 +537,12 @@ impl Plugin for Backoffice {
             )),
             _ => None,
         };
-        lc.services_mut().insert(Chosen { gate, wire });
+        let staff_ttl = Duration::from_secs(settings.staff_ttl_secs);
+        lc.services_mut().insert(Chosen {
+            gate,
+            wire,
+            staff_ttl,
+        });
         Ok(())
     }
 }
@@ -463,7 +566,25 @@ pub fn contract(data: SharedData) -> SharedData {
 /// each call (docs/backoffice.md §7.6). `plugins::admin_panels` passes it to
 /// `AdminConfig::panels_through`. `None` in the application binary.
 pub fn panel_wire() -> Option<Arc<dyn PanelWire>> {
-    wire_client().map(|client| client.panels(claim))
+    wire_client().map(|client| client.panels())
+}
+
+/// The admin's journal in the backoffice binary when `[backoffice]
+/// data_url` is set: the application records each write, and names its
+/// author from the session (docs/backoffice.md §8, S10).
+/// `plugins::admin_panels` passes it to `AdminConfig::journal_through`.
+/// `None` in the application binary.
+pub fn remote_journal() -> Option<Arc<dyn brocanth_admin::journal::Journal>> {
+    wire_client().map(|client| client.journal() as Arc<dyn brocanth_admin::journal::Journal>)
+}
+
+/// The fingerprint of this build's admin: the package version, and the
+/// model, resource and tab keys of the admin's configuration
+/// (docs/backoffice.md §8, S7). The backoffice binary compares it with the
+/// application's at start, so two builds never serve one admin.
+pub fn fingerprint() -> String {
+    let (config, _late) = crate::plugins::admin::configured(crate::modules::admin::MODULE.mount_at);
+    brocanth_backoffice::wire::fingerprint(&config, env!("CARGO_PKG_VERSION"))
 }
 
 /// The client of the application's wire, in the backoffice binary when
@@ -482,7 +603,10 @@ fn wire_client() -> Option<WireClient> {
     match settings {
         Ok(settings) => {
             let url = settings.data_url.filter(|url| !url.trim().is_empty())?;
-            Some(WireClient::lazy(&url, settings.service_secret.as_deref()))
+            let client = WireClient::lazy(&url, settings.service_secret.as_deref())
+                .expecting(fingerprint)
+                .staff_ttl(Duration::from_secs(settings.staff_ttl_secs));
+            Some(client)
         }
         Err(message) => Some(WireClient::failed(message)),
     }
@@ -514,6 +638,7 @@ fn serve_panels(server: WireServer, ctx: &Ctx) -> WireServer {
 }
 
 @CLAIM@
+@PRINCIPALS@
 /// Serves the admin alone, at `[backoffice] addr`. `src/bin/backoffice.rs`
 /// calls it; the application binary does not.
 #[allow(dead_code)]
@@ -547,6 +672,7 @@ impl ServerWrap for Door {
             .expect("`backoffice` is registered in `register!`");
         let gate = chosen.gate.clone();
         let wire = chosen.wire.clone();
+        let staff_ttl = chosen.staff_ttl;
         // Built by the first call, when the plugins have started and the
         // admin's source can be reached. This application's, not the
         // process's.
@@ -558,18 +684,41 @@ impl ServerWrap for Door {
                     let server = server
                         .get_or_init(|| {
                             let ctx = wire_ctx(&app);
+                            // The admin's configuration, built a second
+                            // time: its row rules check each call's scope,
+                            // and its label and journal record each write
+                            // (docs/backoffice.md §8, S8, S10).
+                            let (config, late) = crate::plugins::admin::configured(
+                                crate::modules::admin::MODULE.mount_at,
+                            );
+                            late.fill(&ctx);
                             let rows = WireServer::new(wire_source(&ctx), secret.clone())
-                                .holding(*timeout, *max);
+                                .holding(*timeout, *max)
+                                .principals(principals(&ctx))
+                                .rows(config.into_row_check())
+                                .fingerprint(fingerprint())
+                                .sign_in(sign_in(&ctx))
+                                .staff_ttl(staff_ttl);
                             serve_panels(rows, &ctx)
                         })
                         .clone();
                     return Box::pin(async move { server.handle(request).await });
                 }
             }
-            if gate.admits(&request.path) {
-                next(request)
+            if !gate.admits(&request.path) {
+                return Box::pin(async { brocanth_server::Response::text(404, "Not Found") });
+            }
+            if gate.role() == Role::Backoffice {
+                // Each wire call this request makes carries its session
+                // cookie: the application decides who asks
+                // (docs/backoffice.md §8, S5).
+                let cookies = request.header("cookie").map(str::to_string);
+                Box::pin(brocanth_backoffice::wire::with_cookies(
+                    cookies,
+                    next(request),
+                ))
             } else {
-                Box::pin(async { brocanth_server::Response::text(404, "Not Found") })
+                next(request)
             }
         })
     }
@@ -695,16 +844,30 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         use brocanth_admin::Submission;
-        use brocanth_backoffice::wire::{ServiceSecret, WireClient, WireServer};
-        use brocanth_backoffice::{Claim, Contracted};
+        use brocanth_backoffice::wire::{Resolved, ServiceSecret, WireClient, WireServer};
+        use brocanth_backoffice::{Contracted, StaffCard};
 
         const SECRET: &str = "a-test-secret-of-thirty-two-bytes-or-more";
         let secret = || ServiceSecret::parse(SECRET).expect("long enough");
-        let superuser = |_: &Principal<'_>| Claim::staff("1", true, Vec::<String>::new());
+        // The application resolves every session to a superuser here, and
+        // its admin scopes nothing: the rows are the in-memory fixture's.
+        let superuser = |_: &str| {
+            Some(Resolved::of_card(StaffCard {
+                account: "1".into(),
+                superuser: true,
+                ..StaffCard::default()
+            }))
+        };
 
         // The application's half: its wire, on a socket, counting calls.
         let app = crate::app::build().expect("the application builds");
-        let rows = WireServer::new(Arc::new(Fixture::blog()), secret());
+        let rows = WireServer::new(Arc::new(Fixture::blog()), secret())
+            .principals(Arc::new(superuser))
+            .rows(
+                AdminConfig::new()
+                    .unscoped_rows_unsafe_for_development()
+                    .into_row_check(),
+            );
         let server = super::serve_panels(rows, &super::wire_ctx(&app));
         let listening = brocanth_server::Server::bind("127.0.0.1:0")
             .await
@@ -719,19 +882,17 @@ mod tests {
             async move { server.handle(request).await }
         }));
 
-        // The backoffice's half: the admin over the client.
+        // The backoffice's half: the admin over the client, each call
+        // carrying one session.
         let client = WireClient::connect(&base, secret())
             .await
-            .expect("it connects");
+            .expect("it connects")
+            .with_session("a-test-session");
         let tabs = client.clone();
         let mut late = LateCells::new();
         let config = crate::plugins::admin_panels(AdminConfig::new(), &mut late)
-            .data_through(move |_| {
-                Contracted::over(tabs.clone().shared())
-                    .claim(superuser)
-                    .shared()
-            })
-            .panels_through(client.panels(superuser))
+            .data_through(move |_| Contracted::over(tabs.clone().shared()).shared())
+            .panels_through(client.panels())
             .unscoped_rows_unsafe_for_development()
             .with_policy(AllowAllUnsafeForDevelopment);
         let admin = Admin::try_new(Arc::new(Fixture::new()), config).expect("the admin builds");
