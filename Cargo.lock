@@ -1039,6 +1039,7 @@ dependencies = [
  "rsx",
  "saphyr",
  "serde",
+ "serde_json",
  "serde_spanned",
  "tempfile",
  "thiserror 2.0.21",
@@ -1415,6 +1416,8 @@ dependencies = [
  "brocanth-test",
  "http",
  "rsx",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
  "zod",
 ]

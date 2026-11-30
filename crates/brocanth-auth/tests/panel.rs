@@ -373,3 +373,132 @@ async fn show() {
         println!("{}", get(&a, &path).source());
     }
 }
+
+// ---------------------------------------------------------------------------
+// Across the backoffice wire (docs/backoffice.md §8.4, S9)
+// ---------------------------------------------------------------------------
+
+/// A member of staff, as the loopback reads their grants.
+struct Staffed(brocanth_admin::panel::remote::Grants);
+
+fn staffed(permissions: &[&str]) -> Staffed {
+    Staffed(brocanth_admin::panel::remote::Grants {
+        superuser: false,
+        permissions: permissions.iter().map(|p| p.to_string()).collect(),
+    })
+}
+
+fn grants(principal: &Principal<'_>) -> brocanth_admin::panel::remote::Grants {
+    principal
+        .downcast::<Staffed>()
+        .map(|who| who.0.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn each_accounts_call_survives_json_and_carries_no_hash_or_token() {
+    use brocanth_auth::admin::{AccountsAnswer, AccountsCall};
+    block_on(async {
+        let store = store();
+        let ada = account(&store, Some("ada@example.com"), true, true).await;
+        session(&store, &ada, "session-token-0123456789abcdef").await;
+        let application = AdminConfig::new().panel(AccountsPanel::new(Arc::clone(&store)));
+        let served = application.panel_serves();
+        let (_, serve) = served.first().expect("the tab serves itself");
+        let reader = staffed(&["accounts.read"]);
+        let calls = [
+            AccountsCall::Page {
+                limit: 1_000,
+                offset: 0,
+            },
+            AccountsCall::Account {
+                id: ada.to_string(),
+            },
+            AccountsCall::EndSessions {
+                id: ada.to_string(),
+            },
+        ];
+        for call in &calls {
+            let text = serde_json::to_string(call).unwrap();
+            assert_eq!(&serde_json::from_str::<AccountsCall>(&text).unwrap(), call);
+        }
+        for call in &calls[..2] {
+            let text = serde_json::to_string(call).unwrap();
+            let answer = serve
+                .serve(&Principal::new(&reader), &text)
+                .await
+                .expect("an answer");
+            assert!(!answer.contains("argon2"), "{answer}");
+            assert!(!answer.contains("0123456789abcdef"), "{answer}");
+            let decoded: AccountsAnswer = serde_json::from_str(&answer).unwrap();
+            assert_eq!(serde_json::to_string(&decoded).unwrap(), answer);
+        }
+    });
+}
+
+#[test]
+fn the_accounts_screens_are_the_same_over_the_wire_and_the_grant_is_checked() {
+    use brocanth_admin::panel::remote::Loopback;
+    block_on(async {
+        let store = store();
+        let ada = account(&store, Some("ada@example.com"), true, true).await;
+        session(&store, &ada, "session-ada-1").await;
+        let allow = || policy_fn(|_: &Principal<'_>, _: Request<'_>| true);
+        let application = AdminConfig::new().panel(AccountsPanel::new(Arc::clone(&store)));
+        let wire = application
+            .panel_serves()
+            .into_iter()
+            .fold(Loopback::new(grants), |wire, (tab, serve)| {
+                wire.panel(tab, serve)
+            })
+            .shared();
+        let local = Admin::new(Arc::new(Fixture::blog()), application.with_policy(allow()));
+        // The backoffice's own store is empty: what it shows came over the
+        // wire.
+        let remote = Admin::new(
+            Arc::new(Fixture::blog()),
+            AdminConfig::new()
+                .panel(AccountsPanel::new(Arc::new(MemoryStore::new())))
+                .panels_through(wire)
+                .with_policy(allow()),
+        );
+        let reader = staffed(&["accounts.read"]);
+        let query = format!("id={ada}");
+        for (path, query) in [
+            ("/admin/accounts", ""),
+            ("/admin/accounts/account", query.as_str()),
+        ] {
+            let here = get_as(&local, &reader, path, query).await;
+            assert!(here.contains("ada@example.com"), "{here}");
+            assert_eq!(here, get_as(&remote, &reader, path, query).await, "{path}");
+        }
+
+        // A reader may not end the sessions: the data side refuses.
+        let id = ada.to_string();
+        let form = Submission::from_pairs([("id", id.as_str())]);
+        let path = "/admin/accounts/account/end-sessions";
+        let refused = remote
+            .dispatch(Principal::new(&reader), "POST", path, "", &form)
+            .await;
+        assert!(
+            refused.as_ref().map_or(true, |page| page.status() != 303),
+            "a reader ended the sessions"
+        );
+        assert_eq!(store.sessions_for_account(&ada).await.unwrap().len(), 1);
+        let editor = staffed(&["accounts.edit"]);
+        let ended = remote
+            .dispatch(Principal::new(&editor), "POST", path, "", &form)
+            .await
+            .expect("a page");
+        assert_eq!(ended.status(), 303);
+        assert!(store.sessions_for_account(&ada).await.unwrap().is_empty());
+    });
+}
+
+async fn get_as(admin: &Admin, who: &Staffed, path: &str, query: &str) -> String {
+    admin
+        .dispatch(Principal::new(who), "GET", path, query, &Submission::new())
+        .await
+        .map(|page| page.html().unwrap_or_default().to_string())
+        .unwrap_or_else(|e| e.to_string())
+}

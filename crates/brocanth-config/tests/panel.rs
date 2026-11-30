@@ -325,3 +325,92 @@ fn show() {
     );
     println!("{}", page.source());
 }
+
+// ---------------------------------------------------------------------------
+// Across the backoffice wire (docs/backoffice.md §8.4, S9)
+// ---------------------------------------------------------------------------
+
+/// A member of staff, as the loopback reads their grants.
+struct Who(brocanth_admin::panel::remote::Grants);
+
+fn grants(principal: &Principal<'_>) -> brocanth_admin::panel::remote::Grants {
+    principal
+        .downcast::<Who>()
+        .map(|who| who.0.clone())
+        .unwrap_or_default()
+}
+
+/// The answer the wire carries holds no secret, the screen is the same over
+/// the wire, and the data side checks `settings.read`.
+#[test]
+fn over_the_wire_the_screen_is_the_same_and_no_secret_crosses() {
+    use brocanth_admin::panel::remote::{Grants, Loopback};
+    use brocanth_config::admin::SettingsCall;
+
+    let dir = tempfile::tempdir().unwrap();
+    let application = AdminConfig::new().panel(SettingsPanel::new(layered(dir.path())));
+    let served = application.panel_serves();
+    let (_, serve) = served.first().expect("the tab serves itself");
+    let reader = Who(Grants {
+        superuser: false,
+        permissions: vec!["settings.read".to_string()],
+    });
+    let call = serde_json::to_string(&SettingsCall::Read).unwrap();
+    let answer = block_on(serve.serve(&Principal::new(&reader), &call)).expect("an answer");
+    assert!(!answer.contains("hunter2"), "{answer}");
+    assert!(!answer.contains("correct-horse"), "{answer}");
+    let ctx: brocanth_config::admin::SettingsCtx = serde_json::from_str(&answer).unwrap();
+    assert_eq!(
+        serde_json::to_string(&ctx).unwrap(),
+        answer,
+        "it survives JSON"
+    );
+
+    let wire = served
+        .into_iter()
+        .fold(Loopback::new(grants), |wire, (tab, serve)| {
+            wire.panel(tab, serve)
+        })
+        .shared();
+    let allow = || policy_fn(|_: &Principal<'_>, _: Request<'_>| true);
+    let local = Admin::new(Arc::new(Fixture::blog()), application.with_policy(allow()));
+    let empty = tempfile::tempdir().unwrap();
+    let remote = Admin::new(
+        Arc::new(Fixture::blog()),
+        AdminConfig::new()
+            .panel(SettingsPanel::new(
+                Loader::new("other")
+                    .root(empty.path())
+                    .cwd(empty.path())
+                    .load()
+                    .expect("load"),
+            ))
+            .panels_through(wire)
+            .with_policy(allow()),
+    );
+    let page = |admin: &Admin, who: &Who| {
+        block_on(admin.dispatch(
+            Principal::new(who),
+            "GET",
+            "/admin/settings",
+            "",
+            &Submission::new(),
+        ))
+        .expect("a page")
+        .html()
+        .unwrap_or_default()
+        .to_string()
+    };
+    let here = page(&local, &reader);
+    assert!(here.contains("smtp.password"), "{here}");
+    assert_eq!(here, page(&remote, &reader));
+    let nobody = page(
+        &remote,
+        &Who(Grants {
+            superuser: false,
+            permissions: Vec::new(),
+        }),
+    );
+    assert!(nobody.contains("could not be read"), "{nobody}");
+    assert!(nobody.contains("settings.read"), "{nobody}");
+}

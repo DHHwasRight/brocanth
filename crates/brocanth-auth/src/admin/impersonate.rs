@@ -96,7 +96,7 @@ impl<S: AccountDirectory> SubjectsData for Directory<S> {
             total,
             accounts: accounts
                 .iter()
-                .map(|a| (a.id.to_string(), super::address_of(a)))
+                .map(|a| (a.id.to_string(), super::address_of(&super::view(a))))
                 .collect(),
         })
     }

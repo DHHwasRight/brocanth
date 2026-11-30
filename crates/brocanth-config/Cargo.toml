@@ -62,6 +62,11 @@ rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version
 # one copy is linked.
 async-trait = { version = "0.1", optional = true }
 
+# The settings tab's data contract on the backoffice wire
+# (docs/backoffice.md §8.4): the codec `brocanth_admin::panel::remote`
+# carries, as every other tab's.
+serde_json = { version = "1", optional = true }
+
 [dev-dependencies]
 tempfile = "3"
 
@@ -99,7 +104,7 @@ check = ["toml"]
 # the template beside it are `#[cfg]`-ed out of the crate entirely. It needs
 # no format feature, because the panel reads a loaded `Config` and does not
 # parse anything.
-admin = ["dep:brocanth-admin", "dep:rsx", "dep:async-trait"]
+admin = ["dep:brocanth-admin", "dep:rsx", "dep:async-trait", "dep:serde_json"]
 
 [lints.rust]
 missing_docs = "warn"

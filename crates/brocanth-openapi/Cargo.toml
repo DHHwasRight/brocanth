@@ -63,6 +63,11 @@ zod = { workspace = true, optional = true }
 # still is not. Same spelling the admin uses, so one copy is linked.
 async-trait = { version = "0.1", optional = true }
 
+# The tab's data contract on the backoffice wire (docs/backoffice.md §8.4):
+# serde on the views the screens show, not on the document's types.
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
 [dev-dependencies]
 # The HTTP test client. `tests/panel.rs` uses `Html` alone: it drives the
 # real `Admin` directly, because this crate mounts no routes of the
@@ -90,7 +95,7 @@ runtime = ["dep:brocanth", "dep:http", "dep:thiserror"]
 scaffold = ["dep:brocanth-scaffold"]
 
 # The backoffice tab. Off, like every other way out of this crate.
-admin = ["runtime", "dep:brocanth-admin", "dep:rsx", "dep:async-trait"]
+admin = ["runtime", "dep:brocanth-admin", "dep:rsx", "dep:async-trait", "dep:serde", "dep:serde_json"]
 
 # Read a schema out of a `zod::Node`, so a struct that derives
 # `zod::Entry` describes its own request and response bodies.

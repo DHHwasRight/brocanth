@@ -25,6 +25,16 @@
 //! password in it would be a disclosure bug wearing a feature's clothes. The
 //! rule, and the two alternatives it beat, are in [`crate::redact`].
 //!
+//! # Across the backoffice wire
+//!
+//! [`SettingsData`] is the tab's data contract (docs/backoffice.md §8.4,
+//! S9): the merged tree with the provenance of each node, already redacted.
+//! A standalone backoffice binary does not hold the application's
+//! configuration, so the application sends it. It redacts before it sends:
+//! no secret crosses (P7). [`SettingsSource`] answers in the process that
+//! holds the configuration, [`RemoteSettings`] reads through the wire, and
+//! [`SettingsServe`] answers there. The one call needs `settings.read`.
+//!
 //! # What is not here
 //!
 //! **Plugin defaults.** The panel is constructed before `AppBuilder::build()`,
@@ -39,10 +49,15 @@
 //! [`PanelRequest::can_act`] is not read: a reader and an operator see the
 //! same page.
 
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use brocanth_admin::admin::AdminError;
+use brocanth_admin::panel::remote::{PanelServe, PanelWire};
 use brocanth_admin::panel::{Panel, PanelPage, PanelRequest};
+use brocanth_admin::policy::{Level, Principal};
 use brocanth_admin::view::render;
+use serde::{Deserialize, Serialize};
 
 use crate::config::{Config, Source};
 use crate::redact::Redaction;
@@ -52,6 +67,134 @@ use crate::value::{Provenance, Value};
 /// screen, because the admin mounts no asset route and a panel is in no
 /// position to add one. See `style/README.md`.
 pub(crate) const STYLE: &str = include_str!("admin.css");
+
+/// The tab's key when nothing says else: its RBAC resource, and its name
+/// on the backoffice wire.
+pub const TAB: &str = "settings";
+
+/// What the settings tab reads (docs/backoffice.md §8.4, S9).
+#[async_trait]
+pub trait SettingsData: Send + Sync + 'static {
+    /// The configuration as the screen shows it, every value redacted.
+    ///
+    /// # Errors
+    ///
+    /// The failure as text, with a `help:` line.
+    async fn read(&self, who: &Principal<'_>) -> Result<SettingsCtx, String>;
+}
+
+/// One call of the settings contract. There is one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SettingsCall {
+    /// [`SettingsData::read`]. Needs `settings.read`.
+    Read,
+}
+
+/// The configuration of this process and the rule that redacts it: the
+/// settings tab's data side.
+#[derive(Clone)]
+pub struct SettingsSource {
+    config: Config,
+    redaction: Redaction,
+}
+
+impl std::fmt::Debug for SettingsSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SettingsSource")
+    }
+}
+
+impl SettingsSource {
+    /// `config`, redacted by `redaction`.
+    pub fn new(config: Config, redaction: Redaction) -> SettingsSource {
+        SettingsSource { config, redaction }
+    }
+}
+
+#[async_trait]
+impl SettingsData for SettingsSource {
+    async fn read(&self, _who: &Principal<'_>) -> Result<SettingsCtx, String> {
+        Ok(self.settings())
+    }
+}
+
+/// The data side of the settings tab on the backoffice wire.
+pub struct SettingsServe(Arc<dyn SettingsData>);
+
+impl SettingsServe {
+    /// Serves `data`.
+    pub fn new(data: Arc<dyn SettingsData>) -> SettingsServe {
+        SettingsServe(data)
+    }
+
+    /// As the wire server takes it.
+    pub fn shared(self) -> Arc<dyn PanelServe> {
+        Arc::new(self)
+    }
+}
+
+impl std::fmt::Debug for SettingsServe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SettingsServe")
+    }
+}
+
+fn decode(call: &str) -> Result<SettingsCall, String> {
+    serde_json::from_str(call).map_err(|e| format!("a settings call did not decode: {e}"))
+}
+
+#[async_trait]
+impl PanelServe for SettingsServe {
+    fn level(&self, call: &str) -> Result<Level, String> {
+        decode(call).map(|_| Level::Read)
+    }
+
+    async fn serve(&self, who: &Principal<'_>, call: &str) -> Result<String, String> {
+        let SettingsCall::Read = decode(call)?;
+        let view = self.0.read(who).await?;
+        serde_json::to_string(&view).map_err(|e| format!("a settings answer did not encode: {e}"))
+    }
+}
+
+/// The settings tab's data in another process, through the backoffice wire.
+pub struct RemoteSettings {
+    wire: Arc<dyn PanelWire>,
+    tab: String,
+}
+
+impl RemoteSettings {
+    /// The configuration behind `wire`, at the tab `tab`.
+    pub fn new(wire: Arc<dyn PanelWire>, tab: impl Into<String>) -> RemoteSettings {
+        RemoteSettings {
+            wire,
+            tab: tab.into(),
+        }
+    }
+}
+
+impl std::fmt::Debug for RemoteSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RemoteSettings")
+    }
+}
+
+#[async_trait]
+impl SettingsData for RemoteSettings {
+    async fn read(&self, who: &Principal<'_>) -> Result<SettingsCtx, String> {
+        let call = serde_json::to_string(&SettingsCall::Read)
+            .map_err(|e| format!("a settings call did not encode: {e}"))?;
+        let answer = self.wire.send(who, &self.tab, call).await?;
+        serde_json::from_str(&answer).map_err(|e| format!("a settings answer did not decode: {e}"))
+    }
+}
+
+/// Where the tab reads the configuration.
+enum Origin {
+    /// This process's.
+    Here(Box<SettingsSource>),
+    /// Any data side: another process, through the wire.
+    Data(Arc<dyn SettingsData>),
+}
 
 /// The configuration as a tab.
 ///
@@ -64,20 +207,29 @@ pub(crate) const STYLE: &str = include_str!("admin.css");
 /// [`with_config`](crate::AppBuilderConfigExt::with_config), so the tab shows
 /// what the plugins were built from and not a second reading of the files.
 pub struct SettingsPanel {
-    config: Config,
+    origin: Origin,
     key: String,
     label: String,
-    redaction: Redaction,
 }
 
 impl SettingsPanel {
     /// The panel, at `settings`, labelled "Settings".
     pub fn new(config: Config) -> Self {
         Self {
-            config,
-            key: "settings".to_string(),
+            origin: Origin::Here(Box::new(SettingsSource::new(config, Redaction::standard()))),
+            key: TAB.to_string(),
             label: "Settings".to_string(),
-            redaction: Redaction::standard(),
+        }
+    }
+
+    /// A tab over any [`SettingsData`]: [`RemoteSettings`] in the
+    /// backoffice binary, which reads the application's configuration
+    /// through the wire.
+    pub fn over(data: Arc<dyn SettingsData>) -> Self {
+        Self {
+            origin: Origin::Data(data),
+            key: TAB.to_string(),
+            label: "Settings".to_string(),
         }
     }
 
@@ -104,7 +256,9 @@ impl SettingsPanel {
     /// purpose. It puts secrets on a web page.
     #[must_use]
     pub fn redacting(mut self, redaction: Redaction) -> Self {
-        self.redaction = redaction;
+        if let Origin::Here(source) = &mut self.origin {
+            source.redaction = redaction;
+        }
         self
     }
 }
@@ -119,13 +273,43 @@ impl Panel for SettingsPanel {
         self.label.clone()
     }
 
+    fn serve(&self) -> Option<Arc<dyn PanelServe>> {
+        match &self.origin {
+            Origin::Here(source) => Some(SettingsServe::new(Arc::new((**source).clone())).shared()),
+            Origin::Data(_) => None,
+        }
+    }
+
+    fn remote(&self, wire: Arc<dyn PanelWire>) -> Option<Arc<dyn Panel>> {
+        Some(Arc::new(
+            SettingsPanel::over(Arc::new(RemoteSettings::new(wire, self.key.clone())))
+                .at(self.key.clone())
+                .labelled(self.label.clone()),
+        ))
+    }
+
     async fn render(&self, r: PanelRequest<'_>) -> Result<Option<PanelPage>, AdminError> {
         // Nothing here changes anything, so a POST is not a button this panel
         // forgot to handle: it is a request this panel does not serve.
         if r.post || !r.path.is_empty() {
             return Ok(None);
         }
-        let ctx = self.settings();
+        let read = match &self.origin {
+            Origin::Here(source) => source.read(&r.principal).await,
+            Origin::Data(data) => data.read(&r.principal).await,
+        };
+        let ctx = match read {
+            Ok(ctx) => ctx,
+            Err(e) => {
+                return Ok(Some(PanelPage::body(
+                    "Settings",
+                    format!(
+                        "<p role=\"alert\">The configuration could not be read: {}</p>",
+                        escape(&e)
+                    ),
+                )))
+            }
+        };
         let html = render(
             &|ctx: &SettingsCtx, w: &mut rsx::Writer<'_>| {
                 use rsx::Template as _;
@@ -137,7 +321,7 @@ impl Panel for SettingsPanel {
     }
 }
 
-impl SettingsPanel {
+impl SettingsSource {
     fn settings(&self) -> SettingsCtx {
         let config = &self.config;
         let mut keys = 0usize;
@@ -273,6 +457,21 @@ impl SettingsPanel {
     }
 }
 
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 fn plural(n: usize, one: &str, many: &str) -> String {
     match n {
         1 => format!("1 {one}"),
@@ -290,6 +489,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 // reintroduce the disclosure.
 
 /// One of the layered sources, highest precedence first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceRow {
     /// Its number, which the origin column cites.
     pub rank: String,
@@ -305,6 +505,7 @@ pub struct SourceRow {
 }
 
 /// One layer a value beat.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layer {
     /// What it was.
     pub value: String,
@@ -313,6 +514,7 @@ pub struct Layer {
 }
 
 /// One key.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyRow {
     /// The dotted path, in full, so a line can be grepped and pasted.
     pub path: String,
@@ -329,6 +531,7 @@ pub struct KeyRow {
 }
 
 /// One section.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SectionCard {
     /// The section name, as `[name]`.
     pub name: String,
@@ -337,6 +540,7 @@ pub struct SectionCard {
 }
 
 /// The screen.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SettingsCtx {
     /// The application's canonical name.
     pub app: String,

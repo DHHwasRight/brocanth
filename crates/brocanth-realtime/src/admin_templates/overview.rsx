@@ -20,6 +20,7 @@ pub fn Overview(ctx: &OverviewCtx) -> Element {
     <style>{! crate::admin::STYLE }</style>
 
     <h1 class={parts::heading()}>Realtime</h1>
+    <p class="text-sm">{&ctx.replica}</p>
 
     <section class={parts::verdict_card()} aria-label="Subscription index">
         <p class="m-0 text-sm font-medium">{&ctx.verdict}</p>

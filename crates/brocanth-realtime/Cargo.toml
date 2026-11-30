@@ -132,7 +132,7 @@ listen-notify = ["dep:serde", "dep:serde_json"]
 scaffold = ["dep:brocanth-scaffold"]
 
 # The backoffice tab. Off, like every other way out of this crate.
-admin = ["dep:brocanth-admin", "dep:rsx", "dep:async-trait"]
+admin = ["dep:brocanth-admin", "dep:rsx", "dep:async-trait", "dep:serde", "dep:serde_json"]
 
 [lints.rust]
 missing_docs = "warn"

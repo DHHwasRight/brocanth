@@ -37,6 +37,18 @@
 //! asking for deliberately rather than faking with a client-side filter over
 //! one page.
 //!
+//! # Across the backoffice wire
+//!
+//! [`AccountsData`] is the tab's data contract (docs/backoffice.md §8.4,
+//! S9): a page of accounts and the total, one account with its live
+//! sessions, and "end every session of an account". The store answers it
+//! in the application ([`StoreAccounts`]); [`RemoteAccounts`] reads it
+//! through the backoffice wire, and [`AccountsServe`] answers there. The
+//! reads need `accounts.read`, the button `accounts.edit`. No password
+//! hash and no session token cross (P7): a row says whether there is a
+//! password, and a session shows the first characters of its id. A page
+//! holds at most [`MAX_PER_PAGE`] rows, whatever the call asks.
+//!
 //! # The buttons are POSTs
 //!
 //! Ending every session of an account changes something, so it is a form and
@@ -49,12 +61,16 @@
 //! [`AuthStore::delete_sessions_for_account`]:
 //!     crate::storage::AuthStore::delete_sessions_for_account
 
+use std::marker::PhantomData;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use brocanth_admin::admin::AdminError;
+use brocanth_admin::panel::remote::{PanelServe, PanelWire};
 use brocanth_admin::panel::{Panel, PanelPage, PanelRequest};
+use brocanth_admin::policy::{Level, Principal};
 use brocanth_admin::view::render;
+use serde::{Deserialize, Serialize};
 
 use crate::clock::UnixTime;
 use crate::identity::{Account, AccountId};
@@ -81,6 +97,328 @@ pub(crate) const STYLE: &str = include_str!("admin.css");
 /// How many accounts a page shows when nothing says otherwise.
 const PER_PAGE: u32 = 50;
 
+/// The tab's key when nothing says else: its RBAC resource, and its name
+/// on the backoffice wire.
+pub const ACCOUNTS_KEY: &str = "accounts";
+
+/// The most accounts one page carries, whatever the call asks (P7).
+pub const MAX_PER_PAGE: u32 = 100;
+
+/// What the accounts tab reads and does (docs/backoffice.md §8.4, S9).
+#[async_trait]
+pub trait AccountsData: Send + Sync + 'static {
+    /// One page of accounts, newest first, and the total. At most
+    /// [`MAX_PER_PAGE`] rows.
+    ///
+    /// # Errors
+    ///
+    /// The failure as text, with a `help:` line.
+    async fn page(
+        &self,
+        who: &Principal<'_>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<AccountsPage, String>;
+
+    /// One account and its live sessions, or `None`.
+    ///
+    /// # Errors
+    ///
+    /// The failure as text, with a `help:` line.
+    async fn account(&self, who: &Principal<'_>, id: &str)
+        -> Result<Option<AccountDetail>, String>;
+
+    /// Ends every session of the account. `false` when there is no such
+    /// account.
+    ///
+    /// # Errors
+    ///
+    /// The failure as text, with a `help:` line.
+    async fn end_sessions(&self, who: &Principal<'_>, id: &str) -> Result<bool, String>;
+}
+
+/// One account, as the screens show it: no hash, no secret.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountView {
+    /// The identifier.
+    pub id: String,
+    /// The address, when there is one.
+    pub email: Option<String>,
+    /// Whether the address is proven.
+    pub verified: bool,
+    /// Whether the account has a password. Never the hash.
+    pub password: bool,
+    /// When it was created, as the screen prints it.
+    pub created: String,
+}
+
+/// One page of accounts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountsPage {
+    /// Whether these accounts go when the process does.
+    pub volatile: bool,
+    /// How many accounts there are.
+    pub total: u64,
+    /// The rows of this page.
+    pub rows: Vec<AccountView>,
+}
+
+/// One account and its live sessions.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountDetail {
+    /// Whether these accounts go when the process does.
+    pub volatile: bool,
+    /// The account.
+    pub account: AccountView,
+    /// Its sessions, newest first. A session shows a prefix of its id,
+    /// never the token.
+    pub sessions: Vec<SessionRow>,
+}
+
+/// One call of the accounts contract, as the wire carries it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccountsCall {
+    /// [`AccountsData::page`]. Needs `accounts.read`.
+    Page {
+        /// Rows at most.
+        limit: u32,
+        /// Rows to skip.
+        offset: u32,
+    },
+    /// [`AccountsData::account`]. Needs `accounts.read`.
+    Account {
+        /// The account.
+        id: String,
+    },
+    /// [`AccountsData::end_sessions`]. Needs `accounts.edit`.
+    EndSessions {
+        /// The account.
+        id: String,
+    },
+}
+
+impl AccountsCall {
+    /// The level the call needs on the tab.
+    pub fn level(&self) -> Level {
+        match self {
+            AccountsCall::Page { .. } | AccountsCall::Account { .. } => Level::Read,
+            AccountsCall::EndSessions { .. } => Level::Edit,
+        }
+    }
+}
+
+/// What an [`AccountsCall`] answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AccountsAnswer {
+    /// To `Page`.
+    Page(AccountsPage),
+    /// To `Account`.
+    Account(Option<AccountDetail>),
+    /// To `EndSessions`: whether the account was there.
+    Ended(bool),
+}
+
+/// The accounts of a store: the tab's data side in the application.
+pub struct StoreAccounts<S: AccountDirectory>(Arc<S>);
+
+impl<S: AccountDirectory> StoreAccounts<S> {
+    /// The accounts of `store`.
+    pub fn new(store: Arc<S>) -> StoreAccounts<S> {
+        StoreAccounts(store)
+    }
+}
+
+impl<S: AccountDirectory> std::fmt::Debug for StoreAccounts<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("StoreAccounts")
+    }
+}
+
+fn store_failed(e: StoreError) -> String {
+    format!("the account store failed: {e}\nhelp: check that the database answers")
+}
+
+fn view(a: &Account) -> AccountView {
+    AccountView {
+        id: a.id.to_string(),
+        email: a.email.as_ref().map(ToString::to_string),
+        verified: a.email_verified,
+        password: a.password_hash.is_some(),
+        created: utc(a.created_at),
+    }
+}
+
+#[async_trait]
+impl<S: AccountDirectory> AccountsData for StoreAccounts<S> {
+    async fn page(
+        &self,
+        _who: &Principal<'_>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<AccountsPage, String> {
+        let total = self.0.count_accounts().await.map_err(store_failed)?;
+        let accounts = self
+            .0
+            .accounts(limit.min(MAX_PER_PAGE), offset)
+            .await
+            .map_err(store_failed)?;
+        Ok(AccountsPage {
+            volatile: !self.0.is_durable(),
+            total,
+            rows: accounts.iter().map(view).collect(),
+        })
+    }
+
+    async fn account(
+        &self,
+        _who: &Principal<'_>,
+        id: &str,
+    ) -> Result<Option<AccountDetail>, String> {
+        let id = AccountId::new(id);
+        let Some(account) = self.0.account(&id).await.map_err(store_failed)? else {
+            return Ok(None);
+        };
+        let sessions = self
+            .0
+            .sessions_for_account(&id)
+            .await
+            .map_err(store_failed)?;
+        Ok(Some(AccountDetail {
+            volatile: !self.0.is_durable(),
+            account: view(&account),
+            sessions: sessions.iter().map(session_row).collect(),
+        }))
+    }
+
+    async fn end_sessions(&self, _who: &Principal<'_>, id: &str) -> Result<bool, String> {
+        let id = AccountId::new(id);
+        if self.0.account(&id).await.map_err(store_failed)?.is_none() {
+            return Ok(false);
+        }
+        self.0
+            .delete_sessions_for_account(&id)
+            .await
+            .map_err(store_failed)?;
+        Ok(true)
+    }
+}
+
+/// The data side of the accounts tab on the backoffice wire.
+pub struct AccountsServe(Arc<dyn AccountsData>);
+
+impl AccountsServe {
+    /// Serves `data`.
+    pub fn new(data: Arc<dyn AccountsData>) -> AccountsServe {
+        AccountsServe(data)
+    }
+
+    /// As the wire server takes it.
+    pub fn shared(self) -> Arc<dyn PanelServe> {
+        Arc::new(self)
+    }
+}
+
+impl std::fmt::Debug for AccountsServe {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccountsServe")
+    }
+}
+
+fn decode(call: &str) -> Result<AccountsCall, String> {
+    serde_json::from_str(call).map_err(|e| format!("an accounts call did not decode: {e}"))
+}
+
+#[async_trait]
+impl PanelServe for AccountsServe {
+    fn level(&self, call: &str) -> Result<Level, String> {
+        decode(call).map(|call| call.level())
+    }
+
+    async fn serve(&self, who: &Principal<'_>, call: &str) -> Result<String, String> {
+        let answer = match decode(call)? {
+            AccountsCall::Page { limit, offset } => {
+                AccountsAnswer::Page(self.0.page(who, limit.min(MAX_PER_PAGE), offset).await?)
+            }
+            AccountsCall::Account { id } => {
+                AccountsAnswer::Account(self.0.account(who, &id).await?)
+            }
+            AccountsCall::EndSessions { id } => {
+                AccountsAnswer::Ended(self.0.end_sessions(who, &id).await?)
+            }
+        };
+        serde_json::to_string(&answer)
+            .map_err(|e| format!("an accounts answer did not encode: {e}"))
+    }
+}
+
+/// The accounts tab's data in another process, through the backoffice wire.
+pub struct RemoteAccounts {
+    wire: Arc<dyn PanelWire>,
+    tab: String,
+}
+
+impl RemoteAccounts {
+    /// The accounts behind `wire`, at the tab `tab`.
+    pub fn new(wire: Arc<dyn PanelWire>, tab: impl Into<String>) -> RemoteAccounts {
+        RemoteAccounts {
+            wire,
+            tab: tab.into(),
+        }
+    }
+
+    async fn ask(
+        &self,
+        who: &Principal<'_>,
+        call: &AccountsCall,
+    ) -> Result<AccountsAnswer, String> {
+        let text = serde_json::to_string(call)
+            .map_err(|e| format!("an accounts call did not encode: {e}"))?;
+        let answer = self.wire.send(who, &self.tab, text).await?;
+        serde_json::from_str(&answer).map_err(|e| format!("an accounts answer did not decode: {e}"))
+    }
+}
+
+impl std::fmt::Debug for RemoteAccounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RemoteAccounts")
+    }
+}
+
+#[async_trait]
+impl AccountsData for RemoteAccounts {
+    async fn page(
+        &self,
+        who: &Principal<'_>,
+        limit: u32,
+        offset: u32,
+    ) -> Result<AccountsPage, String> {
+        match self.ask(who, &AccountsCall::Page { limit, offset }).await? {
+            AccountsAnswer::Page(page) => Ok(page),
+            _ => Err("the data side did not answer a page of accounts".into()),
+        }
+    }
+
+    async fn account(
+        &self,
+        who: &Principal<'_>,
+        id: &str,
+    ) -> Result<Option<AccountDetail>, String> {
+        let call = AccountsCall::Account { id: id.to_string() };
+        match self.ask(who, &call).await? {
+            AccountsAnswer::Account(account) => Ok(account),
+            _ => Err("the data side did not answer an account".into()),
+        }
+    }
+
+    async fn end_sessions(&self, who: &Principal<'_>, id: &str) -> Result<bool, String> {
+        let call = AccountsCall::EndSessions { id: id.to_string() };
+        match self.ask(who, &call).await? {
+            AccountsAnswer::Ended(found) => Ok(found),
+            _ => Err("the data side did not answer the end of the sessions".into()),
+        }
+    }
+}
+
 /// Accounts as a tab.
 ///
 /// ```ignore
@@ -91,20 +429,40 @@ const PER_PAGE: u32 = 50;
 /// [`AuthConfig`](crate::plugin::AuthConfig), so the tab shows the accounts
 /// the application authenticates against and not a second copy of them.
 pub struct AccountsPanel<S: AccountDirectory> {
-    store: Arc<S>,
+    data: Arc<dyn AccountsData>,
+    /// Whether `data` is this process's store, which the tab then serves
+    /// on the wire.
+    local: bool,
     key: String,
     label: String,
     per_page: u32,
+    store: PhantomData<fn() -> S>,
 }
 
 impl<S: AccountDirectory> AccountsPanel<S> {
     /// The panel, at `accounts`, labelled "Accounts".
     pub fn new(store: Arc<S>) -> Self {
         Self {
-            store,
-            key: "accounts".to_string(),
+            data: Arc::new(StoreAccounts::new(store)),
+            local: true,
+            key: ACCOUNTS_KEY.to_string(),
             label: "Accounts".to_string(),
             per_page: PER_PAGE,
+            store: PhantomData,
+        }
+    }
+
+    /// A tab over any [`AccountsData`]: [`RemoteAccounts`] in the
+    /// backoffice binary, which reads the application's accounts through
+    /// the wire.
+    pub fn over(data: Arc<dyn AccountsData>) -> Self {
+        Self {
+            data,
+            local: false,
+            key: ACCOUNTS_KEY.to_string(),
+            label: "Accounts".to_string(),
+            per_page: PER_PAGE,
+            store: PhantomData,
         }
     }
 
@@ -126,7 +484,7 @@ impl<S: AccountDirectory> AccountsPanel<S> {
     /// How many accounts a page shows. Zero is treated as one.
     #[must_use]
     pub fn per_page(mut self, per_page: u32) -> Self {
-        self.per_page = per_page.max(1);
+        self.per_page = per_page.clamp(1, MAX_PER_PAGE);
         self
     }
 }
@@ -139,6 +497,20 @@ impl<S: AccountDirectory> Panel for AccountsPanel<S> {
 
     fn label(&self) -> String {
         self.label.clone()
+    }
+
+    fn serve(&self) -> Option<Arc<dyn PanelServe>> {
+        self.local
+            .then(|| AccountsServe::new(Arc::clone(&self.data)).shared())
+    }
+
+    fn remote(&self, wire: Arc<dyn PanelWire>) -> Option<Arc<dyn Panel>> {
+        Some(Arc::new(
+            AccountsPanel::<S>::over(Arc::new(RemoteAccounts::new(wire, self.key.clone())))
+                .at(self.key.clone())
+                .labelled(self.label.clone())
+                .per_page(self.per_page),
+        ))
     }
 
     async fn render(&self, r: PanelRequest<'_>) -> Result<Option<PanelPage>, AdminError> {
@@ -157,24 +529,24 @@ impl<S: AccountDirectory> AccountsPanel<S> {
     // ------------------------------------------------------------ screens
 
     async fn list(&self, r: &PanelRequest<'_>) -> Result<PanelPage, AdminError> {
-        let total = self.store.count_accounts().await.map_err(failed)?;
         let page = r
             .param("page")
             .and_then(|p| p.parse::<u32>().ok())
             .unwrap_or(1)
             .max(1);
         let offset = (page - 1).saturating_mul(self.per_page);
-        let accounts = self
-            .store
-            .accounts(self.per_page, offset)
+        let found = self
+            .data
+            .page(&r.principal, self.per_page, offset)
             .await
             .map_err(failed)?;
+        let total = found.total;
 
         let last = total.div_ceil(u64::from(self.per_page)).max(1);
         let ctx = ListCtx {
-            volatile: !self.store.is_durable(),
+            volatile: found.volatile,
             total: plural(total, "account", "accounts"),
-            rows: accounts.iter().map(|a| self.row(a, r)).collect(),
+            rows: found.rows.iter().map(|a| self.row(a, r)).collect(),
             summary: format!("Page {page} of {last}"),
             previous: (page > 1).then(|| page_url(r, page - 1)),
             next: (u64::from(page) < last).then(|| page_url(r, page + 1)),
@@ -186,28 +558,28 @@ impl<S: AccountDirectory> AccountsPanel<S> {
     }
 
     async fn account(&self, r: &PanelRequest<'_>) -> Result<Option<PanelPage>, AdminError> {
-        let Some(id) = r.param("id").map(AccountId::new) else {
+        let Some(id) = r.param("id") else {
             return Ok(None);
         };
-        let Some(account) = self.store.account(&id).await.map_err(failed)? else {
+        let Some(found) = self.data.account(&r.principal, &id).await.map_err(failed)? else {
             // The panel's own 404. An account that was deleted while
             // somebody held the link is the ordinary way to arrive here.
             return Ok(None);
         };
-        let sessions = self.store.sessions_for_account(&id).await.map_err(failed)?;
+        let account = found.account;
 
         let ctx = AccountCtx {
-            volatile: !self.store.is_durable(),
+            volatile: found.volatile,
             back: r.url(""),
-            id: account.id.to_string(),
             email: address_of(&account),
             has_email: account.email.is_some(),
-            verified: account.email_verified,
-            password: account.password_hash.is_some(),
-            created: utc(account.created_at),
+            id: account.id,
+            verified: account.verified,
+            password: account.password,
+            created: account.created,
             can_act: r.can_act,
             end_href: r.url("account/end-sessions"),
-            sessions: sessions.iter().map(session_row).collect(),
+            sessions: found.sessions,
         };
         self.page("Account", ctx, |ctx, w| {
             use rsx::Template as _;
@@ -231,14 +603,14 @@ impl<S: AccountDirectory> AccountsPanel<S> {
         let Some(raw) = r.submission.get("id") else {
             return Ok(None);
         };
-        let id = AccountId::new(raw);
-        if self.store.account(&id).await.map_err(failed)?.is_none() {
+        if !self
+            .data
+            .end_sessions(&r.principal, raw)
+            .await
+            .map_err(failed)?
+        {
             return Ok(None);
         }
-        self.store
-            .delete_sessions_for_account(&id)
-            .await
-            .map_err(failed)?;
         // Back to the account, and a redirect rather than a re-render, so a
         // reload does not press it again.
         Ok(Some(PanelPage::redirect(account_url(r, raw))))
@@ -258,15 +630,15 @@ impl<S: AccountDirectory> AccountsPanel<S> {
         Ok(PanelPage::body(heading, render(&view, &ctx)?))
     }
 
-    fn row(&self, a: &Account, r: &PanelRequest<'_>) -> AccountRow {
+    fn row(&self, a: &AccountView, r: &PanelRequest<'_>) -> AccountRow {
         AccountRow {
-            id: a.id.to_string(),
+            id: a.id.clone(),
             email: address_of(a),
             has_email: a.email.is_some(),
-            verified: a.email_verified,
-            password: a.password_hash.is_some(),
-            created: utc(a.created_at),
-            href: account_url(r, a.id.as_str()),
+            verified: a.verified,
+            password: a.password,
+            created: a.created.clone(),
+            href: account_url(r, &a.id),
         }
     }
 }
@@ -312,9 +684,9 @@ fn session_row(s: &SessionRecord) -> SessionRow {
 ///
 /// An account created from a provider that returned no email has none, and an
 /// empty cell in that column reads as a bug rather than as a fact.
-fn address_of(a: &Account) -> String {
+fn address_of(a: &AccountView) -> String {
     match &a.email {
-        Some(email) => email.to_string(),
+        Some(email) => email.clone(),
         None => "no address".to_string(),
     }
 }
@@ -399,8 +771,8 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
 /// The store's errors are not the admin's, and the admin's error type has no
 /// arm for them. They arrive as a render failure carrying the text, which is
 /// what a screen can actually show somebody.
-fn failed(e: StoreError) -> AdminError {
-    AdminError::Render(rsx::Error::custom(format!("the account store failed: {e}")))
+fn failed(e: String) -> AdminError {
+    AdminError::Render(rsx::Error::custom(e))
 }
 
 // ---------------------------------------------------------------------------
@@ -448,6 +820,7 @@ pub struct ListCtx {
 }
 
 /// One session open on an account.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRow {
     /// The first few characters of the identifier. Never the whole one: see
     /// the comment where it is built.
