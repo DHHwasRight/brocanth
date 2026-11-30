@@ -313,6 +313,26 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
                     by_hand.push((path.clone(), owned::diff(current, text)));
                 }
             }
+            // The superuser file when the standalone backoffice comes: an
+            // unedited one is rewritten below, as any file of the
+            // developer's. Edited, the lines to add are printed, and the
+            // add goes on: the project builds without them, and the
+            // standalone binary then reads nobody (docs/backoffice.md §8.9,
+            // S19).
+            Kind::Theirs
+                if path == SUPERUSER_FILE
+                    && adding.contains(&"backoffice-standalone")
+                    && on_disk.as_deref().is_some_and(|current| {
+                        current != text
+                            && before.get(path).map(String::as_str) != Some(current)
+                            && !before
+                                .get(path)
+                                .is_some_and(|was| applied(current, was, text))
+                    }) =>
+            {
+                let current = on_disk.as_deref().unwrap_or_default();
+                by_hand.push((path.clone(), owned::diff(current, text)));
+            }
             Kind::Owned => {
                 // The lines below `owned::YOURS` are the developer's, and
                 // they come along into the rewritten file.
@@ -561,6 +581,8 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
             "help: make `configured` pub(crate): the backoffice wire builds the admin's configuration to check each call's row scope"
         } else if path == ADMIN_FILE {
             "without it the tabs of other modules stay as they are, and src/modules/ does not reach them"
+        } else if path == SUPERUSER_FILE {
+            "help: add these lines to `staff` and the plugin: without them the standalone backoffice binary reads nobody's session, and every screen answers 403"
         } else {
             "a mount is a decision, so the generator does not make it"
         };
@@ -620,6 +642,10 @@ const SOURCE_SEAM: &str = "pub(crate) fn source(";
 
 /// The backoffice's plugin file.
 const BACKOFFICE_FILE: &str = "src/plugins/backoffice/mod.rs";
+
+/// The superuser's plugin file: `staff` reads the member of staff the
+/// standalone backoffice resolved (docs/backoffice.md §8.9, S19).
+pub(crate) const SUPERUSER_FILE: &str = "src/plugins/superuser/mod.rs";
 
 /// The admin's configuration, as the backoffice wire reads it.
 const CONFIGURED_SEAM: &str = "pub(crate) fn configured(";

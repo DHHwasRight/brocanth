@@ -192,6 +192,7 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
     let mut refusals: Vec<Diagnostic> = Vec::new();
     let mut kept: Vec<(String, String)> = Vec::new();
     let mut shared: Vec<(String, String, String, String)> = Vec::new();
+    let mut by_hand: Vec<(String, String)> = Vec::new();
 
     let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
     for path in paths {
@@ -303,6 +304,16 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
                     writes.push((full, text.clone(), "rewritten"));
                 }
                 (Some(text), Some(was), Some(current)) if add::applied(current, was, text) => {}
+                // The superuser file when the standalone backoffice goes,
+                // edited: its lines still build and read nothing, so they
+                // are printed and the remove goes on (docs/backoffice.md
+                // §8.9, S19).
+                (Some(text), Some(_), Some(current))
+                    if path == add::SUPERUSER_FILE
+                        && removing.contains(&"backoffice-standalone") =>
+                {
+                    by_hand.push((path.clone(), owned::diff(current, text)));
+                }
                 (Some(text), was, Some(_)) => {
                     refusals.push(would_change(path, was.map_or("", String::as_str), text))
                 }
@@ -378,6 +389,22 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
             "  {}",
             crate::ui::paint(DIM, format!("kept {path}: {why}"))
         ));
+    }
+    for (path, patch) in &by_hand {
+        ui.gap();
+        ui.warn(format!("{path} is yours, and these lines can go"));
+        ui.note(format!(
+            "  {}",
+            crate::ui::paint(
+                DIM,
+                "help: take these lines out of `staff` and the plugin; kept, they build and read nothing"
+            )
+        ));
+        ui.gap();
+        for line in patch.lines() {
+            let style = if line.starts_with('+') { ACCENT } else { DIM };
+            ui.note(format!("    {}", crate::ui::paint(style, line)));
+        }
     }
     let drops = drop_statements(&gone);
     if !drops.is_empty() {
@@ -2069,6 +2096,84 @@ mod tests {
         let wire = read(&root, plugin);
         assert!(wire.contains("#[path = \"../admin/models.rs\"]"), "{wire}");
         assert!(!wire.contains("crate::plugins::admin::source("), "{wire}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A backoffice project with staff and the CSRF hook: what the
+    /// standalone binary needs.
+    const OFFICE: &[&str] = &[
+        "config",
+        "commands",
+        "db",
+        "auth",
+        "superuser",
+        "middleware",
+        "middleware-csrf",
+        "admin",
+        "backoffice",
+    ];
+
+    /// `add backoffice-standalone` changes the binary's form and rewrites an
+    /// unedited superuser file; `remove` gives back the linked project. Both
+    /// end where `create` would (docs/backoffice.md §8.9, step 5).
+    #[test]
+    fn the_standalone_binary_comes_and_goes() {
+        let root = project("standround", OFFICE);
+        let linked = tree(&root);
+        if let Err(e) = add(&root, &["backoffice-standalone"]) {
+            panic!("{}", said(&e));
+        }
+        let standalone = with(OFFICE, &["backoffice-standalone"]);
+        assert_as_created(&root, "standround", &standalone, &[]);
+        assert!(read(&root, "src/bin/backoffice.rs").contains("backoffice_standalone::serve()"));
+        assert!(read(&root, add::SUPERUSER_FILE).contains("ResolvedStaff"));
+        assert!(read(&root, "Cargo.toml").contains("\"standalone\""));
+
+        if let Err(e) = remove(&root, &["backoffice-standalone"]) {
+            panic!("{}", said(&e));
+        }
+        assert_as_created(&root, "standround", OFFICE, &[]);
+        assert!(!root.join("src/plugins/backoffice_standalone").exists());
+        assert!(!read(&root, "Cargo.toml").contains("\"standalone\""));
+        let back = tree(&root);
+        for (path, text) in &linked {
+            if owned::kind(path) != Kind::Shared {
+                assert_eq!(back.get(path), Some(text), "{path}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An edited superuser file stops neither command: `add` and `remove`
+    /// leave it as it is and print the lines (S19).
+    #[test]
+    fn an_edited_superuser_file_keeps_its_edit_both_ways() {
+        let root = project("standedit", OFFICE);
+        let edited = format!("{}// mine\n", read(&root, add::SUPERUSER_FILE));
+        std::fs::write(root.join(add::SUPERUSER_FILE), &edited).expect("write");
+        if let Err(e) = add(&root, &["backoffice-standalone"]) {
+            panic!("{}", said(&e));
+        }
+        assert_eq!(read(&root, add::SUPERUSER_FILE), edited);
+        assert!(read(&root, "src/bin/backoffice.rs").contains("backoffice_standalone::serve()"));
+
+        // The developer puts the lines in, around their own.
+        let generated = create::scaffold(&answers(
+            "standedit",
+            &with(OFFICE, &["backoffice-standalone"]),
+        ))
+        .expect("the modules agree")
+        .into_iter()
+        .find(|(path, _)| path == add::SUPERUSER_FILE)
+        .expect("the superuser file")
+        .1;
+        let both = format!("{generated}// mine\n");
+        std::fs::write(root.join(add::SUPERUSER_FILE), &both).expect("write");
+        if let Err(e) = remove(&root, &["backoffice-standalone"]) {
+            panic!("{}", said(&e));
+        }
+        assert_eq!(read(&root, add::SUPERUSER_FILE), both);
+        assert!(read(&root, "src/bin/backoffice.rs").contains("backoffice::serve()"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }
