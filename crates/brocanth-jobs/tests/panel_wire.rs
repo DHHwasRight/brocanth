@@ -44,7 +44,7 @@ fn grants(principal: &Principal<'_>) -> Grants {
 /// own queue is empty: what its tab shows came over the wire.
 fn both(queue: &Queue) -> (Admin, Admin) {
     let allow = || policy_fn(|_: &Principal<'_>, _: Request<'_>| true);
-    let application = AdminConfig::new().panel(JobsPanel::new(Arc::new(queue.clone())));
+    let application = AdminConfig::new().panel(JobsPanel::for_queue(queue));
     let wire = application
         .panel_serves()
         .into_iter()
@@ -127,6 +127,10 @@ fn each_call_and_answer_survives_json() {
         },
         JobsCall::Act(JobsAct::RunNow(JobId("7".into()))),
         JobsCall::Act(JobsAct::Forget(DeadId("d7".into()))),
+        JobsCall::HasOutbox,
+        JobsCall::OutboxDead { limit: 100 },
+        JobsCall::Act(JobsAct::OutboxRequeue(DeadId("3".into()))),
+        JobsCall::Act(JobsAct::OutboxForget(DeadId("3".into()))),
     ];
     for call in calls {
         let text = serde_json::to_string(&call).expect("it encodes");
@@ -143,6 +147,7 @@ fn each_call_and_answer_survives_json() {
             depths: Vec::new(),
         }),
         JobsAnswer::Done,
+        JobsAnswer::Outbox(true),
     ];
     for answer in answers {
         let text = serde_json::to_string(&answer).expect("it encodes");
@@ -184,6 +189,14 @@ async fn every_screen_is_the_same_over_the_wire(queue: Queue) {
     );
     assert!(queue.scheduled(10, 0).await.expect("scheduled").is_empty());
     assert!(queue.dead_jobs(10, 0).await.expect("dead").is_empty());
+
+    // The Outbox tab, on a queue that has an outbox, and its absence on
+    // one that has none, are the same on both sides.
+    let here = send(&local, &editor, "GET", "/admin/jobs/outbox").await;
+    let there = send(&remote, &editor, "GET", "/admin/jobs/outbox").await;
+    assert_eq!(here, there);
+    let want = if queue.pg_pool().is_some() { 200 } else { 404 };
+    assert_eq!(there.map(|(status, _)| status), Ok(want));
 }
 
 async fn the_data_side_checks_the_grant_of_each_call(queue: Queue) {

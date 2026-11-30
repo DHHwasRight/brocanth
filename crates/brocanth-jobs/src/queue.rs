@@ -469,6 +469,20 @@ impl Queue {
         &self.inner.inspect
     }
 
+    /// The outbox's dead letter, which the admin panel renders: the jobs
+    /// [`Enqueue::in_tx`] wrote that the relay could not deliver. `None` on
+    /// the memory backend, which has no outbox.
+    pub fn outbox_reader(&self) -> Option<Arc<dyn brocanth_queue::DynOutboxInspect>> {
+        match &self.inner.store {
+            #[cfg(feature = "postgres")]
+            Store::Postgres(pool) => Some(Arc::new(brocanth_queue_postgres::PgOutbox::new(
+                pool.clone(),
+            ))),
+            #[cfg(feature = "memory")]
+            Store::Memory => None,
+        }
+    }
+
     // -- enqueue ------------------------------------------------------------
 
     /// Puts a job on its queue.

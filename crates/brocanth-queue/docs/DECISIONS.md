@@ -380,6 +380,26 @@ The memory crate now has `MemoryOutbox`, so the outbox suite in
 > `a row that is never settled is not fetched for ever`,
 > `a dead row can be requeued` — the outbox suite, on memory and Postgres.
 
+### 4.4 The screen
+
+`JobsPanel` has an Outbox tab over `DynOutboxInspect`: the Dead screen's
+template over the other table, with Retry (`requeue`) and Delete
+(`forget`). Each button is a POST with `dp-post` and `dp-swap="delete"`,
+under the same policy as the other buttons. There is no Run now: a row
+here is not a job yet, so the only way forward is the relay.
+
+The tab is there only when the panel has an outbox, and the route is
+refused without one, for the reason §3.5 gives for History. A
+`brocanth-jobs` queue has an outbox on Postgres and none in memory, so
+`JobsPanel::for_queue` and `JobsPanel::late` find it on the queue.
+`JobsPanel::new` takes no outbox; `JobsPanel::with_outbox` takes one,
+for an application on `brocanth-queue` alone. The generated project
+mounts `JobsPanel::late`, so it gets the tab with no change to its code.
+
+> `the outbox dead letter has a screen`,
+> `the outbox buttons need staff` — `brocanth-jobs` `tests/panel.rs`, on
+> memory (no tab, a 404) and Postgres.
+
 ---
 
 ## Part 5 — What is still open
@@ -389,8 +409,8 @@ The memory crate now has `MemoryOutbox`, so the outbox suite in
   per-row failure, so the relay splits a refused batch to find the bad row
   (§4.1). SQS `SendMessageBatch` answers per entry. An SQS adapter wants
   `Pushed::Rejected`, and then the split is only the fallback.
-- **The outbox dead letter has no screen.** `DynOutboxInspect` exists;
-  `brocanth-jobs` does not mount it yet.
+- ~~**The outbox dead letter has no screen.**~~ **Settled** (§4.4).
+  `JobsPanel` mounts `DynOutboxInspect` as an Outbox tab.
 - **`max_claim_batch = 64` is still a guess**, now a defensible one. The
   measurement that would settle it is p99 claim latency and WAL bytes per
   claimed row against batch size and concurrent claimers. A pgbench script
@@ -525,7 +545,7 @@ planned. The in-memory store stays, for tests and development.
 
 ### 6.6 What this part does not do
 
-- The outbox dead letter screen in `JobsPanel` (Part 5).
+- The outbox dead letter screen in `JobsPanel`. Done later: §4.4.
 - A cache sweep scheduled by jobs: it is the cache agent's side, and it
   only needs `Queue::recurring`.
 

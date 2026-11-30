@@ -2,7 +2,8 @@ use crate::admin::DeadCtx;
 use crate::admin_templates::parts;
 use crate::admin_templates::tabs::Tabs;
 
-// Jobs that used up every attempt.
+// Jobs that used up every attempt, or, on the Outbox tab, jobs the relay
+// could not deliver.
 //
 // The payload is here, verbatim, because the question this screen exists to
 // answer is "why did this not happen", and the answer is the error plus the
@@ -10,11 +11,14 @@ use crate::admin_templates::tabs::Tabs;
 
 pub fn Dead(ctx: &DeadCtx) -> Element {
     <Tabs tabs={&ctx.tabs} />
-    <h1 class={parts::heading()}>Dead</h1>
+    <h1 class={parts::heading()}>{&ctx.title}</h1>
+    if let Some(note) = &ctx.note {
+        <p class="mb-4 text-sm text-ink-soft">{note}</p>
+    }
 
     if ctx.rows.is_empty() {
         <div class={parts::card()}>
-            <div class={parts::empty()}>Nothing has run out of attempts.</div>
+            <div class={parts::empty()}>{&ctx.empty}</div>
         </div>
     } else {
         <div class={parts::card()}>

@@ -29,7 +29,7 @@ fn admin(queue: &Queue, act: bool) -> Admin {
         Arc::new(Fixture::blog()),
         AdminConfig::new()
             .discovering(Discovery::new().under("blog::models"))
-            .panel(JobsPanel::new(Arc::new(queue.clone())))
+            .panel(JobsPanel::for_queue(queue))
             .with_policy(policy_fn(move |_: &Principal<'_>, r: Request<'_>| {
                 act || r.action != Action::ActOnPanel
             })),
@@ -607,7 +607,7 @@ fn staff_admin(queue: &Queue) -> Admin {
         Arc::new(Fixture::blog()),
         AdminConfig::new()
             .discovering(Discovery::new().under("blog::models"))
-            .panel(JobsPanel::new(Arc::new(queue.clone())))
+            .panel(JobsPanel::for_queue(queue))
             .with_policy(policy_fn(|p: &Principal<'_>, r: Request<'_>| {
                 match p.downcast::<User>() {
                     None => false,
@@ -794,6 +794,171 @@ async fn a_button_the_panel_does_not_have_is_a_404_and_does_nothing(queue: Queue
     assert_eq!(counts(&queue).await, before, "nothing changed");
 }
 
+// ---------------------------------------------------------------------------
+// The outbox dead letter
+// ---------------------------------------------------------------------------
+
+/// Buries `n` jobs in the outbox's dead letter, as the relay does with a
+/// row the backend rejects. Answers their ids, newest first.
+async fn dead_in_the_outbox(queue: &Queue, n: u32) -> Vec<String> {
+    use brocanth_queue::{Outbox, OutboxInspect, Page};
+
+    let pool = queue.pg_pool().expect("a Postgres queue");
+    let t = token("panel-outbox");
+    let mut tx = pool.begin().await.expect("begin");
+    for n in 0..n {
+        queue
+            .enqueue(Echo {
+                token: t.clone(),
+                n,
+            })
+            .in_tx(&mut tx)
+            .await
+            .expect("enqueued in the transaction");
+    }
+    tx.commit().await.expect("commit");
+    let outbox = brocanth_queue_postgres::PgOutbox::new(pool.clone());
+    for row in outbox
+        .fetch(10, Duration::from_secs(60))
+        .await
+        .expect("fetch")
+    {
+        outbox
+            .bury(&row.id, "rejected: the payload is over the backend limit")
+            .await
+            .expect("bury");
+    }
+    OutboxInspect::dead(&outbox, Page::first(10))
+        .await
+        .expect("dead")
+        .into_iter()
+        .map(|row| row.id.0)
+        .collect()
+}
+
+/// What the outbox holds: undelivered rows, and rows in its dead letter.
+async fn outbox_counts(queue: &Queue) -> (u64, usize) {
+    use brocanth_queue::{Outbox, OutboxInspect, Page};
+
+    let pool = queue.pg_pool().expect("a Postgres queue");
+    let outbox = brocanth_queue_postgres::PgOutbox::new(pool.clone());
+    (
+        outbox.pending().await.expect("pending"),
+        OutboxInspect::dead(&outbox, Page::first(10))
+            .await
+            .expect("dead")
+            .len(),
+    )
+}
+
+async fn the_outbox_dead_letter_has_a_screen(queue: Queue) {
+    let a = admin(&queue, true);
+    if queue.pg_pool().is_none() {
+        // The memory queue has no outbox: no tab, and the screen and its
+        // buttons are the admin's 404.
+        let html = get(&a, "/admin/jobs");
+        assert!(!html.contains(r#"href="/admin/jobs/outbox""#), "{html}");
+        let staff = User { staff: true };
+        let s = staff_admin(&queue);
+        assert_eq!(send(&s, Some(&staff), "GET", "/admin/jobs/outbox").0, 404);
+        assert_eq!(
+            send(&s, Some(&staff), "POST", "/admin/jobs/outbox/1/delete").0,
+            404
+        );
+        return;
+    }
+    let ids = dead_in_the_outbox(&queue, 1).await;
+    let html = get(&a, "/admin/jobs");
+    assert!(html.contains(r#"href="/admin/jobs/outbox""#), "{html}");
+
+    // The generated admin builds the tab before the queue exists, with
+    // `late`. The outbox comes with the queue when it arrives.
+    let late = brocanth_admin::late::Late::new();
+    let generated = Admin::new(
+        Arc::new(Fixture::blog()),
+        AdminConfig::new()
+            .discovering(Discovery::new().under("blog::models"))
+            .panel(JobsPanel::late(late.clone()))
+            .with_policy(policy_fn(|_: &Principal<'_>, _: Request<'_>| true)),
+    );
+    late.set(queue.clone());
+    let after = get(&generated, "/admin/jobs/outbox");
+    assert!(after.contains(">echo<"), "{after}");
+
+    let html = get(&a, "/admin/jobs/outbox");
+    assert!(html.contains(">echo<"), "the job's kind: {html}");
+    assert!(
+        html.contains("over the backend limit"),
+        "why the relay gave up: {html}"
+    );
+    // Each button is a dp-post that removes its row, and still a plain
+    // form with no script.
+    for verb in ["retry", "delete"] {
+        let action = format!(r#"action="/admin/jobs/outbox/{}/{verb}""#, ids[0]);
+        let at = html
+            .find(&action)
+            .unwrap_or_else(|| panic!("{action} in {html}"));
+        let form = &html[at..at + html[at..].find('>').expect("the tag closes")];
+        assert!(form.contains("dp-post"), "{form}");
+        assert!(form.contains(r#"dp-target="closest tr""#), "{form}");
+        assert!(form.contains(r#"dp-swap="delete""#), "{form}");
+    }
+
+    // A reader who may not act sees the row and no button.
+    let readonly = get(&admin(&queue, false), "/admin/jobs/outbox");
+    assert!(readonly.contains(">echo<"), "{readonly}");
+    assert!(!readonly.contains("/admin/jobs/outbox/"), "{readonly}");
+}
+
+async fn the_outbox_buttons_need_staff(queue: Queue) {
+    if queue.pg_pool().is_none() {
+        return; // no outbox on the memory queue: the test above covers it
+    }
+    let ids = dead_in_the_outbox(&queue, 2).await;
+    let retry = format!("/admin/jobs/outbox/{}/retry", ids[0]);
+    let delete = format!("/admin/jobs/outbox/{}/delete", ids[1]);
+    let a = staff_admin(&queue);
+    let reader = User { staff: false };
+    let staff = User { staff: true };
+
+    assert_eq!(send(&a, Some(&reader), "GET", "/admin/jobs/outbox").0, 200);
+    assert_eq!(send(&a, None, "GET", "/admin/jobs/outbox").0, 403);
+    for path in [&retry, &delete] {
+        assert_eq!(send(&a, Some(&reader), "POST", path).0, 403, "{path}");
+        assert_eq!(send(&a, None, "POST", path).0, 403, "{path}");
+        // A GET on a button's path presses nothing.
+        assert_eq!(send(&a, Some(&staff), "GET", path).0, 404, "{path}");
+    }
+    // The admin's default policy refuses the screen and the buttons.
+    let closed = Admin::new(
+        Arc::new(Fixture::blog()),
+        AdminConfig::new()
+            .discovering(Discovery::new().under("blog::models"))
+            .panel(JobsPanel::for_queue(&queue)),
+    );
+    assert_eq!(
+        send(&closed, Some(&staff), "GET", "/admin/jobs/outbox").0,
+        403
+    );
+    assert_eq!(send(&closed, Some(&staff), "POST", &retry).0, 403);
+    assert_eq!(
+        outbox_counts(&queue).await,
+        (0, 2),
+        "a refused button did nothing"
+    );
+
+    // Staff retry one, which goes back to the outbox with a fresh budget,
+    // and delete the other.
+    for path in [&retry, &delete] {
+        let (status, location) = send(&a, Some(&staff), "POST", path);
+        assert_eq!(status, 303, "{path}");
+        assert_eq!(location.as_deref(), Some("/admin/jobs/outbox"), "{path}");
+    }
+    assert_eq!(outbox_counts(&queue).await, (1, 0));
+    // A second press finds nothing to do, and is not an error.
+    assert_eq!(send(&a, Some(&staff), "POST", &retry).0, 303);
+}
+
 on_every_backend!(
     the_dashboard_counts_what_is_in_the_queue,
     retries_and_scheduled_are_two_screens_of_one_table,
@@ -805,4 +970,6 @@ on_every_backend!(
     retry_and_discard_need_staff,
     the_default_policy_refuses_the_panel,
     a_button_the_panel_does_not_have_is_a_404_and_does_nothing,
+    the_outbox_dead_letter_has_a_screen,
+    the_outbox_buttons_need_staff,
 );

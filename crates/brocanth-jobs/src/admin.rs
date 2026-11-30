@@ -53,6 +53,15 @@
 //! backoffice wire ([`RemoteJobs`], answered by [`JobsServe`]). Every read
 //! needs `<key>.read` on the data side; each button needs `<key>.edit`.
 //!
+//! # The outbox dead letter
+//!
+//! A job [`Enqueue::in_tx`](crate::queue::Enqueue::in_tx) wrote that the
+//! relay could not deliver is in a second dead letter, `queue_outbox_dead`
+//! (`brocanth-queue` DECISIONS Part 4). The Outbox tab lists it, with a
+//! Retry button that puts the job back in the outbox and a Delete button.
+//! The tab is there only when the panel has an outbox: a queue on the
+//! memory backend has none.
+//!
 //! # Every button is a POST
 //!
 //! Retrying and deleting change something, so they are forms rather than
@@ -82,7 +91,8 @@ use brocanth_admin::view::render;
 // implementor has both through the blanket impl, and a panel chooses its
 // queue at run time. Importing the pair makes every call ambiguous.
 use brocanth_queue::{
-    Bucket, DeadId, DynInspect, Finished, JobId, JobRow, Page, QueueDepth, Stats, View,
+    Bucket, DeadId, DynInspect, DynOutboxInspect, Finished, JobId, JobRow, OutboxError, Page,
+    QueueDepth, Stats, View,
 };
 use serde::{Deserialize, Serialize};
 
@@ -176,7 +186,34 @@ pub trait JobsData: Send + Sync + 'static {
     ///
     /// The failure as text.
     async fn act(&self, who: &Principal<'_>, act: JobsAct) -> Result<(), String>;
+
+    /// Whether the queue has an outbox, whose dead letter the Outbox tab
+    /// lists. No by default.
+    ///
+    /// # Errors
+    ///
+    /// The failure as text.
+    async fn has_outbox(&self, _who: &Principal<'_>) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    /// The first `limit` rows of the outbox's dead letter.
+    ///
+    /// # Errors
+    ///
+    /// The failure as text. By default, that there is no outbox.
+    async fn outbox_dead(
+        &self,
+        _who: &Principal<'_>,
+        _limit: u32,
+    ) -> Result<Vec<brocanth_queue::DeadRow>, String> {
+        Err(NO_OUTBOX.to_string())
+    }
 }
+
+/// What an outbox call answers when the queue has no outbox.
+const NO_OUTBOX: &str = "this queue has no outbox\n\
+                         help: the outbox is in Postgres; a queue on the memory backend has none";
 
 /// The dashboard's numbers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,6 +235,10 @@ pub enum JobsAct {
     Requeue(DeadId),
     /// Deletes a dead job.
     Forget(DeadId),
+    /// Puts a job from the outbox's dead letter back in the outbox.
+    OutboxRequeue(DeadId),
+    /// Deletes a job from the outbox's dead letter.
+    OutboxForget(DeadId),
 }
 
 /// One call of [`JobsData`], as the wire carries it.
@@ -228,6 +269,13 @@ pub enum JobsCall {
     },
     /// [`JobsData::act`]. Needs `edit`.
     Act(JobsAct),
+    /// [`JobsData::has_outbox`]. Needs `read`.
+    HasOutbox,
+    /// [`JobsData::outbox_dead`]. Needs `read`.
+    OutboxDead {
+        /// The most rows.
+        limit: u32,
+    },
 }
 
 impl JobsCall {
@@ -249,33 +297,66 @@ pub enum JobsAnswer {
     Overview(JobsOverview),
     /// To `Jobs`.
     Jobs(Vec<JobRow>),
-    /// To `Dead`.
+    /// To `Dead` and to `OutboxDead`.
     Dead(Vec<brocanth_queue::DeadRow>),
     /// To `Finished`.
     Finished(Vec<Finished>),
     /// To `Act`.
     Done,
+    /// To `HasOutbox`.
+    Outbox(bool),
 }
 
 /// The queue's read side, in this process.
-struct Inspected(Arc<dyn DynInspect>);
+struct Inspected {
+    queue: Arc<dyn DynInspect>,
+    outbox: OutboxSide,
+}
+
+/// Where the panel finds the outbox's dead letter.
+enum OutboxSide {
+    /// The queue has no outbox.
+    None,
+    /// This one.
+    Here(Arc<dyn DynOutboxInspect>),
+    /// The outbox of a queue that arrives later: see [`JobsPanel::late`].
+    Late(brocanth_admin::late::Late<crate::Queue>),
+}
+
+impl OutboxSide {
+    fn get(&self) -> Option<Arc<dyn DynOutboxInspect>> {
+        match self {
+            OutboxSide::None => None,
+            OutboxSide::Here(outbox) => Some(Arc::clone(outbox)),
+            OutboxSide::Late(cell) => cell.get().and_then(crate::Queue::outbox_reader),
+        }
+    }
+
+    fn require(&self) -> Result<Arc<dyn DynOutboxInspect>, String> {
+        self.get().ok_or_else(|| NO_OUTBOX.to_string())
+    }
+}
 
 fn queue_failed(e: brocanth_queue::BackendError) -> String {
     format!("the queue failed: {e}")
 }
 
+fn outbox_failed(e: OutboxError) -> String {
+    format!("the outbox failed: {e}")
+}
+
 #[async_trait]
 impl JobsData for Inspected {
     async fn has_history(&self, _who: &Principal<'_>) -> Result<bool, String> {
-        Ok(self.0.has_history())
+        Ok(self.queue.has_history())
     }
 
     async fn overview(&self, _who: &Principal<'_>) -> Result<JobsOverview, String> {
         // Two statements and not five: the counts are one aggregate and
         // the per-queue table is one grouping.
         Ok(JobsOverview {
-            stats: self.0.stats().await.map_err(queue_failed)?,
-            depths: self.0.depths().await.map_err(queue_failed)?,
+            stats: self.queue.stats().await.map_err(queue_failed)?,
+            depths: self.queue.depths().await.map_err(queue_failed)?,
         })
     }
 
@@ -285,7 +366,7 @@ impl JobsData for Inspected {
         view: View,
         limit: u32,
     ) -> Result<Vec<JobRow>, String> {
-        self.0
+        self.queue
             .list(view, Page::first(limit))
             .await
             .map_err(queue_failed)
@@ -296,7 +377,10 @@ impl JobsData for Inspected {
         _who: &Principal<'_>,
         limit: u32,
     ) -> Result<Vec<brocanth_queue::DeadRow>, String> {
-        self.0.dead(Page::first(limit)).await.map_err(queue_failed)
+        self.queue
+            .dead(Page::first(limit))
+            .await
+            .map_err(queue_failed)
     }
 
     async fn finished(
@@ -305,17 +389,46 @@ impl JobsData for Inspected {
         since: SystemTime,
         bucket: Bucket,
     ) -> Result<Vec<Finished>, String> {
-        self.0.finished(since, bucket).await.map_err(queue_failed)
+        self.queue
+            .finished(since, bucket)
+            .await
+            .map_err(queue_failed)
     }
 
     async fn act(&self, _who: &Principal<'_>, act: JobsAct) -> Result<(), String> {
+        let queue = &self.queue;
         match act {
-            JobsAct::RunNow(id) => self.0.run_now(&id).await.map(drop),
-            JobsAct::Discard(id) => self.0.discard(&id).await.map(drop),
-            JobsAct::Requeue(id) => self.0.requeue(&id).await.map(drop),
-            JobsAct::Forget(id) => self.0.forget(&id).await.map(drop),
+            JobsAct::RunNow(id) => queue.run_now(&id).await.map(drop).map_err(queue_failed),
+            JobsAct::Discard(id) => queue.discard(&id).await.map(drop).map_err(queue_failed),
+            JobsAct::Requeue(id) => queue.requeue(&id).await.map(drop).map_err(queue_failed),
+            JobsAct::Forget(id) => queue.forget(&id).await.map(drop).map_err(queue_failed),
+            // A second press finds nothing and is not an error, as for a
+            // job: the row left on the first one.
+            JobsAct::OutboxRequeue(id) => {
+                let outbox = self.outbox.require()?;
+                outbox.requeue(&id).await.map(drop).map_err(outbox_failed)
+            }
+            JobsAct::OutboxForget(id) => {
+                let outbox = self.outbox.require()?;
+                outbox.forget(&id).await.map(drop).map_err(outbox_failed)
+            }
         }
-        .map_err(queue_failed)
+    }
+
+    async fn has_outbox(&self, _who: &Principal<'_>) -> Result<bool, String> {
+        Ok(self.outbox.get().is_some())
+    }
+
+    async fn outbox_dead(
+        &self,
+        _who: &Principal<'_>,
+        limit: u32,
+    ) -> Result<Vec<brocanth_queue::DeadRow>, String> {
+        self.outbox
+            .require()?
+            .dead(Page::first(limit))
+            .await
+            .map_err(outbox_failed)
     }
 }
 
@@ -365,6 +478,8 @@ impl PanelServe for JobsServe {
                 data.act(who, act).await?;
                 JobsAnswer::Done
             }
+            JobsCall::HasOutbox => JobsAnswer::Outbox(data.has_outbox(who).await?),
+            JobsCall::OutboxDead { limit } => JobsAnswer::Dead(data.outbox_dead(who, limit).await?),
         };
         serde_json::to_string(&answer).map_err(|e| format!("a jobs answer did not encode: {e}"))
     }
@@ -462,6 +577,24 @@ impl JobsData for RemoteJobs {
             _ => Err(mismatch("act")),
         }
     }
+
+    async fn has_outbox(&self, who: &Principal<'_>) -> Result<bool, String> {
+        match self.ask(who, &JobsCall::HasOutbox).await? {
+            JobsAnswer::Outbox(outbox) => Ok(outbox),
+            _ => Err(mismatch("has_outbox")),
+        }
+    }
+
+    async fn outbox_dead(
+        &self,
+        who: &Principal<'_>,
+        limit: u32,
+    ) -> Result<Vec<brocanth_queue::DeadRow>, String> {
+        match self.ask(who, &JobsCall::OutboxDead { limit }).await? {
+            JobsAnswer::Dead(rows) => Ok(rows),
+            _ => Err(mismatch("outbox_dead")),
+        }
+    }
 }
 
 /// The queue as a tab.
@@ -485,9 +618,31 @@ impl JobsPanel {
     ///
     /// Takes any queue that implements
     /// [`Inspect`](brocanth_queue::Inspect), which is both this crate's
-    /// `Queue` and `brocanth-queue`.
+    /// `Queue` and `brocanth-queue`. It has no Outbox tab:
+    /// [`for_queue`](Self::for_queue) and
+    /// [`with_outbox`](Self::with_outbox) add one.
     pub fn new(inspect: Arc<dyn DynInspect>) -> Self {
-        Self::from_data(Arc::new(Inspected(inspect)), true)
+        Self::inspecting(inspect, OutboxSide::None)
+    }
+
+    /// The panel over this crate's [`Queue`](crate::Queue), with the Outbox
+    /// tab when the queue has an outbox (on Postgres).
+    pub fn for_queue(queue: &crate::Queue) -> Self {
+        let outbox = match queue.outbox_reader() {
+            Some(outbox) => OutboxSide::Here(outbox),
+            None => OutboxSide::None,
+        };
+        Self::inspecting(Arc::new(queue.clone()), outbox)
+    }
+
+    /// The panel over any queue and its outbox's dead letter: for a
+    /// `brocanth-queue` application, `PgOutbox` beside `PgQueue`.
+    pub fn with_outbox(inspect: Arc<dyn DynInspect>, outbox: Arc<dyn DynOutboxInspect>) -> Self {
+        Self::inspecting(inspect, OutboxSide::Here(outbox))
+    }
+
+    fn inspecting(queue: Arc<dyn DynInspect>, outbox: OutboxSide) -> Self {
+        Self::from_data(Arc::new(Inspected { queue, outbox }), true)
     }
 
     /// The panel over any [`JobsData`]: [`RemoteJobs`] in the backoffice
@@ -509,9 +664,11 @@ impl JobsPanel {
     /// The panel over a queue that arrives later, in `cell`: for a
     /// generated admin, which mounts before the jobs plugin opens its
     /// queue. The admin fills the cell from the first request that carries
-    /// the [`Queue`](crate::Queue). Until then each screen says so.
+    /// the [`Queue`](crate::Queue). Until then each screen says so. The
+    /// Outbox tab appears with the queue, when it has an outbox.
     pub fn late(cell: brocanth_admin::late::Late<crate::Queue>) -> Self {
-        Self::new(Arc::new(LateQueue(cell)))
+        let outbox = OutboxSide::Late(cell.clone());
+        Self::inspecting(Arc::new(LateQueue(cell)), outbox)
     }
 
     /// A different key, for an application that already has a `jobs` model
@@ -576,30 +733,36 @@ impl Panel for JobsPanel {
             "retries",
             "scheduled",
             "dead",
+            "outbox",
             "history",
         ];
         if !screens.contains(&r.path) {
             return Ok(None);
         }
-        // A queue that cannot say keeps no history: the tab strip has no
-        // History tab, and the screen is refused.
-        let history = self.data.has_history(&r.principal).await.unwrap_or(false);
+        let shown = self.shown(&r).await;
         match r.path {
-            "" | "queues" => self.dashboard(&r, history).await.map(Some),
-            "busy" => self.busy(&r, history).await.map(Some),
-            "retries" => self.waiting(&r, Waiting::Retries, history).await.map(Some),
-            "scheduled" => self
-                .waiting(&r, Waiting::Scheduled, history)
-                .await
-                .map(Some),
-            "dead" => self.dead(&r, history).await.map(Some),
-            // Not reachable from the tab strip when the queue keeps no
-            // history, and refused here too: a pasted URL must not render
-            // a chart of nothing.
-            "history" if history => self.history(&r).await.map(Some),
+            "" | "queues" => self.dashboard(&r, shown).await.map(Some),
+            "busy" => self.busy(&r, shown).await.map(Some),
+            "retries" => self.waiting(&r, Waiting::Retries, shown).await.map(Some),
+            "scheduled" => self.waiting(&r, Waiting::Scheduled, shown).await.map(Some),
+            "dead" => self.dead(&r, shown).await.map(Some),
+            // Neither is reachable from the tab strip when the queue has
+            // none, and each is refused here too: a pasted URL must not
+            // render a chart of nothing or a list nothing can fill.
+            "outbox" if shown.outbox => self.outbox(&r, shown).await.map(Some),
+            "history" if shown.history => self.history(&r, shown).await.map(Some),
             _ => Ok(None),
         }
     }
+}
+
+/// The tabs that depend on what the queue has.
+#[derive(Clone, Copy)]
+struct Shown {
+    /// The History tab: the queue keeps finished jobs.
+    history: bool,
+    /// The Outbox tab: the queue has an outbox.
+    outbox: bool,
 }
 
 /// Which half of the waiting set a screen is showing.
@@ -612,11 +775,7 @@ enum Waiting {
 impl JobsPanel {
     // ------------------------------------------------------------ screens
 
-    async fn dashboard(
-        &self,
-        r: &PanelRequest<'_>,
-        history: bool,
-    ) -> Result<PanelPage, AdminError> {
+    async fn dashboard(&self, r: &PanelRequest<'_>, shown: Shown) -> Result<PanelPage, AdminError> {
         // One call: the counts are one aggregate and the per-queue table is
         // one grouping. The old screen counted the retry and scheduled
         // cards by listing a hundred rows and taking the length, which
@@ -625,7 +784,7 @@ impl JobsPanel {
             self.data.overview(&r.principal).await.map_err(failed)?;
 
         let ctx = DashboardCtx {
-            tabs: self.tabs(r, "", history),
+            tabs: self.tabs(r, "", shown),
             counts: vec![
                 count("Enqueued", stats.ready, r.url("queues")),
                 count("Running", stats.running, r.url("busy")),
@@ -657,14 +816,14 @@ impl JobsPanel {
         })
     }
 
-    async fn busy(&self, r: &PanelRequest<'_>, history: bool) -> Result<PanelPage, AdminError> {
+    async fn busy(&self, r: &PanelRequest<'_>, shown: Shown) -> Result<PanelPage, AdminError> {
         let rows = self
             .data
             .jobs(&r.principal, View::Running, LIMIT)
             .await
             .map_err(failed)?;
         let ctx = BusyCtx {
-            tabs: self.tabs(r, "busy", history),
+            tabs: self.tabs(r, "busy", shown),
             rows: rows.iter().map(|j| self.busy_row(j)).collect(),
         };
         self.page("Busy", &ctx, |ctx, w| {
@@ -677,7 +836,7 @@ impl JobsPanel {
         &self,
         r: &PanelRequest<'_>,
         which: Waiting,
-        history: bool,
+        shown: Shown,
     ) -> Result<PanelPage, AdminError> {
         let (view, tab, title, empty) = match which {
             Waiting::Retries => (
@@ -699,7 +858,7 @@ impl JobsPanel {
             .await
             .map_err(failed)?;
         let ctx = WaitingCtx {
-            tabs: self.tabs(r, tab, history),
+            tabs: self.tabs(r, tab, shown),
             title: title.to_string(),
             empty: empty.to_string(),
             can_act: r.can_act,
@@ -711,12 +870,15 @@ impl JobsPanel {
         })
     }
 
-    async fn dead(&self, r: &PanelRequest<'_>, history: bool) -> Result<PanelPage, AdminError> {
+    async fn dead(&self, r: &PanelRequest<'_>, shown: Shown) -> Result<PanelPage, AdminError> {
         let rows = self.data.dead(&r.principal, LIMIT).await.map_err(failed)?;
         let ctx = DeadCtx {
-            tabs: self.tabs(r, "dead", history),
+            tabs: self.tabs(r, "dead", shown),
+            title: "Dead".to_string(),
+            note: None,
+            empty: "Nothing has run out of attempts.".to_string(),
             can_act: r.can_act,
-            rows: rows.iter().map(|j| dead_row(j, r)).collect(),
+            rows: rows.iter().map(|j| dead_row(j, r, "dead")).collect(),
         };
         self.page("Dead", &ctx, |ctx, w| {
             use rsx::Template as _;
@@ -724,7 +886,33 @@ impl JobsPanel {
         })
     }
 
-    async fn history(&self, r: &PanelRequest<'_>) -> Result<PanelPage, AdminError> {
+    /// The outbox's dead letter: the Dead screen over another table.
+    async fn outbox(&self, r: &PanelRequest<'_>, shown: Shown) -> Result<PanelPage, AdminError> {
+        let rows = self
+            .data
+            .outbox_dead(&r.principal, LIMIT)
+            .await
+            .map_err(failed)?;
+        let ctx = DeadCtx {
+            tabs: self.tabs(r, "outbox", shown),
+            title: "Outbox".to_string(),
+            note: Some(
+                "Jobs enqueued in a transaction that the relay could not deliver. \
+                 They never reached the queue. Retry puts a job back in the outbox \
+                 with a new budget."
+                    .to_string(),
+            ),
+            empty: "The relay delivered every job.".to_string(),
+            can_act: r.can_act,
+            rows: rows.iter().map(|j| dead_row(j, r, "outbox")).collect(),
+        };
+        self.page("Outbox", &ctx, |ctx, w| {
+            use rsx::Template as _;
+            crate::admin_templates::dead::Dead { ctx }.render(w)
+        })
+    }
+
+    async fn history(&self, r: &PanelRequest<'_>, shown: Shown) -> Result<PanelPage, AdminError> {
         let now = SystemTime::now();
         let since = now - HISTORY_WINDOW;
         let rows = self
@@ -793,7 +981,7 @@ impl JobsPanel {
         kinds.sort_by(|a, b| b.count.cmp(&a.count).then(a.kind.cmp(&b.kind)));
 
         let ctx = HistoryCtx {
-            tabs: self.tabs(r, "history", true),
+            tabs: self.tabs(r, "history", shown),
             bars,
             kinds,
             total,
@@ -826,8 +1014,16 @@ impl JobsPanel {
                     ("retries" | "scheduled", "delete") => JobsAct::Discard(JobId(id)),
                     ("dead", "retry") => JobsAct::Requeue(DeadId(id)),
                     ("dead", "delete") => JobsAct::Forget(DeadId(id)),
+                    ("outbox", "retry") => JobsAct::OutboxRequeue(DeadId(id)),
+                    ("outbox", "delete") => JobsAct::OutboxForget(DeadId(id)),
                     _ => return Ok(None),
                 };
+                // A button on a screen the queue does not have is a 404,
+                // as the screen is.
+                if *screen == "outbox" && !self.data.has_outbox(&r.principal).await.unwrap_or(false)
+                {
+                    return Ok(None);
+                }
                 self.data.act(&r.principal, act).await.map_err(failed)?;
                 *screen
             }
@@ -839,6 +1035,15 @@ impl JobsPanel {
     }
 
     // ------------------------------------------------------------ helpers
+
+    /// Which of the optional tabs this queue has. A queue that cannot say
+    /// has neither.
+    async fn shown(&self, r: &PanelRequest<'_>) -> Shown {
+        Shown {
+            history: self.data.has_history(&r.principal).await.unwrap_or(false),
+            outbox: self.data.has_outbox(&r.principal).await.unwrap_or(false),
+        }
+    }
 
     fn page<C>(
         &self,
@@ -852,7 +1057,7 @@ impl JobsPanel {
         Ok(PanelPage::body(heading, render(&view, ctx)?))
     }
 
-    fn tabs(&self, r: &PanelRequest<'_>, current: &str, history: bool) -> TabBar {
+    fn tabs(&self, r: &PanelRequest<'_>, current: &str, shown: Shown) -> TabBar {
         let mut tabs = vec![
             ("", "Dashboard"),
             ("busy", "Busy"),
@@ -860,8 +1065,11 @@ impl JobsPanel {
             ("scheduled", "Scheduled"),
             ("dead", "Dead"),
         ];
+        if shown.outbox {
+            tabs.push(("outbox", "Outbox"));
+        }
         // Last, and only when there is something to plot.
-        if history {
+        if shown.history {
             tabs.push(("history", "History"));
         }
         TabBar {
@@ -907,7 +1115,7 @@ fn waiting_row(j: &JobRow, r: &PanelRequest<'_>, screen: &str) -> WaitingRow {
     }
 }
 
-fn dead_row(j: &brocanth_queue::DeadRow, r: &PanelRequest<'_>) -> DeadRow {
+fn dead_row(j: &brocanth_queue::DeadRow, r: &PanelRequest<'_>, screen: &str) -> DeadRow {
     DeadRow {
         job_name: j.kind.clone(),
         queue: j.queue.clone(),
@@ -920,8 +1128,8 @@ fn dead_row(j: &brocanth_queue::DeadRow, r: &PanelRequest<'_>) -> DeadRow {
         failed: ago(since(j.died_at)),
         error: j.failure.clone(),
         payload: truncate(&String::from_utf8_lossy(&j.payload), 120),
-        retry_href: r.url(&format!("dead/{}/retry", j.id)),
-        delete_href: r.url(&format!("dead/{}/delete", j.id)),
+        retry_href: r.url(&format!("{screen}/{}/retry", j.id)),
+        delete_href: r.url(&format!("{screen}/{}/delete", j.id)),
     }
 }
 
@@ -1165,10 +1373,16 @@ pub struct DeadRow {
     pub delete_href: String,
 }
 
-/// The dead letter screen.
+/// The dead letter screen: the queue's, or the outbox's.
 pub struct DeadCtx {
     /// The tab strip.
     pub tabs: TabBar,
+    /// "Dead" or "Outbox".
+    pub title: String,
+    /// A line under the heading that says what the rows are.
+    pub note: Option<String>,
+    /// What to say when there are none.
+    pub empty: String,
     /// Whether to draw the buttons.
     pub can_act: bool,
     /// The rows.

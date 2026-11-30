@@ -64,7 +64,9 @@ context. Where the jobs live depends on the other modules:
   (`deploy/development-only`).
 
 With `admin`, the queue is a tab at `/admin/jobs`. It is an integration:
-`integrate.admin` in `src/modules/jobs.rs` turns it off.
+`integrate.admin` in `src/modules/jobs.rs` turns it off. On Postgres the
+tab has an Outbox screen: the jobs `in_tx` wrote that the relay could not
+deliver, with Retry and Delete buttons.
 
 The `[jobs]` section holds these settings:
 
@@ -265,7 +267,6 @@ asynchronously and `Plugin::new` is not. The application opens it in
 Postgres URL, so it compiles but does not run (`no_run`).
 
 ```rust,no_run
-# use std::sync::Arc;
 # use brocanth_jobs::{Job, JobContext, JobRegistry, JobsConfig, JobsPlugin, Queue};
 # use serde::{Deserialize, Serialize};
 # #[derive(Serialize, Deserialize)] struct SendWelcome { user_id: i64 }
@@ -289,8 +290,9 @@ let app = AppBuilder::new()
     ))
     .build()?;
 
-// With the `admin` feature: the queue's tab in the backoffice.
-let panel = brocanth_jobs::admin::JobsPanel::new(Arc::new(queue.clone()));
+// With the `admin` feature: the queue's tab in the backoffice, with the
+// outbox's dead letter.
+let panel = brocanth_jobs::admin::JobsPanel::for_queue(&queue);
 let admin = brocanth_admin::AdminConfig::new().panel(panel);
 # let _ = (app, admin);
 # Ok(())
