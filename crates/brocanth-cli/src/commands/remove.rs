@@ -2034,4 +2034,41 @@ mod tests {
         assert_eq!(read(&root, file), edited);
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// The admin file from before the backoffice wire read its
+    /// configuration and its source (docs/backoffice.md §8, S8, S13):
+    /// rewritten when nobody edited it; edited, it stays, and the wire keeps
+    /// its own copy of the admin's models.
+    #[test]
+    fn an_admin_file_from_before_the_source_seam_is_rewritten_or_kept() {
+        use brocanth_admin::scaffold::before_wire;
+        let file = "src/plugins/admin/mod.rs";
+        let plugin = "src/plugins/backoffice/mod.rs";
+        let picks = ["config", "db", "model", "admin", "admin-model"];
+        let root = project("addseam", &picks);
+        let now = read(&root, file);
+        assert!(now.contains("pub(crate) fn source("), "{now}");
+        let old = before_wire(&now);
+        assert!(!old.contains("fn source("), "{old}");
+        assert!(!old.contains("pub(crate) fn configured("), "{old}");
+        std::fs::write(root.join(file), &old).expect("write");
+        if let Err(e) = add(&root, &["backoffice"]) {
+            panic!("{}", said(&e));
+        }
+        assert_eq!(read(&root, file), now);
+        assert!(read(&root, plugin).contains("crate::plugins::admin::source("));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let root = project("addseam2", &picks);
+        let edited = format!("{old}// mine\n");
+        std::fs::write(root.join(file), &edited).expect("write");
+        if let Err(e) = add(&root, &["backoffice"]) {
+            panic!("{}", said(&e));
+        }
+        assert_eq!(read(&root, file), edited);
+        let wire = read(&root, plugin);
+        assert!(wire.contains("#[path = \"../admin/models.rs\"]"), "{wire}");
+        assert!(!wire.contains("crate::plugins::admin::source("), "{wire}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

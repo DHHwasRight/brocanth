@@ -436,6 +436,26 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
         }
     }
 
+    // An admin file somebody edited, with no `source`: the backoffice's
+    // wire keeps its own copy of the admin's models (docs/backoffice.md §8,
+    // S13), and the help line says how to add the function.
+    let mut seam_help = false;
+    if let Ok(admin) = std::fs::read_to_string(root.join(ADMIN_FILE)) {
+        let kept_admin = !writes
+            .iter()
+            .any(|(full, _, _)| full == &root.join(ADMIN_FILE));
+        if kept_admin && admin.contains("mod models;") && !admin.contains(SOURCE_SEAM) {
+            let plugin = root.join(BACKOFFICE_FILE);
+            let identity = admin.contains("as_identity(crate::plugins::rls::staff)");
+            for (full, text, _) in &mut writes {
+                if *full == plugin {
+                    *text = brocanth_backoffice::scaffold::without_source_seam(text, identity);
+                    seam_help = true;
+                }
+            }
+        }
+    }
+
     if !refusals.is_empty() {
         refusals.push(
             Diagnostic::warning("nothing written", "the project is exactly as it was")
@@ -524,6 +544,16 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
         ));
     }
 
+    if seam_help {
+        ui.gap();
+        ui.warn(format!(
+            "{BACKOFFICE_FILE} keeps its own copy of the admin's models: {ADMIN_FILE} has no `source`"
+        ));
+        ui.note(format!(
+            "  {}",
+            crate::ui::paint(DIM, brocanth_backoffice::scaffold::SOURCE_SEAM_HELP)
+        ));
+    }
     for (path, patch) in &by_hand {
         ui.gap();
         ui.warn(format!("{path} is yours, and one line belongs in it"));
@@ -584,6 +614,12 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
 
 /// The admin's own file.
 const ADMIN_FILE: &str = "src/plugins/admin/mod.rs";
+
+/// The admin's data source, as the backoffice wire serves it.
+const SOURCE_SEAM: &str = "pub(crate) fn source(";
+
+/// The backoffice's plugin file.
+const BACKOFFICE_FILE: &str = "src/plugins/backoffice/mod.rs";
 
 /// The admin's configuration, as the backoffice wire reads it.
 const CONFIGURED_SEAM: &str = "pub(crate) fn configured(";

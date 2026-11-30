@@ -4756,22 +4756,27 @@ mod tests {
     }
 
     /// Both binaries' halves in one test, with the wire on: the
-    /// application serves its wire on a socket, and the backoffice's admin
-    /// reads a model screen and every tab that has a data contract through
-    /// it (docs/backoffice.md §7.6). The rows are the blog fixture's, so a
-    /// model screen has rows to show; the tabs are this application's.
+    /// application serves the project's own source on a socket
+    /// (`wire_source`), and the backoffice reads its registry, a list of
+    /// each model and every tab that has a data contract through it
+    /// (docs/backoffice.md §8, S14). A test application opens no database,
+    /// so each list comes back as the source's error, with its `help:`
+    /// line: the call path is real.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_admin_reads_its_rows_and_its_tabs_over_the_wire() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        use brocanth_admin::Submission;
+        use brocanth_admin::{discover, Discovery, Submission};
         use brocanth_backoffice::wire::{Resolved, ServiceSecret, WireClient, WireServer};
-        use brocanth_backoffice::{Contracted, StaffCard};
+        use brocanth_backoffice::{
+            Call, Caller, Claim, Contracted, ErrorKind, Level, Op, Read, Scope, Search, StaffCard,
+            TabData,
+        };
 
         const SECRET: &str = "a-test-secret-of-thirty-two-bytes-or-more";
         let secret = || ServiceSecret::parse(SECRET).expect("long enough");
         // The application resolves every session to a superuser here, and
-        // its admin scopes nothing: the rows are the in-memory fixture's.
+        // its admin scopes nothing.
         let superuser = |_: &str| {
             Some(Resolved::of_card(StaffCard {
                 account: "1".into(),
@@ -4780,16 +4785,19 @@ mod tests {
             }))
         };
 
-        // The application's half: its wire, on a socket, counting calls.
+        // The application's half: the project's source on a socket,
+        // counting calls.
         let app = crate::app::build().expect("the application builds");
-        let rows = WireServer::new(Arc::new(Fixture::blog()), secret())
+        let ctx = super::wire_ctx(&app);
+        let source = super::wire_source(&ctx);
+        let rows = WireServer::new(Arc::clone(&source), secret())
             .principals(Arc::new(superuser))
             .rows(
                 AdminConfig::new()
                     .unscoped_rows_unsafe_for_development()
                     .into_row_check(),
             );
-        let server = super::serve_panels(rows, &super::wire_ctx(&app));
+        let server = super::serve_panels(rows, &ctx);
         let listening = brocanth_server::Server::bind("127.0.0.1:0")
             .await
             .expect("a port");
@@ -4803,12 +4811,41 @@ mod tests {
             async move { server.handle(request).await }
         }));
 
-        // The backoffice's half: the admin over the client, each call
-        // carrying one session.
+        // The backoffice's half, each call carrying one session. Its
+        // registry is the project's source's.
         let client = WireClient::connect(&base, secret())
             .await
             .expect("it connects")
             .with_session("a-test-session");
+        assert_eq!(client.registry(), source.registry());
+
+        // A list of each of the project's models crosses, and comes back
+        // as the source's error: no database is open.
+        for model in discover(client.registry(), &Discovery::new()) {
+            let call = Call {
+                caller: Caller {
+                    tab: model.key.clone(),
+                    level: Level::Read,
+                    claim: Claim::anonymous(),
+                },
+                op: Op::Read(Read::List {
+                    model: model.key.clone(),
+                    offset: 0,
+                    limit: 10,
+                    search: Search::default(),
+                    sort: None,
+                    filter: None,
+                    scope: Scope::Unscoped,
+                }),
+            };
+            let error = client.call(call).await.expect_err("no database");
+            assert_eq!(error.kind, ErrorKind::Backend, "{error}");
+            assert!(error.help.is_some(), "{error}");
+        }
+
+        // Each tab with a data contract: its page reads over the socket.
+        // The plugins of a test application have not started, so a tab may
+        // answer that its handle is not there yet: that answer crossed too.
         let tabs = client.clone();
         let mut late = LateCells::new();
         let config = crate::plugins::admin_panels(AdminConfig::new(), &mut late)
@@ -4817,18 +4854,6 @@ mod tests {
             .unscoped_rows_unsafe_for_development()
             .with_policy(AllowAllUnsafeForDevelopment);
         let admin = Admin::try_new(Arc::new(Fixture::new()), config).expect("the admin builds");
-
-        // A model screen: its rows cross the socket.
-        let page = admin
-            .list(Principal::anonymous(), "post", ListQuery::new())
-            .await
-            .expect("a page");
-        assert_eq!(page.status(), 200);
-        assert!(page.html().is_some_and(|html| html.contains("Compilers")));
-
-        // Each tab with a data contract: its page reads over the socket.
-        // The plugins of a test application have not started, so a tab may
-        // answer that its handle is not there yet: that answer crossed too.
         let served =
             crate::plugins::admin_panels(AdminConfig::new(), &mut LateCells::new()).panel_serves();
         for (tab, _) in served {

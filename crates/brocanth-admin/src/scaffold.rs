@@ -147,13 +147,16 @@ impl Module for Backoffice {
         // decision 13). The start-time check builds the same source, so a
         // bad identity fails at start.
         let as_staff = over_orm && project.has("rls") && project.has("policy");
-        let (source, check_source) = if as_staff {
-            (SOURCE_ORM_RLS, CHECK_SOURCE_ORM_RLS)
+        // With `admin-model`, one function makes the source: `source`, which
+        // the backoffice wire serves too (docs/backoffice.md §8, S13).
+        let (source, check_source) = (
+            pick(SOURCE_SEAM, SOURCE),
+            pick(CHECK_SOURCE_SEAM, CHECK_SOURCE),
+        );
+        let source_fn = if as_staff {
+            SOURCE_FN_RLS
         } else {
-            (
-                pick(SOURCE_ORM, SOURCE),
-                pick(CHECK_SOURCE_ORM, CHECK_SOURCE),
-            )
+            pick(SOURCE_FN, "")
         };
         s.file(
             "src/plugins/admin/mod.rs",
@@ -167,7 +170,8 @@ impl Module for Backoffice {
                 .replace("@CONFIGURED_TAIL@", CONFIGURED_TAIL)
                 .replace("@CONFIGURED_CALL@", CONFIGURED_CALL)
                 .replace("@HOLD@", HOLD)
-                .replace("@LATER@", LATER)
+                .replace("@LATER@", &format!("{LATER}{source_fn}"))
+                .replace(USE_ADMIN, pick(USE_ADMIN_SEAM, USE_ADMIN))
                 .replace("@SOURCE@", source)
                 .replace("@CHECK_SOURCE@", check_source)
                 .replace(
@@ -621,10 +625,24 @@ pub fn before_late(text: &str) -> String {
 
 /// `text`, the admin file as the generator writes it now, as the generator
 /// wrote it before the backoffice wire read the admin's configuration
-/// (`configured` was private). What `brocanth add` compares an old file
-/// with, to rewrite one nobody edited.
+/// (`configured` was private) and its data source (no `source`). What
+/// `brocanth add` compares an old file with, to rewrite one nobody edited.
 pub fn before_wire(text: &str) -> String {
-    text.replace(CONFIGURED_HEAD, CONFIGURED_HEAD_BEFORE_WIRE)
+    let mut out = text.replace(CONFIGURED_HEAD, CONFIGURED_HEAD_BEFORE_WIRE);
+    for (seam, source, check) in [
+        (SOURCE_FN_RLS, SOURCE_ORM_RLS, CHECK_SOURCE_ORM_RLS),
+        (SOURCE_FN, SOURCE_ORM, CHECK_SOURCE_ORM),
+    ] {
+        if out.contains(seam) {
+            out = out
+                .replace(seam, "")
+                .replace(USE_ADMIN_SEAM, USE_ADMIN)
+                .replace(SOURCE_SEAM, source)
+                .replace(CHECK_SOURCE_SEAM, check);
+            break;
+        }
+    }
+    out
 }
 
 /// `text`, the admin file as the generator writes it now, as the generator
@@ -870,6 +888,59 @@ const SOURCE_ORM_RLS: &str = r#"            let admin = match ctx.provided::<bro
                 ),
                 None => Admin::try_new(Arc::new(Fixture::new()), config),
             };
+"#;
+
+/// The data source with `admin-model`: [`SOURCE_FN`] over the ORM on the
+/// request's context.
+const SOURCE_SEAM: &str = r#"            let orm = ctx.provided::<brocanth_model::Orm, _>();
+            let admin = Admin::try_new(source(orm), config);
+"#;
+
+/// The start-time check's source with `admin-model`: [`SOURCE_FN`] with no
+/// ORM, the models and their columns and no row.
+const CHECK_SOURCE_SEAM: &str = "    source(None)\n";
+
+/// The admin's names, as the file uses them.
+const USE_ADMIN: &str =
+    "use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, SharedData, Submission};";
+
+/// [`USE_ADMIN`] with `admin-model`: `source` makes the source, so the file
+/// names no fixture.
+const USE_ADMIN_SEAM: &str =
+    "use brocanth_admin::{Admin, AdminConfig, LateCells, SharedData, Submission};";
+
+/// The one function that makes the admin's data source with `admin-model`
+/// (docs/backoffice.md §8, S13): `Later`, the start-time check and the
+/// backoffice wire call it.
+const SOURCE_FN: &str = r#"
+/// The admin's data source: over the ORM when the application opened one,
+/// unconnected otherwise (the start-time check, a test): the models and
+/// their columns, and no row. The backoffice wire serves the same source
+/// (docs/backoffice.md §8, S13).
+pub(crate) fn source(orm: Option<&brocanth_model::Orm>) -> SharedData {
+    let models = match orm {
+        Some(orm) => models::Models::new(orm.connection().clone()),
+        None => models::Models::unconnected(brocanth_model::sea_orm::DbBackend::Postgres),
+    };
+    Arc::new(models)
+}
+"#;
+
+/// [`SOURCE_FN`], as the staff member's database identity: with `rls` and
+/// `policy`.
+const SOURCE_FN_RLS: &str = r#"
+/// The admin's data source: over the ORM when the application opened one,
+/// unconnected otherwise (the start-time check, a test): the models and
+/// their columns, and no row. Each request reads and writes as the staff
+/// member's database identity. The backoffice wire serves the same source
+/// (docs/backoffice.md §8, S13).
+pub(crate) fn source(orm: Option<&brocanth_model::Orm>) -> SharedData {
+    let models = match orm {
+        Some(orm) => models::Models::new(orm.connection().clone()),
+        None => models::Models::unconnected(brocanth_model::sea_orm::DbBackend::Postgres),
+    };
+    Arc::new(models.as_identity(crate::plugins::rls::staff))
+}
 "#;
 
 /// The data source without `admin-model`.

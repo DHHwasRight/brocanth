@@ -3855,7 +3855,7 @@ use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
 use brocanth::routing::{BuildError, RouterBuilder, Verb};
 use brocanth_admin::policy::Principal;
-use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, SharedData, Submission};
+use brocanth_admin::{Admin, AdminConfig, LateCells, SharedData, Submission};
 
 use crate::pages::{Ctx, Handler, Response};
 
@@ -4012,16 +4012,8 @@ impl Later {
                 .provided::<Chosen, _>()
                 .map_or(&defaults, |chosen| &*chosen.0);
             let config = branded(config, settings);
-            let admin = match ctx.provided::<brocanth_model::Orm, _>() {
-                Some(orm) => Admin::try_new(
-                    Arc::new(
-                        models::Models::new(orm.connection().clone())
-                            .as_identity(crate::plugins::rls::staff),
-                    ),
-                    config,
-                ),
-                None => Admin::try_new(Arc::new(Fixture::new()), config),
-            };
+            let orm = ctx.provided::<brocanth_model::Orm, _>();
+            let admin = Admin::try_new(source(orm), config);
             admin.map(Arc::new).map_err(|e| match e {
                 brocanth_admin::AdminError::Config(message) => message,
                 other => other.to_string(),
@@ -4042,10 +4034,7 @@ fn check(data: SharedData, config: AdminConfig, settings: &Settings) -> Result<(
 
 /// The data source [`check`] builds the admin over.
 fn check_source() -> SharedData {
-    Arc::new(
-        models::Models::unconnected(brocanth_model::sea_orm::DbBackend::Postgres)
-            .as_identity(crate::plugins::rls::staff),
-    )
+    source(None)
 }
 
 /// `config` with the titles, the "View site" link and the theme.
@@ -4064,6 +4053,19 @@ fn branded(mut config: AdminConfig, settings: &Settings) -> AdminConfig {
         config = config.stylesheet(href);
     }
     config
+}
+
+/// The admin's data source: over the ORM when the application opened one,
+/// unconnected otherwise (the start-time check, a test): the models and
+/// their columns, and no row. Each request reads and writes as the staff
+/// member's database identity. The backoffice wire serves the same source
+/// (docs/backoffice.md §8, S13).
+pub(crate) fn source(orm: Option<&brocanth_model::Orm>) -> SharedData {
+    let models = match orm {
+        Some(orm) => models::Models::new(orm.connection().clone()),
+        None => models::Models::unconnected(brocanth_model::sea_orm::DbBackend::Postgres),
+    };
+    Arc::new(models.as_identity(crate::plugins::rls::staff))
 }
 
 /// One handler for every screen. The admin reads the path and decides.

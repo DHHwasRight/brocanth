@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/backoffice.rs`. A setting is read
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`superuser`](superuser.md): the claim each call carries holds the signed-in member of staff's grants; [`admin-model`](admin-model.md): the wire serves the admin's models over the ORM, not the in-memory fixture; [`rls`](rls.md): with `policy` too, the wire runs each call as the staff member's database identity; [`policy`](policy.md): with `rls` too, the wire runs each call as the staff member's database identity |
+| Adapts to | [`superuser`](superuser.md): the claim each call carries holds the signed-in member of staff's grants; [`admin-model`](admin-model.md): the wire serves the admin's own source (`plugins::admin::source`), as the staff member's database identity with `rls` and `policy` |
 | Contributes | `AgentsSection` `backoffice`: how the second binary serves the admin |
 | Collects | none |
 | Exports | none |
