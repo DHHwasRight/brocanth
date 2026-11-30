@@ -438,6 +438,66 @@ fn an_inserter_writes_any_row_and_reads_none_while_the_main_role_cannot_insert()
     assert_eq!(usage, ["writer"]);
 }
 
+/// D45 of docs/object-storage.md: a writer that records, reads and forgets
+/// any row, as the files index does, while the main role only reads.
+#[test]
+fn a_writer_runs_its_commands_on_any_row_and_nothing_else() {
+    pub struct Files;
+    db_policy!(Files, {
+        let mut rules = Rules::deny_all();
+        rules.list = Rule::new(cmp(AuthorId, Op::Eq, attr("user_id", Missing::Deny)));
+        rules
+    });
+    let writer = Role::new("index_writer");
+    let snapshot = schema(
+        Policy::from_rules::<Files>(&app_user())
+            // Out of order and twice: the snapshot reads the same.
+            .writer(
+                writer,
+                [
+                    Command::Delete,
+                    Command::Select,
+                    Command::Insert,
+                    Command::Delete,
+                ],
+            )
+            .sequence("posts_id_seq"),
+    )
+    .snapshot()
+    .unwrap();
+    assert!(snapshot.roles.contains_key("index_writer"));
+    let posts = &snapshot.tables["posts"];
+    let privileges =
+        |role: &str| -> Vec<String> { posts.grants[role].iter().map(|p| p.to_string()).collect() };
+    assert_eq!(privileges("index_writer"), ["SELECT", "INSERT", "DELETE"]);
+    assert_eq!(privileges("app_user"), ["SELECT"]);
+    let select = &posts.policies["posts_index_writer_select"];
+    assert_eq!(select.using.as_deref(), Some("TRUE"));
+    assert!(select.with_check.is_none());
+    let insert = &posts.policies["posts_index_writer_insert"];
+    assert_eq!(insert.with_check.as_deref(), Some("TRUE"));
+    assert!(insert.using.is_none());
+    let delete = &posts.policies["posts_index_writer_delete"];
+    assert_eq!(delete.using.as_deref(), Some("TRUE"));
+    assert!(!posts.policies.contains_key("posts_index_writer_update"));
+    let usage: Vec<&str> = posts
+        .sequence
+        .as_ref()
+        .unwrap()
+        .usage
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(usage, ["index_writer"]);
+
+    let all =
+        schema(Policy::from_rules::<Files>(&app_user()).writer(Role::new("w"), [Command::All]))
+            .snapshot()
+            .expect_err("refused")
+            .to_string();
+    assert!(all.contains("name each command"), "{all}");
+}
+
 pub struct AppOnly;
 db_policy!(AppOnly, {
     let mut rules = post_rules();

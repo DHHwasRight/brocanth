@@ -515,7 +515,9 @@ pub struct RulePolicies {
     update: Write,
     /// Roles that insert any row and do nothing else:
     /// [`RulePolicies::inserter`].
-    inserters: Vec<Role>,
+    /// System writers ([`RulePolicies::writer`]): each role and the
+    /// commands it may run on any row.
+    writers: Vec<(Role, Vec<Command>)>,
     problems: Vec<Refusal>,
 }
 
@@ -630,7 +632,7 @@ impl Policy {
             ],
             table: table.clone(),
             role: role.clone(),
-            inserters: Vec::new(),
+            writers: Vec::new(),
             problems: Vec::new(),
         }
     }
@@ -748,8 +750,47 @@ impl RulePolicies {
     ///
     /// With `create: never` in the rules, the main role cannot insert, and
     /// the database enforces that only `role` writes.
-    pub fn inserter(mut self, role: Role) -> RulePolicies {
-        self.inserters.push(role);
+    pub fn inserter(self, role: Role) -> RulePolicies {
+        self.writer(role, [Command::Insert])
+    }
+
+    /// A second role that runs `ops` on any row, and nothing else: a
+    /// system writer that is not a user, such as the files index, which
+    /// records and forgets a file for any account
+    /// (docs/policy-rls-bridge.md, decision 17; docs/object-storage.md
+    /// D45). [`RulePolicies::inserter`] is `writer(role, [Command::Insert])`.
+    ///
+    /// For each command, `role` gets the privilege and one policy,
+    /// `<table>_<role>_<command>`, that admits every row: `USING (TRUE)` for
+    /// `SELECT` and `DELETE`, `WITH CHECK (TRUE)` for `INSERT`, both for
+    /// `UPDATE`. With `INSERT`, it gets `USAGE` on the table's sequence.
+    /// A `DELETE … WHERE` reads the rows it matches, so a writer that
+    /// deletes by a column needs `Command::Select` too. [`Schema::policies`]
+    /// adds `role` to the schema: do not add it again with [`Schema::role`].
+    ///
+    /// `Command::All` is refused: name each command.
+    pub fn writer(mut self, role: Role, ops: impl IntoIterator<Item = Command>) -> RulePolicies {
+        let mut commands = Vec::new();
+        for op in ops {
+            if op == Command::All {
+                self.problems.push(Refusal::new(
+                    format!("`.writer(…, [Command::All])` on {}", self.table.name),
+                    "name each command: Select, Insert, Update or Delete",
+                ));
+                return self;
+            }
+            if !commands.contains(&op) {
+                commands.push(op);
+            }
+        }
+        // One order whatever the caller wrote, so the snapshot is stable.
+        commands.sort_by_key(|command| match command {
+            Command::Select => 0,
+            Command::Insert => 1,
+            Command::Update => 2,
+            _ => 3,
+        });
+        self.writers.push((role, commands));
         self
     }
 
@@ -799,23 +840,44 @@ impl RulePolicies {
             policy.with_check = check;
             policies.push(policy);
         }
-        for inserter in &self.inserters {
-            policies.push(
-                Policy::new(
-                    format!("{}_{}_insert", self.table.name, inserter.name),
+        for (writer, commands) in &self.writers {
+            for command in commands {
+                let suffix = match command {
+                    Command::Select => "select",
+                    Command::Insert => "insert",
+                    Command::Update => "update",
+                    _ => "delete",
+                };
+                let mut policy = Policy::new(
+                    format!("{}_{}_{suffix}", self.table.name, writer.name),
                     &self.table,
                 )
-                .command(Command::Insert)
-                .to(inserter)
-                .with_check(SqlExpr::always()),
-            );
+                .command(*command)
+                .to(writer);
+                if matches!(command, Command::Select | Command::Update | Command::Delete) {
+                    policy = policy.using(SqlExpr::always());
+                }
+                if matches!(command, Command::Insert | Command::Update) {
+                    policy = policy.with_check(SqlExpr::always());
+                }
+                policies.push(policy);
+            }
         }
         let mut table = self.table.force();
         if !privileges.is_empty() {
             table = table.grant(&self.role, privileges);
         }
-        for inserter in &self.inserters {
-            table = table.grant(inserter, [Privilege::Insert]);
+        for (writer, commands) in &self.writers {
+            let privileges: Vec<Privilege> = commands
+                .iter()
+                .map(|command| match command {
+                    Command::Select => Privilege::Select,
+                    Command::Insert => Privilege::Insert,
+                    Command::Update => Privilege::Update,
+                    _ => Privilege::Delete,
+                })
+                .collect();
+            table = table.grant(writer, privileges);
         }
         for (privilege, names) in columns {
             table = table.grant_columns(&self.role, privilege, names);
@@ -901,8 +963,8 @@ impl IntoPolicies for RulePolicies {
         for link in self.link_tables() {
             schema = schema.link_grant(link, &self.role);
         }
-        for inserter in &self.inserters {
-            schema = schema.role(inserter.clone());
+        for (writer, _) in &self.writers {
+            schema = schema.role(writer.clone());
         }
         match self.build() {
             Ok((table, policies)) => schema.table(table).extend_policies(policies),
