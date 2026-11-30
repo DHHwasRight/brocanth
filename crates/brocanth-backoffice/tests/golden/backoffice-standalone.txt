@@ -117,7 +117,10 @@ run = "cargo run -- serve"
 run = "cargo test"
 
 [tasks.backoffice]
-description = "the admin alone, as its own service, at [backoffice] addr"
+description = "the admin alone, as its own service, at [backoffice] addr, over the wire of `mise run serve`"
+# config/backoffice.toml, and not config/development.toml: that file holds
+# `[db] url`, and this binary holds no secret of the application.
+env = { MY_BLOG_ENV = "backoffice" }
 run = "cargo run --bin backoffice"
 ===== src/main.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
@@ -5437,12 +5440,12 @@ addr = "127.0.0.1:3001"
 embedded = true
 # Serve the admin's rows to the backoffice binary over HTTP, at /_backoffice/wire. Needs service_secret.
 # Read by the application binary. The backoffice binary never serves it.
-wire = false
+wire = true
 # Where the backoffice binary reads the admin's rows: the application's URL, such as http://127.0.0.1:3000. Needs service_secret. Empty means none.
 # Read by src/bin/backoffice.rs only. Empty: it reads them itself, as the application does.
 # data_url = ""
 # The secret both binaries sign the wire with: 32 bytes or more, such as `openssl rand -hex 32`. Empty means none.
-# service_secret = ""
+service_secret = "development only: never the secret of a deployed wire"
 # Seconds the application keeps an idle transaction of the wire before it rolls it back.
 tx_timeout_secs = 30
 # The most transactions the application holds open for the wire at once.
@@ -5660,6 +5663,25 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \
 # default). Give `docker stop` more than that: `docker stop -t 30`.
 STOPSIGNAL SIGTERM
 CMD ["/app/my-blog", "serve"]
+===== config/backoffice.toml =====
+# The standalone backoffice binary in development.
+# `mise run backoffice` sets $MY_BLOG_ENV to `backoffice`, so
+# `src/bin/backoffice.rs` reads this file and not config/development.toml.
+#
+# The binary reads only [admin], [backoffice], [csrf] and [server]. It
+# refuses a secret of any other section, and config/development.toml holds
+# `[db] url`. A section this file leaves out takes its defaults: copy one
+# from config/development.toml to change it here.
+
+[backoffice]
+# Where this binary listens.
+addr = "127.0.0.1:3001"
+# The application of `mise run serve`, which serves the wire in development.
+data_url = "http://127.0.0.1:3000"
+# The secret config/development.toml serves the wire with. Development only:
+# a deploy gives both binaries a secret of its own, with
+# --backoffice.service_secret_file.
+service_secret = "development only: never the secret of a deployed wire"
 ===== deploy/kubernetes.yaml =====
 # A minimal deployment of this image. Change the image, the replica count
 # and the secrets; keep the probes and the timings in step.
@@ -9666,10 +9688,16 @@ mod tests {
         assert!(owned.is_some(), "the wire still holds the application");
     }
 
-    /// The wire is off by default: its path is not served, and nothing
-    /// signs an answer there.
+    /// The wire answers only while `[backoffice] wire` is on. Off, the
+    /// default, its path is not served, and nothing signs an answer there.
+    /// On, as the development file of `backoffice-standalone` has it, an
+    /// unsigned call is refused.
     #[tokio::test]
-    async fn the_wire_is_not_served_while_it_is_off() {
+    async fn the_wire_is_served_only_while_it_is_on() {
+        let wire = crate::plugins::layers()
+            .and_then(|layers| crate::plugins::backoffice_settings(&layers))
+            .expect("[backoffice] parses")
+            .wire;
         let app = Arc::new(crate::app::build().expect("the application builds"));
         let post = || brocanth_server::Request::new(Verb::Post, brocanth_backoffice::wire::PATH);
         let handler = crate::plugins::wrap(&app, {
@@ -9679,10 +9707,14 @@ mod tests {
                 async move { crate::app::handle(&app, request).await }
             }
         });
-        // Off by default: whatever the pages answer, it is not the wire.
-        let off = handler(post()).await;
-        assert_ne!(off.status, 401);
-        assert!(off
+        let answer = handler(post()).await;
+        if wire {
+            assert_eq!(answer.status, 401);
+            return;
+        }
+        // Off: whatever the pages answer, it is not the wire.
+        assert_ne!(answer.status, 401);
+        assert!(answer
             .header(brocanth_backoffice::wire::SIGNATURE_HEADER)
             .is_none());
     }
@@ -10273,6 +10305,32 @@ mod tests {
         assert_eq!(refused.status, 403);
         assert!(body(&refused).contains("_csrf_token"), "{}", body(&refused));
         stopper.stop();
+    }
+
+    /// `mise run backoffice` beside `mise run serve`, in development. The
+    /// task sets `$<APP>_ENV` to `backoffice`, so the binary reads
+    /// `config/backoffice.toml` and not `config/development.toml`, which
+    /// holds `[db] url`. Its settings pass the binary's own refusal, and it
+    /// signs the wire with the secret the development application serves it
+    /// with. Read from the files alone, with no variable of whoever runs it.
+    #[test]
+    fn mise_run_backoffice_starts_beside_the_development_application() {
+        let load = |env: &str| {
+            brocanth_config::Loader::new(crate::app::APP)
+                .env(env)
+                .env_lookup(|_| None)
+                .load()
+                .unwrap_or_else(|e| panic!("config/{env}.toml: {e}"))
+        };
+        let office = load("backoffice");
+        let application = load("development");
+        super::Office::new(&office).unwrap_or_else(|e| panic!("{e}"));
+        let reads = crate::plugins::backoffice_settings(&office).expect("[backoffice] parses");
+        let serves =
+            crate::plugins::backoffice_settings(&application).expect("[backoffice] parses");
+        assert!(serves.wire, "the development application serves the wire");
+        assert!(reads.service_secret.is_some());
+        assert_eq!(reads.service_secret, serves.service_secret);
     }
 
     /// The accounts of the application, over a schema of their own in the
@@ -12852,8 +12910,10 @@ application serves with `--backoffice.wire=true`. Run it with
 It reads only `[admin]`, `[backoffice]`, `[csrf]` and `[server]`. A flag
 or a variable of any other section stops it, and so does a secret of
 another section in its config file (a `[db] url`): give it an
-environment whose file holds no such secret. `--settings` shows what it
-reads.
+environment whose file holds no such secret. `mise run backoffice` runs
+it in `<APP>_ENV=backoffice`, which reads `config/backoffice.toml`, beside
+`mise run serve`, whose development file serves the wire with the same
+development secret. `--settings` shows what it reads.
 
 Staff sign in on the application; the backoffice's 403 page links there.
 A tab with no data contract is left out of its admin, with a `help:`
@@ -12891,7 +12951,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 60052862948e736e -->
+<!-- brocanth-digest: 9620e540388e6a42 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -12913,7 +12973,7 @@ SessionCookie = { provider = "auth", why = "chosen" }
 [modules.config]
 version = "0.1.0"
 kind = ["enhancer"]
-files = ["src/modules/config.rs", "config/development.toml", "src/commands/check.rs"]
+files = ["src/modules/config.rs", "config/development.toml", "config/backoffice.toml", "src/commands/check.rs"]
 config = []
 crates = ["brocanth-config"]
 adapted_to = ["commands"]
@@ -13113,9 +13173,9 @@ adapted_to = ["superuser", "admin-model", "backoffice-standalone"]
 [modules.backoffice-standalone]
 version = "0.1.0"
 kind = ["middleware", "external"]
-files = ["src/modules/backoffice_standalone.rs", "src/plugins/backoffice_standalone/"]
+files = ["src/modules/backoffice_standalone.rs", "config/backoffice.toml", "src/plugins/backoffice_standalone/"]
 config = []
 crates = []
-adapted_to = ["admin-model", "db", "roles"]
+adapted_to = ["admin-model", "db", "roles", "config"]
 
-# brocanth-digest: ebce4db07f33bd79
+# brocanth-digest: 87556e8a3ec98d7f

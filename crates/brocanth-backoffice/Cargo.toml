@@ -126,6 +126,8 @@ brocanth-flags = { workspace = true, features = ["admin"] }
 brocanth-backoffice = { path = ".", features = ["scaffold", "standalone"] }
 brocanth-scaffold = { workspace = true, features = ["testing"] }
 brocanth-cli = { path = "../brocanth-cli" }
+# A generated config file, loaded as the standalone binary loads it.
+brocanth-config = { path = "../brocanth-config" }
 
 [lints.rust]
 missing_docs = "warn"

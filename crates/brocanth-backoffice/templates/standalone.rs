@@ -573,4 +573,4 @@ mod tests {
         assert!(body(&refused).contains("_csrf_token"), "{}", body(&refused));
         stopper.stop();
     }
-@DATABASE_TEST@}
+@DEVELOPMENT_TEST@@DATABASE_TEST@}

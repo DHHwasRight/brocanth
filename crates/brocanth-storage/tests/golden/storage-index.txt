@@ -4680,7 +4680,7 @@ addr = "127.0.0.1:3001"
 embedded = true
 # Serve the admin's rows to the backoffice binary over HTTP, at /_backoffice/wire. Needs service_secret.
 # Read by the application binary. The backoffice binary never serves it.
-wire = false
+# wire = false
 # Where the backoffice binary reads the admin's rows: the application's URL, such as http://127.0.0.1:3000. Needs service_secret. Empty means none.
 # Read by src/bin/backoffice.rs only. Empty: it reads them itself, as the application does.
 # data_url = ""
@@ -7267,10 +7267,16 @@ mod tests {
         assert!(owned.is_some(), "the wire still holds the application");
     }
 
-    /// The wire is off by default: its path is not served, and nothing
-    /// signs an answer there.
+    /// The wire answers only while `[backoffice] wire` is on. Off, the
+    /// default, its path is not served, and nothing signs an answer there.
+    /// On, as the development file of `backoffice-standalone` has it, an
+    /// unsigned call is refused.
     #[tokio::test]
-    async fn the_wire_is_not_served_while_it_is_off() {
+    async fn the_wire_is_served_only_while_it_is_on() {
+        let wire = crate::plugins::layers()
+            .and_then(|layers| crate::plugins::backoffice_settings(&layers))
+            .expect("[backoffice] parses")
+            .wire;
         let app = Arc::new(crate::app::build().expect("the application builds"));
         let post = || brocanth_server::Request::new(Verb::Post, brocanth_backoffice::wire::PATH);
         let handler = crate::plugins::wrap(&app, {
@@ -7280,10 +7286,14 @@ mod tests {
                 async move { crate::app::handle(&app, request).await }
             }
         });
-        // Off by default: whatever the pages answer, it is not the wire.
-        let off = handler(post()).await;
-        assert_ne!(off.status, 401);
-        assert!(off
+        let answer = handler(post()).await;
+        if wire {
+            assert_eq!(answer.status, 401);
+            return;
+        }
+        // Off: whatever the pages answer, it is not the wire.
+        assert_ne!(answer.status, 401);
+        assert!(answer
             .header(brocanth_backoffice::wire::SIGNATURE_HEADER)
             .is_none());
     }

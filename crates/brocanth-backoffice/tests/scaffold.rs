@@ -135,6 +135,67 @@ fn the_standalone_second_binary() {
     shape("backoffice-standalone", STANDALONE);
 }
 
+/// `mise run backoffice` works in a new project, and the binary holds no
+/// secret of another section (answer 3 of docs/backoffice.md §8.9.10). The
+/// task picks the environment `backoffice`: its file holds only the
+/// binary's own sections, and the development application serves the wire
+/// with the same secret.
+#[test]
+fn the_development_backoffice_reads_a_file_of_its_own() {
+    use brocanth_backoffice::standalone::{refuse_foreign, OWN_SECTIONS};
+
+    let files = generate(STANDALONE);
+    let mise = file(&files, "mise.toml");
+    assert!(
+        mise.contains("env = { MY_BLOG_ENV = \"backoffice\" }"),
+        "{mise}"
+    );
+    let dir = std::env::temp_dir().join(format!("brocanth-office-env-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("config")).expect("a scratch directory");
+    for path in ["config/development.toml", "config/backoffice.toml"] {
+        std::fs::write(dir.join(path), file(&files, path)).expect("write");
+    }
+    // As the binaries load them, with no variable of whoever runs this.
+    let load = |env: &str| {
+        brocanth_config::Loader::new("my-blog")
+            .cwd(&dir)
+            .root(&dir)
+            .env(env)
+            .env_lookup(|_| None)
+            .load()
+            .unwrap_or_else(|e| panic!("{env}: {e}"))
+    };
+    let office = load("backoffice");
+    let application = load("development");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for section in office.section_names() {
+        assert!(
+            OWN_SECTIONS.contains(&section),
+            "[{section}] in config/backoffice.toml"
+        );
+    }
+    let secrets = [("db.url", true), ("mail.smtp_password", true)];
+    refuse_foreign(&office, secrets).unwrap_or_else(|e| panic!("{e}"));
+    assert!(refuse_foreign(&application, secrets).is_err());
+
+    let backoffice = |config: &brocanth_config::Config, key: &str| {
+        config
+            .raw_section("backoffice")
+            .and_then(|section| section.get(key))
+            .cloned()
+            .unwrap_or_else(|| panic!("no [backoffice] {key}"))
+    };
+    assert_eq!(backoffice(&application, "wire").as_bool(), Some(true));
+    assert_eq!(
+        backoffice(&office, "data_url").as_str(),
+        Some("http://127.0.0.1:3000")
+    );
+    let secret = backoffice(&office, "service_secret");
+    assert!(secret.as_str().is_some_and(|s| s.len() >= 32), "{secret:?}");
+    assert_eq!(secret, backoffice(&application, "service_secret"));
+}
+
 /// The standalone form changes the second binary, the superuser's `staff`
 /// and the tabs line, and the linked form keeps them as they were.
 #[test]

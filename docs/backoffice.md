@@ -1759,14 +1759,36 @@ Choices the code made:
     container runs in the image's development environment, because in
     production its mail refuses the `log` transport and the test has no
     SMTP server; the backoffice's container keeps production.
+13. **Development: an environment of the backoffice's own** (added
+    2026-11-30). `config/development.toml` holds `[db] url`, and also
+    `[mail] smtp_password`: answer 3 refuses both, so `mise run
+    backoffice` failed in a new project. Now, with a config file:
+    - `mise run backoffice` sets `<APP>_ENV=backoffice`. The binary reads
+      `config/backoffice.toml`, which holds `[backoffice]` only: `addr`,
+      `data_url` (the application of `mise run serve`) and a development
+      `service_secret`.
+    - The application's `config/development.toml` serves the wire:
+      `wire = true` and the same secret. The plugin's defaults do not
+      change, so a deploy still turns the wire on with a flag and a
+      secret of its own.
+    - Without `backoffice-standalone`, `wire` is written commented out
+      (`# wire = false`, the default). A key that the two forms write with
+      two values would stay as it was through `brocanth add` and `remove`,
+      which never overwrite a key. `Setting::uncommented` writes an
+      optional key, the secret, with its value.
+
+    Reason: answer 3 stays as it is, and the binary never receives the
+    database URL. The two other ways cost more. A development file without
+    the URL moves the URL out of the file for every project with `db`,
+    and `[mail] smtp_password = ""` is refused too. A binary that skips
+    the shared file would lose the `[admin]` and `[csrf]` values that
+    answer 3 lets one image's `config/` carry. `refuse_foreign`'s `help:`
+    line already names "another <APP>_ENV". Tests: `tests/scaffold.rs` loads the two generated files as
+    the binaries do; the generated test runs `Office::new` on
+    `config/backoffice.toml`.
 
 Left open, for the owner:
 
-- `config/development.toml` holds `[db] url`, a secret of another
-  section, so the binary refuses the development environment, and
-  `mise run backoffice` fails in a project with `backoffice-standalone`.
-  Answer 3 of §8.9.10 says so. A development file without the URL, or an
-  environment of the backoffice's own, would change it.
 - "Log out" in the binary (answer 6) is not built.
 - The generated Dockerfile cannot build a project whose brocanth crates
   are path dependencies (12 above): a release image is built from the

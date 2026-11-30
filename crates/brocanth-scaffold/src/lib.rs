@@ -1900,6 +1900,10 @@ pub struct Setting {
     /// plugin's default until somebody removes the `#`. Implied by
     /// `optional`.
     pub commented: bool,
+    /// Whether the file writes an optional key with its value, not
+    /// commented out: a development value the plugin's default (`None`)
+    /// does not hold. Set with [`Setting::uncommented`].
+    pub uncommented: bool,
     /// A value that also means `None`, for an optional setting whose
     /// operators think in a sentinel: `-1` for "no limit". Set with
     /// [`Setting::none_as`]. Not a global rule: `-1` is invalid for an
@@ -1969,6 +1973,7 @@ impl Setting {
             secret: false,
             optional: false,
             commented: false,
+            uncommented: false,
             none_as: None,
         }
     }
@@ -1976,6 +1981,14 @@ impl Setting {
     /// The file writes this key commented out, as an example.
     pub fn commented(mut self) -> Self {
         self.commented = true;
+        self
+    }
+
+    /// The file writes this optional key with its value, not commented
+    /// out: the development file holds it, and the plugin's default stays
+    /// `None`.
+    pub fn uncommented(mut self) -> Self {
+        self.uncommented = true;
         self
     }
 
@@ -2111,7 +2124,7 @@ fn config_line(key: &str, setting: &Setting) -> String {
             out.push('\n');
         }
     }
-    let comment = if setting.optional || setting.commented {
+    let comment = if (setting.optional && !setting.uncommented) || setting.commented {
         "# "
     } else {
         ""
@@ -2670,6 +2683,14 @@ mod tests {
         assert_eq!(toml_float(f64::NEG_INFINITY), "-inf");
         assert_eq!(toml_float(1.0), "1.0");
         assert_eq!(Setting::text("k", "it's", "h").value, "\"it's\"");
+    }
+
+    #[test]
+    fn an_optional_key_is_commented_out_unless_it_says_otherwise() {
+        let example = Setting::text("k", "v", "h").optional();
+        assert!(config_line("k", &example).ends_with("# k = \"v\"\n"));
+        let written = example.uncommented();
+        assert!(config_line("k", &written).ends_with("\nk = \"v\"\n"));
     }
 
     #[test]

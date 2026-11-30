@@ -61,7 +61,10 @@ With [`backoffice-standalone`](backoffice-standalone.md),
 the application and calls `plugins::backoffice_standalone`. The lines in
 `admin_panels` then also put the admin on the binary's own client of the
 wire, and keep only the tabs that cross it (`remote_tabs_only`), and
-`brocanth-backoffice` gets its `standalone` feature.
+`brocanth-backoffice` gets its `standalone` feature. With a config file,
+`config/development.toml` serves the wire (`wire = true`, a development
+`service_secret`), and the mise task is the standalone module's.
+Without it, `wire` is written commented out.
 
 Slots:
 
@@ -70,7 +73,8 @@ Slots:
   `config.data_through(crate::plugins::backoffice::contract)`.
 - src/plugins/mod.rs (the server wraps): `backoffice::Door`, inside
   `observability`'s wrap.
-- mise.toml: `[tasks.backoffice]`, `cargo run --bin backoffice`.
+- mise.toml: `[tasks.backoffice]`, `cargo run --bin backoffice` (not
+  with `backoffice-standalone` and a config file).
 - AGENTS.md: `## The backoffice binary`.
 
 ## How it runs

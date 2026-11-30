@@ -27,7 +27,7 @@ An option is set at build time in `src/modules/backoffice_standalone.rs`. A sett
 | After | [`superuser`](superuser.md), [`middleware-csrf`](middleware-csrf.md) |
 | Provides | none |
 | Requires | none |
-| Uses | none |
+| Uses | `ConfigSource` (settings read from a file): `mise run backoffice` runs the binary in an environment of its own, config/backoffice.toml, which holds none of the application's secrets |
 | Adapts to | [`admin-model`](admin-model.md): the generated test serves the admin's own source (`plugins::admin::source`); [`db`](db.md): the generated test signs a member of staff in over a schema of its own when BROCANTH_TEST_DATABASE_URL is set; [`roles`](roles.md): the generated test reads the roles tab through the binary |
 | Contributes | `AgentsSection` `backoffice-standalone`: what the standalone backoffice binary holds, and how it starts |
 | Collects | none |
@@ -47,12 +47,18 @@ Files:
   admin's settings plugin and the CSRF hook. `handle` answers one
   request; `serve` binds `[backoffice] addr` and drains on SIGTERM;
   `read_line` answers `--help` and `--settings` for the binary's own
-  sections. Its tests run both binaries in one process.
+  sections. Its tests run both binaries in one process, and, with a
+  config file, load the two development files as `mise run backoffice`
+  and `mise run serve` do.
+- `config/backoffice.toml` (with a config file): the binary's
+  development environment. `[backoffice]` only: `addr`, `data_url` (the
+  application of `mise run serve`) and the development `service_secret`.
 
 What other modules write because it is here:
 
 - `backoffice`: `src/bin/backoffice.rs` in its standalone form, which
-  calls `plugins::backoffice_standalone`; in `plugins::admin_panels`, the
+  calls `plugins::backoffice_standalone`; with a config file, `wire = true`
+  and the same development `service_secret` in `config/development.toml`; in `plugins::admin_panels`, the
   admin's rows, tabs and journal on the binary's own client of the wire,
   and `remote_tabs_only()`; the `standalone` feature of
   `brocanth-backoffice`.
@@ -66,6 +72,8 @@ What other modules write because it is here:
 Slots:
 
 - src/plugins/mod.rs (the module list): `pub mod backoffice_standalone;`.
+- mise.toml: `[tasks.backoffice]`, `cargo run --bin backoffice`; with a
+  config file, under `<APP>_ENV=backoffice`.
 - AGENTS.md: `## The standalone backoffice binary`.
 
 ## How it runs
@@ -103,6 +111,13 @@ backoffice --backoffice.data_url=http://127.0.0.1:3002 \
 
 `backoffice --settings` prints its own sections only.
 
+In development, run `mise run serve` and `mise run backoffice` side by
+side. The task sets `<APP>_ENV=backoffice`, so the binary reads
+`config/backoffice.toml` and never `config/development.toml`, which holds
+`[db] url`. The development file of the application serves the wire with
+the same development secret. A deploy gives both binaries a secret of its
+own (`--backoffice.service_secret_file`).
+
 ## Limits
 
 - An admin line that reads application state (`ctx.db()`, a plugin's
@@ -110,18 +125,17 @@ backoffice --backoffice.data_url=http://127.0.0.1:3002 \
   Read through the tab data contract instead.
 - A tab with no data contract is left out of the binary's admin, with a
   `help:` line at its first build.
-- `config/development.toml` holds `[db] url`, so the binary refuses the
-  development environment: run it with an `<APP>_ENV` whose file holds no
-  secret of another section.
 - Staff sign in on the application, on the same host (S11). "Log out" in
   the binary is not built.
 
 ## Tests
 
 - `brocanth-backoffice`: `tests/standalone.rs` (the door on a real
-  socket), `tests/scaffold.rs` (the shape `backoffice-standalone`).
+  socket), `tests/scaffold.rs` (the shape `backoffice-standalone`, and
+  the two development files loaded as the binaries load them).
 - The generated test: both binaries in one process; with
   `BROCANTH_TEST_DATABASE_URL`, a member of staff signs in over a schema of
-  its own.
+  its own. With a config file, `Office::new` passes on
+  `config/backoffice.toml`.
 - `mise run standalone`: the two binaries live against Postgres, and the
   image. Opt-in, on the laptop.

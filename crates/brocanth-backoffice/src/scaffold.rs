@@ -27,7 +27,8 @@
 
 use brocanth_scaffold::snippet::{configurable, redact_secrets, settings_derive};
 use brocanth_scaffold::{
-    AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Setting, Slot,
+    AgentsSection, Category, ConfigSource, Contribution, Dep, Manifest, Module, Project, Scaffold,
+    Setting, Slot,
 };
 
 /// The backoffice as a second service, as a choice on the `brocanth
@@ -37,6 +38,17 @@ pub struct BackofficeService;
 
 /// Where the second binary listens when nothing says else.
 pub const DEFAULT_ADDR: &str = "127.0.0.1:3001";
+
+/// The secret both development files sign the wire with, with
+/// `backoffice-standalone`. In git, so for development only: a deploy gives
+/// both binaries a secret of its own.
+pub const DEVELOPMENT_SECRET: &str = "development only: never the secret of a deployed wire";
+
+/// The environment `mise run backoffice` runs the standalone binary in,
+/// with `backoffice-standalone`: `config/backoffice.toml`. The development
+/// file holds `[db] url`, a secret the binary refuses (docs/backoffice.md
+/// §8.9.10, answer 3).
+pub const DEVELOPMENT_ENV: &str = "backoffice";
 
 impl Module for BackofficeService {
     fn manifest(&self) -> Manifest {
@@ -96,20 +108,47 @@ impl Module for BackofficeService {
         };
         s.app_binary("backoffice", "src/bin/backoffice.rs", bin);
         s.at(Slot::PluginsMod).line("pub mod backoffice;");
-        configurable(s, project, "backoffice", "Backoffice", settings());
+        configurable(s, project, "backoffice", "Backoffice", settings(standalone));
         s.at(Slot::ServerWrap).line("backoffice::Door");
         let mut data_through = DATA_THROUGH.to_string();
         if standalone {
             data_through.push_str(REMOTE_TABS_ONLY);
         }
         s.at(Slot::AdminPanels).block(data_through);
-        s.at(Slot::MiseTasks).block(MISE_TASK.to_string());
+        // The standalone binary's task is its module's: it runs in an
+        // environment of its own.
+        if !standalone {
+            s.at(Slot::MiseTasks).block(MISE_TASK.to_string());
+        }
         s.at(Slot::AgentsSections).block(AGENTS.to_string());
     }
 }
 
-/// The `[backoffice]` section.
-fn settings() -> Vec<Setting> {
+/// The `[backoffice]` section. With `backoffice-standalone`, the
+/// development file serves the wire with [`DEVELOPMENT_SECRET`], so `mise
+/// run backoffice` works beside `mise run serve`; the plugin's defaults do
+/// not change. Without it, `wire` is written commented out: a key the two
+/// forms write with two values would stay as it was through `brocanth add`
+/// and `remove`, which never overwrite a key.
+fn settings(standalone: bool) -> Vec<Setting> {
+    let wire = Setting::bool(
+        "wire",
+        standalone,
+        "Serve the admin's rows to the backoffice binary over HTTP, at /_backoffice/wire. Needs service_secret.",
+    )
+    .note("Read by the application binary. The backoffice binary never serves it.");
+    let secret = Setting::text(
+        "service_secret",
+        if standalone { DEVELOPMENT_SECRET } else { "" },
+        "The secret both binaries sign the wire with: 32 bytes or more, such as `openssl rand -hex 32`.",
+    )
+    .optional()
+    .secret();
+    let (wire, secret) = if standalone {
+        (wire, secret.uncommented())
+    } else {
+        (wire.commented(), secret)
+    };
     vec![
         Setting::text(
             "addr",
@@ -121,12 +160,7 @@ fn settings() -> Vec<Setting> {
             true,
             "Serve the admin from the application binary too. False when the backoffice runs as its own service.",
         ),
-        Setting::bool(
-            "wire",
-            false,
-            "Serve the admin's rows to the backoffice binary over HTTP, at /_backoffice/wire. Needs service_secret.",
-        )
-        .note("Read by the application binary. The backoffice binary never serves it."),
+        wire,
         Setting::text(
             "data_url",
             "",
@@ -134,13 +168,7 @@ fn settings() -> Vec<Setting> {
         )
         .optional()
         .note("Read by src/bin/backoffice.rs only. Empty: it reads them itself, as the application does."),
-        Setting::text(
-            "service_secret",
-            "",
-            "The secret both binaries sign the wire with: 32 bytes or more, such as `openssl rand -hex 32`.",
-        )
-        .optional()
-        .secret(),
+        secret,
         Setting::integer(
             "tx_timeout_secs",
             30,
@@ -377,6 +405,9 @@ impl Module for BackofficeStandalone {
             "middleware-csrf",
             "the binary runs the CSRF hook itself, so a form the admin hands out is checked where it posts",
         )
+        .uses::<ConfigSource>(
+            "`mise run backoffice` runs the binary in an environment of its own, config/backoffice.toml, which holds none of the application's secrets",
+        )
         .adapts_to(
             "admin-model",
             "the generated test serves the admin's own source (`plugins::admin::source`)",
@@ -392,10 +423,30 @@ impl Module for BackofficeStandalone {
     }
 
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
+        let file = project.provider::<ConfigSource>().is_some();
         s.file(
             "src/plugins/backoffice_standalone/mod.rs",
-            standalone_rs(project),
+            standalone_rs(project, file),
         );
+        // In development the binary reads a file of its own: the
+        // application's holds `[db] url`, which it refuses.
+        if file {
+            let env = format!("{}_ENV", project.ident().to_uppercase());
+            s.file(
+                format!("config/{DEVELOPMENT_ENV}.toml"),
+                DEVELOPMENT_TOML
+                    .replace("@ENV@", &env)
+                    .replace("@ADDR@", DEFAULT_ADDR)
+                    .replace("@SECRET@", DEVELOPMENT_SECRET),
+            );
+            s.at(Slot::MiseTasks).block(
+                STANDALONE_MISE_TASK
+                    .replace("@ENV@", &env)
+                    .replace("@NAME@", DEVELOPMENT_ENV),
+            );
+        } else {
+            s.at(Slot::MiseTasks).block(MISE_TASK.to_string());
+        }
         s.at(Slot::PluginsMod)
             .line("pub mod backoffice_standalone;");
         s.at(Slot::AgentsSections)
@@ -404,7 +455,7 @@ impl Module for BackofficeStandalone {
 }
 
 /// `src/plugins/backoffice_standalone/mod.rs`.
-fn standalone_rs(project: &Project) -> String {
+fn standalone_rs(project: &Project, file: bool) -> String {
     let source = if project.has("admin-model") {
         "crate::plugins::admin::source(ctx.provided::<brocanth_model::Orm, _>())"
     } else {
@@ -422,13 +473,50 @@ fn standalone_rs(project: &Project) -> String {
     } else {
         String::new()
     };
+    let development = if file { STANDALONE_DEVELOPMENT_RS } else { "" };
     STANDALONE_RS
         .replace("@SOURCE@", source)
+        .replace("@DEVELOPMENT_TEST@", development)
         .replace("@DATABASE_TEST@", &database)
 }
 
 /// The plugin file of `backoffice-standalone`, with its generated test.
 const STANDALONE_RS: &str = include_str!("../templates/standalone.rs");
+
+/// The generated test of `mise run backoffice` in development, with a
+/// config file.
+const STANDALONE_DEVELOPMENT_RS: &str = include_str!("../templates/standalone_development.rs");
+
+/// The standalone binary's mise task, with a config file: the environment
+/// of its own.
+const STANDALONE_MISE_TASK: &str = r#"[tasks.backoffice]
+description = "the admin alone, as its own service, at [backoffice] addr, over the wire of `mise run serve`"
+# config/@NAME@.toml, and not config/development.toml: that file holds
+# `[db] url`, and this binary holds no secret of the application.
+env = { @ENV@ = "@NAME@" }
+run = "cargo run --bin backoffice"
+"#;
+
+/// `config/backoffice.toml`, the development file of the standalone binary.
+const DEVELOPMENT_TOML: &str = r#"# The standalone backoffice binary in development.
+# `mise run backoffice` sets $@ENV@ to `backoffice`, so
+# `src/bin/backoffice.rs` reads this file and not config/development.toml.
+#
+# The binary reads only [admin], [backoffice], [csrf] and [server]. It
+# refuses a secret of any other section, and config/development.toml holds
+# `[db] url`. A section this file leaves out takes its defaults: copy one
+# from config/development.toml to change it here.
+
+[backoffice]
+# Where this binary listens.
+addr = "@ADDR@"
+# The application of `mise run serve`, which serves the wire in development.
+data_url = "http://127.0.0.1:3000"
+# The secret config/development.toml serves the wire with. Development only:
+# a deploy gives both binaries a secret of its own, with
+# --backoffice.service_secret_file.
+service_secret = "@SECRET@"
+"#;
 
 /// The generated test's database half, with `db`.
 const STANDALONE_DATABASE_RS: &str = include_str!("../templates/standalone_database.rs");
@@ -452,8 +540,10 @@ const STANDALONE_AGENTS: &str = "\n\
     It reads only `[admin]`, `[backoffice]`, `[csrf]` and `[server]`. A flag\n\
     or a variable of any other section stops it, and so does a secret of\n\
     another section in its config file (a `[db] url`): give it an\n\
-    environment whose file holds no such secret. `--settings` shows what it\n\
-    reads.\n\
+    environment whose file holds no such secret. `mise run backoffice` runs\n\
+    it in `<APP>_ENV=backoffice`, which reads `config/backoffice.toml`, beside\n\
+    `mise run serve`, whose development file serves the wire with the same\n\
+    development secret. `--settings` shows what it reads.\n\
     \n\
     Staff sign in on the application; the backoffice's 403 page links there.\n\
     A tab with no data contract is left out of its admin, with a `help:`\n\
@@ -657,7 +747,7 @@ fn plugin_rs(project: &Project) -> String {
                 PRINCIPALS
             },
         );
-    redact_secrets(&file, &settings())
+    redact_secrets(&file, &settings(false))
 }
 
 const PLUGIN_RS: &str = r#"//! The backoffice as a service of its own (docs/backoffice.md §7).
@@ -1374,10 +1464,16 @@ mod tests {
         assert!(owned.is_some(), "the wire still holds the application");
     }
 
-    /// The wire is off by default: its path is not served, and nothing
-    /// signs an answer there.
+    /// The wire answers only while `[backoffice] wire` is on. Off, the
+    /// default, its path is not served, and nothing signs an answer there.
+    /// On, as the development file of `backoffice-standalone` has it, an
+    /// unsigned call is refused.
     #[tokio::test]
-    async fn the_wire_is_not_served_while_it_is_off() {
+    async fn the_wire_is_served_only_while_it_is_on() {
+        let wire = crate::plugins::layers()
+            .and_then(|layers| crate::plugins::backoffice_settings(&layers))
+            .expect("[backoffice] parses")
+            .wire;
         let app = Arc::new(crate::app::build().expect("the application builds"));
         let post = || brocanth_server::Request::new(Verb::Post, brocanth_backoffice::wire::PATH);
         let handler = crate::plugins::wrap(&app, {
@@ -1387,10 +1483,14 @@ mod tests {
                 async move { crate::app::handle(&app, request).await }
             }
         });
-        // Off by default: whatever the pages answer, it is not the wire.
-        let off = handler(post()).await;
-        assert_ne!(off.status, 401);
-        assert!(off
+        let answer = handler(post()).await;
+        if wire {
+            assert_eq!(answer.status, 401);
+            return;
+        }
+        // Off: whatever the pages answer, it is not the wire.
+        assert_ne!(answer.status, 401);
+        assert!(answer
             .header(brocanth_backoffice::wire::SIGNATURE_HEADER)
             .is_none());
     }
