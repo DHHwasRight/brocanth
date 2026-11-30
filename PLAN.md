@@ -1042,8 +1042,9 @@ three columns).
 
 ### ADR 16 — The backoffice wire carries the session; the application decides who asks and which rows.
 
-**Status:** accepted (2026-11-29); phases 1, 2, 3, 5 and 6 built
-(2026-11-30); phase 4, the standalone binary, not built. **Touches:**
+**Status:** accepted (2026-11-29); built (2026-11-30), phase 4, the
+standalone binary, as revised in `docs/backoffice.md` §8.9 (S19, S20).
+**Touches:**
 `brocanth-backoffice` (wire version 2: `Principals`, `Resolved`,
 `StaffCard`, `with_cookies`, `RemoteJournal`, `WireServer::listen`),
 `brocanth-admin` (`RowCheck`, `AdminConfig::into_row_check`,
@@ -1066,3 +1067,13 @@ The admin still compiles the scope (D4), so the screens do not change.
 Rejected: moving the scope to the data side (reverses D4 and saves no
 code, S7), and a claim signed by the application (a second key, and a
 token that outlives the session).
+
+The standalone binary (`backoffice-standalone`, §8.9) compiles the
+application's modules and runs none of its plugins: it opens no pool,
+reads no session store and holds no secret of the application. It
+dispatches the real route table with a context filled by hand, and asks
+the application who each session is. Reason: the admin's file names the
+developer's own code, so one copy compiled twice cannot drift, where a
+facade would. The cost: an admin line that reads application state builds
+and fails when it runs. Rejected: a facade of the names the admin's file
+uses (§8.9.1, A).

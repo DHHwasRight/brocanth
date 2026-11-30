@@ -41,6 +41,20 @@ containers, MinIO, a GCS emulator and Azurite. `mise run generated` runs on a pu
 `main`, nightly and on demand, not on a pull request. `mise run embedded`
 runs nightly and on demand only: it downloads a Postgres archive.
 
+`mise run standalone` (`scripts/standalone.sh`) is opt-in and local, not
+a CI job: run it before a merge that touches the standalone backoffice
+binary or the image (docs/backoffice.md §8.9.9). It needs Docker. It
+generates the `backoffice-standalone` shape into
+`target/generated/standalone`, runs both binaries against Postgres in a
+container (the probes, the 403 page and its sign-in link, a sign-in, the
+admin and its tabs through the backoffice, a restart of the
+application), then builds the image from `git archive HEAD` copied in as
+`vendor/brocanth` (and `../zod` as `vendor/zod`), with cargo-chef's cache
+stages taken out of the test's copy of the Dockerfile, and checks both
+containers. Commit first: the image builds the committed tree. It removes its containers, network and image;
+the base images stay in Docker's cache. `BROCANTH_STANDALONE_IMAGE=0`
+skips the image.
+
 `mise run generated` (`scripts/generated.sh`) builds and tests the
 generated projects: each crate test that calls `testing::build`, and each
 golden shape. The warm target directory is `target/generated` (the seed).

@@ -56,5 +56,12 @@ done
 # another in it. See `scripts/generated.sh`.
 [tasks.generated]
 run = "bash scripts/generated.sh"
+# The standalone backoffice binary, live (docs/backoffice.md §8.9.9): both
+# binaries of the `backoffice-standalone` shape against Postgres in a
+# container, then the image. Opt-in and local, like `embedded`: run it
+# before a merge that touches the binary or the image. It needs Docker,
+# and removes what it starts. See `scripts/standalone.sh`.
+[tasks.standalone]
+run = "bash scripts/standalone.sh"
 [tasks.ci]
 depends = ["build", "lint", "test", "scaffold", "generated"]

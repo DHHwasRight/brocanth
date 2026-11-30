@@ -56,6 +56,13 @@ Files:
   serves it (with `admin-model` it compiles `src/plugins/admin/models.rs`
   a second time).
 
+With [`backoffice-standalone`](backoffice-standalone.md),
+`src/bin/backoffice.rs` takes its standalone form: it runs no plugin of
+the application and calls `plugins::backoffice_standalone`. The lines in
+`admin_panels` then also put the admin on the binary's own client of the
+wire, and keep only the tabs that cross it (`remote_tabs_only`), and
+`brocanth-backoffice` gets its `standalone` feature.
+
 Slots:
 
 - src/plugins/mod.rs (the builder chain): the `Backoffice` plugin.

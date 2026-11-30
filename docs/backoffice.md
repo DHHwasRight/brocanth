@@ -772,9 +772,9 @@ not (§8.9).
 
 ## 8. A standalone backoffice binary
 
-Status: accepted (2026-11-29). Phases 1, 2, 3, 5 and 6 built
-(2026-11-30, §8.8); phase 4, the standalone binary, not built: a revised
-design is proposed (§8.9).
+Status: accepted (2026-11-29). Built (2026-11-30): phases 1, 2, 3, 5
+and 6 (§8.8), and phase 4, the standalone binary, as revised in §8.9
+(§8.9.11).
 The owner took every recommended answer in §8.7. ADR 16 in `PLAN.md`.
 
 This section designs the items of §7.4,
@@ -1263,10 +1263,10 @@ The owner accepted each recommended answer below (2026-11-29).
 | 1 | built | the admin's `source` (S13), the generated wire test (S14, without the database half) |
 | 2 | built | wire version 2, `Ask::Staff`, `Principals`, the caches (S4, S5, S6) |
 | 3 | built | the fingerprint, `RowCheck`, `Ask::Journal`, `next` (S7, S8, S10, S11) |
-| 4 | not built | §8.9 |
+| 4 | built | the `backoffice-standalone` module, as revised in §8.9 (§8.9.11) |
 | 5 | built | `AccountsData`, `SettingsData`, `RealtimeData`, `ApiData` (S9) |
 | 6 | built | `wire_addr`, one image, the manifest (S15, S16, S17) |
-| 7 | built for phases 1 to 6 | this section, ADR 16, the module pages |
+| 7 | built | this section, ADR 16, the module pages |
 
 What exists:
 
@@ -1356,12 +1356,13 @@ Choices the code made:
 
 ### 8.9 Phase 4, revised
 
-Status: accepted (2026-11-30), not built yet. The owner took every
-recommended answer in §8.9.10; answers 4 and 5 run on the laptop, not
-in remote CI.
+Status: built (2026-11-30): steps 1 to 7 of §8.9.8. §8.9.11 records the
+choices the code made. The owner took every recommended answer in
+§8.9.10 (2026-11-30); answers 4 and 5 run on the laptop, not in remote
+CI.
 
-Status: proposed (2026-11-30), for the owner. Phase 4 is not started.
-File:line references are to `f65d431e`. "The generated project" is a
+The text below is the design as the owner accepted it. File:line
+references are to `f65d431e`. "The generated project" is a
 `backoffice` project with `superuser`, `admin-model`, `rls`, `flags` and
 `openapi`, generated with the CLI of that commit.
 
@@ -1549,7 +1550,9 @@ S18 needs a retry, so the client keeps only a passing `Hello`.
 #### 8.9.8 Steps
 
 Each step ends with the workspace gate green. A step that touches a shape
-builds it with `BROCANTH_BUILD=1`.
+builds it with `BROCANTH_BUILD=1`. All seven are built (2026-11-30);
+steps 3 and 4 went in one commit, because the generated test is in the
+file step 3 writes.
 
 | Step | Work | Ends with | Hours |
 |---|---|---|---|
@@ -1658,3 +1661,113 @@ merge that touches the binary, not nightly remote jobs.
    lists no model. Recommended: leave it to a project test over
    `wire_source`; the standalone shape's database test reads the roles tab
    instead, which needs no model.
+
+#### 8.9.11 Built (2026-11-30)
+
+What exists:
+
+- `brocanth-auth`: `Staff::from_parts`, `ResolvedStaff` (S4, S19).
+- `brocanth-admin`: `AdminConfig::remote_tabs_only` (S20).
+- `brocanth-backoffice`: `WireClient::{hello_again, has_welcome}`, and a
+  client that keeps only a passing `Hello` (S18); `standalone` (feature
+  `standalone`): `Door`, `refuse_foreign`, `foreign_flag`, `reads`,
+  `sign_in_link`, `building`, `building_client`, `OWN_SECTIONS`.
+- `brocanth-config`: `Layers::only`, so `--settings` prints the binary's
+  sections and no other.
+- The module `backoffice-standalone`, part of `backoffice` and off. It
+  writes `src/plugins/backoffice_standalone/mod.rs`; with it, `backoffice`
+  writes the standalone `src/bin/backoffice.rs`, `superuser` writes S19,
+  and `docker-kubernetes` gives the backoffice's container no
+  observability variable. `brocanth add` and `remove` change the binary's
+  form; an edited superuser file keeps its edit, and the lines are
+  printed.
+- Tests: `tests/standalone.rs` (the door on a real socket), the shape
+  `backoffice-standalone` and its generated test, the add and remove
+  round trip, `mise run standalone` (the live run and the image).
+
+Choices the code made:
+
+1. **Where the binary's code lives.** In
+   `src/plugins/backoffice_standalone/mod.rs`, a plugin file the
+   developer owns, and not in `src/bin/backoffice.rs`. The binary has
+   `test = false`, so a test reaches the handler only from the
+   application's crate. The binary is its `mod` lines and `main`.
+2. **One client of the wire.** `plugins::backoffice::wire_client` picks a
+   client by the binary's name at compile time, so a test in the
+   application's crate could not put the admin on the wire. The binary
+   builds the admin's route table inside `standalone::building(client,
+   ..)`, and the standalone lines of `plugins::admin_panels` (an owned
+   file) put the rows, the tabs and the journal on that client. The door
+   and the admin share one `Hello` and one card cache. The backoffice's
+   plugin file does not change.
+3. **`remote_tabs_only` is applied at build.** The admin drops the tabs
+   in `Admin::try_new`, as it applies `panels_through`; the configuration
+   keeps them, so the fingerprint of S7 is the same in both binaries. The
+   line is logged when the admin is first built, at the first request
+   after the binary is ready.
+4. **What it needs.** `superuser` (S1) and `middleware-csrf`: the binary
+   runs the CSRF hook, which reads `[csrf]`.
+5. **The settings refusal (3a).** It reads where the merged value came
+   from (`Config::provenance`): a flag or a variable of another section
+   stops the start, and so does a secret of another section from any
+   layer. The binary's own `--help` lists its sections only; a flag of
+   another section on its command line is refused before the loader runs.
+   `--settings` prints no defaults: the generated `defaults()` is private
+   to `src/plugins/mod.rs`.
+6. **The door.** `Hello` goes every 5 s for as long as the binary runs,
+   not only until it passes, so `/readyz` follows a stopped application.
+   A wire failure on one request is a 503 with the error's `help:` line.
+   The 403 page has `cache-control: no-store`; `next` carries the path and
+   the query, percent-encoded.
+7. **The serve loop.** The binary's own: it binds `[backoffice] addr`,
+   stops accepting on SIGTERM or SIGINT, and waits `[server]
+   shutdown_grace_secs` for open requests. There is no plugin to stop.
+8. **The manifest.** With `backoffice-standalone`, the backoffice's
+   container has no `<APP>_OBSERVABILITY__` variable: the binary answers
+   its probes itself, and refuses a variable of a section it does not
+   read.
+9. **Goldens.** Every golden that holds an `AGENTS.md` changes by one
+   word: the brief lists every absent module, and `backoffice-standalone`
+   is one more. Nothing else in the 4 backoffice goldens and the 32 CLI
+   goldens changes. `everything` leaves the module out, as it leaves out
+   `storage-index`.
+10. **The generated test.** Without a database, the application's half
+    serves the wire with no plugin's handle on the context, so each tab
+    answers at once and that answer crosses. With
+    `BROCANTH_TEST_DATABASE_URL`, `app::build` would read `[db]` from the
+    config file, so the test builds the auth services over a schema of its
+    own, signs the superuser in through them, follows the 403 page's link
+    on the application (200), and reads the index and the roles tab
+    through the binary.
+11. **The live run.** The backoffice runs from a directory with no config
+    file and with only `PATH` and `HOME` in its environment; the
+    application runs in the development environment. Past §8.9.9, it also
+    reads the roles, flags and api tabs through the backoffice, and checks
+    that a `[db]` flag stops the backoffice with a `help:` line.
+12. **The image test.** Two changes from §8.9.9, both in the test's copy
+    of the project and none in the CLI. The workspace takes `zod` from a
+    sibling checkout, so `zod` goes in too, at `vendor/zod`. And
+    cargo-chef's recipe holds no path dependency outside the project's
+    workspace, so `cargo chef cook` cannot find the vendored crates: the
+    test's copy of the Dockerfile drops the two cache stages. The builder's
+    `cargo build --bin my-blog --bin backoffice` and the runtime stage are
+    the generated lines; the goldens check the rest. The application's
+    container runs in the image's development environment, because in
+    production its mail refuses the `log` transport and the test has no
+    SMTP server; the backoffice's container keeps production.
+
+Left open, for the owner:
+
+- `config/development.toml` holds `[db] url`, a secret of another
+  section, so the binary refuses the development environment, and
+  `mise run backoffice` fails in a project with `backoffice-standalone`.
+  Answer 3 of §8.9.10 says so. A development file without the URL, or an
+  environment of the backoffice's own, would change it.
+- "Log out" in the binary (answer 6) is not built.
+- Found by the live run, from phase 6: with `wire_addr`, the
+  application's stop on SIGTERM ends with "a request still holds the
+  application, so no plugin stopped" and exit 1. The wire's own listener
+  is a task that holds the application, and nothing stops it.
+- The generated Dockerfile cannot build a project whose brocanth crates
+  are path dependencies (12 above): a release image is built from the
+  git dependencies.
