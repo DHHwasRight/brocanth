@@ -19,6 +19,15 @@
 //! `brocanth_db::embedded_pins`, so the build fails on any other file
 //! before brocanth-db's build script checks it again.
 //!
+//! With `backoffice`, one image holds both binaries (docs/backoffice.md
+//! §8, S15): the builder builds `backoffice` too, the runtime copies it,
+//! and `<APP>_BACKOFFICE__ADDR=0.0.0.0:3000` makes it listen where the
+//! application does, so `EXPOSE` and the `HEALTHCHECK` hold for both. The
+//! manifest then runs it as a second Deployment beside the application,
+//! with the wire on a listener of its own, the service secret as a mounted
+//! file, and an Ingress that routes the admin's mount to it (S16, S17). It
+//! downloads nothing new, so the download rule adds no hash.
+//!
 //! The Kubernetes manifest names its objects with `@K8S_NAME@`: the project
 //! name with `_` replaced by `-`, because a Kubernetes object name and a
 //! container name must be DNS labels and `blog_2` is not one.
@@ -51,6 +60,10 @@ impl Module for Docker {
             "db-embedded-prod",
             "the binary bundles the pinned Postgres archive (ADD --checksum), and the data directory is a VOLUME",
         )
+        .adapts_to(
+            "backoffice",
+            "the image builds and holds `backoffice` too, listening on 3000 like the application",
+        )
     }
 
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
@@ -73,6 +86,19 @@ impl Module for Docker {
             .replace("@POSTGRES_BUNDLE@", &pick(POSTGRES_BUNDLE))
             .replace("@POSTGRES_VOLUME@", &pick(POSTGRES_VOLUME))
             .replace("@POSTGRES_ENV@", &pick(POSTGRES_ENV));
+        let backoffice = project.has("backoffice");
+        let office = |text: &str| {
+            if backoffice {
+                text.to_string()
+            } else {
+                String::new()
+            }
+        };
+        let dockerfile = dockerfile
+            .replace("@BACKOFFICE_RUN@", &office(BACKOFFICE_RUN))
+            .replace("@BACKOFFICE_BIN@", &office(" --bin backoffice"))
+            .replace("@BACKOFFICE_COPY@", &office(BACKOFFICE_COPY))
+            .replace("@BACKOFFICE_ENV@", &office(BACKOFFICE_ENV));
         s.file(
             "Dockerfile",
             fill(&dockerfile, project).replace("@CURL@", curl),
@@ -152,6 +178,18 @@ VOLUME /var/lib/@NAME@
 /// The runtime's environment: `[db_embedded] dir` on the volume.
 const POSTGRES_ENV: &str = " \\\n    @UPPER@_DB_EMBEDDED__DIR=/var/lib/@NAME@";
 
+/// The header's line for the second container, with `backoffice`.
+const BACKOFFICE_RUN: &str = "
+#   docker run --rm -p 3001:3000 @NAME@ /app/backoffice    # the backoffice alone";
+
+/// The runtime's copy of the second binary, with `backoffice`.
+const BACKOFFICE_COPY: &str =
+    "COPY --from=builder /app/target/release/backoffice /app/backoffice\n";
+
+/// The runtime's environment, with `backoffice`: the second binary listens
+/// where the application does, inside its own container (S15).
+const BACKOFFICE_ENV: &str = " \\\n    @UPPER@_BACKOFFICE__ADDR=0.0.0.0:3000";
+
 /// The development server's directory, out of the build context.
 const POSTGRES_IGNORE: &str = "/tmp/postgres\n";
 
@@ -180,6 +218,10 @@ impl Module for Kubernetes {
             "observability-metrics",
             "/metrics moves to port 9090, which the Service does not expose",
         )
+        .adapts_to(
+            "backoffice",
+            "a second Deployment runs `backoffice`, the wire has a listener and a Service of its own, and an Ingress routes the admin's mount to it",
+        )
     }
 
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
@@ -188,7 +230,25 @@ impl Module for Kubernetes {
         } else {
             ""
         };
-        let yaml = KUBERNETES_YAML.replace("@METRICS@", metrics);
+        let backoffice = project.has("backoffice");
+        let office = |text: &str| {
+            if backoffice {
+                text.to_string()
+            } else {
+                String::new()
+            }
+        };
+        let yaml = KUBERNETES_YAML
+            .replace("@METRICS@", metrics)
+            .replace("@APP_ARGS@", &office(APP_ARGS))
+            .replace("@APP_WIRE_PORT@", &office(APP_WIRE_PORT))
+            .replace("@SECRET_MOUNT@", &office(SECRET_MOUNT))
+            .replace("@SECRET_VOLUME@", &office(SECRET_VOLUME))
+            .replace("@BACKOFFICE_HEAD@", &office(BACKOFFICE_HEAD))
+            .replace(
+                "@BACKOFFICE_OBJECTS@",
+                &office(&BACKOFFICE_OBJECTS.replace("@METRICS@", metrics)),
+            );
         s.file("deploy/kubernetes.yaml", fill(&yaml, project));
     }
 }
@@ -217,12 +277,177 @@ const METRICS_ENV: &str = "            - name: @UPPER@_OBSERVABILITY__METRICS_BI
               value: \"0.0.0.0:9090\"
 ";
 
+/// The application's arguments, with `backoffice`: it serves the wire on
+/// its own listener and hands the admin's mount to the backoffice (S16,
+/// S17). The secret is a file, never a value flag (W3).
+const APP_ARGS: &str = r#"          args:
+            - serve
+            - --backoffice.wire=true
+            - --backoffice.embedded=false
+            - --backoffice.wire_addr=0.0.0.0:3002
+            - --backoffice.service_secret_file=/run/secrets/backoffice
+"#;
+
+/// The application's wire port, with `backoffice`.
+const APP_WIRE_PORT: &str = r#"            - name: wire
+              containerPort: 3002
+"#;
+
+/// The service secret, mounted as a file, in each container that signs the
+/// wire.
+const SECRET_MOUNT: &str = r#"          volumeMounts:
+            - name: backoffice-secret
+              mountPath: /run/secrets/backoffice
+              subPath: service_secret
+              readOnly: true
+"#;
+
+/// The Secret the mount reads, in each pod that signs the wire.
+const SECRET_VOLUME: &str = r#"      volumes:
+        - name: backoffice-secret
+          secret:
+            secretName: @K8S_NAME@-backoffice
+"#;
+
+/// The header's lines for the backoffice, with `backoffice`.
+const BACKOFFICE_HEAD: &str = r#"#
+# With the backoffice, the admin runs as a service of its own
+# (docs/backoffice.md §8): a second Deployment of the same image runs
+# `/app/backoffice`, and reads the admin's rows over the wire, which the
+# application serves on port 3002 alone. Both sign the wire with one
+# secret, mounted as a file. Make it once:
+#
+#   kubectl create secret generic @K8S_NAME@-backoffice #     --from-literal=service_secret="$(openssl rand -hex 32)"
+"#;
+
+/// The backoffice's Deployment, its Service, the wire's Service and the
+/// Ingress, with `backoffice` (S16, S17).
+const BACKOFFICE_OBJECTS: &str = r#"---
+# The backoffice: the same image, the second binary. Its only state is a
+# short cache of members of staff, so more replicas are safe. It answers
+# `/up` while it runs and `/readyz` only while the application's wire
+# answers, so it starts before the application and stays unready until then.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: @K8S_NAME@-backoffice
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: @K8S_NAME@-backoffice
+  template:
+    metadata:
+      labels:
+        app: @K8S_NAME@-backoffice
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: @K8S_NAME@-backoffice
+          image: @NAME@:latest
+          command: ["/app/backoffice"]
+          args:
+            - --backoffice.data_url=http://@K8S_NAME@-wire:3002
+            - --backoffice.service_secret_file=/run/secrets/backoffice
+          ports:
+            - name: http
+              containerPort: 3000
+          env:
+            - name: @UPPER@_SERVER__SHUTDOWN_GRACE_SECS
+              value: "25"
+            - name: @UPPER@_OBSERVABILITY__DRAIN_DELAY_SECS
+              value: "5"
+            - name: @UPPER@_OBSERVABILITY__LIVE_PATH
+              value: /up
+            - name: @UPPER@_OBSERVABILITY__READY_PATH
+              value: /readyz
+@METRICS@          livenessProbe:
+            httpGet:
+              path: /up
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 3
+          volumeMounts:
+            - name: backoffice-secret
+              mountPath: /run/secrets/backoffice
+              subPath: service_secret
+              readOnly: true
+      volumes:
+        - name: backoffice-secret
+          secret:
+            secretName: @K8S_NAME@-backoffice
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: @K8S_NAME@-backoffice
+spec:
+  selector:
+    app: @K8S_NAME@-backoffice
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+# The wire, inside the cluster only. A held transaction lives in one
+# application pod, so the backoffice keeps talking to the pod that holds it.
+apiVersion: v1
+kind: Service
+metadata:
+  name: @K8S_NAME@-wire
+spec:
+  selector:
+    app: @K8S_NAME@
+  sessionAffinity: ClientIP
+  ports:
+    - name: wire
+      port: 3002
+      targetPort: wire
+---
+# One host: the admin's mount goes to the backoffice and every other path
+# to the application, so the session cookie the application sets reaches
+# both. `/admin` is `mount_at` in src/modules/admin.rs; keep them the same.
+# No ingress class is set: set the one your cluster runs.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: @K8S_NAME@
+spec:
+  rules:
+    - host: @K8S_NAME@.example.com
+      http:
+        paths:
+          - path: /admin
+            pathType: Prefix
+            backend:
+              service:
+                name: @K8S_NAME@-backoffice
+                port:
+                  name: http
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: @K8S_NAME@
+                port:
+                  name: http
+"#;
+
 const DOCKERFILE: &str = r#"# syntax=docker/dockerfile:1
 #
 # The image of @TITLE@.
 #
 #   docker build -t @NAME@ .
-#   docker run --rm -p 3000:3000@POSTGRES_RUN@ @NAME@
+#   docker run --rm -p 3000:3000@POSTGRES_RUN@ @NAME@@BACKOFFICE_RUN@
 #
 # Three stages. `planner` reduces the manifests to a recipe. `builder` builds
 # the dependencies from the recipe, in a layer that stays cached until
@@ -248,7 +473,7 @@ FROM chef AS builder
 COPY --from=planner /app/recipe.json recipe.json
 @POSTGRES_BUNDLE@RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .
-RUN cargo build --release --bin @NAME@ \
+RUN cargo build --release --bin @NAME@@BACKOFFICE_BIN@ \
  && mkdir -p config migrations
 
 FROM debian:bookworm-slim AS runtime
@@ -259,7 +484,7 @@ RUN apt-get update \
 RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin app
 @POSTGRES_VOLUME@WORKDIR /app
 COPY --from=builder /app/target/release/@NAME@ /app/@NAME@
-COPY --from=builder /app/config /app/config
+@BACKOFFICE_COPY@COPY --from=builder /app/config /app/config
 COPY --from=builder /app/migrations /app/migrations
 USER 10001
 
@@ -267,7 +492,7 @@ USER 10001
 # config/production.toml, and a variable such as `$@UPPER@_DB__URL`
 # overrides one key of it.
 ENV @UPPER@_ADDR=0.0.0.0:3000 \
-    @UPPER@_ENV=production@POSTGRES_ENV@
+    @UPPER@_ENV=production@POSTGRES_ENV@@BACKOFFICE_ENV@
 EXPOSE 3000
 
 # `/up` is the liveness probe of `observability-health`. With that module,
@@ -301,7 +526,7 @@ const KUBERNETES_YAML: &str = r#"# A minimal deployment of this image. Change th
 #      `shutdown_grace_secs` (25) to finish, then the plugins stop.
 #   3. terminationGracePeriodSeconds (30) is the hard limit: SIGKILL. It is
 #      above the 25, so a clean drain never meets it.
-apiVersion: apps/v1
+@BACKOFFICE_HEAD@apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: @K8S_NAME@
@@ -322,10 +547,10 @@ spec:
       containers:
         - name: @K8S_NAME@
           image: @NAME@:latest
-          ports:
+@APP_ARGS@          ports:
             - name: http
               containerPort: 3000
-          env:
+@APP_WIRE_PORT@          env:
             - name: @UPPER@_SERVER__SHUTDOWN_GRACE_SECS
               value: "25"
             - name: @UPPER@_OBSERVABILITY__DRAIN_DELAY_SECS
@@ -353,7 +578,7 @@ spec:
             periodSeconds: 2
             timeoutSeconds: 3
             failureThreshold: 3
----
+@SECRET_MOUNT@@SECRET_VOLUME@---
 apiVersion: v1
 kind: Service
 metadata:
@@ -365,7 +590,7 @@ spec:
     - name: http
       port: 80
       targetPort: http
-"#;
+@BACKOFFICE_OBJECTS@"#;
 
 #[cfg(test)]
 mod tests {
@@ -415,6 +640,121 @@ mod tests {
         assert!(with.contains("BLOG_OBSERVABILITY__METRICS_BIND"), "{with}");
         let without = written(&Kubernetes, "blog", &["observability-health"], YAML);
         assert!(!without.contains("METRICS_BIND"), "{without}");
+    }
+
+    #[test]
+    fn with_the_backoffice_one_image_holds_both_binaries() {
+        let with = written(&Docker, "blog", &["admin", "backoffice"], "Dockerfile");
+        assert!(
+            with.contains("cargo build --release --bin blog --bin backoffice"),
+            "{with}"
+        );
+        assert!(
+            with.contains("COPY --from=builder /app/target/release/backoffice /app/backoffice"),
+            "{with}"
+        );
+        assert!(
+            with.contains("BLOG_BACKOFFICE__ADDR=0.0.0.0:3000"),
+            "{with}"
+        );
+        assert!(with.contains("EXPOSE 3000"), "{with}");
+        assert!(!with.contains('@'), "a placeholder was left behind: {with}");
+        let without = written(&Docker, "blog", &["admin"], "Dockerfile");
+        assert!(!without.contains("backoffice"), "{without}");
+    }
+
+    /// Each YAML document of the manifest, parsed.
+    fn documents(yaml: &str) -> Vec<saphyr::Yaml<'_>> {
+        use saphyr::LoadableYamlNode as _;
+        saphyr::Yaml::load_from_str(yaml).expect("the manifest parses")
+    }
+
+    fn kinds(docs: &[saphyr::Yaml<'_>]) -> Vec<(String, String)> {
+        docs.iter()
+            .map(|doc| {
+                (
+                    doc["kind"].as_str().unwrap_or_default().to_string(),
+                    doc["metadata"]["name"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn with_the_backoffice_the_manifest_runs_it_beside_the_application() {
+        let on = ["observability-health", "admin", "backoffice"];
+        let yaml = written(&Kubernetes, "blog", &on, YAML);
+        assert!(!yaml.contains('@'), "a placeholder was left behind: {yaml}");
+        let docs = documents(&yaml);
+        let found = kinds(&docs);
+        let want = [
+            ("Deployment", "blog"),
+            ("Service", "blog"),
+            ("Deployment", "blog-backoffice"),
+            ("Service", "blog-backoffice"),
+            ("Service", "blog-wire"),
+            ("Ingress", "blog"),
+        ];
+        assert_eq!(
+            found,
+            want.iter()
+                .map(|(k, n)| (k.to_string(), n.to_string()))
+                .collect::<Vec<_>>()
+        );
+        // The same probes and drain timings on both Deployments.
+        let probes = |doc: &saphyr::Yaml<'_>| {
+            let spec = &doc["spec"]["template"]["spec"];
+            let container = &spec["containers"][0];
+            (
+                spec["terminationGracePeriodSeconds"].as_integer(),
+                container["readinessProbe"]["timeoutSeconds"].as_integer(),
+                container["readinessProbe"]["failureThreshold"].as_integer(),
+                container["livenessProbe"]["httpGet"]["path"]
+                    .as_str()
+                    .map(str::to_string),
+            )
+        };
+        assert_eq!(probes(&docs[0]), probes(&docs[2]));
+        // The secret is a mounted file in both, and never a value flag.
+        for doc in [&docs[0], &docs[2]] {
+            let spec = &doc["spec"]["template"]["spec"];
+            assert_eq!(
+                spec["volumes"][0]["secret"]["secretName"].as_str(),
+                Some("blog-backoffice")
+            );
+            assert_eq!(
+                spec["containers"][0]["volumeMounts"][0]["mountPath"].as_str(),
+                Some("/run/secrets/backoffice")
+            );
+        }
+        assert!(yaml.contains("--backoffice.service_secret_file=/run/secrets/backoffice"));
+        assert!(!yaml.contains("--backoffice.service_secret="), "{yaml}");
+        assert!(
+            yaml.contains("--backoffice.wire_addr=0.0.0.0:3002"),
+            "{yaml}"
+        );
+        assert_eq!(
+            docs[4]["spec"]["sessionAffinity"].as_str(),
+            Some("ClientIP")
+        );
+        assert_eq!(
+            docs[2]["spec"]["template"]["spec"]["containers"][0]["command"][0].as_str(),
+            Some("/app/backoffice")
+        );
+        let paths = &docs[5]["spec"]["rules"][0]["http"]["paths"];
+        assert_eq!(paths[0]["path"].as_str(), Some("/admin"));
+        assert_eq!(
+            paths[0]["backend"]["service"]["name"].as_str(),
+            Some("blog-backoffice")
+        );
+
+        // Without the backoffice: one Deployment and one Service.
+        let plain = written(&Kubernetes, "blog", &["observability-health"], YAML);
+        assert_eq!(kinds(&documents(&plain)).len(), 2);
+        assert!(!plain.contains("backoffice"), "{plain}");
     }
 
     #[test]

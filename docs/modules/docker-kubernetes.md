@@ -28,7 +28,7 @@ An option is set at build time in `src/modules/docker_kubernetes.rs`. A setting 
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`observability-metrics`](observability-metrics.md): /metrics moves to port 9090, which the Service does not expose |
+| Adapts to | [`observability-metrics`](observability-metrics.md): /metrics moves to port 9090, which the Service does not expose; [`backoffice`](backoffice.md): a second Deployment runs `backoffice`, the wire has a listener and a Service of its own, and an Ingress routes the admin's mount to it |
 | Contributes | none |
 | Collects | none |
 | Exports | none |

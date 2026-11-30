@@ -1251,3 +1251,31 @@ async fn each_tab_serves_itself_over_the_wire() {
     assert_eq!(saved.status(), 303);
     assert_eq!(flags.rule("beta"), Some(Rule::percent(25)));
 }
+
+/// `[backoffice] wire_addr`: the wire answers on a listener of its own, and
+/// nothing else does there (docs/backoffice.md §8, S17).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_wire_answers_on_its_own_listener() {
+    let server = application(Arc::new(Fixture::blog()));
+    let (addr, stopper) = server.listen("127.0.0.1:0").await.expect("it listens");
+    let base = format!("http://{addr}");
+    let client = WireClient::connect(&base, secret())
+        .await
+        .expect("it connects");
+    assert!(client.check().is_ok());
+    let other = reqwest::get(format!("{base}/admin")).await.unwrap();
+    assert_eq!(other.status().as_u16(), 404);
+
+    // A taken address is refused, with what to do.
+    let Err(taken) = application(Arc::new(Fixture::blog()))
+        .listen(&addr.to_string())
+        .await
+    else {
+        panic!("the address is taken");
+    };
+    assert!(
+        taken.contains("help: set --backoffice.wire_addr"),
+        "{taken}"
+    );
+    stopper.stop();
+}

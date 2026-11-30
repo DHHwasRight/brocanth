@@ -144,6 +144,9 @@ serde_json = "1"
 # a scaffold that fails on a train.
 
 [dev-dependencies]
+# The manifest's YAML documents, parsed in the docker module's tests: the
+# parser `brocanth-config` reads YAML with, already in the lock file.
+saphyr = { version = "0.2", default-features = false }
 # `testing::check_module`, so the CLI holds its own modules to the manifest
 # rules through the check a module crate runs.
 brocanth-scaffold = { workspace = true, features = ["testing"] }

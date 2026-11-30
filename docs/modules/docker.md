@@ -28,7 +28,7 @@ An option is set at build time in `src/modules/docker.rs`. A setting is read at 
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`observability-health`](observability-health.md): the HEALTHCHECK fails on a non-2xx answer from /up (curl -f); [`db-embedded-prod`](db-embedded-prod.md): the binary bundles the pinned Postgres archive (ADD --checksum), and the data directory is a VOLUME |
+| Adapts to | [`observability-health`](observability-health.md): the HEALTHCHECK fails on a non-2xx answer from /up (curl -f); [`db-embedded-prod`](db-embedded-prod.md): the binary bundles the pinned Postgres archive (ADD --checksum), and the data directory is a VOLUME; [`backoffice`](backoffice.md): the image builds and holds `backoffice` too, listening on 3000 like the application |
 | Contributes | none |
 | Collects | none |
 | Exports | none |

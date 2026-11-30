@@ -35,7 +35,7 @@ An option is set at build time in `src/modules/backoffice.rs`. A setting is read
 | Exports | none |
 | Hooks | none |
 | Options (build time) | none |
-| Settings (run time) | `[backoffice]`: `addr`, `embedded`, `wire`, `data_url`, `service_secret` (secret), `tx_timeout_secs`, `tx_max`, `staff_ttl_secs` |
+| Settings (run time) | `[backoffice]`: `addr`, `embedded`, `wire`, `data_url`, `service_secret` (secret), `tx_timeout_secs`, `tx_max`, `wire_addr`, `staff_ttl_secs` |
 <!-- end generated: capabilities -->
 
 ## What it writes

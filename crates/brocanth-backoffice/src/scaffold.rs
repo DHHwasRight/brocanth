@@ -132,6 +132,13 @@ fn settings() -> Vec<Setting> {
             32,
             "The most transactions the application holds open for the wire at once.",
         ),
+        Setting::text(
+            "wire_addr",
+            "",
+            "Serve the wire on a listener of its own, such as 0.0.0.0:3002, and not on the public one.",
+        )
+        .optional()
+        .note("Read by the application binary with wire on. Empty: the wire answers on the public listener."),
         Setting::integer(
             "staff_ttl_secs",
             5,
@@ -487,6 +494,9 @@ pub struct Settings {
     /// Seconds each binary keeps a member of staff the wire resolved. 0
     /// asks the application each time.
     pub staff_ttl_secs: u64,
+    /// Where the application serves the wire alone, on a listener of its
+    /// own. `None`: on the public listener.
+    pub wire_addr: Option<String>,
 }
 
 impl Default for Settings {
@@ -500,6 +510,7 @@ impl Default for Settings {
             tx_timeout_secs: 30,
             tx_max: 32,
             staff_ttl_secs: 5,
+            wire_addr: None,
         }
     }
 }
@@ -511,6 +522,8 @@ struct Chosen {
     wire: Option<(ServiceSecret, Duration, usize)>,
     /// How long the wire keeps a member of staff it resolved.
     staff_ttl: Duration,
+    /// Where the wire answers alone, when not on the public listener.
+    wire_addr: Option<String>,
 }
 
 /// Checks `[backoffice]` when the application is built, in both binaries,
@@ -559,10 +572,26 @@ impl Plugin for Backoffice {
             _ => None,
         };
         let staff_ttl = Duration::from_secs(settings.staff_ttl_secs);
+        // The wire's own listener (docs/backoffice.md §8, S17): an address
+        // that is not one stops the start.
+        let wire_addr = settings
+            .wire_addr
+            .clone()
+            .filter(|addr| !addr.trim().is_empty());
+        if let Some(addr) = &wire_addr {
+            addr.parse::<std::net::SocketAddr>().map_err(|_| {
+                PluginError::new(format!(
+                    "`[backoffice] wire_addr` is {addr:?}, which is not an address and a port\n\
+                     help: set it to where the wire listens alone, such as 0.0.0.0:3002, or \
+                     leave it empty to serve the wire on the public listener"
+                ))
+            })?;
+        }
         lc.services_mut().insert(Chosen {
             gate,
             wire,
             staff_ttl,
+            wire_addr,
         });
         Ok(())
     }
@@ -694,15 +723,17 @@ impl ServerWrap for Door {
         let gate = chosen.gate.clone();
         let wire = chosen.wire.clone();
         let staff_ttl = chosen.staff_ttl;
+        let wire_addr = chosen.wire_addr.clone();
         // Built by the first call, when the plugins have started and the
         // admin's source can be reached. This application's, not the
         // process's.
         let server: Arc<OnceLock<WireServer>> = Arc::default();
-        let app = Arc::clone(app);
-        Arc::new(move |request: brocanth_server::Request| -> Answer {
-            if let Some((secret, timeout, max)) = &wire {
-                if request.path == brocanth_backoffice::wire::PATH {
-                    let server = server
+        let wire_server: Arc<dyn Fn() -> Option<WireServer> + Send + Sync> = {
+            let app = Arc::clone(app);
+            Arc::new(move || {
+                let (secret, timeout, max) = wire.as_ref()?;
+                Some(
+                    server
                         .get_or_init(|| {
                             let ctx = wire_ctx(&app);
                             // The admin's configuration, built a second
@@ -722,7 +753,47 @@ impl ServerWrap for Door {
                                 .staff_ttl(staff_ttl);
                             serve_panels(rows, &ctx)
                         })
-                        .clone();
+                        .clone(),
+                )
+            })
+        };
+        // With `wire_addr`, the wire answers on a listener of its own, and
+        // the public one does not serve it (docs/backoffice.md §8, S17).
+        let public_wire = wire_addr.is_none();
+        if let (Some(addr), Some(_)) = (wire_addr, &chosen.wire) {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let wire_server = Arc::clone(&wire_server);
+                runtime.spawn(async move {
+                    let listening = match brocanth_server::Server::bind(&addr).await {
+                        Ok(listening) => listening,
+                        Err(e) => {
+                            crate::plugins::say!(
+                                error,
+                                "error: the backoffice wire could not listen at {addr}: {e}\n\
+                                 help: set --backoffice.wire_addr to a free address"
+                            );
+                            return;
+                        }
+                    };
+                    let _ = listening
+                        .run(move |request| {
+                            let server = wire_server();
+                            async move {
+                                match server {
+                                    Some(server) if server.answers(&request.path) => {
+                                        server.handle(request).await
+                                    }
+                                    _ => brocanth_server::Response::text(404, "Not Found"),
+                                }
+                            }
+                        })
+                        .await;
+                });
+            }
+        }
+        Arc::new(move |request: brocanth_server::Request| -> Answer {
+            if public_wire && request.path == brocanth_backoffice::wire::PATH {
+                if let Some(server) = wire_server() {
                     return Box::pin(async move { server.handle(request).await });
                 }
             }
@@ -853,6 +924,26 @@ mod tests {
         };
         let error = error.to_string();
         assert!(error.contains("service_secret_file"), "{error}");
+    }
+
+    /// A `wire_addr` that is not an address stops the start, with what to
+    /// do (docs/backoffice.md §8, S17).
+    #[test]
+    fn a_wire_addr_that_is_not_an_address_stops_the_start() {
+        use brocanth::plugin_api::Plugin as _;
+        let settings = super::Settings {
+            wire_addr: Some("not an address".to_string()),
+            ..super::Settings::default()
+        };
+        let built = brocanth::plugin_app::AppBuilder::new()
+            .plugin(super::Backoffice::new(settings))
+            .build();
+        let Err(error) = built else {
+            panic!("a bad wire_addr must not build");
+        };
+        let error = error.to_string();
+        assert!(error.contains("wire_addr"), "{error}");
+        assert!(error.contains("help:"), "{error}");
     }
 
     /// Both binaries' halves in one test, with the wire on: the

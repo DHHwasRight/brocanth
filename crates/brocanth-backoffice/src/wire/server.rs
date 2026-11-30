@@ -216,6 +216,41 @@ impl WireServer {
         path == PATH
     }
 
+    /// Serves the wire alone on a listener of its own at `addr`:
+    /// `[backoffice] wire_addr` (docs/backoffice.md §8, S17). Every other
+    /// path answers 404 there. The listener runs on the current runtime
+    /// until the answered stopper stops it.
+    ///
+    /// # Errors
+    ///
+    /// When `addr` cannot be bound, with a `help:` line.
+    pub async fn listen(
+        self,
+        addr: &str,
+    ) -> Result<(std::net::SocketAddr, brocanth_server::Stopper), String> {
+        let listening = brocanth_server::Server::bind(addr).await.map_err(|e| {
+            format!(
+                "the backoffice wire could not listen at {addr}: {e}\n\
+                 help: set --backoffice.wire_addr to a free address, such as 0.0.0.0:3002"
+            )
+        })?;
+        let local = listening
+            .local_addr()
+            .map_err(|e| format!("the backoffice wire's listener has no address: {e}"))?;
+        let stopper = listening.stopper();
+        tokio::spawn(listening.run(move |request| {
+            let server = self.clone();
+            async move {
+                if server.answers(&request.path) {
+                    server.handle(request).await
+                } else {
+                    Response::text(404, "Not Found")
+                }
+            }
+        }));
+        Ok((local, stopper))
+    }
+
     /// How many transactions are open now.
     pub fn open_transactions(&self) -> usize {
         lock(&self.inner.held).len()

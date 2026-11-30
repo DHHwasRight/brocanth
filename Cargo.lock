@@ -985,6 +985,7 @@ dependencies = [
  "cargo_metadata",
  "clap",
  "ratatui",
+ "saphyr",
  "serde",
  "serde_json",
  "toml_edit",
