@@ -115,6 +115,21 @@ brocanth = { workspace = true, optional = true }
 http = { version = "1", optional = true }
 brocanth-input = { workspace = true, optional = true }
 
+# `index`: the files index, a table of metadata in the application's own
+# Postgres (`docs/object-storage.md` §10). `brocanth-db` for the pool and
+# the identity each statement runs as (`SET LOCAL ROLE`), so row-level
+# security checks the same rule one floor down; `brocanth-policy` for the
+# condition a policy compiles, which a page of the Files tab ANDs into its
+# `WHERE`. Both off unless the project asks for `storage-index`.
+brocanth-db = { workspace = true, optional = true }
+brocanth-policy = { workspace = true, optional = true }
+# `admin`: the Files tab in `brocanth-admin`, and its data contract with
+# owned serde types, so the tab crosses the backoffice wire
+# (`docs/backoffice.md` §7.6).
+brocanth-admin = { workspace = true, optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+serde_json = { version = "1", optional = true }
+
 [dev-dependencies]
 # A real directory for the disk tests, removed when the test ends. Nothing
 # else: the tests drive the async trait through a twenty-line executor in
@@ -138,6 +153,16 @@ brocanth-middleware.workspace = true
 # Fetches a signed URL in the S3 and GCS conformance tests, which only run
 # against a server (`docs/object-storage.md` §7). Already in the lock.
 reqwest = { version = "0.13", default-features = false }
+# tests/files_index.rs: the file policy the `storage-index` module writes,
+# as `policy!` `#[db]`, its database policies on a forced table, its
+# agreement test, and the Files tab over the backoffice loopback. A real
+# reactor, because the index talks to Postgres.
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+brocanth-policy = { workspace = true, features = ["macro"] }
+brocanth-rls = { workspace = true, features = ["agreement"] }
+brocanth-db.workspace = true
+brocanth-admin.workspace = true
+serde_json = "1"
 
 [features]
 # `runtime` only. Parsing a size specification, caching a derived variant
@@ -176,6 +201,16 @@ gcs = ["runtime", "dep:object_store", "object_store/gcp", "dep:futures-util", "d
 # Objects in an Azure Blob Storage container. The same client crate, so no
 # second HTTP stack: `object_store/azure` adds `httparse` and nothing else.
 azure = ["runtime", "dep:object_store", "object_store/azure", "dep:futures-util", "dep:http"]
+
+# The files index (`docs/object-storage.md` §10): `brocanth_files`, one row
+# per stored object, written by the `Indexed` decorator, and the reconcile
+# that repairs the drift between the rows and the bucket. Implies
+# `postgres`: the index is rows in the application's Postgres, and the
+# reconcile reads a `PgStorage`'s own table.
+index = ["postgres", "dep:brocanth-db", "dep:brocanth-policy"]
+
+# The Files tab, one per store, over the index: `brocanth_storage::admin`.
+admin = ["index", "dep:brocanth-admin", "dep:serde", "dep:serde_json"]
 
 [lints.rust]
 missing_docs = "warn"

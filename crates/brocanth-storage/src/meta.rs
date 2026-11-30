@@ -281,6 +281,14 @@ pub struct ObjectInfo {
     pub filename: Option<Filename>,
     /// The media type the client declared.
     pub declared_type: Option<ContentType>,
+    /// Who stores it: the account key, as text, when the write has one.
+    ///
+    /// Not a claim about the bytes, and no backend stores it on the
+    /// object: the files index ([`Indexed`](crate::index::Indexed), feature
+    /// `index`) records it in its row, and every other store ignores it.
+    /// The owner is personal data and an access input, so a bucket listing
+    /// leaks no account (`docs/object-storage.md` D40).
+    pub owner: Option<String>,
 }
 
 impl ObjectInfo {
@@ -300,6 +308,15 @@ impl ObjectInfo {
     #[must_use]
     pub fn with_declared_type(mut self, raw: &str) -> Self {
         self.declared_type = ContentType::parse(raw);
+        self
+    }
+
+    /// Sets who stores it: the account key, as text. An empty key is no
+    /// owner. See [`ObjectInfo::owner`].
+    #[must_use]
+    pub fn with_owner(mut self, subject: impl Into<String>) -> Self {
+        let subject = subject.into();
+        self.owner = (!subject.is_empty()).then_some(subject);
         self
     }
 }

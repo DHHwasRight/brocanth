@@ -2007,7 +2007,7 @@ mod conformance {
     feature = "gcs",
     feature = "azure"
 ))]
-mod cloud {
+pub(crate) mod cloud {
     /// A reactor with I/O and timers: the clients need both.
     pub fn reactor() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
@@ -2543,7 +2543,7 @@ mod gcs {
 }
 
 #[cfg(feature = "azure")]
-mod azure {
+pub(crate) mod azure {
     use std::sync::Arc;
 
     use super::cloud::{reactor, run_prefix, skip, target, Target};
@@ -2555,7 +2555,7 @@ mod azure {
 
     /// `http://account:key@host:port/container`: the account's URL is the
     /// endpoint with the account as its path, as Azurite serves it.
-    fn config(t: &Target, prefix: Option<String>) -> AzureConfig {
+    pub(crate) fn config(t: &Target, prefix: Option<String>) -> AzureConfig {
         let (account, key) = t.user.clone().expect("account:key before @");
         AzureConfig {
             endpoint: Some(format!("{}/{account}", t.endpoint)),
@@ -2569,7 +2569,7 @@ mod azure {
     /// Creates the container on the emulator: `object_store` has no call
     /// that makes one, so the run sends the one REST call itself, signed
     /// with the account key (Shared Key). 409: it is there already.
-    async fn create_container(t: &Target) {
+    pub(crate) async fn create_container(t: &Target) {
         let (account, key) = t.user.clone().expect("account:key before @");
         let url = format!("{}/{account}/{}?restype=container", t.endpoint, t.bucket);
         let date = http_date(std::time::SystemTime::now());

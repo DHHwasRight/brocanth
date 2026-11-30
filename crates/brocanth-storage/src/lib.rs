@@ -130,6 +130,12 @@ pub mod postgres;
 #[cfg(feature = "variants")]
 pub mod variants;
 
+#[cfg(feature = "admin")]
+pub mod admin;
+/// The files index and the Files tab (`docs/object-storage.md` §10).
+#[cfg(feature = "index")]
+pub mod index;
+
 #[cfg(feature = "routes")]
 pub mod routes;
 

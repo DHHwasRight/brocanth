@@ -272,10 +272,25 @@ pub trait UploadGuard: Send + Sync + 'static {
     /// `true` lets the upload through. The request has passed every hook
     /// ordered before the routes, the session and the CSRF check among them.
     fn may_upload<'a>(&'a self, request: &'a Request, state: &'a RequestState) -> GuardFuture<'a>;
+
+    /// Who uploads: the account key, as text, which the upload passes to
+    /// [`ObjectInfo::with_owner`]. The files index records it as the row's
+    /// owner (`docs/object-storage.md` D40). `None` by default, so a guard
+    /// written before it changes nothing, and the index records no owner.
+    ///
+    /// Asked only after [`UploadGuard::may_upload`] said yes. Read the
+    /// account from the session, as the guard does.
+    fn uploader<'a>(&'a self, request: &'a Request, state: &'a RequestState) -> UploaderFuture<'a> {
+        let _ = (request, state);
+        Box::pin(std::future::ready(None))
+    }
 }
 
 /// What [`UploadGuard::may_upload`] answers.
 pub type GuardFuture<'a> = BoxFuture<'a, bool>;
+
+/// What [`UploadGuard::uploader`] answers.
+pub type UploaderFuture<'a> = BoxFuture<'a, Option<String>>;
 
 impl<F> UploadGuard for F
 where
@@ -521,6 +536,9 @@ impl FileRoutes {
         }
         if let Some(declared) = file.declared_type() {
             about = about.with_declared_type(declared);
+        }
+        if let Some(owner) = self.inner.guard.uploader(request, state).await {
+            about = about.with_owner(owner);
         }
         let stored = if config.dedupe {
             self.inner.store.put(file.bytes(), &about).await
