@@ -432,6 +432,13 @@ Reasons:
 - On `RulePolicies`, not in `schema()` by hand: the module that owns the
   table owns its writer, and the export slot stays one line.
 
+`RulePolicies::writer(role, ops)` (2026-11-30) is the general form, and
+`inserter(role)` is `writer(role, [Command::Insert])`: one policy that
+admits every row per command, and the privileges. The files index uses
+it (`docs/object-storage.md` D45): `storage_index` reads, inserts and
+deletes any row of `brocanth_files`, because a `DELETE … WHERE` reads the
+rows it matches and the reconcile reads every row.
+
 The agreement test (decision 10) checks the request role's rules only:
 the writer has no rule to agree with. `tests/rls.rs` of
 `brocanth-notifications` proves the split on Postgres: a request's

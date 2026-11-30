@@ -183,7 +183,7 @@ shows the link and its form answers `404`.
 | P6 request logs | `logging` | **Requests** | **blocked** — see below |
 | P7 settings | `config` | **Settings** | buildable; it needed redaction, not a merged document |
 | P8 backups | — | — | missing, and nothing owns it |
-| P9 files | `storage` | **Files** | **blocked** — see below |
+| P9 files | `storage-index` | **Files**, one per store | **done** (2026-11-30): `docs/object-storage.md` §10 |
 | P10 realtime clients | `realtime` | **Realtime** | **buildable today** |
 | P11 import/export | — | — | out of scope with P1 |
 | P12 API preview | `openapi` | **API** | **buildable today** |
@@ -207,7 +207,9 @@ vanish on restart.
 **Files (`storage`).** The `Storage` trait has `put`, `get`, `meta`,
 `exists`, `delete` and the variant pair. It cannot enumerate. An address is
 a content hash, so there is nothing to list *from* — a file browser needs
-an index the crate deliberately does not keep.
+an index the crate deliberately does not keep. **Built (2026-11-30):** the
+opt-in `storage-index` module keeps that index, `brocanth_files`, and the
+Files tab reads it (`docs/object-storage.md` §10, §7.6 below).
 
 **Requests (`logging`).** The logger writes a line per request to stderr.
 Nothing retains anything, so there is no table to show. PocketBase's logs
@@ -628,6 +630,21 @@ What crosses, by tab (the level each call needs):
 | `connections` | `ConnectionsData` | a page of connections | revoke |
 | `impersonate` | `SubjectsData` | a page of accounts | none (the start is the application's route) |
 | `roles` | `RolesData` | the roles (P6) | each button (P6) |
+| `files`, `files_<name>` | `FilesData` | a page of a store's files (filters, keyset, at most 100), one file with its preview URL | delete one file |
+
+**The Files tab** (`brocanth_storage::admin`, feature `admin`; built
+2026-11-30, `docs/object-storage.md` §10.4). One tab per store, so a role
+grants each store on its own. `FilesSource` is the data side: the store
+as `Indexed` wraps it, the index, the store's tokens, its routes path and
+the project's policy. It holds the rule, per P7: it compiles the policy's
+`list`, `view` or `delete` for the call's principal, ANDs it into the
+statement before `LIMIT`, and runs as the member of staff's database
+identity (decision 13). It takes no scope from the caller. A preview is a
+URL to the download route with a short token for that address in that
+store: a thumbnail for a sniffed image, a link for anything else, never
+inline. A delete needs a ticked confirmation, says when the store dedupes,
+and removes the object, its variants and the row. Without `policy`, the
+grant is the whole rule, as for the jobs and cache tabs.
 
 What stays in its process, and why:
 

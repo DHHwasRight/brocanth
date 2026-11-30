@@ -1012,3 +1012,30 @@ signature. A disk or Postgres store refuses `redirect` at start, and a
 redirecting store checks at start that it can sign and that the CSP
 `img-src` allows its bucket. Proxy stays the default: it needs no private
 bucket, no CSP change and no key that signs.
+
+### ADR 15 — A files index in Postgres records each stored object, and the backoffice lists and deletes files through it.
+
+**Status:** accepted (2026-11-29) and built (2026-11-30). **Touches:**
+`brocanth-storage` (features `index` and `admin`, `ObjectInfo::owner`,
+`UploadGuard::uploader`), `brocanth-rls` (`RulePolicies::writer`),
+`brocanth-scaffold` (`Manifest::added`), the modules `storage`,
+`storage-routes`, `policy`, `rls`, and a new module, `storage-index`.
+**Design:** `docs/object-storage.md` §10 (D36 to D53).
+
+`Storage` cannot list, by design: an address is a hash or a random value.
+So the application records what it stores: `brocanth_files`, one row per
+object and store, written by an `Indexed` wrap of each store. Reason: a
+Files tab, moderation and a backfill need a list, and the owner rule
+(D15) allows Postgres for metadata. The index is the record of what this
+application stored, not the source of truth for serving: the download
+route never reads it. A failed row write fails the upload, and the object
+stays; `storage-reconcile` reports the drift between the rows and the
+bucket and repairs it with `--apply` and `--prune`. With `policy` and
+`rls`, `FilePolicy` decides who sees a row, in the tab's `WHERE` and in
+the database, and only a system role, `storage_index`, writes. Each store
+has its own tab (`files`, `files_<name>`), so a role grants each one, and
+the tab crosses the backoffice wire. Opt-in: a project with `db` for
+other reasons gets no write per upload it did not ask for. Rejected: a
+role that bypasses row-level security (it could write every table), and
+a join with `brocanth_objects` for one backend (a second code path for
+three columns).

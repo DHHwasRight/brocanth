@@ -3,8 +3,9 @@
 Status: accepted (2026-11-25). Owner decision: 2026-11-24. ADR 13 in
 `PLAN.md` records the reversal of the §4 cut ("no S3"). §9, named stores
 and signed downloads, is built (2026-11-27): ADR 14 records it, and it
-replaces D6 and D16. §10, Azure Blob Storage and S3 session tokens, is
-built (2026-11-29).
+replaces D6 and D16. §10, the files index and the Files tab, is built
+(2026-11-30): ADR 15 records it (D36 to D53). §11, Azure Blob Storage and
+S3 session tokens, is built (2026-11-29).
 
 Read first: `crates/brocanth-storage` (`storage.rs`, `local.rs`,
 `postgres.rs`, `deferred.rs`, `routes.rs`), `docs/module-capabilities.md`
@@ -728,10 +729,11 @@ The owner accepted each recommended answer below (2026-11-27).
 
 ## 10. The files index and the Files tab
 
-Status: accepted (2026-11-29), not built yet. The owner took every
-recommended answer in §10.8. It closes the §8 item "a
-metadata index in Postgres, and the backoffice Files tab on it", and the
-Files row of `docs/backoffice.md` §3 and §4.
+Status: accepted (2026-11-29) and built (2026-11-30). The owner took
+every recommended answer in §10.8. All six phases are done (§10.7); §10.9
+records the choices the code made. ADR 15 in `PLAN.md` records it. It
+closes the §8 item "a metadata index in Postgres, and the backoffice
+Files tab on it", and the Files row of `docs/backoffice.md` §3 and §4.
 
 ### 10.0 The problem
 
@@ -893,6 +895,76 @@ pub trait FilesData: Send + Sync + 'static {
 
 Phases 1 and 2 do not depend on phases 3 and 4. Phase 5 needs phases 1
 to 4.
+
+All six are built (2026-11-30). Where the code is:
+
+| Phase | Code | Tests |
+|---|---|---|
+| 1, 2 | `brocanth-storage` feature `index`: `src/index.rs` (`SCHEMA`, `FileIndex`, `FilesQuery`, `FileRow`), `src/index/indexed.rs`, `src/index/reconcile.rs`; `ObjectInfo::with_owner`; `UploadGuard::uploader` | `src/index/tests.rs`: Postgres, the conformance suite over `Indexed`, the reconcile on a disk, `ObjectStorage` on a disk, `PgStorage`, MinIO, fake-gcs-server and Azurite |
+| 3 | `RulePolicies::writer` in `brocanth-rls` | `brocanth-rls/tests/rules.rs`; `brocanth-storage/tests/files_index.rs` (forced table, agreement test) |
+| 4 | feature `admin`: `src/admin.rs` (`FilesData`, `FilesSource`, `FilesServe`, `RemoteFiles`, `FilesPanel`) | `tests/files_index.rs`: the tab in process and over `Loopback`, routes |
+| 5 | `src/scaffold/index.rs` (`StorageIndex`), lines in `storage`, `storage-routes`, `policy`, `rls`; `Manifest::added`; the CLI registry | `tests/scaffold_index.rs`, golden `storage-index.txt`, two generated runs |
+| 6 | this section, ADR 15, `docs/backoffice.md`, `docs/modules/storage-index.md` | `docs_check`, `readme` |
+
+### 10.9 Built: the choices the code made
+
+Each one fits a decision above; none adds one.
+
+- **`FileIndex::wrap` holds the list of stores (D39, D42).** The generated
+  plugin calls `index.wrap(name, store, inventory)`, which wraps the store
+  with `Indexed` and remembers the name, the wrapped store and where its
+  objects are listed from. The reconcile command reads that list
+  (`FileIndex::registered`), so it opens each store with the
+  application's own settings: it builds the application, as `serve` does,
+  and runs the readiness checks first. The inventory comes from the
+  concrete store before it is erased: `Inventory::disk(root)` for a
+  disk, `Inventory::bucket(objects.bucket())` for S3, GCS and Azure. A
+  `storage-db` store opens late behind a `Deferred`, so it has none, and
+  the command lists `brocanth_objects` on the index's own pool (D53).
+- **The request role deletes no row (D45).** With `rls`, the files
+  policy's `delete` rule is `#[app_only]`, and `db_policies` gives it the
+  floor `.manual(Command::Delete, SqlExpr::never())`. The tab checks the
+  rule; the database lets only `storage_index` delete. The request role
+  still holds `DELETE`, with a policy that admits no row: a `DELETE` from a
+  request removes nothing. `RulePolicies` has no way to drop a command's
+  grant, and adding one is a change to the bridge that this design did not
+  ask for.
+- **The tab's delete check is the admission query (D50).** The library
+  cannot name the project's `Verified<FileRecord>`, so the data side asks
+  the generated scope function for the `delete` rule's condition and runs
+  `SELECT … WHERE store = $ AND id = $ AND <condition>` as the member of
+  staff: the statement `Pred::admission` writes. A refused row and a
+  missing row give one error. A row whose object is gone is deleted all
+  the same.
+- **Staff are the policy's `admin` (D47).** The scope function and the tab's
+  identity build `Visitor { admin: !principal.is_anonymous(), .. }`, as
+  `rls::staff` does for the model screens. RBAC still decides who reaches
+  the tab. `Visitor` gains `account` with `storage-index` and `policy`.
+- **The uploader lives in the index's plugin (D40).** `storage_index::Uploader`
+  reads the session with the auth services; `Signed<G>` gives any guard
+  its `uploader`. `storage-routes` passes each guard, default and named,
+  through `uploader.guard(..)`. So `storage-routes` asks for
+  `storage-index` only, and every current golden keeps its
+  `adapted_to`. Without `auth`, `Uploader` answers `None`, and a row has
+  no owner.
+- **`dedupe` reaches the tab through a service.** `storage-routes`
+  publishes `storage_index::Dedupe` at `after_config`; the index's plugin
+  reads it at `before_start`, and the tab warns with it (D50).
+- **The preview size is the first default thumbnail size** (`150x150t`,
+  D49). A project that drops it from `thumb_sizes` sees a broken
+  thumbnail in the tab; its downloads are unchanged.
+- **Dates in the filter are days, UTC** (`YYYY-MM-DD`), and the list shows
+  `YYYY-MM-DD HH:MM UTC`. The crate has no date dependency.
+- **`brocanth add` prints a module's `help:` line: `Manifest::added`
+  (D43, D52).** `remove` already prints `DROP TABLE IF EXISTS
+  brocanth_files;` from `Manifest::tables`.
+- **`everything` leaves `storage-index` out.** It has its own shape
+  (`backoffice`, `policy`, `rls`, `commands`, `storage-s3@public`), so
+  every current golden keeps its files. Each one changes only in its
+  `AGENTS.md`: the absent list names the new module, and the digest
+  follows.
+- **A page reads one row more than it shows,** so "next" is never a link
+  to an empty page (D48).
 
 ### 10.8 Questions answered by the owner
 
