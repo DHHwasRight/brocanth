@@ -12,6 +12,7 @@ pub(crate) fn now() -> u64 {
 }
 
 /// Seconds since 1970-01-01 UTC as `YYYY-MM-DDTHH:MM:SSZ`.
+#[cfg_attr(not(feature = "azure"), allow(dead_code))]
 pub(crate) fn rfc3339(at: u64) -> String {
     let (days, secs) = ((at / 86_400) as i64, at % 86_400);
     // Days to a civil date (H. Hinnant's algorithm).

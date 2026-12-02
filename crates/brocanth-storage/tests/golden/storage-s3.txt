@@ -1625,6 +1625,42 @@ pub const SETTINGS: &[Setting] = &[
         text: true,
     },
     Setting {
+        path: "storage.role_arn",
+        help: "A role the key assumes (sts:AssumeRole).",
+        flag: true,
+        file: "src/modules/storage.rs",
+        flags: crate::modules::storage::MODULE.flags,
+        none_as: None,
+        text: true,
+    },
+    Setting {
+        path: "storage.role_session_name",
+        help: "The assumed role's session name, as CloudTrail shows it.",
+        flag: true,
+        file: "src/modules/storage.rs",
+        flags: crate::modules::storage::MODULE.flags,
+        none_as: None,
+        text: true,
+    },
+    Setting {
+        path: "storage.role_external_id",
+        help: "The external id the role's trust policy asks for. Empty: none.",
+        flag: true,
+        file: "src/modules/storage.rs",
+        flags: crate::modules::storage::MODULE.flags,
+        none_as: None,
+        text: true,
+    },
+    Setting {
+        path: "storage.role_duration",
+        help: "Seconds one set of the role's credentials lives, from 900 to 43200.",
+        flag: true,
+        file: "src/modules/storage.rs",
+        flags: crate::modules::storage::MODULE.flags,
+        none_as: None,
+        text: false,
+    },
+    Setting {
         path: "storage.prefix",
         help: "A folder inside the bucket, so two applications share one.",
         flag: true,
@@ -2026,6 +2062,19 @@ fn defaults() -> Vec<(&'static str, String)> {
             "storage.session_token",
             format!("{:?}", storage.session_token),
         ),
+        ("storage.role_arn", format!("{:?}", storage.role_arn)),
+        (
+            "storage.role_session_name",
+            format!("{:?}", storage.role_session_name),
+        ),
+        (
+            "storage.role_external_id",
+            format!("{:?}", storage.role_external_id),
+        ),
+        (
+            "storage.role_duration",
+            format!("{:?}", storage.role_duration),
+        ),
         ("storage.prefix", format!("{:?}", storage.prefix)),
         ("storage.probe", format!("{:?}", storage.probe)),
         (
@@ -2170,7 +2219,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 286292bea7a3d634
+// brocanth-digest: 464c627766c4afb1
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -2284,6 +2333,10 @@ pub mod storage {
         Endpoint,
         PathStyle,
         AccessKeyId,
+        RoleArn,
+        RoleSessionName,
+        RoleExternalId,
+        RoleDuration,
         Prefix,
         Probe,
         MaxObjectBytes,
@@ -2299,6 +2352,10 @@ pub mod storage {
                 Key::Endpoint => "storage.endpoint",
                 Key::PathStyle => "storage.path_style",
                 Key::AccessKeyId => "storage.access_key_id",
+                Key::RoleArn => "storage.role_arn",
+                Key::RoleSessionName => "storage.role_session_name",
+                Key::RoleExternalId => "storage.role_external_id",
+                Key::RoleDuration => "storage.role_duration",
                 Key::Prefix => "storage.prefix",
                 Key::Probe => "storage.probe",
                 Key::MaxObjectBytes => "storage.max_object_bytes",
@@ -2339,7 +2396,7 @@ pub mod storage_s3 {
     }
 }
 
-// brocanth-digest: beb6ac77f245bca2
+// brocanth-digest: 1c602d425d5088b8
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -2501,6 +2558,17 @@ secret_access_key = ""
 # No flag: read it with --storage.session_token_file=PATH. Empty for a
 # long-lived key.
 session_token = ""
+# A role the key assumes (sts:AssumeRole).
+# Empty: the key signs. Set: the key signs one AssumeRole call, and the role's
+# temporary credentials sign every request, renewed before they expire. A
+# role with a web identity token comes from AWS_ROLE_ARN instead.
+role_arn = ""
+# The assumed role's session name, as CloudTrail shows it.
+role_session_name = "brocanth"
+# The external id the role's trust policy asks for. Empty: none.
+role_external_id = ""
+# Seconds one set of the role's credentials lives, from 900 to 43200.
+role_duration = 3600
 # A folder inside the bucket, so two applications share one.
 prefix = ""
 # Check the bucket and the credentials before the server listens.
@@ -2619,6 +2687,14 @@ pub struct Settings {
     /// The session token of temporary credentials. No flag:
     /// `--storage.session_token_file`.
     pub session_token: String,
+    /// A role the key assumes. Empty: the key signs.
+    pub role_arn: String,
+    /// The assumed role's session name.
+    pub role_session_name: String,
+    /// The external id the role's trust policy asks for. Empty: none.
+    pub role_external_id: String,
+    /// Seconds one set of the role's credentials lives.
+    pub role_duration: u64,
     /// A folder inside the bucket.
     pub prefix: String,
     /// Check the bucket and the credentials before the server listens.
@@ -2645,6 +2721,10 @@ impl std::fmt::Debug for Settings {
             .field("access_key_id", &self.access_key_id)
             .field("secret_access_key", &"<redacted>")
             .field("session_token", &"<redacted>")
+            .field("role_arn", &self.role_arn)
+            .field("role_session_name", &self.role_session_name)
+            .field("role_external_id", &self.role_external_id)
+            .field("role_duration", &self.role_duration)
             .field("prefix", &self.prefix)
             .field("probe", &self.probe)
             .field("max_object_bytes", &self.max_object_bytes)
@@ -2664,6 +2744,10 @@ impl Default for Settings {
             access_key_id: String::new(),
             secret_access_key: String::new(),
             session_token: String::new(),
+            role_arn: String::new(),
+            role_session_name: "brocanth".to_string(),
+            role_external_id: String::new(),
+            role_duration: 3600,
             prefix: String::new(),
             probe: true,
             max_object_bytes: 67_108_864,
@@ -2771,6 +2855,10 @@ impl Plugin for Files {
             access_key_id: set(&self.settings.access_key_id),
             secret_access_key: set(&self.settings.secret_access_key),
             session_token: set(&self.settings.session_token),
+            role_arn: set(&self.settings.role_arn),
+            role_session_name: set(&self.settings.role_session_name),
+            role_external_id: set(&self.settings.role_external_id),
+            role_duration: Some(std::time::Duration::from_secs(self.settings.role_duration)),
             prefix: set(&self.settings.prefix),
         })
         .map_err(|e| PluginError::new(e.to_string()))?;

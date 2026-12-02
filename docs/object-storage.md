@@ -335,13 +335,12 @@ an upload in parts (it has no XML multipart API). Real GCS has both.
 
 Built since v1: named stores and the signed redirect (§9), the files
 index and the Files tab (§10), Azure and S3 session tokens (§11), a
-signed URL on Azure and so the redirect (§12.1).
+signed URL on Azure and so the redirect (§12.1), an S3 role assumed from
+a key (§12.2).
 
 - Streaming through `Storage` and the upload route.
 - A sweep for uploads no record uses, a change of a file's owner, and a
   total count in the Files tab (§10.8, answers 4, 6 and 7).
-- An S3 role assumed from a key (`sts:AssumeRole`) from settings. A web
-  identity role comes from the environment (D55).
 
 ## 9. Named stores and signed downloads
 
@@ -1018,7 +1017,7 @@ session tokens and assumed roles from settings.
 | # | Decision | Reason |
 |---|---|---|
 | D54 | `[storage] session_token` for S3: a secret (`_file` or `_env`, no value flag), only with `access_key_id` and `secret_access_key`. Alone it fails at `configure`. | Temporary credentials from STS are three values, and the token is as secret as the key (D12). A token without its key signs nothing. |
-| D55 | No assumed-role setting. | `object_store` 0.14.2 assumes a role only with a web identity token (§11.1), from `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, which the platform sets and the credential chain reads (D13). A role assumed from a key (`sts:AssumeRole`) is not in the crate: it needs an STS call signed with the key and a provider that renews the answer, code of our own. Deferred until a project needs a cross-account role. |
+| D55 | **Replaced by D63 (§12.2) for a role assumed from a key.** No assumed-role setting. | `object_store` 0.14.2 assumes a role only with a web identity token (§11.1), from `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, which the platform sets and the credential chain reads (D13). A role assumed from a key (`sts:AssumeRole`) is not in the crate: it needs an STS call signed with the key and a provider that renews the answer, code of our own. Deferred until a project needs a cross-account role. |
 | D56 | A fifth provider, `storage-azure`, over `CloudBucket::azure` (feature `azure`, `object_store/azure`). Settings: `account`, `container`, `access_key` (a secret), `endpoint`, and the cloud settings `prefix`, `probe`, `max_object_bytes`. | The same client crate as S3 and GCS, so no second HTTP stack; the feature adds `httparse` only. `container` is Azure's word: a setting named `bucket` would send a reader to the wrong page of the Azure docs. |
 | D57 | **Replaced by D60 (§12.1).** An Azure bucket signs no URL: `can_sign` is false, `signed_url` answers `None`, `storage-routes` writes no `downloads` for it, and `redirect` set by hand fails at `configure` (D33). | `object_store` signs no extra query pair on Azure (§11.1), so a URL cannot carry the D29 overrides inside its signature. A URL without them is the hole D16 named. A bucket that signs some calls and not others would make `can_sign` lie, so it signs none. |
 | D58 | Azure has no default account. An empty `account` stops the start at the readiness check, with a `help:` line, and the store refuses every call. A named Azure store has no default container either (D24). | No account name is a safe placeholder: a real name may belong to somebody else. Not at `configure`: the project's own tests build the application before an account is chosen (the rule of a named store with no bucket, §9.6). |
@@ -1120,4 +1119,26 @@ What Azurite cannot prove: a user delegation SAS. It needs an OAuth
 bearer token, which Azurite takes only over HTTPS with a certificate. The
 unit test proves the string to sign against the client's; a real account
 proves the role (Storage Blob Delegator) and the call, once by hand.
+
+### 12.2 An S3 role assumed from a key
+
+| # | Decision | Reason |
+|---|---|---|
+| D63 | `[storage] role_arn` with `access_key_id` and `secret_access_key`: the key signs one `sts:AssumeRole` call, and the role's temporary credentials sign every request and every signed URL. A provider of our own (`cloud/sts.rs`) plugs into `object_store` through `with_credentials`, and signs the call with `object_store`'s own `AwsAuthorizer`. `role_arn` without a key fails at `configure`. Replaces D55 for a role assumed from a key; a web identity role still comes from the environment. | A cross-account role is the usual way to reach a bucket of another account, and the client has no `AssumeRole` of its own (§11.1). The client's SigV4 is the one every request already uses, so no second signer. A key is the source because the platform's chain already assumes a web identity role. |
+| D64 | The call goes to `https://sts.<region>.amazonaws.com`, or to `endpoint` when one is set. Settings: `role_session_name` (default `brocanth`, 2 to 64 of `A-Z a-z 0-9 + = , . @ _ -`), `role_external_id` (plain text, empty for none), `role_duration` (900 to 43200 seconds, default 3600). A bad name or duration fails at `configure`. | A regional endpoint, as AWS recommends, in the bucket's region. An S3-compatible server with STS (MinIO) answers at its own URL. The external id guards against the confused deputy, and AWS says it is not a secret, so it is not a `.secret()` setting; the source key stays one. |
+| D65 | The provider keeps the credentials and asks again when five minutes or less are left. One call at a time: a request that needs a credential while it renews waits for it. The expiry is the earlier of the one STS names and the one asked for. | Renewing before the expiry means no request signs with a credential that dies in flight. One call at a time keeps a burst of requests from making a burst of STS calls. The earlier expiry covers a clock that differs from STS's. |
+
+Tests:
+
+| Suite | Proven by |
+|---|---|
+| The call posts the role, the session name, the duration and the external id, signed with the source key for `sts` in the region; the answer's credentials and token are what a request signs with. | always (a local test server) |
+| A credential with more than five minutes left is kept; one with less is renewed. | always (a local test server) |
+| A role without a key, a duration outside 900 to 43200 and a bad session name fail at `configure` with `help:`. | always |
+| A role from settings keeps the `Bucket` contract, signed URLs included (they carry `X-Amz-Security-Token`); a key the server does not know fails the probe with a `help:` line that names `role_arn`. | MinIO (its STS `AssumeRole`) |
+
+What MinIO cannot prove: AWS's trust policy, the external id check and
+`role_duration` against the role's maximum session. MinIO takes
+`RoleArn` and `ExternalId` and does not check them. A real AWS account
+proves them, once by hand.
 

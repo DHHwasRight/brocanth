@@ -38,10 +38,11 @@
 //! and the managed identity. A deployed service should have no key to give.
 //!
 //! An S3 key may come with a session token: temporary credentials from STS.
-//! An assumed role has no setting: `object_store` assumes a role only with
-//! a web identity token, from `AWS_ROLE_ARN` and
-//! `AWS_WEB_IDENTITY_TOKEN_FILE`, which the platform sets
-//! (`docs/object-storage.md` D55).
+//! A key may also assume a role (`role_arn`): the key signs one
+//! `sts:AssumeRole` call, and the role's temporary credentials sign every
+//! request, renewed five minutes before they expire (D63). A role with a
+//! web identity token comes from `AWS_ROLE_ARN` and
+//! `AWS_WEB_IDENTITY_TOKEN_FILE`, which the platform sets (D55).
 //!
 //! # Signed URLs
 //!
@@ -76,10 +77,14 @@ use crate::bucket::{
 };
 use crate::error::StorageError;
 
-#[cfg(feature = "azure")]
+#[cfg(any(feature = "s3", feature = "azure"))]
 mod clock;
 #[cfg(feature = "azure")]
 mod sas;
+#[cfg(feature = "s3")]
+mod sts;
+#[cfg(any(feature = "s3", feature = "azure"))]
+mod text;
 
 /// A body smaller than this goes up in one request, create-only when asked.
 /// A larger stream goes up in parts.
@@ -110,6 +115,18 @@ pub struct S3Config {
     /// The session token of temporary credentials (STS), with the key and
     /// the secret. `None` for a long-lived key.
     pub session_token: Option<String>,
+    /// A role the key assumes (`sts:AssumeRole`): every request then signs
+    /// with the role's temporary credentials, renewed before they expire.
+    /// `None`: the key signs.
+    pub role_arn: Option<String>,
+    /// The session name of the assumed role, in the role's CloudTrail.
+    /// `None`: `brocanth`.
+    pub role_session_name: Option<String>,
+    /// The external id the role's trust policy asks for, if any.
+    pub role_external_id: Option<String>,
+    /// How long one set of the role's credentials lives, from 15 minutes
+    /// to 12 hours. `None`: one hour.
+    pub role_duration: Option<Duration>,
     /// A folder inside the bucket: every path goes under it.
     pub prefix: Option<String>,
 }
@@ -130,6 +147,10 @@ impl std::fmt::Debug for S3Config {
                 "session_token",
                 &self.session_token.as_ref().map(|_| "<redacted>"),
             )
+            .field("role_arn", &self.role_arn)
+            .field("role_session_name", &self.role_session_name)
+            .field("role_external_id", &self.role_external_id)
+            .field("role_duration", &self.role_duration)
             .field("prefix", &self.prefix)
             .finish()
     }
@@ -280,6 +301,76 @@ fn endpoint_of(endpoint: Option<&str>, example: &str) -> Result<Option<String>, 
     Ok(Some(url.to_string()))
 }
 
+/// The provider that assumes `config.role_arn` with `source` (D63, D64):
+/// STS at the S3-compatible server's own URL, else AWS's regional STS.
+#[cfg(feature = "s3")]
+fn assume_role(
+    config: &S3Config,
+    region: &str,
+    endpoint: &str,
+    source: object_store::aws::AwsCredential,
+) -> Result<sts::AssumeRole, StorageError> {
+    use object_store::client::{HttpConnector as _, ReqwestConnector};
+
+    let duration = config.role_duration.unwrap_or(Duration::from_secs(3600));
+    if !sts::DURATIONS.contains(&duration.as_secs()) {
+        return Err(StorageError::backend(format!(
+            "[storage] role_duration is {} seconds, outside 900 to 43200, the sessions STS grants\n\
+             help: set `role_duration` under [storage] to a number of seconds in that range, \
+             such as 3600",
+            duration.as_secs()
+        )));
+    }
+    let session = config
+        .role_session_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("brocanth");
+    let valid = |c: char| c.is_ascii_alphanumeric() || "+=,.@_-".contains(c);
+    if !(2..=64).contains(&session.len()) || !session.chars().all(valid) {
+        return Err(StorageError::backend(
+            "[storage] role_session_name is not a session name\n\
+             help: set `role_session_name` under [storage] to 2 to 64 characters of \
+             `A-Z a-z 0-9 + = , . @ _ -`",
+        ));
+    }
+    let sts = if config
+        .endpoint
+        .as_deref()
+        .is_some_and(|e| !e.trim().is_empty())
+    {
+        endpoint.to_string()
+    } else {
+        format!("https://sts.{region}.amazonaws.com")
+    };
+    let http = ReqwestConnector::default()
+        .connect(&object_store::ClientOptions::new().with_allow_http(sts.starts_with("http://")))
+        .map_err(|e| {
+            StorageError::backend(format!(
+                "[storage] cannot build the STS client: {e}\nhelp: check `endpoint` under [storage]"
+            ))
+        })?;
+    Ok(sts::AssumeRole::new(
+        sts,
+        region.to_string(),
+        config
+            .role_arn
+            .clone()
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+        session.to_string(),
+        config
+            .role_external_id
+            .clone()
+            .filter(|id| !id.trim().is_empty()),
+        duration,
+        source,
+        http,
+    ))
+}
+
 impl CloudBucket {
     /// A bucket on S3 or an S3-compatible server. Builds the client; sends
     /// nothing. Call [`Bucket::probe`] to check the bucket and the
@@ -325,7 +416,19 @@ impl CloudBucket {
             .as_deref()
             .filter(|k| !k.is_empty());
         let token = config.session_token.as_deref().filter(|t| !t.is_empty());
+        let role = config.role_arn.as_deref().filter(|r| !r.trim().is_empty());
         match (key, secret) {
+            (Some(key), Some(secret)) if role.is_some() => {
+                // The key signs the AssumeRole call only; the role's
+                // temporary credentials sign every request (D63).
+                let source = object_store::aws::AwsCredential {
+                    key_id: key.to_string(),
+                    secret_key: secret.to_string(),
+                    token: token.map(str::to_string),
+                };
+                let provider = assume_role(config, &region, &endpoint, source)?;
+                builder = builder.with_credentials(Arc::new(provider));
+            }
             (Some(key), Some(secret)) => {
                 builder = builder
                     .with_access_key_id(key)
@@ -333,6 +436,14 @@ impl CloudBucket {
                 if let Some(token) = token {
                     builder = builder.with_token(token);
                 }
+            }
+            (None, None) if role.is_some() => {
+                return Err(StorageError::backend(
+                    "[storage] role_arn needs access_key_id and secret_access_key: the key \
+                     assumes the role\n\
+                     help: set the key that may call sts:AssumeRole, or leave role_arn empty and \
+                     let the platform set AWS_ROLE_ARN with a web identity token",
+                ))
             }
             (None, None) if token.is_some() => {
                 return Err(StorageError::backend(
@@ -574,7 +685,7 @@ impl CloudBucket {
 
     fn credentials_help(&self) -> &'static str {
         match self.service {
-            "s3" => "check `access_key_id`, `secret_access_key_file` and `session_token_file` under [storage], or the role's policy on the bucket",
+            "s3" => "check `access_key_id`, `secret_access_key_file`, `session_token_file` and `role_arn` under [storage], the role's trust policy, or its policy on the bucket",
             "azure" => "check `account` and `access_key_file` under [storage], or the identity's role on the container (Storage Blob Data Contributor)",
             _ => "check `credentials_file` under [storage], or the service account's role on the bucket",
         }
@@ -1102,6 +1213,46 @@ mod tests {
                 && said.contains("help:"),
             "{said}"
         );
+    }
+
+    #[cfg(feature = "s3")]
+    #[test]
+    fn a_role_needs_a_key_a_session_name_and_a_duration_sts_grants() {
+        let with_key = S3Config {
+            bucket: "uploads".into(),
+            access_key_id: Some("key".into()),
+            secret_access_key: Some("secret".into()),
+            role_arn: Some("arn:aws:iam::123456789012:role/uploads".into()),
+            ..S3Config::default()
+        };
+        assert!(CloudBucket::s3(&with_key).is_ok());
+        for (said_part, broken) in [
+            (
+                "role_arn needs access_key_id and secret_access_key",
+                S3Config {
+                    access_key_id: None,
+                    secret_access_key: None,
+                    ..with_key.clone()
+                },
+            ),
+            (
+                "role_duration is 60 seconds",
+                S3Config {
+                    role_duration: Some(Duration::from_secs(60)),
+                    ..with_key.clone()
+                },
+            ),
+            (
+                "role_session_name is not a session name",
+                S3Config {
+                    role_session_name: Some("a session".into()),
+                    ..with_key.clone()
+                },
+            ),
+        ] {
+            let said = CloudBucket::s3(&broken).unwrap_err().to_string();
+            assert!(said.contains(said_part) && said.contains("help:"), "{said}");
+        }
     }
 
     #[cfg(feature = "azure")]

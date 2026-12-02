@@ -24,6 +24,7 @@ use object_store::azure::{AzureCredential, MicrosoftAzure};
 use object_store::client::{HttpClient, HttpRequestBody};
 
 use super::clock;
+use super::text::{encode, tag};
 use crate::bucket::{SignedGet, SignedMethod};
 
 /// The service version a SAS names: the one `object_store` 0.14.2 sends.
@@ -343,27 +344,6 @@ fn finish(
         .map(|(name, value)| format!("{name}={}", encode(value)))
         .collect::<Vec<_>>()
         .join("&")
-}
-
-/// Percent-encodes every byte but the unreserved ones (RFC 3986).
-fn encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for b in value.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-/// The text of the first `<name>` element.
-fn tag(xml: &str, name: &str) -> Option<String> {
-    let open = format!("<{name}>");
-    let start = xml.find(&open)? + open.len();
-    let end = start + xml[start..].find('<')?;
-    Some(xml[start..end].to_string())
 }
 
 /// A `UserDelegationKey` answer.

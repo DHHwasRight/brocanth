@@ -80,11 +80,25 @@ expires, and the plugin does not renew it: whoever writes the file must
 replace it, and the process must restart. For a role that renews itself,
 leave the three empty and let the platform's chain answer.
 
-**Assumed roles.** No setting. `object_store` assumes a role only with a
-web identity token (EKS, `AssumeRoleWithWebIdentity`), and reads its inputs
-from `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, which the platform
-sets. A role assumed from a key (`sts:AssumeRole`) is not in the crate
-(`docs/object-storage.md` D55).
+**Assumed roles.** `role_arn` with a key and a secret: the key signs one
+`sts:AssumeRole` call, and the role's temporary credentials sign every
+request and every signed URL. The plugin renews them five minutes before
+they expire, so the process needs no restart (`docs/object-storage.md`
+D63). `role_session_name` (default `brocanth`), `role_external_id` (when
+the role's trust policy asks for one) and `role_duration` (900 to 43200
+seconds, default 3600) go with it. The call goes to
+`https://sts.<region>.amazonaws.com`, or to `endpoint` when one is set
+(MinIO has its own STS). The key needs `sts:AssumeRole` on the role, and
+the role needs the bucket. A role with a web identity token (EKS,
+`AssumeRoleWithWebIdentity`) has no setting: the platform sets
+`AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, and the chain reads them
+(D55).
+
+```sh
+./shop --storage.bucket=shop-uploads --storage.region=eu-west-1 \
+  --storage.access_key_id=AKIA... --storage.secret_access_key_file=/run/secrets/s3 \
+  --storage.role_arn=arn:aws:iam::123456789012:role/shop-uploads
+```
 
 ```sh
 brocanth create shop --with storage,storage-s3
@@ -107,6 +121,10 @@ All under `[storage]`.
 | `access_key_id` | text | `""` | `--storage.access_key_id` | The access key. Empty: the AWS credential chain. |
 | `secret_access_key` | text | `""` | none (secret): `--storage.secret_access_key_file`, `--storage.secret_access_key_env` | The secret key. |
 | `session_token` | text | `""` | none (secret): `--storage.session_token_file`, `--storage.session_token_env` | The session token of temporary credentials (STS). Empty for a long-lived key. |
+| `role_arn` | text | `""` | `--storage.role_arn` | A role the key assumes (`sts:AssumeRole`). Empty: the key signs. |
+| `role_session_name` | text | `"brocanth"` | `--storage.role_session_name` | The assumed role's session name, as CloudTrail shows it. |
+| `role_external_id` | text | `""` | `--storage.role_external_id` | The external id the role's trust policy asks for. Empty: none. |
+| `role_duration` | integer | `3600` | `--storage.role_duration` | Seconds one set of the role's credentials lives, from 900 to 43200. |
 | `prefix` | text | `""` | `--storage.prefix` | A folder inside the bucket. |
 | `probe` | bool | `true` | `--storage.probe` | Check the bucket and the credentials before the server listens. |
 | `max_object_bytes` | integer | `67108864` | `--storage.max_object_bytes` | The largest object stored, in bytes. |

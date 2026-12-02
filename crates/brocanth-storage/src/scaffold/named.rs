@@ -708,6 +708,14 @@ const S3_SETTINGS: &str = r#"
     /// The session token of temporary credentials. No flag:
     /// `--storage.<name>.session_token_file`.
     pub session_token: String,
+    /// A role the key assumes. Empty: the key signs.
+    pub role_arn: String,
+    /// The assumed role's session name.
+    pub role_session_name: String,
+    /// The external id the role's trust policy asks for. Empty: none.
+    pub role_external_id: String,
+    /// Seconds one set of the role's credentials lives.
+    pub role_duration: u64,
     /// A folder inside the bucket.
     pub prefix: String,
     /// Check the bucket and the credentials before the server listens.
@@ -726,6 +734,10 @@ impl Default for S3Settings {
             access_key_id: String::new(),
             secret_access_key: String::new(),
             session_token: String::new(),
+            role_arn: String::new(),
+            role_session_name: "brocanth".to_string(),
+            role_external_id: String::new(),
+            role_duration: 3600,
             prefix: String::new(),
             probe: true,
             max_object_bytes: 67_108_864,
@@ -745,6 +757,10 @@ impl std::fmt::Debug for S3Settings {
             .field("access_key_id", &self.access_key_id)
             .field("secret_access_key", &"<redacted>")
             .field("session_token", &"<redacted>")
+            .field("role_arn", &self.role_arn)
+            .field("role_session_name", &self.role_session_name)
+            .field("role_external_id", &self.role_external_id)
+            .field("role_duration", &self.role_duration)
             .field("prefix", &self.prefix)
             .field("probe", &self.probe)
             .field("max_object_bytes", &self.max_object_bytes)
@@ -926,6 +942,10 @@ fn open_s3(
         access_key_id: set(&store.access_key_id),
         secret_access_key: set(&store.secret_access_key),
         session_token: set(&store.session_token),
+        role_arn: set(&store.role_arn),
+        role_session_name: set(&store.role_session_name),
+        role_external_id: set(&store.role_external_id),
+        role_duration: Some(std::time::Duration::from_secs(store.role_duration)),
         prefix: set(&store.prefix),
     })
     .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
@@ -1462,6 +1482,7 @@ fn redirect_test(bucket: &Named, stores: &[Named]) -> String {
             secret_access_key: Some("secret".to_string()),
             session_token: None,
             prefix: None,
+            ..S3Config::default()
         }})
         .expect("a client");
         let store = NamedStore {{

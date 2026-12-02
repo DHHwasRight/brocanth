@@ -61,7 +61,7 @@ Section `[storage]`. Environment variable: `$<APP>_STORAGE__<KEY>`. Flag: `--sto
 |---|---|---|---|---|
 | `root` | text | `"var/uploads"` | `--storage.root` | With `storage-fs` only. Where uploads are stored. The store writes a `.gitignore` that holds `*` into it, so the ignore rule follows this setting. |
 | `migrate` | bool | `true` | `--storage.migrate` | With `storage-db` only. Create the two storage tables at startup if they are absent. Development only. |
-| `bucket`, `region`, `endpoint`, `path_style`, `access_key_id`, `secret_access_key`, `session_token`, `prefix`, `probe`, `max_object_bytes` | | | `--storage.<key>` | With `storage-s3`. See [`storage-s3`](storage-s3.md). |
+| `bucket`, `region`, `endpoint`, `path_style`, `access_key_id`, `secret_access_key`, `session_token`, `role_arn`, `role_session_name`, `role_external_id`, `role_duration`, `prefix`, `probe`, `max_object_bytes` | | | `--storage.<key>` | With `storage-s3`. See [`storage-s3`](storage-s3.md). |
 | `bucket`, `credentials`, `endpoint`, `prefix`, `probe`, `max_object_bytes` | | | `--storage.<key>` | With `storage-gcs`. See [`storage-gcs`](storage-gcs.md). |
 | `account`, `container`, `access_key`, `endpoint`, `prefix`, `probe`, `max_object_bytes` | | | `--storage.<key>` | With `storage-azure`. See [`storage-azure`](storage-azure.md). |
 | `secret` | text | `"development only: replace before anything is uploaded in anger"` | none (secret) | Signs file tokens and keys object addresses. |

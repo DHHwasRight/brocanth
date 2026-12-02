@@ -2194,6 +2194,7 @@ mod s3 {
             secret_access_key: t.user.as_ref().map(|u| u.1.clone()),
             session_token: None,
             prefix,
+            ..S3Config::default()
         }
     }
 
@@ -2348,6 +2349,71 @@ mod s3 {
             })
             .unwrap();
             assert!(tokenless.probe().await.is_err());
+        });
+    }
+
+    /// A role from settings (D63): the key assumes it through the server's
+    /// STS, and the role's temporary credentials sign every request and
+    /// every signed URL. A key the server does not know fails the probe
+    /// with a `help:` line that names `role_arn`.
+    #[test]
+    fn a_role_assumed_from_the_key_keeps_the_bucket_contract() {
+        with_target(async |t| {
+            if t.user.is_none() || assume_role(&t).await.is_none() {
+                skip(
+                    "S3 assumed role",
+                    "an S3 server with STS AssumeRole (MinIO)",
+                );
+                return;
+            }
+            let role = S3Config {
+                role_arn: Some("arn:aws:iam::123456789012:role/brocanth-test".into()),
+                role_session_name: Some("conformance".into()),
+                role_external_id: Some("brocanth-test".into()),
+                role_duration: Some(std::time::Duration::from_secs(900)),
+                ..config(&t, None)
+            };
+            let b = Arc::new(CloudBucket::s3(&role).expect("a client"));
+            b.probe().await.expect("the role's credentials");
+            // A signed URL carries the role's session token: the key alone
+            // signs nothing.
+            let url = b
+                .signed_url(
+                    crate::bucket::SignedMethod::Get,
+                    &crate::bucket::ObjectPath::parse("objects/ab").unwrap(),
+                    std::time::Duration::from_secs(60),
+                    &crate::bucket::SignedGet::none(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(url.contains("X-Amz-Security-Token="), "{url}");
+            let fetch = Reqwest(reqwest::Client::new());
+            bucket(
+                b,
+                &run_prefix(),
+                Can {
+                    limit: None,
+                    signs: true,
+                    fetch: Some(&fetch),
+                    big: false,
+                    create_only: true,
+                    verifies: true,
+                    disposition: true,
+                },
+            )
+            .await;
+
+            let stranger = CloudBucket::s3(&S3Config {
+                access_key_id: Some("not-a-key-this-server-knows".into()),
+                ..role.clone()
+            })
+            .unwrap();
+            let said = stranger.probe().await.unwrap_err().to_string();
+            assert!(
+                said.contains("credentials were refused") && said.contains("role_arn"),
+                "{said}"
+            );
         });
     }
 

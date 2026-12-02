@@ -611,6 +611,7 @@ fn the_reconcile_lists_an_s3_bucket_by_shard() {
                 secret_access_key: user.as_ref().map(|u| u.1.clone()),
                 session_token: None,
                 prefix: Some(run_prefix()),
+                ..S3Config::default()
             })
             .expect("a client"),
         );

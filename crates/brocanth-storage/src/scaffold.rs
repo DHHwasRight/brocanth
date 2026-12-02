@@ -403,6 +403,28 @@ fn settings(backend: Backend) -> Vec<Setting> {
                 )
                 .secret(),
             );
+            out.push(
+                Setting::text("role_arn", "", "A role the key assumes (sts:AssumeRole).").note(
+                    "Empty: the key signs. Set: the key signs one AssumeRole call, and the role's\n\
+                     temporary credentials sign every request, renewed before they expire. A\n\
+                     role with a web identity token comes from AWS_ROLE_ARN instead.",
+                ),
+            );
+            out.push(Setting::text(
+                "role_session_name",
+                "brocanth",
+                "The assumed role's session name, as CloudTrail shows it.",
+            ));
+            out.push(Setting::text(
+                "role_external_id",
+                "",
+                "The external id the role's trust policy asks for. Empty: none.",
+            ));
+            out.push(Setting::integer(
+                "role_duration",
+                3600,
+                "Seconds one set of the role's credentials lives, from 900 to 43200.",
+            ));
         }
         Backend::Gcs => {
             out.push(
@@ -647,6 +669,14 @@ const FIELDS_S3: &str = "    /// The S3 bucket.
     /// The session token of temporary credentials. No flag:
     /// `--storage.session_token_file`.
     pub session_token: String,
+    /// A role the key assumes. Empty: the key signs.
+    pub role_arn: String,
+    /// The assumed role's session name.
+    pub role_session_name: String,
+    /// The external id the role's trust policy asks for. Empty: none.
+    pub role_external_id: String,
+    /// Seconds one set of the role's credentials lives.
+    pub role_duration: u64,
     /// A folder inside the bucket.
     pub prefix: String,
     /// Check the bucket and the credentials before the server listens.
@@ -698,6 +728,10 @@ const DEFAULTS_S3: &str = "            bucket: \"uploads\".to_string(),
             access_key_id: String::new(),
             secret_access_key: String::new(),
             session_token: String::new(),
+            role_arn: String::new(),
+            role_session_name: \"brocanth\".to_string(),
+            role_external_id: String::new(),
+            role_duration: 3600,
             prefix: String::new(),
             probe: true,
             max_object_bytes: 67_108_864,
@@ -773,6 +807,10 @@ const OPEN_S3: &str = r#"        // Builds the client and sends nothing: a missi
             access_key_id: set(&self.settings.access_key_id),
             secret_access_key: set(&self.settings.secret_access_key),
             session_token: set(&self.settings.session_token),
+            role_arn: set(&self.settings.role_arn),
+            role_session_name: set(&self.settings.role_session_name),
+            role_external_id: set(&self.settings.role_external_id),
+            role_duration: Some(std::time::Duration::from_secs(self.settings.role_duration)),
             prefix: set(&self.settings.prefix),
         })
         .map_err(|e| PluginError::new(e.to_string()))?;
