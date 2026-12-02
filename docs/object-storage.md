@@ -5,7 +5,8 @@ Status: accepted (2026-11-25). Owner decision: 2026-11-24. ADR 13 in
 and signed downloads, is built (2026-11-27): ADR 14 records it, and it
 replaces D6 and D16. §10, the files index and the Files tab, is built
 (2026-11-30): ADR 15 records it (D36 to D53). §11, Azure Blob Storage and
-S3 session tokens, is built (2026-11-29).
+S3 session tokens, is built (2026-11-29). §12, the deferred items of §8,
+is built (2026-12-02): D60 and after.
 
 Read first: `crates/brocanth-storage` (`storage.rs`, `local.rs`,
 `postgres.rs`, `deferred.rs`, `routes.rs`), `docs/module-capabilities.md`
@@ -333,14 +334,14 @@ an upload in parts (it has no XML multipart API). Real GCS has both.
 ## 8. Deferred
 
 Built since v1: named stores and the signed redirect (§9), the files
-index and the Files tab (§10), Azure and S3 session tokens (§11).
+index and the Files tab (§10), Azure and S3 session tokens (§11), a
+signed URL on Azure and so the redirect (§12.1).
 
 - Streaming through `Storage` and the upload route.
 - A sweep for uploads no record uses, a change of a file's owner, and a
   total count in the Files tab (§10.8, answers 4, 6 and 7).
 - An S3 role assumed from a key (`sts:AssumeRole`) from settings. A web
   identity role comes from the environment (D55).
-- A signed URL on Azure, and so the redirect (D57).
 
 ## 9. Named stores and signed downloads
 
@@ -1019,7 +1020,7 @@ session tokens and assumed roles from settings.
 | D54 | `[storage] session_token` for S3: a secret (`_file` or `_env`, no value flag), only with `access_key_id` and `secret_access_key`. Alone it fails at `configure`. | Temporary credentials from STS are three values, and the token is as secret as the key (D12). A token without its key signs nothing. |
 | D55 | No assumed-role setting. | `object_store` 0.14.2 assumes a role only with a web identity token (§11.1), from `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE`, which the platform sets and the credential chain reads (D13). A role assumed from a key (`sts:AssumeRole`) is not in the crate: it needs an STS call signed with the key and a provider that renews the answer, code of our own. Deferred until a project needs a cross-account role. |
 | D56 | A fifth provider, `storage-azure`, over `CloudBucket::azure` (feature `azure`, `object_store/azure`). Settings: `account`, `container`, `access_key` (a secret), `endpoint`, and the cloud settings `prefix`, `probe`, `max_object_bytes`. | The same client crate as S3 and GCS, so no second HTTP stack; the feature adds `httparse` only. `container` is Azure's word: a setting named `bucket` would send a reader to the wrong page of the Azure docs. |
-| D57 | An Azure bucket signs no URL: `can_sign` is false, `signed_url` answers `None`, `storage-routes` writes no `downloads` for it, and `redirect` set by hand fails at `configure` (D33). | `object_store` signs no extra query pair on Azure (§11.1), so a URL cannot carry the D29 overrides inside its signature. A URL without them is the hole D16 named. A bucket that signs some calls and not others would make `can_sign` lie, so it signs none. |
+| D57 | **Replaced by D60 (§12.1).** An Azure bucket signs no URL: `can_sign` is false, `signed_url` answers `None`, `storage-routes` writes no `downloads` for it, and `redirect` set by hand fails at `configure` (D33). | `object_store` signs no extra query pair on Azure (§11.1), so a URL cannot carry the D29 overrides inside its signature. A URL without them is the hole D16 named. A bucket that signs some calls and not others would make `can_sign` lie, so it signs none. |
 | D58 | Azure has no default account. An empty `account` stops the start at the readiness check, with a `help:` line, and the store refuses every call. A named Azure store has no default container either (D24). | No account name is a safe placeholder: a real name may belong to somebody else. Not at `configure`: the project's own tests build the application before an account is chosen (the rule of a named store with no bucket, §9.6). |
 | D59 | Conformance: the `Storage` and `Bucket` suites against Azurite 3.38.0, pinned by digest, started by `docker run` in the CI `database` job. The run makes its container with one Shared Key call. | Azurite is Microsoft's emulator and checks the Shared Key signature. `object_store` has no call that makes a container. |
 
@@ -1042,7 +1043,7 @@ Read in `object_store-0.14.2`, the version in `Cargo.lock`:
 Fallback for D57, if a project needs the redirect on Azure: sign the SAS
 ourselves, with `rscd` and `rsct` in the string to sign (a service SAS
 with the account key; a user delegation SAS with an identity). About 150
-lines, beside the crate. Not needed now.
+lines, beside the crate. Built in §12.1 (D60).
 
 ### 11.2 How it was built
 
@@ -1090,5 +1091,33 @@ What Azurite cannot prove:
   HTTPS, and the Shared Key resource differs between the two.
 - **Service limits.** Block sizes, the 50,000-block limit, throttling
   (503 `ServerBusy`) and soft delete belong to the real service.
-- **A signed URL.** None is made (D57), so there is nothing to prove; the
-  redirect stays S3 and GCS.
+- **A signed URL.** Built later (§12.1). Azurite checks a service SAS;
+  §12.1 says what it cannot check.
+
+## 12. The deferred items of §8
+
+Status: built (2026-12-02). Three items of §8, one commit each. The
+decisions number on from D59.
+
+### 12.1 A signed URL on Azure, and so the redirect
+
+| # | Decision | Reason |
+|---|---|---|
+| D60 | An Azure bucket signs a blob SAS of its own (`cloud/sas.rs`), with `rsct` and `rscd` in the string to sign. The version is `2023-11-03`, the one `object_store` 0.14.2 sends. `can_sign` is true, `storage-routes` writes `downloads` and `signed_ttl` for an Azure store, and the redirect works as on S3 and GCS. Replaces D57. | `object_store` leaves `rscd` and `rsct` empty (§11.1), so its URL cannot carry the D29 rule. The SAS format is public and short: two strings to sign and an HMAC. The same version as the client keeps one service version per store. |
+| D61 | With the account key (the `access_key` setting or `AZURE_STORAGE_ACCESS_KEY`), a service SAS. With no key, a user delegation SAS: the bearer token of the credential chain asks `Get User Delegation Key`, and the key is kept while it outlives the next URL. A new key lives at least one day and at most seven. A SAS credential cannot sign another SAS: the start check of a redirecting store (D34) says so with a `help:` line. | A deployed service has no key to give (D13). The delegation call is a network round trip that Azure throttles, so one key signs many URLs. Seven days is Azure's limit for the key and for `signed_ttl`. |
+| D62 | The SAS has no `st` (start). A read SAS (`sp=r`) also answers `HEAD`. | A SAS with no start is valid at once, so a clock a little behind the service refuses nothing. Azure grants a permission, not a method. The route answers `HEAD` itself all the same (D30). |
+
+Tests:
+
+| Suite | Proven by |
+|---|---|
+| A service SAS with no override has the `sig` that `object_store` signs, for the same `st` and `se`: the client is the known vector. The same for a user delegation SAS, with a delegation key from a local test server. | always (unit tests in `cloud/sas.rs`) |
+| A user delegation key is asked for once and kept for the next URL. | always (the local test server counts the calls) |
+| `Bucket` and `Storage` conformance with `signs` and `verifies`: a signed GET and PUT, both overrides echoed, a URL with `rscd` removed refused (403), an expired URL refused (403), the download rule (D29) on a PNG and on a non-image. | Azurite |
+| A redirect on an Azure store passes `configure`. | always |
+
+What Azurite cannot prove: a user delegation SAS. It needs an OAuth
+bearer token, which Azurite takes only over HTTPS with a certificate. The
+unit test proves the string to sign against the client's; a real account
+proves the role (Storage Blob Delegator) and the call, once by hand.
+

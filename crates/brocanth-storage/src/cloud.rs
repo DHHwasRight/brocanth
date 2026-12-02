@@ -45,10 +45,11 @@
 //!
 //! # Signed URLs
 //!
-//! S3 and GCS sign a URL with response overrides inside the signature
-//! (D29). `object_store` signs no extra query pair on Azure, so an Azure
-//! bucket answers no signed URL, and `downloads = "redirect"` on it fails
-//! at start (D57).
+//! Every cloud bucket signs a URL with response overrides inside the
+//! signature (D29). S3 and GCS sign through `object_store`. It signs no
+//! extra query pair on Azure, so an Azure bucket signs its own SAS, with
+//! `rscd` and `rsct` in the string to sign: a service SAS with the account
+//! key, else a user delegation SAS with the chain's identity (D60).
 //!
 //! # Errors
 //!
@@ -74,6 +75,11 @@ use crate::bucket::{
     ObjectPath, PutOptions, SignedGet, SignedMethod,
 };
 use crate::error::StorageError;
+
+#[cfg(feature = "azure")]
+mod clock;
+#[cfg(feature = "azure")]
+mod sas;
 
 /// A body smaller than this goes up in one request, create-only when asked.
 /// A larger stream goes up in parts.
@@ -199,9 +205,7 @@ impl std::fmt::Debug for AzureConfig {
 #[derive(Clone)]
 pub struct CloudBucket {
     store: Arc<dyn ObjectStore>,
-    /// `None` on Azure: it cannot sign the overrides a download carries
-    /// (D57), so it signs nothing.
-    signer: Option<Arc<dyn Signer>>,
+    signer: Signing,
     /// `s3`, `gcs` or `azure`, for messages.
     service: &'static str,
     bucket: String,
@@ -209,6 +213,17 @@ pub struct CloudBucket {
     prefix: Option<String>,
     /// Where the requests go, for the "cannot reach" message.
     endpoint: String,
+}
+
+/// What signs a URL. S3 and GCS: the client, which signs the overrides
+/// (§9.2). Azure: a SAS of our own, because the client leaves `rscd` and
+/// `rsct` out of its signature (D60).
+#[derive(Clone)]
+enum Signing {
+    #[cfg_attr(not(any(feature = "s3", feature = "gcs")), allow(dead_code))]
+    Client(Arc<dyn Signer>),
+    #[cfg(feature = "azure")]
+    Azure(Arc<sas::AzureSas>),
 }
 
 impl std::fmt::Debug for CloudBucket {
@@ -343,7 +358,7 @@ impl CloudBucket {
         })?);
         Ok(Self {
             store: s3.clone(),
-            signer: Some(s3),
+            signer: Signing::Client(s3),
             service: "s3",
             bucket: config.bucket.clone(),
             prefix: clean_prefix(config.prefix.as_deref())?,
@@ -399,7 +414,7 @@ impl CloudBucket {
         })?);
         Ok(Self {
             store: gcs.clone(),
-            signer: Some(gcs),
+            signer: Signing::Client(gcs),
             service: "gcs",
             bucket: config.bucket.clone(),
             prefix: clean_prefix(config.prefix.as_deref())?,
@@ -409,9 +424,10 @@ impl CloudBucket {
 
     /// An Azure Blob Storage container. Builds the client; sends nothing.
     ///
-    /// It signs no URL: `object_store` 0.14.2 signs no response override on
-    /// Azure (`docs/object-storage.md` D57), so [`Bucket::can_sign`] is
-    /// false and [`Bucket::signed_url`] answers `None`.
+    /// It signs a SAS of its own, with the download overrides inside the
+    /// signature (`docs/object-storage.md` D60): a service SAS with the
+    /// account key, else a user delegation SAS with the identity of the
+    /// credential chain.
     ///
     /// # Errors
     /// [`StorageError::Backend`] with a `help:` line when the config cannot
@@ -419,7 +435,9 @@ impl CloudBucket {
     /// is not base64.
     #[cfg(feature = "azure")]
     pub fn azure(config: &AzureConfig) -> Result<Self, StorageError> {
-        use object_store::azure::MicrosoftAzureBuilder;
+        use object_store::azure::{AzureConfigKey, MicrosoftAzureBuilder};
+        use object_store::client::{HttpConnector as _, ReqwestConnector};
+        use object_store::ClientOptions;
 
         required("account", &config.account)?;
         required("container", &config.container)?;
@@ -441,16 +459,45 @@ impl CloudBucket {
         if let Some(key) = config.access_key.as_deref().filter(|k| !k.is_empty()) {
             builder = builder.with_access_key(key);
         }
-        let azure = Arc::new(builder.build().map_err(|e| {
+        // The key, from the settings or the environment, signs a service
+        // SAS; with none, the chain's identity signs a user delegation SAS
+        // (D60).
+        let key = builder
+            .get_config_value(&AzureConfigKey::AccessKey)
+            .filter(|k| !k.is_empty());
+        let built = |e: &dyn std::fmt::Display| {
             StorageError::backend(format!(
                 "[storage] cannot build the Azure Blob Storage client: {e}\n\
                  help: check `account`, `container` and `endpoint` under [storage], and that \
                  `access_key` is the account key in base64 (or empty, for the Azure credential chain)"
             ))
-        })?);
+        };
+        let azure = Arc::new(builder.build().map_err(|e| built(&e))?);
+        let key = match key {
+            Some(key) => {
+                use base64::Engine as _;
+                Some(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(key.trim())
+                        .map_err(|e| built(&e))?,
+                )
+            }
+            None => None,
+        };
+        let http = ReqwestConnector::default()
+            .connect(&ClientOptions::new().with_allow_http(endpoint.starts_with("http://")))
+            .map_err(|e| built(&e))?;
+        let signer = sas::AzureSas::new(
+            account,
+            &config.container,
+            &endpoint,
+            key,
+            azure.clone(),
+            http,
+        );
         Ok(Self {
             store: azure,
-            signer: None,
+            signer: Signing::Azure(Arc::new(signer)),
             service: "azure",
             bucket: config.container.clone(),
             prefix: clean_prefix(config.prefix.as_deref())?,
@@ -904,25 +951,42 @@ impl Bucket for CloudBucket {
                  help: give a ttl inside that window",
             ));
         }
-        // Azure: no signer (D57). `can_sign` says so at start.
-        let Some(signer) = &self.signer else {
-            return Ok(None);
-        };
         let full = self.full(path);
-        let method = match method {
-            SignedMethod::Get => http::Method::GET,
-            SignedMethod::Put if overrides.is_empty() => http::Method::PUT,
-            SignedMethod::Put => {
-                return Err(StorageError::backend(
-                    "a signed PUT takes no response overrides\n\
-                     help: pass `SignedGet::none()` for a PUT",
-                ))
+        if method == SignedMethod::Put && !overrides.is_empty() {
+            return Err(StorageError::backend(
+                "a signed PUT takes no response overrides\n\
+                 help: pass `SignedGet::none()` for a PUT",
+            ));
+        }
+        // The overrides are inside the signature: S3 and GCS append them
+        // to the query before they compute it (`object_store` 0.14.2,
+        // `docs/object-storage.md` §9.2), and the Azure SAS names them in
+        // its string to sign (D60). A signer that cannot sign them answers
+        // an error, never a URL without them.
+        #[allow(clippy::infallible_destructuring_match)] // S3 or GCS alone
+        let signer = match &self.signer {
+            Signing::Client(signer) => signer,
+            #[cfg(feature = "azure")]
+            Signing::Azure(sas) => {
+                return sas
+                    .sign(method, full.as_ref(), ttl, overrides)
+                    .await
+                    .map(Some)
+                    .map_err(|e| {
+                        StorageError::backend(format!(
+                            "[storage] cannot sign a URL for azure container {:?}: {}\n\
+                             help: signing needs the account key (`access_key_file`), or an \
+                             identity allowed to get a user delegation key (Storage Blob Delegator)",
+                            self.bucket,
+                            scrub(&e, Some(&full))
+                        ))
+                    });
             }
         };
-        // The overrides are query pairs inside the signature: S3 and GCS
-        // both append them before they compute it (`object_store` 0.14.2,
-        // `docs/object-storage.md` §9.2). A signer that cannot sign them
-        // answers an error, never a URL without them.
+        let method = match method {
+            SignedMethod::Get => http::Method::GET,
+            SignedMethod::Put => http::Method::PUT,
+        };
         let options = SignedUrlOptions::new().with_query(overrides.query());
         let url = signer
             .signed_url_opts(method, &full, ttl, &options)
@@ -941,7 +1005,7 @@ impl Bucket for CloudBucket {
     }
 
     fn can_sign(&self) -> bool {
-        self.signer.is_some()
+        true
     }
 
     async fn probe(&self) -> Result<(), StorageError> {
@@ -1042,7 +1106,7 @@ mod tests {
 
     #[cfg(feature = "azure")]
     #[test]
-    fn an_azure_container_needs_an_account_and_a_name_and_signs_nothing() {
+    fn an_azure_container_needs_an_account_and_a_name() {
         let config = AzureConfig {
             account: "acct".into(),
             container: "uploads".into(),
@@ -1076,15 +1140,7 @@ mod tests {
             assert!(said.contains(missing) && said.contains("help:"), "{said}");
         }
         let bucket = CloudBucket::azure(&config).expect("a client");
-        assert!(!bucket.can_sign());
-        let path = ObjectPath::parse("objects/ab").unwrap();
-        let url = crate::rt::block_on(bucket.signed_url(
-            SignedMethod::Put,
-            &path,
-            Duration::from_secs(60),
-            &SignedGet::none(),
-        ));
-        assert_eq!(url.unwrap(), None);
+        assert!(bucket.can_sign());
     }
 
     #[test]

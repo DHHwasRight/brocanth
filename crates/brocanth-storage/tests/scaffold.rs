@@ -138,10 +138,11 @@ fn with_azure_the_objects_live_in_a_container() {
     shape("storage-azure", &["config", "storage", "storage-azure"]);
 }
 
-/// An Azure default store, a named Azure store, and the routes. Neither
-/// store has `downloads`: Azure signs no download (D57), so both proxy.
+/// An Azure default store, a named Azure store, and the routes. Each
+/// store has `downloads`, `"proxy"` by default: Azure signs a SAS with the
+/// download overrides inside (D60), so either may redirect.
 #[test]
-fn named_azure_stores_proxy_their_downloads() {
+fn named_azure_stores_may_redirect_their_downloads() {
     shape(
         "storage-azure-named",
         &[

@@ -61,13 +61,16 @@ name a metadata entry (`filename`). A new upload of a non-image also stores
 `Content-Disposition: attachment` on the blob. Postgres holds nothing for
 it.
 
-**Downloads proxy.** `storage-routes` sends the bytes from this process,
-so the headers that make a hostile upload harmless stay on the response.
-There is no redirect: `object_store` 0.14.2 signs no response override on
-Azure, so a signed URL could not carry the download rule
-(`docs/object-storage.md` D57). The routes write no `downloads` setting
-for this store, and `downloads = "redirect"` set by hand stops the start.
-`Storage::signed_url` answers `None`.
+**Downloads.** `storage-routes` sends the bytes from this process by
+default. `downloads = "redirect"` under `[storage_routes]` answers a
+download with a `307` to a SAS of the container, as on S3 and GCS
+([`storage-routes`](storage-routes.md#redirected-downloads)). The SAS
+carries the type and the disposition (`rsct`, `rscd`) inside its
+signature (`docs/object-storage.md` D60). With the account key it is a
+service SAS. With no key, the identity of the credential chain asks for a
+user delegation key and signs with it: give that identity the Storage Blob
+Delegator role too. A SAS credential (`AZURE_STORAGE_SAS_KEY`) cannot sign
+another SAS: the start check of a redirecting store says so.
 
 **Credentials.** The account key, read from a file with
 `--storage.access_key_file`, or none: then the Azure credential chain

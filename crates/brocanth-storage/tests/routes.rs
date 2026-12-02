@@ -1383,11 +1383,12 @@ fn redirect_on_a_store_that_cannot_sign_is_refused_at_start() {
     );
 }
 
-/// Azure signs no response override, so its bucket cannot sign a download
-/// (D57). Built with no request: the client sends nothing.
+/// An Azure container signs a SAS with the download overrides inside
+/// (D60), so a redirect on it passes `configure`. Built with no request:
+/// the client sends nothing, and the start check signs at `serve`.
 #[cfg(feature = "azure")]
 #[test]
-fn redirect_on_an_azure_store_is_refused_at_start() {
+fn redirect_on_an_azure_store_is_taken() {
     use brocanth_storage::cloud::{AzureConfig, CloudBucket};
     let bucket = CloudBucket::azure(&AzureConfig {
         account: "acct".into(),
@@ -1397,8 +1398,8 @@ fn redirect_on_an_azure_store_is_refused_at_start() {
     })
     .expect("a client");
     let store: Arc<dyn Storage> = Arc::new(brocanth_storage::ObjectStorage::new(Arc::new(bucket)));
-    assert!(!store.can_sign());
-    let refused = FileRoutes::new(
+    assert!(store.can_sign());
+    let routes = FileRoutes::new(
         store,
         tokens(),
         RoutesConfig {
@@ -1407,12 +1408,8 @@ fn redirect_on_an_azure_store_is_refused_at_start() {
         },
         |_: &http::Request<Vec<u8>>, _: &brocanth::plugin_hooks::RequestState| false,
     )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        refused.contains("an Azure one signs no download headers") && refused.contains("help:"),
-        "{refused}"
-    );
+    .expect("an Azure store may redirect");
+    assert!(routes.redirects());
 }
 
 #[test]

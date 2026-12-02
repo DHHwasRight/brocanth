@@ -130,12 +130,24 @@ fn query_pairs(url: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The decoded value of one query parameter, by name, any case.
+/// The decoded value of one query parameter, by name, any case. An
+/// override goes by its S3 and GCS name, and an Azure SAS names it `rsct`
+/// or `rscd`: either is taken.
 fn query_value(url: &str, name: &str) -> Option<String> {
     query_pairs(url)
         .into_iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .find(|(k, _)| named(k, name))
         .map(|(_, v)| v)
+}
+
+/// `key` is `name`, or the Azure SAS name of the override `name`.
+fn named(key: &str, name: &str) -> bool {
+    let azure = match name {
+        "response-content-type" => "rsct",
+        "response-content-disposition" => "rscd",
+        other => other,
+    };
+    key.eq_ignore_ascii_case(name) || key.eq_ignore_ascii_case(azure)
 }
 
 /// The URL with one query parameter taken out: what a bearer who wants the
@@ -146,13 +158,7 @@ fn without_param(url: &str, name: &str) -> String {
     };
     let kept: Vec<&str> = query
         .split('&')
-        .filter(|pair| {
-            !pair
-                .split('=')
-                .next()
-                .unwrap_or("")
-                .eq_ignore_ascii_case(name)
-        })
+        .filter(|pair| !named(pair.split('=').next().unwrap_or(""), name))
         .collect();
     format!("{base}?{}", kept.join("&"))
 }
@@ -648,10 +654,12 @@ pub async fn bucket(b: Arc<dyn Bucket>, base: &str, can: Can<'_>) {
             Some("attachment; filename=\"download\"")
         );
         // The signature covers them: S3 and GCS list the query in the
-        // canonical request, and name the signed headers in the URL.
+        // canonical request, and name the signed headers in the URL; an
+        // Azure SAS names them in its string to sign, and carries `sig`.
         assert!(
             query_value(&with, "X-Amz-SignedHeaders").is_some()
-                || query_value(&with, "X-Goog-SignedHeaders").is_some(),
+                || query_value(&with, "X-Goog-SignedHeaders").is_some()
+                || query_value(&with, "sig").is_some(),
             "{with}"
         );
         assert!(
@@ -687,9 +695,15 @@ pub async fn bucket(b: Arc<dyn Bucket>, base: &str, can: Can<'_>) {
                 let got = fetch.send("GET", &tampered).await.expect("tampered");
                 assert_eq!(got.status, 403, "a tampered URL must be refused");
                 // A URL signed for GET refuses HEAD: the reason the route
-                // answers HEAD itself (D30).
+                // answers HEAD itself (D30). An Azure SAS grants a
+                // permission, not a method: `sp=r` reads the properties
+                // too, so it takes HEAD.
                 let got = fetch.send("HEAD", &with).await.expect("head");
-                assert_eq!(got.status, 403, "a GET URL must refuse HEAD");
+                if query_value(&with, "sig").is_some() {
+                    assert_eq!(got.status, 200, "a read SAS takes HEAD");
+                } else {
+                    assert_eq!(got.status, 403, "a GET URL must refuse HEAD");
+                }
                 // An expired URL is refused.
                 let short = b
                     .signed_url(SignedMethod::Get, &p, Duration::from_secs(1), &overrides)

@@ -201,7 +201,7 @@ pub trait Storage: Send + Sync + 'static {
 
     /// A URL that reads the object for `ttl` with no other credential, or
     /// `None` when this backend cannot sign one. A disk and Postgres cannot;
-    /// S3 and GCS can.
+    /// S3, GCS and Azure can.
     ///
     /// The URL is a bearer credential, like a [`FileToken`]: mint it only
     /// after the policy allowed the read. It reaches the bucket directly, so

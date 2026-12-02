@@ -2483,8 +2483,7 @@ token_ttl = 120
 //! The objects live in an Azure Blob Storage container, under `prefix`:
 //! every instance sees every file. The container and the credentials are
 //! checked before the server listens; `probe = false` skips that for a
-//! start with no network. Downloads go through this process: Azure signs
-//! no download headers, so there is no redirect.
+//! start with no network.
 //!
 //! `brocanth-storage` is in `Cargo.toml` because this file is here, and
 //! through no other route. Delete the registration in `src/plugins/mod.rs`

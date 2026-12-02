@@ -655,8 +655,7 @@ fn the_reconcile_lists_an_azure_container_by_shard() {
             Arc::new(Indexed::new(objects.clone(), "conformance", index.clone())),
             Can {
                 limit: Some(4096),
-                // Azure signs no download (D57).
-                signs: false,
+                signs: true,
                 fetch: None,
                 big: false,
                 create_only: true,

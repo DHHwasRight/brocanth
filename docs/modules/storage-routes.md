@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/storage_routes.rs`. A setting is 
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`storage-thumbnails`](storage-thumbnails.md): `?thumb=WxH` answers in the sizes `thumb_sizes` lists; [`image`](image.md): `&fmt=` converts a thumbnail to a format `formats` lists, and `max_pixels` caps the source; [`storage-index`](storage-index.md): the plugin tells the Files tab whether `dedupe` is on, and each guard names the uploader the index records; [`storage-s3`](storage-s3.md): `downloads` and `signed_ttl`: a download may redirect to a signed URL of the bucket; [`storage-gcs`](storage-gcs.md): `downloads` and `signed_ttl`: a download may redirect to a signed URL of the bucket |
+| Adapts to | [`storage-thumbnails`](storage-thumbnails.md): `?thumb=WxH` answers in the sizes `thumb_sizes` lists; [`image`](image.md): `&fmt=` converts a thumbnail to a format `formats` lists, and `max_pixels` caps the source; [`storage-index`](storage-index.md): the plugin tells the Files tab whether `dedupe` is on, and each guard names the uploader the index records; [`storage-s3`](storage-s3.md): `downloads` and `signed_ttl`: a download may redirect to a signed URL of the bucket; [`storage-gcs`](storage-gcs.md): `downloads` and `signed_ttl`: a download may redirect to a signed URL of the bucket; [`storage-azure`](storage-azure.md): `downloads` and `signed_ttl`: a download may redirect to a SAS of the container |
 | Contributes | `AgentsSection` `storage-routes`: which file routes exist, and how a file is served |
 | Collects | none |
 | Exports | none |
@@ -51,7 +51,7 @@ default's: the default routes would answer `POST /files/public` with a 405.
 | Who may upload | `may_upload_<name>` in `src/plugins/storage_routes/mod.rs`; it answers no until you change it |
 | `path` | `[storage_routes.<name>] path`; empty means `path/<name>`. The name is then part of a public URL: a new name breaks links already sent |
 | `public`, `max_bytes` | `[storage_routes.<name>]` |
-| `downloads`, `signed_ttl` | `[storage_routes.<name>]`, written for an S3 or GCS store only. `redirect` on a disk, Postgres or Azure store stops the start (D33, D57) |
+| `downloads`, `signed_ttl` | `[storage_routes.<name>]`, written for an S3, GCS or Azure store only. `redirect` on a disk or Postgres store stops the start (D33) |
 
 A named store that redirects runs its own start check (D34): it signs one
 URL, and the start stops when the `img-src` of the security headers does
@@ -84,11 +84,10 @@ thumbnail at the path that store's routes answer at.
 - A file that is not a known image is served as an attachment of type
   `application/octet-stream`, never inline. The type the client declared
   is not repeated.
-- With [`storage-s3`](storage-s3.md) or [`storage-gcs`](storage-gcs.md),
-  `downloads = "redirect"` answers a download with a `307` to a URL the
-  bucket signs. See [Redirected downloads](#redirected-downloads). An
-  Azure store ([`storage-azure`](storage-azure.md)) proxies: Azure signs
-  no download headers (D57).
+- With [`storage-s3`](storage-s3.md), [`storage-gcs`](storage-gcs.md) or
+  [`storage-azure`](storage-azure.md), `downloads = "redirect"` answers a
+  download with a `307` to a URL the bucket signs. See
+  [Redirected downloads](#redirected-downloads).
 
 ## Redirected downloads
 
@@ -193,7 +192,7 @@ Section `[storage_routes]`, the plugin's instance name, not the module key. Envi
 | `max_bytes` | integer | `2097152` | `--storage_routes.max_bytes` | The largest file accepted, in bytes. At most `[server] max_body_bytes` (16 MiB by default): a larger value stops the start, because the server would refuse the upload first. |
 | `dedupe` | bool | `false` | `--storage_routes.dedupe` | Store identical uploads once, at their content address. Off, each upload has an address of its own. On, a delete removes the file for every holder: count the references before you delete. |
 | `thumb_sizes` | list | `["150x150t", "300x200", "600x600f"]` | `--storage_routes.thumb_sizes` | With [`storage-thumbnails`](storage-thumbnails.md) only. The only sizes `?thumb=` may ask for; any other is a 400. |
-| `downloads` | text | `"proxy"` | `--storage_routes.downloads` | With [`storage-s3`](storage-s3.md) or [`storage-gcs`](storage-gcs.md) only. `"proxy"` sends the bytes from this process; `"redirect"` answers 307 to a signed URL of the bucket. |
+| `downloads` | text | `"proxy"` | `--storage_routes.downloads` | With [`storage-s3`](storage-s3.md), [`storage-gcs`](storage-gcs.md) or [`storage-azure`](storage-azure.md) only. `"proxy"` sends the bytes from this process; `"redirect"` answers 307 to a signed URL of the bucket. |
 | `signed_ttl` | integer | `300` | `--storage_routes.signed_ttl` | With a bucket only. Seconds a signed URL of a redirect lives, from 1 to 604800. It cannot be revoked, so this is the leak window. |
 
 ## Read more

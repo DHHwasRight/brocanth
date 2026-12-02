@@ -2095,10 +2095,10 @@ pub(crate) mod cloud {
     }
 
     /// Signed URLs read and written with `reqwest`.
-    #[cfg(any(feature = "s3", feature = "gcs"))]
+    #[cfg(any(feature = "s3", feature = "gcs", feature = "azure"))]
     pub struct Reqwest(pub reqwest::Client);
 
-    #[cfg(any(feature = "s3", feature = "gcs"))]
+    #[cfg(any(feature = "s3", feature = "gcs", feature = "azure"))]
     impl crate::conformance::Fetch for Reqwest {
         fn get<'a>(&'a self, url: &'a str) -> crate::conformance::Fut<'a, Result<Vec<u8>, String>> {
             Box::pin(async move {
@@ -2121,6 +2121,9 @@ pub(crate) mod cloud {
                 let r = self
                     .0
                     .put(url)
+                    // Azure wants the blob type on a put; S3 and GCS
+                    // ignore the header.
+                    .header("x-ms-blob-type", "BlockBlob")
                     .body(body)
                     .send()
                     .await
@@ -2546,10 +2549,10 @@ mod gcs {
 pub(crate) mod azure {
     use std::sync::Arc;
 
-    use super::cloud::{reactor, run_prefix, skip, target, Target};
+    use super::cloud::{reactor, run_prefix, skip, target, Reqwest, Target};
     use crate::cloud::{AzureConfig, CloudBucket};
     use crate::conformance::{bucket, storage, stored_disposition, Can};
-    use crate::{Bucket, ObjectStorage, Storage};
+    use crate::{Bucket, ObjectStorage};
 
     const VAR: &str = "BROCANTH_STORAGE_TEST_AZURE";
 
@@ -2662,17 +2665,18 @@ pub(crate) mod azure {
     fn azure_keeps_the_bucket_contract() {
         with_target(async |t| {
             let b = Arc::new(CloudBucket::azure(&config(&t, None)).expect("a client"));
+            let fetch = Reqwest(reqwest::Client::new());
             bucket(
                 b,
                 &run_prefix(),
                 Can {
                     limit: None,
-                    // `object_store` signs no override on Azure (D57).
-                    signs: false,
-                    fetch: None,
+                    // A SAS of our own, overrides inside (D60).
+                    signs: true,
+                    fetch: Some(&fetch),
                     big: true,
                     create_only: true,
-                    verifies: false,
+                    verifies: true,
                     disposition: true,
                 },
             )
@@ -2687,16 +2691,16 @@ pub(crate) mod azure {
                 Arc::new(CloudBucket::azure(&config(&t, Some(run_prefix()))).expect("a client"));
             let store = ObjectStorage::new(b.clone()).with_max_object_bytes(4096);
             stored_disposition(&store).await;
-            assert!(!store.can_sign(), "Azure signs no download (D57)");
+            let fetch = Reqwest(reqwest::Client::new());
             storage(
                 Arc::new(store),
                 Can {
                     limit: Some(4096),
-                    signs: false,
-                    fetch: None,
+                    signs: true,
+                    fetch: Some(&fetch),
                     big: false,
                     create_only: true,
-                    verifies: false,
+                    verifies: true,
                     disposition: true,
                 },
             )

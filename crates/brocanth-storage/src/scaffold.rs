@@ -95,10 +95,10 @@ impl Backend {
         matches!(self, Self::S3 | Self::Gcs | Self::Azure)
     }
 
-    /// The store signs a download, so it may redirect to one: S3 and GCS.
-    /// Azure signs no response override (`docs/object-storage.md` D57).
+    /// The store signs a download, so it may redirect to one: every
+    /// cloud. Azure signs a SAS of its own (`docs/object-storage.md` D60).
     fn signs(self) -> bool {
-        matches!(self, Self::S3 | Self::Gcs)
+        self.cloud()
     }
 }
 
@@ -273,8 +273,8 @@ impl Module for StorageGcs {
 
 /// `storage-azure`: the objects in an Azure Blob Storage container.
 ///
-/// Downloads proxy: Azure signs no response override, so the routes do not
-/// offer `downloads = "redirect"` for it (`docs/object-storage.md` D57).
+/// Downloads may redirect, as on S3 and GCS: the container signs a SAS
+/// with the download overrides inside (`docs/object-storage.md` D60).
 pub struct StorageAzure;
 
 impl Module for StorageAzure {
@@ -598,8 +598,7 @@ const WHERE_AZURE: &str = "\
 //! The objects live in an Azure Blob Storage container, under `prefix`:
 //! every instance sees every file. The container and the credentials are
 //! checked before the server listens; `probe = false` skips that for a
-//! start with no network. Downloads go through this process: Azure signs
-//! no download headers, so there is no redirect.
+//! start with no network.
 ";
 
 const STD_USES_LOCAL: &str = "use std::sync::Arc;\n";
@@ -1177,6 +1176,10 @@ impl Module for StorageRoutes {
             "storage-gcs",
             "`downloads` and `signed_ttl`: a download may redirect to a signed URL of the bucket",
         )
+        .adapts_to(
+            "storage-azure",
+            "`downloads` and `signed_ttl`: a download may redirect to a SAS of the container",
+        )
         // An upload is a form post. Without the check, any page on any site
         // posts files here with the visitor's cookies. The routes also read
         // the check's field and header, so they keep no copy of either.
@@ -1234,7 +1237,9 @@ impl Module for StorageRoutes {
         // `chosen`, not `has`: a module here only for a named store
         // (`storage-s3@public`) is not the default store's backend. Each
         // named store's `downloads` follows its own provider.
-        let cloud = project.chosen("storage-s3") || project.chosen("storage-gcs");
+        let cloud = project.chosen("storage-s3")
+            || project.chosen("storage-gcs")
+            || project.chosen("storage-azure");
         let stores = named::stores(project, None);
         let mut plugin = named::routes_rs(
             routes_rs(project, thumbnails, image, cloud),

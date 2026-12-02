@@ -1011,7 +1011,9 @@ sniffed image, and the bearer cannot remove them without breaking the
 signature. A disk or Postgres store refuses `redirect` at start, and a
 redirecting store checks at start that it can sign and that the CSP
 `img-src` allows its bucket. Proxy stays the default: it needs no private
-bucket, no CSP change and no key that signs.
+bucket, no CSP change and no key that signs. Since 2026-12-02 an Azure
+store redirects too: it signs a SAS of its own, with the overrides inside
+(`docs/object-storage.md` D60).
 
 ### ADR 15 — A files index in Postgres records each stored object, and the backoffice lists and deletes files through it.
 

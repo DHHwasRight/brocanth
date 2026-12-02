@@ -134,7 +134,7 @@ pub(super) fn storage_settings(stores: &[Named]) -> Vec<Setting> {
 
 /// The settings of each named store's routes, under
 /// `[storage_routes.<name>]`. `downloads` only for a store that signs (S3,
-/// GCS), as for the default store.
+/// GCS, Azure), as for the default store.
 pub(super) fn routes_settings(stores: &[Named]) -> Vec<Setting> {
     let mut out = Vec::new();
     for store in stores {
