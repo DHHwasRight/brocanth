@@ -429,11 +429,12 @@ mounts `JobsPanel::late`, so it gets the tab with no change to its code.
   away: both crates are members of one workspace, which has a remote
   (`github.com/DHHwasRight/brocanth`), and the dependency is
   `brocanth-queue.workspace = true`.
-- **The dead letter is one table for two lanes.** `queue_dead` has no column
-  saying which of `queue_bulk` and `queue_tx` a row came from, so a
-  transactional queue's screens list the bulk lane's corpses too. Splitting
-  on the `queue` name works and is what a deployment should do; a column
-  would be exact.
+- ~~**The dead letter is one table for two lanes.**~~ **Settled**
+  (`c11a00b3`). `queue_dead.lane` records `bulk` or `transactional` for
+  each dead row; a row written before the column is null and reads as
+  `bulk`. The inspect queries (count, list, show, requeue, forget) filter
+  on it, so a transactional queue's screens list only its own lane's rows,
+  and a requeue puts a row back in the table it came from.
 
 ---
 
