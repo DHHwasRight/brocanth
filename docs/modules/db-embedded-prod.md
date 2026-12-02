@@ -37,7 +37,7 @@ An option is set at build time in `src/modules/db_embedded_prod.rs`. A setting i
 | Exports | none |
 | Hooks | none |
 | Options (build time) | none |
-| Settings (run time) | `[db_embedded]`: `dir`, `port`, `database`, `timeout`, `archive`, `listen`, `socket_dir`, `superuser_password` (secret) |
+| Settings (run time) | `[db_embedded]`: `dir`, `port`, `database`, `timeout`, `archive`, `listen`, `socket_dir`, `superuser_password` (secret), `superuser_password_previous` (secret) |
 <!-- end generated: capabilities -->
 
 It is the explicit production opt-in of [`db-embedded`](db-embedded.md),
@@ -153,12 +153,25 @@ the environment variable, then the flags; of two flags, the last one wins.
 | Given | No `data/` yet | A cluster exists |
 |---|---|---|
 | no | generated into `<dir>/password` | read from `<dir>/password`; with no file, refused |
-| yes | `initdb` reads it from `<dir>/password.initdb`, removed after; no `password` file | used; refused when `<dir>/password` holds another one |
+| yes | `initdb` reads it from `<dir>/password.initdb`, removed after; no `password` file | used; when `<dir>/password` holds another one, the start sets the given one and deletes the file |
 
-A start never changes the password of an existing cluster. A given
-password that the cluster does not accept fails the start with a `help:`
-line. To move a generated password into a secret store, store the content
-of `<dir>/password`, give it, and delete the file.
+To change the password of an existing cluster, give the new one as
+`superuser_password` and the old one as `superuser_password_previous`
+(`--db_embedded.superuser_password_previous_file=PATH` or `_env=VAR`). The
+next start connects with the old one and sets the new one. A restart with
+the new one alone works; remove the old one from the config when you like.
+Without the old one, a given password that the cluster refuses fails the
+start with a `help:` line.
+
+With the old password lost, the start fails and the `help:` line gives the
+recovery. Stop the application, then, as the user that owns `<dir>`:
+
+```
+<dir>/server/<version>/bin/postgres --single -D <dir>/data postgres
+ALTER ROLE postgres PASSWORD '<the new one>';
+```
+
+and Ctrl-D. Type the statement: it stays out of the shell history.
 
 ## A Unix socket only
 
@@ -231,8 +244,7 @@ Postgres defaults.
 
 ## Not in v1
 
-Replication, point-in-time recovery, `pg_upgrade` in place, a change of the
-superuser password of an existing cluster, the application role's password
+Replication, point-in-time recovery, `pg_upgrade` in place, the application role's password
 from a secret store, tuning settings, log rotation, Windows in production
 (built, not tested).
 
@@ -250,6 +262,7 @@ Section `[db_embedded]`. Environment variable: `$<APP>_DB_EMBEDDED__<KEY>`. Flag
 | `listen` | text | `"tcp"` | `--db_embedded.listen` | `tcp`: localhost on `port`. `socket`: a Unix socket only, no TCP port. |
 | `socket_dir` | text | `""` | `--db_embedded.socket_dir` | The Unix socket's directory with `listen = "socket"`. Empty: `dir`. |
 | `superuser_password` | text, secret | `""` | `--db_embedded.superuser_password_file`, `--db_embedded.superuser_password_env` | The superuser's password. Empty: generated at the first start, in `<dir>/password`. |
+| `superuser_password_previous` | text, secret | `""` | `--db_embedded.superuser_password_previous_file`, `--db_embedded.superuser_password_previous_env` | The superuser's old password: the start changes the cluster's to `superuser_password`. Empty: none. |
 
 ## What it writes
 

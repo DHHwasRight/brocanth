@@ -188,7 +188,6 @@ incomplete copy is removed and extracted again.
 - Replication, a standby, failover.
 - Point-in-time recovery (WAL archiving, base backups).
 - `pg_upgrade` in place.
-- A change of the superuser password of an existing cluster (§8).
 - The application role's password from a secret store. It stays
   generated in `<dir>/app_password`.
 - Server tuning settings (`shared_buffers` and others) and log rotation.
@@ -247,18 +246,52 @@ copy of the file and variable reading.
   removed when `initdb` ends. **Reason:** a copy on the volume is a second
   place for the secret to leak and to fall out of step with the store.
 - **Neither set:** the v1 behaviour, unchanged.
-- **An existing cluster:** a start never changes its password. It refuses,
-  with a `help:` line:
-  - a given password that differs from `<dir>/password`;
-  - a cluster with no `<dir>/password` and no given password (a new
-    generated one would not be the cluster's).
+- **A cluster with no `<dir>/password` and no given password:** refused,
+  with a `help:` line. A new generated one would not be the cluster's.
 
-  A given password that the cluster does not accept fails the superuser's
-  connection, and the `help:` line says to set the first one back.
-  **Reason:** a change needs `ALTER ROLE` and the old password, and a
-  silent change at start would hide a mistyped or rotated secret. To move
-  a generated password into a store: store the content of
-  `<dir>/password`, give it, and delete the file.
+### A change of the password (2026-12-02)
+
+**Decision:** the next start changes the password of an existing cluster
+when it has an old password to connect with. A second secret setting,
+`superuser_password_previous` (`_file`/`_env`), gives the old one. The
+content of `<dir>/password` counts as an old one too, when a given
+password differs from it. The start connects with the given password; when
+the server refuses it (SQLSTATE `28P01`), it connects with each old one in
+turn and runs `ALTER ROLE postgres PASSWORD …`. Then it removes a
+`<dir>/password` that holds another password.
+
+**Reason, the start and not a command:** the change needs the server
+running and the new password in the config, and the start has both. A
+command would need the same two settings and a second step in each
+deploy. The old password must be given, so a mistyped new one is not set
+by accident: without an old one, the start refuses as before, and the
+`help:` line names `superuser_password_previous`.
+
+**Reason, the old password and not peer authentication on the socket:**
+`pg_hba.conf` stays `scram-sha-256` only, on every cluster, and Windows has
+no peer. A `peer` rule would let any process of the same user connect as
+the superuser with no password.
+
+- **Nothing is recorded.** `ALTER ROLE` is one statement, so the cluster
+  holds the old password or the new one. A start after a crash tries the
+  new one first, then the old ones again. A restart with the new one alone
+  works, and an old one left in the config is harmless: it is tried only
+  when the new one is refused. **Reason:** a record on the volume is one
+  more copy of a secret, and the server already holds the truth.
+- **Never in a log.** The session sets `log_statement = none` and
+  `log_min_error_statement = panic` before the `ALTER ROLE`. **Reason:** a
+  failed statement is logged with its text, and in production the server
+  log goes to stderr. No error message holds a password.
+- **The old one lost:** the cluster refuses the given and every old
+  password. The start fails, and the `help:` line gives the recovery:
+  stop the application, run `<dir>/server/<version>/bin/postgres --single
+  -D <dir>/data postgres` as the user that owns the directory, type
+  `ALTER ROLE postgres PASSWORD '<new>';` and Ctrl-D. **Reason:**
+  single-user mode needs no password, only the files, which that user owns
+  already. Typed on standard input, the password stays out of `ps` and the
+  shell history. A test runs these steps.
+- **From a generated password into a store:** give the new password. The
+  start changes it from `<dir>/password` and deletes the file.
 - **Any character:** the password is percent-encoded in the URL the pool
   and the setup use, and passed to `pg_dump` in `PGPASSWORD`. A line break
   or a NUL is refused. **Reason:** a file or a store may hold `@`, `/` or

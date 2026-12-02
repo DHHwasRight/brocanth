@@ -1694,6 +1694,16 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "db_embedded.superuser_password_previous",
+        help: "The superuser's old password: the start changes the cluster's to `superuser_password`. Empty: none.",
+        flag: false,
+        file: "src/modules/db_embedded_prod.rs",
+        flags: crate::modules::db_embedded_prod::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
         path: "db.url",
         help: "The Postgres URL: postgres://user:password@host:5432/database.",
         flag: false,
@@ -2168,6 +2178,10 @@ fn defaults() -> Vec<(&'static str, String)> {
             "db_embedded.superuser_password",
             format!("{:?}", db_embedded.superuser_password),
         ),
+        (
+            "db_embedded.superuser_password_previous",
+            format!("{:?}", db_embedded.superuser_password_previous),
+        ),
         ("db.url", format!("{:?}", db.url)),
         ("db.max_connections", format!("{:?}", db.max_connections)),
         ("db.min_connections", format!("{:?}", db.min_connections)),
@@ -2325,7 +2339,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: b0de6d05fd8cc4d6
+// brocanth-digest: 4dc48585ad275634
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -2747,8 +2761,12 @@ socket_dir = ""
 # The superuser's password. Empty: generated at the first start, in <dir>/password.
 # No flag: read it with --db_embedded.superuser_password_file=PATH or
 # --db_embedded.superuser_password_env=VAR.
-# The cluster keeps the password it was created with: a start never changes it.
+# To change it on an existing cluster, give the old one as `superuser_password_previous`.
 superuser_password = ""
+# The superuser's old password: the start changes the cluster's to `superuser_password`. Empty: none.
+# Tried only when the cluster refuses the new one; remove it after the change.
+# No flag: --db_embedded.superuser_password_previous_file=PATH or _env=VAR.
+superuser_password_previous = ""
 
 [db]
 # The Postgres URL: postgres://user:password@host:5432/database.
@@ -3567,6 +3585,9 @@ pub struct Settings {
     /// The superuser's password. Empty: generated at the first start, in
     /// `<dir>/password`. No flag: `--db_embedded.superuser_password_file`.
     pub superuser_password: String,
+    /// The superuser's old password: the start changes the cluster's to
+    /// `superuser_password`. Empty: none.
+    pub superuser_password_previous: String,
 }
 
 /// Every field but a secret, which prints as `<redacted>`: a log line or
@@ -3582,6 +3603,7 @@ impl std::fmt::Debug for Settings {
             .field("listen", &self.listen)
             .field("socket_dir", &self.socket_dir)
             .field("superuser_password", &"<redacted>")
+            .field("superuser_password_previous", &"<redacted>")
             .finish()
     }
 }
@@ -3597,6 +3619,7 @@ impl Default for Settings {
             listen: "tcp".to_string(),
             socket_dir: String::new(),
             superuser_password: String::new(),
+            superuser_password_previous: String::new(),
         }
     }
 }
@@ -3635,6 +3658,8 @@ fn config(settings: Settings, environment: &str) -> Result<EmbeddedConfig, Embed
     config.socket_dir = (!settings.socket_dir.is_empty()).then(|| settings.socket_dir.into());
     config.superuser_password =
         (!settings.superuser_password.is_empty()).then_some(settings.superuser_password);
+    config.superuser_password_previous = (!settings.superuser_password_previous.is_empty())
+        .then_some(settings.superuser_password_previous);
     Ok(config)
 }
 
@@ -3707,6 +3732,7 @@ mod tests {
         assert_eq!(config.app_role.as_deref(), Some(config.database.as_str()));
         assert!(config.archive.is_none(), "an empty archive is none");
         assert!(config.superuser_password.is_none(), "empty: generated");
+        assert!(config.superuser_password_previous.is_none());
         assert_eq!(config.listen, brocanth_db::embedded::Listen::Tcp);
     }
 
@@ -3730,6 +3756,7 @@ mod tests {
     fn a_printed_settings_never_shows_a_secret() {
         let settings = super::Settings {
             superuser_password: "not-for-the-log".to_string(),
+            superuser_password_previous: "not-for-the-log".to_string(),
             ..super::Settings::default()
         };
         let printed = format!("{settings:?}");
@@ -3826,10 +3853,13 @@ In any other environment it runs in production mode:
 - A data directory of another Postgres major version is refused.
 
 The superuser's password is generated in `<dir>/password`, unless
-`--db_embedded.superuser_password_file=PATH` or `_env=VAR` gives it. A start
-never changes the password of an existing cluster. `listen = "socket"`
-opens no TCP port: the server listens on a Unix socket in `socket_dir`
-(default `dir`), and the pool connects through it.
+`--db_embedded.superuser_password_file=PATH` or `_env=VAR` gives it. To
+change it on an existing cluster, give the new one and the old one
+(`--db_embedded.superuser_password_previous_file=PATH`): the next start
+sets the new one.
+
+`listen = "socket"` opens no TCP port: the server listens on a Unix socket
+in `socket_dir` (default `dir`), and the pool connects through it.
 
 Back up with `db_backup <file>` (it reads the running server) and restore
 with `db_restore <file>` (the application stopped). Do not run as root:
@@ -3942,7 +3972,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 87581cfb569a5229 -->
+<!-- brocanth-digest: bfbcfb5e3e948fd9 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.

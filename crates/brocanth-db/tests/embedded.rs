@@ -689,6 +689,90 @@ fn production_listens_on_a_socket_only_with_the_superuser_password_from_a_file()
     let _ = std::fs::remove_dir_all(&socket);
 }
 
+/// The superuser password of an existing cluster changes on the next start
+/// when the old one is given as `superuser_password_previous`, or when the
+/// generated `<dir>/password` holds it. A restart with the new one alone
+/// works. With the old one lost, the start is refused and the `help:` line
+/// names the single-user recovery, which works. No password reaches the
+/// server's log.
+#[cfg(unix)]
+#[test]
+fn production_changes_the_superuser_password_of_an_existing_cluster() {
+    if !can_run("production_changes_the_superuser_password_of_an_existing_cluster") {
+        return;
+    }
+    let dir = fresh("prod-rotate");
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let started = |config: &EmbeddedConfig| {
+        let server = EmbeddedPostgres::start(config).unwrap_or_else(|e| panic!("{e}"));
+        runtime.block_on(async { select_one(server.url()).await.close().await });
+        server.stop().expect("it stops");
+    };
+
+    // Generated first: the given one replaces it, and the file goes.
+    let mut config = production(&dir, Some(archive()));
+    started(&config);
+    assert!(dir.join("password").is_file());
+    config.superuser_password = Some("first-secret".to_string());
+    started(&config);
+    assert!(!dir.join("password").exists(), "the stale file is removed");
+    started(&config);
+
+    // Given to given: refused without the old one, then changed with it.
+    let second = "second's \\ secret@%";
+    config.superuser_password = Some(second.to_string());
+    let text = EmbeddedPostgres::start(&config)
+        .expect_err("the old one is not given")
+        .to_string();
+    assert!(text.contains("superuser_password_previous_file"), "{text}");
+    config.superuser_password_previous = Some("first-secret".to_string());
+    started(&config);
+    started(&config);
+    config.superuser_password_previous = None;
+    started(&config);
+    backup(&config, &dir.join("rotated.dump")).unwrap_or_else(|e| panic!("{e}"));
+
+    // Lost: neither the given nor the previous one is the cluster's.
+    config.superuser_password = Some("third-secret".to_string());
+    config.superuser_password_previous = Some("not-the-old-one".to_string());
+    let text = EmbeddedPostgres::start(&config)
+        .expect_err("lost")
+        .to_string();
+    assert!(
+        text.contains("help:") && text.contains("--single"),
+        "{text}"
+    );
+    // The recovery the help line names, with the server stopped.
+    let postgres = dir
+        .join("server")
+        .join(POSTGRES_VERSION)
+        .join("bin/postgres");
+    let mut single = std::process::Command::new(postgres)
+        .arg("--single")
+        .arg("-D")
+        .arg(dir.join("data"))
+        .arg("postgres")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("single-user mode");
+    {
+        use std::io::Write;
+        let mut stdin = single.stdin.take().expect("stdin");
+        stdin
+            .write_all(b"ALTER ROLE postgres PASSWORD 'third-secret';\n")
+            .expect("written");
+    }
+    assert!(single.wait().expect("it ends").success());
+    config.superuser_password_previous = None;
+    started(&config);
+
+    let log = std::fs::read_to_string(dir.join("data/start.log")).expect("the log");
+    for secret in ["first-secret", second, "third-secret", "not-the-old-one"] {
+        assert!(!log.contains(secret), "the server log holds a password");
+    }
+}
+
 /// A socket path over the system's limit is refused at start, before
 /// anything is installed, with a `help:` line.
 #[cfg(unix)]

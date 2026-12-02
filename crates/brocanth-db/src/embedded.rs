@@ -178,10 +178,15 @@ pub struct EmbeddedConfig {
     /// a generated one, kept in `<dir>/password`.
     ///
     /// Given, the start writes no `password` file: `initdb` reads it from a
-    /// file that is removed after the first start. The cluster keeps the
-    /// password it was created with, and no start changes it: a value that
-    /// differs from `<dir>/password`, or from the cluster's, is refused.
+    /// file that is removed after the first start. A value the cluster does
+    /// not accept is set on it at the start, from an old password: the
+    /// content of `<dir>/password`, or
+    /// [`Self::superuser_password_previous`]. With neither, it is refused.
     pub superuser_password: Option<String>,
+    /// The superuser's old password, to change it to
+    /// [`Self::superuser_password`] on an existing cluster. Tried only when
+    /// the cluster refuses the new one; harmless once the change is made.
+    pub superuser_password_previous: Option<String>,
 }
 
 impl std::fmt::Debug for EmbeddedConfig {
@@ -199,6 +204,13 @@ impl std::fmt::Debug for EmbeddedConfig {
             .field(
                 "superuser_password",
                 &self.superuser_password.as_ref().map(|_| "<redacted>"),
+            )
+            .field(
+                "superuser_password_previous",
+                &self
+                    .superuser_password_previous
+                    .as_ref()
+                    .map(|_| "<redacted>"),
             )
             .finish()
     }
@@ -219,6 +231,7 @@ impl EmbeddedConfig {
             listen: Listen::Tcp,
             socket_dir: None,
             superuser_password: None,
+            superuser_password_previous: None,
         }
     }
 }
@@ -741,14 +754,16 @@ fn scram_only(hba: &str) -> String {
     out
 }
 
-/// Creates the database when it is missing, and the application role when
-/// the config names one; returns the URL the pool opens. The caller holds
-/// `setup.lock`, so two processes do not both create them.
+/// Sets a changed superuser password, creates the database when it is
+/// missing, and the application role when the config names one; returns
+/// the URL the pool opens. The caller holds `setup.lock`, so two processes
+/// do not both create them.
 async fn connect_url(
     dir: &Path,
     settings: &Settings,
     config: &EmbeddedConfig,
 ) -> Result<String, EmbeddedError> {
+    sync_superuser(dir, settings, &superuser_password(dir, config)?).await?;
     let database = &config.database;
     let server = ManuallyDrop::new(PostgreSQL::new(settings.clone()));
     let exists = server
@@ -901,14 +916,18 @@ struct Password {
     value: String,
     /// From [`EmbeddedConfig::superuser_password`], not the generated file.
     given: bool,
+    /// Old passwords the cluster may still have, to change it to `value`
+    /// from: [`EmbeddedConfig::superuser_password_previous`], then the
+    /// content of `<dir>/password` when it differs from `value`.
+    previous: Vec<String>,
 }
 
 /// The superuser's password: the one the config gives, or the generated
 /// one in `<dir>/password`, made at the first start.
 ///
-/// The cluster keeps the password it was created with, and nothing here
-/// changes it. A given password that differs from the file is refused, and
-/// so is a cluster with neither: a new generated password would not be the
+/// A given password that differs from the file is the new one, and the
+/// file holds the old one: [`sync_superuser`] makes the change. A cluster
+/// with neither is refused: a new generated password would not be the
 /// cluster's.
 fn superuser_password(dir: &Path, config: &EmbeddedConfig) -> Result<Password, EmbeddedError> {
     let file = dir.join("password");
@@ -917,7 +936,20 @@ fn superuser_password(dir: &Path, config: &EmbeddedConfig) -> Result<Password, E
         .superuser_password
         .as_deref()
         .filter(|value| !value.is_empty());
+    let previous = config
+        .superuser_password_previous
+        .as_deref()
+        .filter(|value| !value.is_empty());
     let Some(given) = given else {
+        if previous.is_some() {
+            return Err(EmbeddedError::Config {
+                message: "`superuser_password_previous` is set, and `superuser_password` is not"
+                    .to_string(),
+                help: "set `superuser_password` to the new password, or unset \
+                       `superuser_password_previous`"
+                    .to_string(),
+            });
+        }
         if cluster && !file.exists() {
             return Err(EmbeddedError::Config {
                 message: format!(
@@ -935,34 +967,141 @@ fn superuser_password(dir: &Path, config: &EmbeddedConfig) -> Result<Password, E
         return Ok(Password {
             value: secret(&file)?,
             given: false,
+            previous: Vec::new(),
         });
     };
-    if given.contains(['\n', '\r', '\0']) {
-        return Err(EmbeddedError::Config {
-            message: "`superuser_password` has a line break or a NUL".to_string(),
-            help: "give a password on one line; a file may end with one line break".to_string(),
-        });
-    }
-    if let Ok(kept) = std::fs::read_to_string(&file) {
-        if kept.trim() != given {
+    for (key, value) in [
+        ("superuser_password", Some(given)),
+        ("superuser_password_previous", previous),
+    ] {
+        if value.is_some_and(|v| v.contains(['\n', '\r', '\0'])) {
             return Err(EmbeddedError::Config {
-                message: format!(
-                    "`superuser_password` is set, and {} holds another password",
-                    file.display()
-                ),
-                help: format!(
-                    "the cluster keeps the password it was created with, and the start does not \
-                     change it: set `superuser_password` to the content of {0} and delete {0}, \
-                     or unset `superuser_password`",
-                    file.display()
-                ),
+                message: format!("`{key}` has a line break or a NUL"),
+                help: "give a password on one line; a file may end with one line break".to_string(),
             });
+        }
+    }
+    let mut old: Vec<String> = previous.map(str::to_string).into_iter().collect();
+    if let Ok(kept) = std::fs::read_to_string(&file) {
+        let kept = kept.trim();
+        if kept != given && !kept.is_empty() && !old.iter().any(|o| o == kept) {
+            old.push(kept.to_string());
         }
     }
     Ok(Password {
         value: given.to_string(),
         given: true,
+        previous: old,
     })
+}
+
+/// Sets the superuser's password to the given one when the cluster refuses
+/// it and accepts an old one ([`Password::previous`]). Then removes a
+/// `<dir>/password` that holds another password: with a given password the
+/// volume keeps no copy.
+///
+/// Nothing is recorded: the change is one statement, so the cluster holds
+/// the old password or the new one. A start after a crash tries the new one
+/// first, then the old ones again, and a start with the new one alone
+/// works.
+async fn sync_superuser(
+    dir: &Path,
+    settings: &Settings,
+    password: &Password,
+) -> Result<(), EmbeddedError> {
+    if !password.given || password.previous.is_empty() {
+        return Ok(());
+    }
+    let file = dir.join("password");
+    let stale = std::fs::read_to_string(&file).is_ok_and(|kept| kept.trim() != password.value);
+    let remove_stale = || {
+        if stale {
+            std::fs::remove_file(&file).map_err(|source| EmbeddedError::Io {
+                path: file.display().to_string(),
+                source,
+                help: "delete the file by hand: the cluster has the password `superuser_password` \
+                       gives",
+            })?;
+        }
+        Ok(())
+    };
+    match connect_as_superuser(settings, &password.value).await {
+        Ok(conn) => {
+            let _ = conn.close().await;
+            return remove_stale();
+        }
+        Err(e) if !refused_password(&e) => return Err(create_error(&e.to_string())),
+        Err(_) => {}
+    }
+    for old in &password.previous {
+        let mut conn = match connect_as_superuser(settings, old).await {
+            Ok(conn) => conn,
+            Err(e) if refused_password(&e) => continue,
+            Err(e) => return Err(create_error(&e.to_string())),
+        };
+        let sql = password_statement(postgresql_embedded::BOOTSTRAP_SUPERUSER, &password.value);
+        execute(&mut conn, &sql, "change the superuser password").await?;
+        let _ = conn.close().await;
+        return remove_stale();
+    }
+    Err(lost_password(dir))
+}
+
+/// A connection to the `postgres` database as the superuser, with
+/// `password`, and the error as sqlx gives it.
+async fn connect_as_superuser(
+    settings: &Settings,
+    password: &str,
+) -> Result<sqlx::PgConnection, sqlx::Error> {
+    let mut admin = settings.clone();
+    admin.username = postgresql_embedded::BOOTSTRAP_SUPERUSER.to_string();
+    admin.password = url_encoded(password);
+    sqlx::PgConnection::connect(&admin.url(postgresql_embedded::BOOTSTRAP_DATABASE)).await
+}
+
+/// Whether the server refused the password (SQLSTATE `28P01`).
+fn refused_password(error: &sqlx::Error) -> bool {
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .is_some_and(|code| code == "28P01")
+}
+
+/// The statements that set `role`'s password. The session turns statement
+/// logging off first: an error logs the statement with the password, and
+/// in production the server log goes to stderr. The password is a string
+/// literal with each `'` doubled, under `standard_conforming_strings`.
+fn password_statement(role: &str, password: &str) -> String {
+    format!(
+        "SET log_statement = none; SET log_min_error_statement = panic; \
+         SET log_min_duration_statement = -1; SET standard_conforming_strings = on; \
+         ALTER ROLE {} PASSWORD '{}'",
+        quote_ident(role),
+        password.replace('\'', "''")
+    )
+}
+
+/// The refusal when the cluster accepts neither the given password nor an
+/// old one: the steps to set it in single-user mode, which needs no
+/// password.
+fn lost_password(dir: &Path) -> EmbeddedError {
+    let postgres = dir
+        .join("server")
+        .join(POSTGRES_VERSION)
+        .join("bin")
+        .join("postgres");
+    EmbeddedError::Config {
+        message: "the cluster accepts neither `superuser_password` nor an old password \
+                  (`superuser_password_previous`, <dir>/password)"
+            .to_string(),
+        help: format!(
+            "with the old password lost, stop the application, run `{} --single -D {} postgres` \
+             as the user that owns the directory, type `ALTER ROLE postgres PASSWORD '<the new \
+             one>';` and Ctrl-D, then start again",
+            postgres.display(),
+            dir.join("data").display()
+        ),
+    }
 }
 
 /// `value` with every byte but `A-Z a-z 0-9 - . _ ~` percent-encoded, for
@@ -1323,10 +1462,10 @@ fn create_error(message: &str) -> EmbeddedError {
     EmbeddedError::Server {
         action: "create the database",
         message: message.to_string(),
-        help: "the server started and refused the superuser password, which must be the one the \
-               cluster was created with: with a generated one, delete the `password` file and \
-               `data/` under `dir` together, and start again; with `superuser_password`, set it \
-               back to the first one, since the start does not change it"
+        help: "the server started and refused the superuser password: to change it, give the \
+               old one too (--db_embedded.superuser_password_previous_file=PATH or \
+               --db_embedded.superuser_password_previous_env=VAR), and the start sets the new \
+               one; or set `superuser_password` back to the old one"
             .to_string(),
     }
 }
@@ -1927,32 +2066,72 @@ mod tests {
             .to_string();
         assert!(text.contains("superuser_password_file"), "{text}");
 
-        // A generated file and another given password: refused.
+        // A generated file and another given password: the file holds the
+        // old one, and the start changes the cluster's from it.
         std::fs::write(dir.join("password"), "generated\n").expect("written");
         config.superuser_password = Some("other".to_string());
-        let text = superuser_password(&dir, &config)
-            .err()
-            .expect("refused")
-            .to_string();
-        assert!(text.contains("does not change it"), "{text}");
+        let other = superuser_password(&dir, &config).expect("a change");
+        assert!(other.given && other.value == "other");
+        assert_eq!(other.previous, ["generated"]);
+        // With a previous password given too, both are tried, the given one
+        // first.
+        config.superuser_password_previous = Some("older".to_string());
+        let both = superuser_password(&dir, &config).expect("a change");
+        assert_eq!(both.previous, ["older", "generated"]);
+        config.superuser_password_previous = None;
         // The same one is accepted, and the file stays as it is.
         config.superuser_password = Some("generated".to_string());
-        assert!(superuser_password(&dir, &config).expect("same").given);
+        let same = superuser_password(&dir, &config).expect("same");
+        assert!(same.given && same.previous.is_empty());
         config.superuser_password = Some("two\nlines".to_string());
         assert!(superuser_password(&dir, &config).is_err());
         // Neither, with the file: the file's.
         config.superuser_password = Some(String::new());
         let kept = superuser_password(&dir, &config).expect("the file");
         assert!(!kept.given && kept.value == "generated");
+        // A previous password without a new one means nothing: refused.
+        config.superuser_password_previous = Some("older".to_string());
+        let text = superuser_password(&dir, &config)
+            .err()
+            .expect("refused")
+            .to_string();
+        assert!(text.contains("help: set `superuser_password`"), "{text}");
+        config.superuser_password = Some("other".to_string());
+        config.superuser_password_previous = Some("two\nlines".to_string());
+        assert!(superuser_password(&dir, &config).is_err());
         std::fs::remove_dir_all(&dir).expect("removed");
+    }
+
+    #[test]
+    fn a_password_statement_escapes_quotes_and_keeps_the_value_out_of_the_log() {
+        let sql = password_statement("postgres", "it's\\");
+        assert!(
+            sql.ends_with("ALTER ROLE \"postgres\" PASSWORD 'it''s\\'"),
+            "{sql}"
+        );
+        assert!(sql.contains("log_min_error_statement = panic"), "{sql}");
+        assert!(sql.contains("log_statement = none"), "{sql}");
+        assert!(sql.contains("standard_conforming_strings = on"), "{sql}");
+    }
+
+    #[test]
+    fn the_refusal_of_a_lost_password_names_the_single_user_recovery() {
+        let text = lost_password(Path::new("/var/lib/app")).to_string();
+        assert!(
+            text.contains("help:") && text.contains("--single"),
+            "{text}"
+        );
+        assert!(text.contains("-D /var/lib/app/data"), "{text}");
     }
 
     #[test]
     fn the_config_debug_form_hides_the_superuser_password() {
         let mut config = EmbeddedConfig::new("dir", "app");
         config.superuser_password = Some("not-for-the-log".to_string());
+        config.superuser_password_previous = Some("nor-this".to_string());
         let printed = format!("{config:?}");
         assert!(!printed.contains("not-for-the-log"), "{printed}");
+        assert!(!printed.contains("nor-this"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
     }
 

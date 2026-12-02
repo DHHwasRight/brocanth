@@ -136,7 +136,7 @@ fn database(project: &Project) -> String {
 }
 
 /// The `[db_embedded]` section. Production adds `archive`, `listen`,
-/// `socket_dir` and `superuser_password`.
+/// `socket_dir`, `superuser_password` and `superuser_password_previous`.
 fn settings(project: &Project, production: bool) -> Vec<Setting> {
     let mut settings = vec![
         Setting::text(
@@ -195,7 +195,16 @@ fn settings(project: &Project, production: bool) -> Vec<Setting> {
                 "",
                 "The superuser's password. Empty: generated at the first start, in <dir>/password.",
             )
-            .note("No flag: read it with --db_embedded.superuser_password_file=PATH or\n--db_embedded.superuser_password_env=VAR.\nThe cluster keeps the password it was created with: a start never changes it.")
+            .note("No flag: read it with --db_embedded.superuser_password_file=PATH or\n--db_embedded.superuser_password_env=VAR.\nTo change it on an existing cluster, give the old one as `superuser_password_previous`.")
+            .secret(),
+        );
+        settings.push(
+            Setting::text(
+                "superuser_password_previous",
+                "",
+                "The superuser's old password: the start changes the cluster's to `superuser_password`. Empty: none.",
+            )
+            .note("Tried only when the cluster refuses the new one; remove it after the change.\nNo flag: --db_embedded.superuser_password_previous_file=PATH or _env=VAR.")
             .secret(),
         );
     }
@@ -255,10 +264,13 @@ In any other environment it runs in production mode:
 - A data directory of another Postgres major version is refused.
 
 The superuser's password is generated in `<dir>/password`, unless
-`--db_embedded.superuser_password_file=PATH` or `_env=VAR` gives it. A start
-never changes the password of an existing cluster. `listen = "socket"`
-opens no TCP port: the server listens on a Unix socket in `socket_dir`
-(default `dir`), and the pool connects through it.
+`--db_embedded.superuser_password_file=PATH` or `_env=VAR` gives it. To
+change it on an existing cluster, give the new one and the old one
+(`--db_embedded.superuser_password_previous_file=PATH`): the next start
+sets the new one.
+
+`listen = "socket"` opens no TCP port: the server listens on a Unix socket
+in `socket_dir` (default `dir`), and the pool connects through it.
 
 Back up with `db_backup <file>` (it reads the running server) and restore
 with `db_restore <file>` (the application stopped). Do not run as root:
@@ -543,6 +555,9 @@ pub struct Settings {{
     /// The superuser's password. Empty: generated at the first start, in
     /// `<dir>/password`. No flag: `--db_embedded.superuser_password_file`.
     pub superuser_password: String,
+    /// The superuser's old password: the start changes the cluster's to
+    /// `superuser_password`. Empty: none.
+    pub superuser_password_previous: String,
 }}
 
 impl Default for Settings {{
@@ -556,6 +571,7 @@ impl Default for Settings {{
             listen: "tcp".to_string(),
             socket_dir: String::new(),
             superuser_password: String::new(),
+            superuser_password_previous: String::new(),
         }}
     }}
 }}
@@ -594,6 +610,8 @@ fn config(settings: Settings, environment: &str) -> Result<EmbeddedConfig, Embed
     config.socket_dir = (!settings.socket_dir.is_empty()).then(|| settings.socket_dir.into());
     config.superuser_password =
         (!settings.superuser_password.is_empty()).then_some(settings.superuser_password);
+    config.superuser_password_previous = (!settings.superuser_password_previous.is_empty())
+        .then_some(settings.superuser_password_previous);
     Ok(config)
 }}
 {from_layers}
@@ -658,6 +676,7 @@ mod tests {{
         assert_eq!(config.app_role.as_deref(), Some(config.database.as_str()));
         assert!(config.archive.is_none(), "an empty archive is none");
         assert!(config.superuser_password.is_none(), "empty: generated");
+        assert!(config.superuser_password_previous.is_none());
         assert_eq!(config.listen, brocanth_db::embedded::Listen::Tcp);
     }}
 
