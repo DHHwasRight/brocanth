@@ -159,7 +159,7 @@ impl<H> Router<H> {
             let decoded = inner
                 .parameters()
                 .iter()
-                .map(|(name, value)| (*name, percent_decode(value)))
+                .map(|(name, value)| (name, percent_decode(value)))
                 .collect();
             RouteMatch { inner, decoded }
         })

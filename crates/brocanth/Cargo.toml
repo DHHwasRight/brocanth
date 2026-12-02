@@ -11,7 +11,7 @@ description = "The brocanth core: a router handing a request and a context to a 
 # fourth kind arrives. No serde, no TOML, no SQL driver, no logging framework
 # and no async runtime: every one of those is a plugin an application asks for.
 [dependencies]
-wayfind = "1.1"
+wayfind = "1.2"
 http = "1"
 thiserror = "2"
 

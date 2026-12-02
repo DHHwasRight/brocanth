@@ -9462,9 +9462,9 @@ dependencies = [
 
 [[package]]
 name = "wayfind"
-version = "1.1.2"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f088d7d3b2f6e363b174716692303b3d8b6f35ad3b88f1e44d954dd939317c9"
+checksum = "d0c216814a26788a03c3484d6c8faab86e7eb36663dd2f0f0fecddf6e49d8149"
 dependencies = [
  "memchr",
 ]
