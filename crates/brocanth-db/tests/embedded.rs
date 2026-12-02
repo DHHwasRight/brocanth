@@ -469,8 +469,67 @@ fn production_refuses_a_second_owner() {
 /// the refusal; `prod-kill` starts, writes rows and waits to be killed.
 fn production_child(dir: &std::path::Path, mode: &str) {
     let archive = std::env::var_os("BROCANTH_EMBEDDED_CHILD_ARCHIVE").map(Into::into);
-    let config = production(dir, archive);
+    let mut config = production(dir, archive);
     match mode {
+        "prod-settings" => {
+            config.server.shared_buffers = Some("32MB".to_string());
+            config.server.max_connections = Some(30);
+            config.server.work_mem = Some("8MB".to_string());
+            config.server.log_rotation_size = Some("1MB".to_string());
+            config.server.other = vec![
+                "effective_cache_size = 256MB".to_string(),
+                "log_line_prefix = '%m [%p] '".to_string(),
+            ];
+            let server = EmbeddedPostgres::start(&config).unwrap_or_else(|e| panic!("{e}"));
+            let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+            let line = runtime.block_on(async {
+                let db = select_one(server.url()).await;
+                let mut values = Vec::new();
+                for name in [
+                    "shared_buffers",
+                    "max_connections",
+                    "work_mem",
+                    "effective_cache_size",
+                    "log_line_prefix",
+                    "logging_collector",
+                    "log_rotation_size",
+                ] {
+                    let (value,): (String,) =
+                        brocanth_db::sqlx::query_as("SELECT current_setting($1)")
+                            .bind(name)
+                            .fetch_one(db.pool())
+                            .await
+                            .expect("a setting");
+                    values.push(value);
+                }
+                db.close().await;
+                // A rotation, as the superuser, into a file of a later
+                // second; then a line the follower must take from it.
+                tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+                let password = std::fs::read_to_string(dir.join("password")).expect("password");
+                let admin = format!(
+                    "postgresql://postgres:{}@localhost:{}/postgres",
+                    password.trim(),
+                    server.port()
+                );
+                let admin = select_one(&admin).await;
+                brocanth_db::sqlx::query("SELECT pg_rotate_logfile()")
+                    .execute(admin.pool())
+                    .await
+                    .expect("a rotation");
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                brocanth_db::sqlx::raw_sql(brocanth_db::sqlx::AssertSqlSafe(
+                    "DO $$ BEGIN RAISE LOG 'after-rotation-marker'; END $$",
+                ))
+                .execute(admin.pool())
+                .await
+                .expect("a log line");
+                admin.close().await;
+                values.join("|")
+            });
+            println!("settings={line}");
+            server.stop().expect("it stops");
+        }
         "prod-second" => match EmbeddedPostgres::start(&config) {
             Ok(_) => println!("started"),
             Err(e) => println!("refused={}", e.to_string().replace('\n', " ")),
@@ -819,6 +878,60 @@ fn production_takes_the_application_password_from_a_secret_store() {
 
     let log = std::fs::read_to_string(dir.join("data/start.log")).expect("the log");
     assert!(!log.contains(first) && !log.contains("rotated-app-secret"));
+}
+
+/// With no server setting, every Postgres default stays. With the typed
+/// settings, a free-form one and log rotation, the server runs with them,
+/// the collector writes `data/log/`, and production still copies each line
+/// of the server log to stderr.
+#[test]
+fn production_passes_server_settings_and_rotates_its_log() {
+    if !can_run("production_passes_server_settings_and_rotates_its_log") {
+        return;
+    }
+    let dir = fresh("prod-settings");
+    let server = EmbeddedPostgres::start(&production(&dir, Some(archive())))
+        .unwrap_or_else(|e| panic!("{e}"));
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    runtime.block_on(async {
+        let db = select_one(server.url()).await;
+        let (buffers, collector): (String, String) = brocanth_db::sqlx::query_as(
+            "SELECT current_setting('shared_buffers'), current_setting('logging_collector')",
+        )
+        .fetch_one(db.pool())
+        .await
+        .expect("the settings");
+        assert_eq!((buffers.as_str(), collector.as_str()), ("128MB", "off"));
+        db.close().await;
+    });
+    server.stop().expect("it stops");
+
+    let out = child_command(&dir, "prod-settings")
+        .output()
+        .expect("the child runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}\n{stderr}");
+    assert!(
+        stdout.contains("settings=32MB|30|8MB|256MB|%m [%p] |on|1MB"),
+        "{stdout}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|l| l.starts_with("postgres: ") && l.contains("ready to accept connections")),
+        "the collector's lines reach stderr:\n{stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|l| l.starts_with("postgres: ") && l.contains("after-rotation-marker")),
+        "the follower takes the file after a rotation:\n{stderr}"
+    );
+    let files = std::fs::read_dir(dir.join("data/log"))
+        .expect("the collector's directory")
+        .count();
+    assert!(files >= 2, "a file per rotation");
 }
 
 /// A socket path over the system's limit is refused at start, before

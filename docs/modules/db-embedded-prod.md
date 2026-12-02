@@ -37,7 +37,7 @@ An option is set at build time in `src/modules/db_embedded_prod.rs`. A setting i
 | Exports | none |
 | Hooks | none |
 | Options (build time) | none |
-| Settings (run time) | `[db_embedded]`: `dir`, `port`, `database`, `timeout`, `archive`, `listen`, `socket_dir`, `superuser_password` (secret), `superuser_password_previous` (secret), `app_password` (secret) |
+| Settings (run time) | `[db_embedded]`: `dir`, `port`, `database`, `timeout`, `archive`, `listen`, `socket_dir`, `superuser_password` (secret), `superuser_password_previous` (secret), `app_password` (secret), `shared_buffers`, `max_connections`, `work_mem`, `log_rotation_age`, `log_rotation_size`, `server_settings` |
 <!-- end generated: capabilities -->
 
 It is the explicit production opt-in of [`db-embedded`](db-embedded.md),
@@ -117,7 +117,7 @@ The module is the build-time choice. `$<APP>_ENV` picks the profile:
 | `dir` | `tmp/postgres` by default | required, an absolute path outside the temporary directory |
 | Processes | shared: tests in parallel, a second terminal | one owner; a second process is refused |
 | Archive | bundled, `archive`, `$BROCANTH_POSTGRES_ARCHIVE`, the cache, or one download | bundled, `archive` or `$BROCANTH_POSTGRES_ARCHIVE`; never the network |
-| Server log | `data/start.log` | `data/start.log`, and each line on stderr as `postgres: …` |
+| Server log | `data/start.log` (`data/log/` with a rotation) | the same, and each line on stderr as `postgres: …` |
 
 In both, every archive is checked against the pinned SHA-256 before
 extraction, a data directory of another major version is refused, the
@@ -217,6 +217,37 @@ MY_APP_ENV=production ./my-app db_restore /backups/app.dump --db_embedded.dir=/v
 
 Library: `brocanth_db::embedded::backup` and `restore`.
 
+## Server settings and log rotation
+
+With nothing set, Postgres keeps its defaults. To tune the server:
+
+```toml
+[db_embedded]
+shared_buffers = "256MB"
+max_connections = 50
+work_mem = "16MB"
+server_settings = ["effective_cache_size = 1GB", "log_line_prefix = '%m [%p] '"]
+```
+
+Each value goes on the `postgres` command line (`-c name=value`) at each
+start, so a removed setting is back on the default at the next start, and
+`ALTER SYSTEM` cannot override it. The start refuses an entry that is not
+`name = value`, a value with a quote inside, and a setting brocanth sets
+itself (`listen_addresses`, `port`, `logging_collector`, …). Postgres
+refuses an unknown name or a bad value: the start fails, and
+`data/start.log` says why. The flag takes the entries joined by commas.
+
+`log_rotation_age` (such as `"1d"`) or `log_rotation_size` (such as
+`"100MB"`) turns on Postgres's logging collector. The server log then goes
+to `<dir>/data/log/postgresql-<date>_<time>.log`, a new file at each
+rotation. In production each line still reaches stderr. Postgres deletes no
+old file: delete them by schedule, or set a ring of names:
+
+```toml
+log_rotation_age = "1d"
+server_settings = ["log_filename = postgresql-%a.log", "log_truncate_on_rotation = on"]
+```
+
 ## The volume
 
 `<dir>` holds everything; mount one volume there.
@@ -249,8 +280,8 @@ Postgres defaults.
 
 ## Not in v1
 
-Replication, point-in-time recovery, `pg_upgrade` in place, tuning
-settings, log rotation, Windows in production (built, not tested).
+Replication, point-in-time recovery, `pg_upgrade` in place, the deletion
+of old log files, Windows in production (built, not tested).
 
 ## Settings
 
@@ -268,6 +299,12 @@ Section `[db_embedded]`. Environment variable: `$<APP>_DB_EMBEDDED__<KEY>`. Flag
 | `superuser_password` | text, secret | `""` | `--db_embedded.superuser_password_file`, `--db_embedded.superuser_password_env` | The superuser's password. Empty: generated at the first start, in `<dir>/password`. |
 | `superuser_password_previous` | text, secret | `""` | `--db_embedded.superuser_password_previous_file`, `--db_embedded.superuser_password_previous_env` | The superuser's old password: the start changes the cluster's to `superuser_password`. Empty: none. |
 | `app_password` | text, secret | `""` | `--db_embedded.app_password_file`, `--db_embedded.app_password_env` | The pool's role's password. Empty: generated at the first start, in `<dir>/app_password`. |
+| `shared_buffers` | text | `""` | `--db_embedded.shared_buffers` | Postgres's `shared_buffers`, such as `"256MB"`. Empty: the Postgres default (128MB). |
+| `max_connections` | integer | `0` | `--db_embedded.max_connections` | Postgres's `max_connections`. 0: the Postgres default (100). |
+| `work_mem` | text | `""` | `--db_embedded.work_mem` | Postgres's `work_mem`, such as `"16MB"`. Empty: the Postgres default (4MB). |
+| `log_rotation_age` | text | `""` | `--db_embedded.log_rotation_age` | Start a new server log file after this time, such as `"1d"`. Empty: no rotation. |
+| `log_rotation_size` | text | `""` | `--db_embedded.log_rotation_size` | Start a new server log file at this size, such as `"100MB"`. Empty: no rotation. |
+| `server_settings` | list | `[]` | `--db_embedded.server_settings` | Other Postgres settings, each `"name = value"`, such as `"effective_cache_size = 1GB"`. |
 
 ## What it writes
 

@@ -146,6 +146,167 @@ impl FromStr for Listen {
     }
 }
 
+/// Server settings, passed to `postgres` with `-c` at each start. `None`
+/// or an empty value keeps the Postgres default, so the default
+/// `ServerSettings` changes nothing.
+///
+/// On the command line, not in `postgresql.auto.conf`: the config stays
+/// the one source, a setting removed from it goes back to the default at
+/// the next start, and nothing is written into `data/`. `ALTER SYSTEM`
+/// cannot override them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServerSettings {
+    /// `shared_buffers`, such as `256MB`.
+    pub shared_buffers: Option<String>,
+    /// `max_connections`.
+    pub max_connections: Option<u32>,
+    /// `work_mem`, such as `16MB`.
+    pub work_mem: Option<String>,
+    /// `log_rotation_age`, such as `1d`. With it or
+    /// [`Self::log_rotation_size`], Postgres's logging collector writes the
+    /// server log to `data/log/`, one file per rotation.
+    pub log_rotation_age: Option<String>,
+    /// `log_rotation_size`, such as `100MB`.
+    pub log_rotation_size: Option<String>,
+    /// Any other setting, each `name = value`. A value may stand in single
+    /// quotes, and holds no other quote. Applied last: it may replace the
+    /// collector's `log_filename`, for example.
+    pub other: Vec<String>,
+}
+
+/// Settings brocanth sets itself: a free-form entry may not name them.
+const OWNED_SETTINGS: &[&str] = &[
+    "listen_addresses",
+    "port",
+    "unix_socket_directories",
+    "data_directory",
+    "config_file",
+    "hba_file",
+    "ident_file",
+    "external_pid_file",
+    "logging_collector",
+];
+
+/// The typed settings of [`ServerSettings`].
+const TYPED_SETTINGS: &[&str] = &[
+    "shared_buffers",
+    "max_connections",
+    "work_mem",
+    "log_rotation_age",
+    "log_rotation_size",
+];
+
+impl ServerSettings {
+    /// Whether Postgres's logging collector runs: a rotation is set.
+    pub fn collector(&self) -> bool {
+        let set = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.is_empty());
+        set(&self.log_rotation_age) || set(&self.log_rotation_size)
+    }
+
+    /// Each setting as a name and its value, unquoted, in the order they
+    /// apply.
+    ///
+    /// # Errors
+    ///
+    /// [`EmbeddedError::Config`], with a `help:` line, for an entry that is
+    /// not `name = value`, names a setting brocanth sets or a typed one, or
+    /// holds a quote, a line break or a NUL.
+    pub fn options(&self) -> Result<Vec<(String, String)>, EmbeddedError> {
+        let mut out = Vec::new();
+        let typed = [
+            ("shared_buffers", self.shared_buffers.clone()),
+            (
+                "max_connections",
+                self.max_connections.map(|n| n.to_string()),
+            ),
+            ("work_mem", self.work_mem.clone()),
+            ("log_rotation_age", self.log_rotation_age.clone()),
+            ("log_rotation_size", self.log_rotation_size.clone()),
+        ];
+        for (name, value) in typed {
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
+                out.push((name.to_string(), value));
+            }
+        }
+        if self.collector() {
+            // A file per rotation, under `data/log/`; Postgres deletes none.
+            for (name, value) in [
+                ("logging_collector", "on"),
+                ("log_directory", "log"),
+                ("log_filename", "postgresql-%Y-%m-%d_%H%M%S.log"),
+            ] {
+                out.push((name.to_string(), value.to_string()));
+            }
+        }
+        for entry in &self.other {
+            out.push(free_form_setting(entry)?);
+        }
+        for (name, value) in &out {
+            if value.contains(['\'', '\n', '\r', '\0']) {
+                return Err(EmbeddedError::Config {
+                    message: format!("the value of the server setting `{name}` has a quote, a line break or a NUL"),
+                    help: "give a value on one line with no quote; a whole value may stand in single quotes"
+                        .to_string(),
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// `name = value`, the name checked, the value without its single quotes.
+fn free_form_setting(entry: &str) -> Result<(String, String), EmbeddedError> {
+    let help = "write each entry of `server_settings` under [db_embedded] as `name = value`, \
+                with a lower-case Postgres setting name";
+    let malformed = || EmbeddedError::Config {
+        message: format!("the server setting `{entry}` is not `name = value`"),
+        help: help.to_string(),
+    };
+    let (name, value) = entry.split_once('=').ok_or_else(malformed)?;
+    let (name, value) = (name.trim(), value.trim());
+    let fine = name.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.');
+    if !fine {
+        return Err(malformed());
+    }
+    if OWNED_SETTINGS.contains(&name) {
+        return Err(EmbeddedError::Config {
+            message: format!("the server setting `{name}` is one brocanth sets"),
+            help: "remove it from `server_settings`: `listen` and `socket_dir` choose where the \
+                   server listens, and a log rotation turns the collector on"
+                .to_string(),
+        });
+    }
+    if TYPED_SETTINGS.contains(&name) {
+        return Err(EmbeddedError::Config {
+            message: format!("the server setting `{name}` is in `server_settings`"),
+            help: format!("set `{name}` under [db_embedded], and remove it from `server_settings`"),
+        });
+    }
+    let value = value
+        .strip_prefix('\'')
+        .and_then(|v| v.strip_suffix('\''))
+        .unwrap_or(value);
+    Ok((name.to_string(), value.to_string()))
+}
+
+/// `value` as one word for the shell `pg_ctl` starts the server through:
+/// as it is when it holds only safe characters, otherwise in single quotes.
+/// [`ServerSettings::options`] refuses a value with a quote.
+fn shell_value(value: &str) -> String {
+    let safe = !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._:/+-".contains(c));
+    if safe {
+        value.to_string()
+    } else {
+        format!("'{value}'")
+    }
+}
+
 /// Where the server lives and what it serves.
 #[derive(Clone)]
 pub struct EmbeddedConfig {
@@ -192,6 +353,10 @@ pub struct EmbeddedConfig {
     /// [`Self::superuser_password`] on an existing cluster. Tried only when
     /// the cluster refuses the new one; harmless once the change is made.
     pub superuser_password_previous: Option<String>,
+    /// Server settings and log rotation. The default changes nothing. A
+    /// process that joins a running development server does not apply its
+    /// own.
+    pub server: ServerSettings,
 }
 
 impl std::fmt::Debug for EmbeddedConfig {
@@ -221,6 +386,7 @@ impl std::fmt::Debug for EmbeddedConfig {
                     .as_ref()
                     .map(|_| "<redacted>"),
             )
+            .field("server", &self.server)
             .finish()
     }
 }
@@ -242,6 +408,7 @@ impl EmbeddedConfig {
             socket_dir: None,
             superuser_password: None,
             superuser_password_previous: None,
+            server: ServerSettings::default(),
         }
     }
 }
@@ -393,6 +560,7 @@ impl EmbeddedPostgres {
                     .to_string(),
             });
         }
+        config.server.options()?;
         if config.mode == Mode::Production {
             check_production_dir(&config.dir)?;
         }
@@ -544,6 +712,10 @@ async fn join_or_start(
         socket_dir: socket.clone(),
         ..settings_without_temp_dirs()
     };
+    // `-c name=value` options, through the shell `pg_ctl` runs.
+    for (name, value) in config.server.options()? {
+        settings.configuration.insert(name, shell_value(&value));
+    }
     // On the command line, so no edit of postgresql.conf opens the server
     // to the network. Empty: no TCP port at all, the socket only.
     let listen = if socket.is_some() { "" } else { "localhost" };
@@ -571,6 +743,14 @@ async fn join_or_start(
                 let _ = server.stop().await;
             }
             let log_start = std::fs::metadata(&log).map_or(0, |m| m.len());
+            let data = dir.join("data");
+            let collected = config.server.collector().then(|| {
+                let before = collector_file(&data).map(|file| {
+                    let length = std::fs::metadata(&file).map_or(0, |m| m.len());
+                    (file, length)
+                });
+                (data, before)
+            });
             server.start().await.map_err(|e| EmbeddedError::Server {
                 action: "start",
                 message: e.to_string(),
@@ -586,7 +766,7 @@ async fn join_or_start(
                 return Ok(Running {
                     settings,
                     _in_use: users,
-                    follower: Some(Follower::start(log, log_start)),
+                    follower: Some(Follower::start(log, log_start, collected)),
                 });
             }
             // Still under `setup.lock`: no process sees the switch.
@@ -1585,23 +1765,47 @@ struct Follower {
 
 impl Follower {
     /// Follows `log` from byte `from`.
-    fn start(log: PathBuf, from: u64) -> Self {
+    ///
+    /// `collected`: with the logging collector, the data directory and the
+    /// collector's file before the start with its length. The follower then
+    /// follows the file `current_logfiles` names too, and the next one at
+    /// each rotation; `log` keeps the lines from before the collector runs.
+    fn start(
+        log: PathBuf,
+        from: u64,
+        collected: Option<(PathBuf, Option<(PathBuf, u64)>)>,
+    ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
         let thread = std::thread::spawn(move || {
-            let mut offset = from;
-            let mut pending = String::new();
+            let mut main = Source::new(log, from);
+            let mut current: Option<Source> = None;
             loop {
                 let last = flag.load(Ordering::Acquire);
-                let read = read_from(&log, &mut offset);
-                pending.push_str(&read);
-                while let Some(end) = pending.find('\n') {
-                    eprintln!("postgres: {}", &pending[..end]);
-                    pending.drain(..=end);
+                main.copy();
+                if let Some((data, before)) = &collected {
+                    let file = collector_file(data)
+                        .filter(|file| Some(file) != current.as_ref().map(|s| &s.path));
+                    if let Some(file) = file {
+                        // A rotation: the rest of the old file, then the new.
+                        if let Some(mut old) = current.take() {
+                            old.copy();
+                            old.flush();
+                        }
+                        let from = match before {
+                            Some((path, length)) if *path == file => *length,
+                            _ => 0,
+                        };
+                        current = Some(Source::new(file, from));
+                    }
+                    if let Some(source) = &mut current {
+                        source.copy();
+                    }
                 }
                 if last {
-                    if !pending.is_empty() {
-                        eprintln!("postgres: {pending}");
+                    main.flush();
+                    if let Some(source) = &mut current {
+                        source.flush();
                     }
                     return;
                 }
@@ -1621,6 +1825,51 @@ impl Follower {
             let _ = thread.join();
         }
     }
+}
+
+/// A log file the follower copies to stderr.
+struct Source {
+    path: PathBuf,
+    offset: u64,
+    /// The start of a line not yet ended.
+    pending: String,
+}
+
+impl Source {
+    fn new(path: PathBuf, offset: u64) -> Self {
+        Self {
+            path,
+            offset,
+            pending: String::new(),
+        }
+    }
+
+    /// Copies each new whole line, with the prefix `postgres: `.
+    fn copy(&mut self) {
+        let read = read_from(&self.path, &mut self.offset);
+        self.pending.push_str(&read);
+        while let Some(end) = self.pending.find('\n') {
+            eprintln!("postgres: {}", &self.pending[..end]);
+            self.pending.drain(..=end);
+        }
+    }
+
+    /// Copies a line the file did not end.
+    fn flush(&mut self) {
+        if !self.pending.is_empty() {
+            eprintln!("postgres: {}", self.pending);
+            self.pending.clear();
+        }
+    }
+}
+
+/// The file the logging collector writes now: the `stderr` line of
+/// `<data>/current_logfiles`, relative to `data`.
+fn collector_file(data: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(data.join("current_logfiles")).ok()?;
+    text.lines()
+        .find_map(|line| line.strip_prefix("stderr "))
+        .map(|file| data.join(file.trim()))
 }
 
 /// What `log` holds after `offset`, as text; moves `offset` to its end.
@@ -2177,6 +2426,89 @@ mod tests {
         assert!(!printed.contains("not-for-the-log"), "{printed}");
         assert!(!printed.contains("nor-this"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
+    }
+
+    #[test]
+    fn no_server_setting_keeps_every_postgres_default() {
+        let none = ServerSettings::default();
+        assert!(none.options().expect("valid").is_empty());
+        assert!(!none.collector());
+    }
+
+    #[test]
+    fn server_settings_become_command_line_options() {
+        let server = ServerSettings {
+            shared_buffers: Some("256MB".to_string()),
+            max_connections: Some(50),
+            work_mem: Some(String::new()),
+            log_rotation_age: None,
+            log_rotation_size: Some("10MB".to_string()),
+            other: vec![
+                "effective_cache_size=1GB".to_string(),
+                "log_line_prefix = '%m [%p] '".to_string(),
+            ],
+        };
+        let options = server.options().expect("valid");
+        let get = |name: &str| {
+            options
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("shared_buffers"), Some("256MB"));
+        assert_eq!(get("max_connections"), Some("50"));
+        assert_eq!(get("work_mem"), None, "empty: the default");
+        assert_eq!(get("logging_collector"), Some("on"));
+        assert_eq!(get("log_directory"), Some("log"));
+        assert_eq!(get("log_rotation_size"), Some("10MB"));
+        assert_eq!(get("log_rotation_age"), None);
+        assert_eq!(get("effective_cache_size"), Some("1GB"));
+        assert_eq!(get("log_line_prefix"), Some("%m [%p] "), "quotes dropped");
+        // Quoted for the shell `pg_ctl` starts the server through.
+        assert_eq!(shell_value("256MB"), "256MB");
+        assert_eq!(shell_value("%m [%p] "), "'%m [%p] '");
+        assert_eq!(shell_value(""), "''");
+    }
+
+    #[test]
+    fn a_bad_server_setting_is_refused_with_help() {
+        for (entry, says) in [
+            ("no equals sign", "name = value"),
+            ("Bad-Name = 1", "name = value"),
+            ("listen_addresses = '*'", "brocanth sets"),
+            ("logging_collector = on", "brocanth sets"),
+            (
+                "shared_buffers = 1GB",
+                "`shared_buffers` under [db_embedded]",
+            ),
+            ("log_line_prefix = it's", "a quote"),
+        ] {
+            let server = ServerSettings {
+                other: vec![entry.to_string()],
+                ..ServerSettings::default()
+            };
+            let text = server.options().expect_err(entry).to_string();
+            assert!(
+                text.contains("help:") && text.contains(says),
+                "{entry}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_collector_names_its_current_file_in_current_logfiles() {
+        let dir = temp("logfiles");
+        assert_eq!(collector_file(&dir), None);
+        std::fs::write(
+            dir.join("current_logfiles"),
+            "stderr log/postgresql-2026-12-02_101500.log\n",
+        )
+        .expect("written");
+        assert_eq!(
+            collector_file(&dir),
+            Some(dir.join("log/postgresql-2026-12-02_101500.log"))
+        );
+        std::fs::remove_dir_all(&dir).expect("removed");
     }
 
     #[test]

@@ -168,7 +168,7 @@ incomplete copy is removed and extracted again.
   `db_backup`; a copy of `data/` while the server runs is not a backup.
 - **Memory:** Postgres defaults (`shared_buffers` 128 MB,
   `max_connections` 100). They run on a 512 MB box; the pool opens 10
-  connections. No tuning setting in v1.
+  connections. Server settings change them: §11.
 - **Logs:** in production mode the plugin copies each new line of
   `data/start.log` to the process's stderr, with the prefix `postgres: `.
   **Reason:** a container platform collects stderr only. `pg_ctl` detaches
@@ -188,7 +188,7 @@ incomplete copy is removed and extracted again.
 - Replication, a standby, failover.
 - Point-in-time recovery (WAL archiving, base backups).
 - `pg_upgrade` in place.
-- Server tuning settings (`shared_buffers` and others) and log rotation.
+- The deletion of old log files: Postgres's collector deletes none (§11).
 - Production on Windows: built, not tested. `listen = "socket"` is refused
   there.
 
@@ -353,3 +353,53 @@ pool is the role's only user, and it reads the same setting.
   at start. The statement runs with statement logging off (§8).
 - **Only with the role.** `app_password` without an application role is
   refused: the pool then connects as the superuser.
+
+## 11. Server settings and log rotation
+
+**Decision:** a small typed set under `[db_embedded]`: `shared_buffers`,
+`max_connections` and `work_mem`, and `server_settings`, a list of
+`name = value` entries for any other setting. Each set value goes on the
+`postgres` command line, as `-c name=value`, at each start. An empty value
+(`0` for `max_connections`) adds nothing, so the defaults stay as before.
+
+**Reason, the command line and not `postgresql.auto.conf`:**
+
+- The config stays the one source. A setting removed from it is back on
+  the Postgres default at the next start. With the file, the start would
+  have to remove what it wrote before, and tell it from what an operator
+  wrote with `ALTER SYSTEM`.
+- Nothing is written into `data/`, and `listen_addresses` already goes
+  this way (§4).
+- The cost: `ALTER SYSTEM` cannot override these settings, and `ps` shows
+  them. They hold no secret.
+
+**The checks:** the start refuses, with a `help:` line, an entry that is
+not `name = value` with a lower-case name, a value with a quote, a line
+break or a NUL, a typed setting in `server_settings`, and a setting
+brocanth sets itself (`listen_addresses`, `port`,
+`unix_socket_directories`, `logging_collector` and the file paths).
+Postgres checks the rest: an unknown name or a bad value fails the start,
+and `data/start.log` says why. **Reason:** `pg_ctl` starts the server
+through a shell, so the start quotes each value, and a quote cannot be
+quoted safely; Postgres knows its own settings best.
+
+**Log rotation:** `log_rotation_age` and `log_rotation_size`, passed to
+Postgres. With either, the start also sets `logging_collector = on`,
+`log_directory = log` and `log_filename =
+postgresql-%Y-%m-%d_%H%M%S.log`: the log goes to `data/log/`, a new file at
+each rotation. `server_settings` may replace `log_filename`, for example
+with `postgresql-%a.log` and `log_truncate_on_rotation = on` for a ring of
+seven daily files.
+
+- **Stderr still gets every line.** In production the plugin follows the
+  file that `data/current_logfiles` names, and the next one after each
+  rotation, as well as `data/start.log`. **Reason:** a container platform
+  collects stderr only (§5).
+- **Postgres's own collector, not a rotation in brocanth.** **Reason:** the
+  collector rotates without a restart and without lost lines; the server
+  keeps `start.log` open (`pg_ctl` redirects to it), so brocanth cannot
+  rotate that file safely.
+- **No deletion.** Postgres deletes no old file, and the start deletes
+  none. Delete them by schedule (`find <dir>/data/log -mtime +7 -delete`),
+  or use a ring of names as above. **Reason:** a deletion inside the
+  server process is a policy each deploy sets differently.

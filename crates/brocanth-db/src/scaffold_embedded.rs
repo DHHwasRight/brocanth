@@ -136,8 +136,7 @@ fn database(project: &Project) -> String {
 }
 
 /// The `[db_embedded]` section. Production adds `archive`, `listen`,
-/// `socket_dir`, `superuser_password`, `superuser_password_previous` and
-/// `app_password`.
+/// `socket_dir`, the passwords, the server settings and the log rotation.
 fn settings(project: &Project, production: bool) -> Vec<Setting> {
     let mut settings = vec![
         Setting::text(
@@ -217,6 +216,45 @@ fn settings(project: &Project, production: bool) -> Vec<Setting> {
             .note("No flag: --db_embedded.app_password_file=PATH or _env=VAR.\nEach start sets it on the role: a changed one takes effect at the next start.")
             .secret(),
         );
+        settings.push(
+            Setting::text(
+                "shared_buffers",
+                "",
+                "Postgres's shared_buffers, such as \"256MB\". Empty: the Postgres default (128MB).",
+            )
+            .note("Every server setting goes on the postgres command line (-c) at each start:\nremove one, and the next start is back on the default."),
+        );
+        settings.push(Setting::integer(
+            "max_connections",
+            0,
+            "Postgres's max_connections. 0: the Postgres default (100).",
+        ));
+        settings.push(Setting::text(
+            "work_mem",
+            "",
+            "Postgres's work_mem, such as \"16MB\". Empty: the Postgres default (4MB).",
+        ));
+        settings.push(
+            Setting::text(
+                "log_rotation_age",
+                "",
+                "Start a new server log file after this time, such as \"1d\". Empty: no rotation.",
+            )
+            .note("With a rotation, Postgres's logging collector writes <dir>/data/log/, a file per\nrotation, and deletes none. In production each line still goes to stderr."),
+        );
+        settings.push(Setting::text(
+            "log_rotation_size",
+            "",
+            "Start a new server log file at this size, such as \"100MB\". Empty: no rotation.",
+        ));
+        settings.push(
+            Setting::list(
+                "server_settings",
+                &[],
+                "Other Postgres settings, each \"name = value\", such as \"effective_cache_size = 1GB\".",
+            )
+            .note("A value may stand in single quotes, and holds no other quote."),
+        );
     }
     settings
 }
@@ -283,6 +321,12 @@ sets the new one. The pool's role's password is generated in
 
 `listen = "socket"` opens no TCP port: the server listens on a Unix socket
 in `socket_dir` (default `dir`), and the pool connects through it.
+
+`shared_buffers`, `max_connections`, `work_mem` and `server_settings`
+(`name = value` entries) tune the server; empty, Postgres keeps its
+defaults. `log_rotation_age` or `log_rotation_size` turns on Postgres's
+logging collector: the log goes to `<dir>/data/log/`, a file per rotation,
+and nothing deletes the old files.
 
 Back up with `db_backup <file>` (it reads the running server) and restore
 with `db_restore <file>` (the application stopped). Do not run as root:
@@ -540,7 +584,9 @@ use std::time::Duration;
 use brocanth::plugin_api::{{Lifecycle, Plugin, PluginError}};
 use brocanth::plugin_context::NoContext;
 use brocanth::plugin_shutdown::ShutdownCx;
-{anyhow}use brocanth_db::embedded::{{EmbeddedConfig, EmbeddedError, EmbeddedPostgres, EmbeddedUrl, Mode}};
+{anyhow}use brocanth_db::embedded::{{
+    EmbeddedConfig, EmbeddedError, EmbeddedPostgres, EmbeddedUrl, Mode, ServerSettings,
+}};
 
 /// What this plugin is built from: `[db_embedded]`.
 ///
@@ -573,6 +619,18 @@ pub struct Settings {{
     /// The pool's role's password. Empty: generated at the first start, in
     /// `<dir>/app_password`. No flag: `--db_embedded.app_password_file`.
     pub app_password: String,
+    /// Postgres's `shared_buffers`. Empty: the Postgres default.
+    pub shared_buffers: String,
+    /// Postgres's `max_connections`. 0: the Postgres default.
+    pub max_connections: u32,
+    /// Postgres's `work_mem`. Empty: the Postgres default.
+    pub work_mem: String,
+    /// A new server log file after this time. Empty: no rotation.
+    pub log_rotation_age: String,
+    /// A new server log file at this size. Empty: no rotation.
+    pub log_rotation_size: String,
+    /// Other Postgres settings, each `name = value`.
+    pub server_settings: Vec<String>,
 }}
 
 impl Default for Settings {{
@@ -588,6 +646,12 @@ impl Default for Settings {{
             superuser_password: String::new(),
             superuser_password_previous: String::new(),
             app_password: String::new(),
+            shared_buffers: String::new(),
+            max_connections: 0,
+            work_mem: String::new(),
+            log_rotation_age: String::new(),
+            log_rotation_size: String::new(),
+            server_settings: Vec::new(),
         }}
     }}
 }}
@@ -629,6 +693,17 @@ fn config(settings: Settings, environment: &str) -> Result<EmbeddedConfig, Embed
     config.superuser_password_previous = (!settings.superuser_password_previous.is_empty())
         .then_some(settings.superuser_password_previous);
     config.app_password = (!settings.app_password.is_empty()).then_some(settings.app_password);
+    let text = |value: String| (!value.is_empty()).then_some(value);
+    config.server = ServerSettings {{
+        shared_buffers: text(settings.shared_buffers),
+        max_connections: (settings.max_connections > 0).then_some(settings.max_connections),
+        work_mem: text(settings.work_mem),
+        log_rotation_age: text(settings.log_rotation_age),
+        log_rotation_size: text(settings.log_rotation_size),
+        other: settings.server_settings,
+    }};
+    // A bad entry fails here, at start, with a `help:` line.
+    config.server.options()?;
     Ok(config)
 }}
 {from_layers}
@@ -695,6 +770,8 @@ mod tests {{
         assert!(config.superuser_password.is_none(), "empty: generated");
         assert!(config.superuser_password_previous.is_none());
         assert!(config.app_password.is_none(), "empty: generated");
+        let defaults = brocanth_db::embedded::ServerSettings::default();
+        assert_eq!(config.server, defaults, "the Postgres defaults");
         assert_eq!(config.listen, brocanth_db::embedded::Listen::Tcp);
     }}
 
@@ -711,6 +788,23 @@ mod tests {{
             ..super::Settings::default()
         }};
         let refused = super::config(unknown, "production").expect_err("unix");
+        assert!(refused.to_string().contains("help:"), "{{refused}}");
+    }}
+
+    #[test]
+    fn a_server_setting_is_name_equals_value() {{
+        let tuned = super::Settings {{
+            max_connections: 50,
+            server_settings: vec!["effective_cache_size = 1GB".to_string()],
+            ..super::Settings::default()
+        }};
+        let config = super::config(tuned, "production").expect("valid");
+        assert_eq!(config.server.max_connections, Some(50));
+        let bad = super::Settings {{
+            server_settings: vec!["effective_cache_size".to_string()],
+            ..super::Settings::default()
+        }};
+        let refused = super::config(bad, "production").expect_err("no value");
         assert!(refused.to_string().contains("help:"), "{{refused}}");
     }}
 }}
