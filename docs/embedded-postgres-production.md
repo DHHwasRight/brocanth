@@ -136,8 +136,8 @@ incomplete copy is removed and extracted again.
   in hex. They are written with mode `0600`, in `<dir>/password` and
   `<dir>/app_password`. **Reason:** the volume is the only place the
   server and the application share; a secret manager adds a dependency the
-  PocketBase shape does not want. The superuser password can come from a
-  secret store instead: §8.
+  PocketBase shape does not want. Both passwords can come from a secret
+  store instead: §8 and §10.
 - **The application role:** `db-embedded-prod` connects the pool as a
   role named after the database, not as the superuser. The role has
   `LOGIN` and `CREATEROLE`, and has no `SUPERUSER`, `CREATEDB` or
@@ -188,8 +188,6 @@ incomplete copy is removed and extracted again.
 - Replication, a standby, failover.
 - Point-in-time recovery (WAL archiving, base backups).
 - `pg_upgrade` in place.
-- The application role's password from a secret store. It stays
-  generated in `<dir>/app_password`.
 - Server tuning settings (`shared_buffers` and others) and log rotation.
 - Production on Windows: built, not tested. `listen = "socket"` is refused
   there.
@@ -332,3 +330,26 @@ line: copy the new version and hashes, or generate the file again.
 **Reason, `dir` in the environment:** the image already sets
 `<APP>_ADDR` and `<APP>_ENV` that way, and `CMD` stays `serve`, so a
 `docker run … serve --flag` override keeps the directory.
+
+## 10. The application role's password from a secret store
+
+**Decision:** a secret setting `app_password`, with the pointer flags
+`--db_embedded.app_password_file=PATH` and `--db_embedded.app_password_env=VAR`,
+as for the superuser (§8). Given, each start sets it on the role with
+`ALTER ROLE`, and removes `<dir>/app_password`. Unset, the start reads or
+generates `<dir>/app_password`, as before.
+
+**Reason, a change at each start with no old password:** the start sets the
+role's password as the superuser, at every start already. So a changed
+value takes effect at the next start, and no old password is needed. The
+pool is the role's only user, and it reads the same setting.
+
+- **No copy on the volume.** With a given password, the start removes a
+  generated `<dir>/app_password`. **Reason:** as in §8, a copy is a second
+  place to leak and to fall out of step with the store. Unset again, the
+  start generates a new file and sets it: nothing locks out.
+- **Any character.** The password is percent-encoded in the pool's URL,
+  and a `'` is doubled in the statement. A line break or a NUL is refused
+  at start. The statement runs with statement logging off (§8).
+- **Only with the role.** `app_password` without an application role is
+  refused: the pool then connects as the superuser.

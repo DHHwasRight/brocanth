@@ -1678,6 +1678,15 @@ pub const SETTINGS: &[Setting] = &[
         env: "MY_BLOG_DB_EMBEDDED__SUPERUSER_PASSWORD_PREVIOUS",
     },
     Setting {
+        path: "db_embedded.app_password",
+        help: "The pool's role's password. Empty: generated at the first start, in <dir>/app_password.",
+        flag: false,
+        file: "src/modules/db_embedded_prod.rs",
+        flags: crate::modules::db_embedded_prod::MODULE.flags,
+        none_as: None,
+        env: "MY_BLOG_DB_EMBEDDED__APP_PASSWORD",
+    },
+    Setting {
         path: "db.url",
         help: "The Postgres URL: postgres://user:password@host:5432/database.",
         flag: false,
@@ -2140,6 +2149,10 @@ fn defaults() -> Vec<(&'static str, String)> {
             "db_embedded.superuser_password_previous",
             format!("{:?}", db_embedded.superuser_password_previous),
         ),
+        (
+            "db_embedded.app_password",
+            format!("{:?}", db_embedded.app_password),
+        ),
         ("db.url", format!("{:?}", db.url)),
         ("db.max_connections", format!("{:?}", db.max_connections)),
         ("db.min_connections", format!("{:?}", db.min_connections)),
@@ -2229,6 +2242,7 @@ pub fn db_embedded_settings(
             "db_embedded.superuser_password_previous" => {
                 settings.superuser_password_previous = parsed(given)?
             }
+            "db_embedded.app_password" => settings.app_password = parsed(given)?,
             _ => {}
         }
     }
@@ -2298,6 +2312,10 @@ fn merged(given: &[Given]) -> Result<Vec<(&'static str, String)>, String> {
         (
             "db_embedded.superuser_password_previous",
             format!("{:?}", db_embedded.superuser_password_previous),
+        ),
+        (
+            "db_embedded.app_password",
+            format!("{:?}", db_embedded.app_password),
         ),
         ("db.url", format!("{:?}", db.url)),
         ("db.max_connections", format!("{:?}", db.max_connections)),
@@ -2460,7 +2478,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 585c1630c027f246
+// brocanth-digest: 8cb9851e7e52fb5d
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -3094,6 +3112,9 @@ pub struct Settings {
     /// The superuser's old password: the start changes the cluster's to
     /// `superuser_password`. Empty: none.
     pub superuser_password_previous: String,
+    /// The pool's role's password. Empty: generated at the first start, in
+    /// `<dir>/app_password`. No flag: `--db_embedded.app_password_file`.
+    pub app_password: String,
 }
 
 /// Every field but a secret, which prints as `<redacted>`: a log line or
@@ -3110,6 +3131,7 @@ impl std::fmt::Debug for Settings {
             .field("socket_dir", &self.socket_dir)
             .field("superuser_password", &"<redacted>")
             .field("superuser_password_previous", &"<redacted>")
+            .field("app_password", &"<redacted>")
             .finish()
     }
 }
@@ -3126,6 +3148,7 @@ impl Default for Settings {
             socket_dir: String::new(),
             superuser_password: String::new(),
             superuser_password_previous: String::new(),
+            app_password: String::new(),
         }
     }
 }
@@ -3166,6 +3189,7 @@ fn config(settings: Settings, environment: &str) -> Result<EmbeddedConfig, Embed
         (!settings.superuser_password.is_empty()).then_some(settings.superuser_password);
     config.superuser_password_previous = (!settings.superuser_password_previous.is_empty())
         .then_some(settings.superuser_password_previous);
+    config.app_password = (!settings.app_password.is_empty()).then_some(settings.app_password);
     Ok(config)
 }
 
@@ -3231,6 +3255,7 @@ mod tests {
         assert!(config.archive.is_none(), "an empty archive is none");
         assert!(config.superuser_password.is_none(), "empty: generated");
         assert!(config.superuser_password_previous.is_none());
+        assert!(config.app_password.is_none(), "empty: generated");
         assert_eq!(config.listen, brocanth_db::embedded::Listen::Tcp);
     }
 
@@ -3255,6 +3280,7 @@ mod tests {
         let settings = super::Settings {
             superuser_password: "not-for-the-log".to_string(),
             superuser_password_previous: "not-for-the-log".to_string(),
+            app_password: "not-for-the-log".to_string(),
             ..super::Settings::default()
         };
         let printed = format!("{settings:?}");
@@ -3352,7 +3378,9 @@ The superuser's password is generated in `<dir>/password`, unless
 `--db_embedded.superuser_password_file=PATH` or `_env=VAR` gives it. To
 change it on an existing cluster, give the new one and the old one
 (`--db_embedded.superuser_password_previous_file=PATH`): the next start
-sets the new one.
+sets the new one. The pool's role's password is generated in
+`<dir>/app_password`, unless `--db_embedded.app_password_file=PATH` or
+`_env=VAR` gives it; each start sets it on the role.
 
 `listen = "socket"` opens no TCP port: the server listens on a Unix socket
 in `socket_dir` (default `dir`), and the pool connects through it.
@@ -3435,7 +3463,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 3677d485c397e8c1 -->
+<!-- brocanth-digest: 2b0e1ded48ea08ad -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.

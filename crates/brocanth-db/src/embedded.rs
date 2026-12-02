@@ -168,6 +168,11 @@ pub struct EmbeddedConfig {
     /// `BYPASSRLS`), gives it a password in `app_password` and makes it the
     /// owner of the database.
     pub app_role: Option<String>,
+    /// The application role's password, from a secret the operator keeps.
+    /// `None`: a generated one, kept in `<dir>/app_password`. Given, each
+    /// start sets it on the role and removes `<dir>/app_password`. Needs
+    /// [`Self::app_role`].
+    pub app_password: Option<String>,
     /// TCP on localhost, or a Unix socket only.
     pub listen: Listen,
     /// The directory of the Unix socket, with [`Listen::Socket`]. `None`:
@@ -199,6 +204,10 @@ impl std::fmt::Debug for EmbeddedConfig {
             .field("mode", &self.mode)
             .field("archive", &self.archive)
             .field("app_role", &self.app_role)
+            .field(
+                "app_password",
+                &self.app_password.as_ref().map(|_| "<redacted>"),
+            )
             .field("listen", &self.listen)
             .field("socket_dir", &self.socket_dir)
             .field(
@@ -228,6 +237,7 @@ impl EmbeddedConfig {
             mode: Mode::Development,
             archive: None,
             app_role: None,
+            app_password: None,
             listen: Listen::Tcp,
             socket_dir: None,
             superuser_password: None,
@@ -374,6 +384,14 @@ impl EmbeddedPostgres {
         }
         if let Some(role) = &config.app_role {
             check_role_name(role)?;
+        }
+        if app_password(config)?.is_some() && config.app_role.is_none() {
+            return Err(EmbeddedError::Config {
+                message: "`app_password` is set, and no application role is".to_string(),
+                help: "set `app_role` on the config, or unset `app_password`: the pool connects \
+                       as the superuser"
+                    .to_string(),
+            });
         }
         if config.mode == Mode::Production {
             check_production_dir(&config.dir)?;
@@ -779,30 +797,54 @@ async fn connect_url(
     let Some(role) = &config.app_role else {
         return Ok(settings.url(database));
     };
-    let password = secret(&dir.join("app_password"))?;
+    let file = dir.join("app_password");
+    let given = app_password(config)?;
+    let password = match given {
+        Some(given) => given.to_string(),
+        None => secret(&file)?,
+    };
     let mut conn = superuser(settings).await?;
     let quoted = quote_ident(role);
-    // The password is hex: it needs no escape.
     for sql in [
         format!(
             "DO $$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{role}') \
              THEN CREATE ROLE {quoted} LOGIN; END IF; END $$"
         ),
-        format!(
-            "ALTER ROLE {quoted} WITH LOGIN NOSUPERUSER NOCREATEDB CREATEROLE NOBYPASSRLS \
-             PASSWORD '{password}'"
-        ),
+        format!("ALTER ROLE {quoted} WITH LOGIN NOSUPERUSER NOCREATEDB CREATEROLE NOBYPASSRLS"),
+        // At each start: a changed `app_password` takes effect here.
+        password_statement(role, &password),
         format!("ALTER DATABASE {} OWNER TO {quoted}", quote_ident(database)),
     ] {
         execute(&mut conn, &sql, "create the application role").await?;
     }
     let _ = conn.close().await;
+    if given.is_some() && file.exists() {
+        // The store holds it: the volume keeps no copy.
+        std::fs::remove_file(&file).map_err(|source| EmbeddedError::Io {
+            path: file.display().to_string(),
+            source,
+            help: "delete the file by hand: the role has the password `app_password` gives",
+        })?;
+    }
     // The server's own URL, socket included, with the role's name and
     // password.
     let mut app = settings.clone();
     app.username.clone_from(role);
-    app.password = password;
+    app.password = url_encoded(&password);
     Ok(app.url(database))
+}
+
+/// The application role's password from [`EmbeddedConfig::app_password`],
+/// when it gives one. Refused with a line break or a NUL.
+fn app_password(config: &EmbeddedConfig) -> Result<Option<&str>, EmbeddedError> {
+    let given = config.app_password.as_deref().filter(|v| !v.is_empty());
+    if given.is_some_and(|v| v.contains(['\n', '\r', '\0'])) {
+        return Err(EmbeddedError::Config {
+            message: "`app_password` has a line break or a NUL".to_string(),
+            help: "give a password on one line; a file may end with one line break".to_string(),
+        });
+    }
+    Ok(given)
 }
 
 /// A connection to the `postgres` database as the superuser.
@@ -2129,10 +2171,26 @@ mod tests {
         let mut config = EmbeddedConfig::new("dir", "app");
         config.superuser_password = Some("not-for-the-log".to_string());
         config.superuser_password_previous = Some("nor-this".to_string());
+        config.app_password = Some("nor-that".to_string());
         let printed = format!("{config:?}");
+        assert!(!printed.contains("nor-that"), "{printed}");
         assert!(!printed.contains("not-for-the-log"), "{printed}");
         assert!(!printed.contains("nor-this"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
+    }
+
+    #[test]
+    fn an_application_password_needs_a_role_and_one_line() {
+        let mut config = EmbeddedConfig::new("unused", "app");
+        config.app_password = Some("secret".to_string());
+        let text = EmbeddedPostgres::start(&config)
+            .expect_err("no role")
+            .to_string();
+        assert!(text.contains("help: set `app_role`"), "{text}");
+        config.app_password = Some("two\nlines".to_string());
+        assert!(app_password(&config).is_err());
+        config.app_password = Some(String::new());
+        assert_eq!(app_password(&config).expect("empty"), None);
     }
 
     #[test]

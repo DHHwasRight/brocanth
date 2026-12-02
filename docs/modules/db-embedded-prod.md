@@ -37,7 +37,7 @@ An option is set at build time in `src/modules/db_embedded_prod.rs`. A setting i
 | Exports | none |
 | Hooks | none |
 | Options (build time) | none |
-| Settings (run time) | `[db_embedded]`: `dir`, `port`, `database`, `timeout`, `archive`, `listen`, `socket_dir`, `superuser_password` (secret), `superuser_password_previous` (secret) |
+| Settings (run time) | `[db_embedded]`: `dir`, `port`, `database`, `timeout`, `archive`, `listen`, `socket_dir`, `superuser_password` (secret), `superuser_password_previous` (secret), `app_password` (secret) |
 <!-- end generated: capabilities -->
 
 It is the explicit production opt-in of [`db-embedded`](db-embedded.md),
@@ -135,6 +135,11 @@ migrations create and own the tables. Its password is generated at the
 first start, in `<dir>/app_password` (mode `0600`). Only the setup, the
 backup and the restore use the superuser.
 
+To keep the role's password in a secret store, give `app_password`
+(`--db_embedded.app_password_file=PATH` or `_env=VAR`). Each start sets it
+on the role, so a changed one takes effect at the next start, and removes
+`<dir>/app_password`. Unset it, and the start generates the file again.
+
 ## The superuser password
 
 By default the first start generates it, in `<dir>/password` (mode
@@ -220,7 +225,7 @@ Library: `brocanth_db::embedded::backup` and `restore`.
 |---|---|
 | `server/<version>/` | the binaries, extracted at the first start (about 100 MB on Linux) |
 | `data/` | the cluster. A copy while the server runs is not a backup: use `db_backup` |
-| `password`, `app_password` | the two passwords, mode `0600`; no `password` with `superuser_password` |
+| `password`, `app_password` | the two passwords, mode `0600`; no `password` with `superuser_password`, no `app_password` with `app_password` given |
 | `.s.PGSQL.<port>` | the Unix socket, with `listen = "socket"` and no `socket_dir` |
 | `setup.lock`, `users.lock` | the locks; `users.lock` is held exclusive by the owner |
 
@@ -244,9 +249,8 @@ Postgres defaults.
 
 ## Not in v1
 
-Replication, point-in-time recovery, `pg_upgrade` in place, the application role's password
-from a secret store, tuning settings, log rotation, Windows in production
-(built, not tested).
+Replication, point-in-time recovery, `pg_upgrade` in place, tuning
+settings, log rotation, Windows in production (built, not tested).
 
 ## Settings
 
@@ -263,6 +267,7 @@ Section `[db_embedded]`. Environment variable: `$<APP>_DB_EMBEDDED__<KEY>`. Flag
 | `socket_dir` | text | `""` | `--db_embedded.socket_dir` | The Unix socket's directory with `listen = "socket"`. Empty: `dir`. |
 | `superuser_password` | text, secret | `""` | `--db_embedded.superuser_password_file`, `--db_embedded.superuser_password_env` | The superuser's password. Empty: generated at the first start, in `<dir>/password`. |
 | `superuser_password_previous` | text, secret | `""` | `--db_embedded.superuser_password_previous_file`, `--db_embedded.superuser_password_previous_env` | The superuser's old password: the start changes the cluster's to `superuser_password`. Empty: none. |
+| `app_password` | text, secret | `""` | `--db_embedded.app_password_file`, `--db_embedded.app_password_env` | The pool's role's password. Empty: generated at the first start, in `<dir>/app_password`. |
 
 ## What it writes
 

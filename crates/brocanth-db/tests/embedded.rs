@@ -773,6 +773,54 @@ fn production_changes_the_superuser_password_of_an_existing_cluster() {
     }
 }
 
+/// The application role's password from a secret store: given, the start
+/// sets it on the role and keeps no `<dir>/app_password`; changed, the next
+/// start sets the new one; unset, the start generates the file again.
+#[test]
+fn production_takes_the_application_password_from_a_secret_store() {
+    if !can_run("production_takes_the_application_password_from_a_secret_store") {
+        return;
+    }
+    let dir = fresh("prod-app-password");
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let url_of = |config: &EmbeddedConfig| {
+        let server = EmbeddedPostgres::start(config).unwrap_or_else(|e| panic!("{e}"));
+        let url = server.url().to_string();
+        runtime.block_on(async { select_one(&url).await.close().await });
+        server.stop().expect("it stops");
+        url
+    };
+    let mut config = production(&dir, Some(archive()));
+    url_of(&config);
+    assert!(dir.join("app_password").is_file(), "generated");
+
+    let first = "app's p@ss/w:rd%";
+    config.app_password = Some(first.to_string());
+    let url = url_of(&config);
+    assert!(url.starts_with("postgresql://app:app%27s%20p%40ss%2Fw%3Ard%25@"));
+    assert!(!dir.join("app_password").exists(), "no copy on the volume");
+
+    config.app_password = Some("rotated-app-secret".to_string());
+    assert!(url_of(&config).starts_with("postgresql://app:rotated-app-secret@"));
+
+    config.app_password = None;
+    let url = url_of(&config);
+    let generated = std::fs::read_to_string(dir.join("app_password")).expect("generated again");
+    assert!(url.contains(generated.trim()));
+
+    config.app_password = Some("two\nlines".to_string());
+    let text = EmbeddedPostgres::start(&config)
+        .expect_err("a line break")
+        .to_string();
+    assert!(
+        text.contains("`app_password`") && text.contains("help:"),
+        "{text}"
+    );
+
+    let log = std::fs::read_to_string(dir.join("data/start.log")).expect("the log");
+    assert!(!log.contains(first) && !log.contains("rotated-app-secret"));
+}
+
 /// A socket path over the system's limit is refused at start, before
 /// anything is installed, with a `help:` line.
 #[cfg(unix)]

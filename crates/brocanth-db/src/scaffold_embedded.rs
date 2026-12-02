@@ -136,7 +136,8 @@ fn database(project: &Project) -> String {
 }
 
 /// The `[db_embedded]` section. Production adds `archive`, `listen`,
-/// `socket_dir`, `superuser_password` and `superuser_password_previous`.
+/// `socket_dir`, `superuser_password`, `superuser_password_previous` and
+/// `app_password`.
 fn settings(project: &Project, production: bool) -> Vec<Setting> {
     let mut settings = vec![
         Setting::text(
@@ -207,6 +208,15 @@ fn settings(project: &Project, production: bool) -> Vec<Setting> {
             .note("Tried only when the cluster refuses the new one; remove it after the change.\nNo flag: --db_embedded.superuser_password_previous_file=PATH or _env=VAR.")
             .secret(),
         );
+        settings.push(
+            Setting::text(
+                "app_password",
+                "",
+                "The pool's role's password. Empty: generated at the first start, in <dir>/app_password.",
+            )
+            .note("No flag: --db_embedded.app_password_file=PATH or _env=VAR.\nEach start sets it on the role: a changed one takes effect at the next start.")
+            .secret(),
+        );
     }
     settings
 }
@@ -267,7 +277,9 @@ The superuser's password is generated in `<dir>/password`, unless
 `--db_embedded.superuser_password_file=PATH` or `_env=VAR` gives it. To
 change it on an existing cluster, give the new one and the old one
 (`--db_embedded.superuser_password_previous_file=PATH`): the next start
-sets the new one.
+sets the new one. The pool's role's password is generated in
+`<dir>/app_password`, unless `--db_embedded.app_password_file=PATH` or
+`_env=VAR` gives it; each start sets it on the role.
 
 `listen = "socket"` opens no TCP port: the server listens on a Unix socket
 in `socket_dir` (default `dir`), and the pool connects through it.
@@ -558,6 +570,9 @@ pub struct Settings {{
     /// The superuser's old password: the start changes the cluster's to
     /// `superuser_password`. Empty: none.
     pub superuser_password_previous: String,
+    /// The pool's role's password. Empty: generated at the first start, in
+    /// `<dir>/app_password`. No flag: `--db_embedded.app_password_file`.
+    pub app_password: String,
 }}
 
 impl Default for Settings {{
@@ -572,6 +587,7 @@ impl Default for Settings {{
             socket_dir: String::new(),
             superuser_password: String::new(),
             superuser_password_previous: String::new(),
+            app_password: String::new(),
         }}
     }}
 }}
@@ -612,6 +628,7 @@ fn config(settings: Settings, environment: &str) -> Result<EmbeddedConfig, Embed
         (!settings.superuser_password.is_empty()).then_some(settings.superuser_password);
     config.superuser_password_previous = (!settings.superuser_password_previous.is_empty())
         .then_some(settings.superuser_password_previous);
+    config.app_password = (!settings.app_password.is_empty()).then_some(settings.app_password);
     Ok(config)
 }}
 {from_layers}
@@ -677,6 +694,7 @@ mod tests {{
         assert!(config.archive.is_none(), "an empty archive is none");
         assert!(config.superuser_password.is_none(), "empty: generated");
         assert!(config.superuser_password_previous.is_none());
+        assert!(config.app_password.is_none(), "empty: generated");
         assert_eq!(config.listen, brocanth_db::embedded::Listen::Tcp);
     }}
 
