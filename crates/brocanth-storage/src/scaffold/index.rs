@@ -153,6 +153,8 @@ impl Module for StorageIndex {
         if project.has("commands") {
             s.file("src/commands/storage_reconcile.rs", COMMAND_RS.to_string());
             s.at(Slot::CommandsMod).line("pub mod storage_reconcile;");
+            s.file("src/commands/storage_sweep.rs", SWEEP_RS.to_string());
+            s.at(Slot::CommandsMod).line("pub mod storage_sweep;");
         }
         let mut agents = AGENTS.to_string();
         if db {
@@ -163,12 +165,23 @@ impl Module for StorageIndex {
 }
 
 fn settings() -> Vec<Setting> {
-    vec![Setting::bool(
-        "migrate",
-        true,
-        "Create the brocanth_files table on the first readiness check.",
-    )
-    .note("Off, for a project that keeps brocanth_storage::index::SCHEMA in a migration.")]
+    vec![
+        Setting::bool(
+            "migrate",
+            true,
+            "Create the brocanth_files table on the first readiness check.",
+        )
+        .note("Off, for a project that keeps brocanth_storage::index::SCHEMA in a migration."),
+        Setting::integer(
+            "sweep_after",
+            0,
+            "Seconds an upload waits for a record to claim it before a sweep may delete it.",
+        )
+        .note(
+            "0: no sweep. Set it (3600 or more) only once every record that takes a file\n\
+             calls `FileIndex::claim`: a sweep deletes each file no record claimed.",
+        ),
+    ]
 }
 
 /// The lines `storage` adds to `src/plugins/storage/mod.rs`: each store
@@ -509,6 +522,14 @@ fn plugin_rs(project: &Project, shape: &Shape, stores: &[Named]) -> String {
                     },
                 )
                 .replace(
+                    "@APP_ONLY_UPDATE@",
+                    if db {
+                        "        #[app_only(\"only the storage_index role changes a row, after the tab checked this rule\")]\n"
+                    } else {
+                        ""
+                    },
+                )
+                .replace(
                     "@OWNER@",
                     // An app-only rule is Rust: it reads the subject's field
                     // through a reference.
@@ -630,6 +651,14 @@ const PLUGIN_RS: &str = r#"//! The files index: a row per stored file in `brocan
 //! let about = ObjectInfo::new().with_filename(name).with_owner(account);
 //! let key = files.store.put(&bytes, &about).await?;
 //! ```
+//!
+//! A record that takes a file claims it, so `storage-sweep` never deletes
+//! it once `sweep_after` is set. `false`: the file is gone, upload again.
+//!
+//! ```ignore
+//! let index: &Index = ctx.extract();
+//! if !index.index.claim("default", &key).await? { /* ask for the file again */ }
+//! ```
 
 @USES@
 /// What this plugin is built from.
@@ -639,11 +668,17 @@ const PLUGIN_RS: &str = r#"//! The files index: a row per stored file in `brocan
 pub struct Settings {
     /// Create the brocanth_files table on the first readiness check.
     pub migrate: bool,
+    /// Seconds an upload waits for a record to claim it before
+    /// `storage-sweep` may delete it. 0: no sweep.
+    pub sweep_after: u64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { migrate: true }
+        Self {
+            migrate: true,
+            sweep_after: 0,
+        }
     }
 }
 
@@ -693,7 +728,9 @@ impl Plugin for StorageIndex {
     }
 
     fn configure(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
-        self.index = Some(index(lc));
+        let index = index(lc);
+        index.set_sweep_after(std::time::Duration::from_secs(self.settings.sweep_after));
+        self.index = Some(index);
         Ok(())
     }
 
@@ -766,12 +803,14 @@ brocanth_policy::policy! {
         backfilled: bool,
     }
 
-    /// Who sees and deletes a file of the index (D44).
+    /// Who sees and deletes a file of the index (D44), and who changes its
+    /// owner (D69).
     ///
-    /// Staff see and delete every file; an account its own. A NULL owner
-    /// fails closed. No request writes a row (`create: never`): the index
-    /// writes as its own role. A `public` store is the same: public means
-    /// "download without a token", not "listable".
+    /// Staff see and delete every file, and change its owner; an account
+    /// sees and deletes its own. A NULL owner fails closed. No request
+    /// writes a row (`create: never`): the index writes as its own role. A
+    /// `public` store is the same: public means "download without a
+    /// token", not "listable".
 @DB@    pub policy FilePolicy(who: &Visitor) for FileRecord {
         list {
             who.admin => always,
@@ -782,6 +821,11 @@ brocanth_policy::policy! {
 @APP_ONLY@        delete {
             who.admin => always,
             owner == @OWNER@ else deny,
+        }
+        // Checked by the Files tab before it gives a file to another
+        // account: staff only.
+@APP_ONLY_UPDATE@        update {
+            who.admin => always,
         }@DB_CLAUSE@
     }
 }
@@ -801,6 +845,7 @@ pub fn scope(
         FileRule::List => FilePolicy.list(&who),
         FileRule::View => FilePolicy.view(&who),
         FileRule::Delete => FilePolicy.delete(&who),
+        FileRule::Update => FilePolicy.update(&who),
     };
     pred.condition::<FileRecord>(brocanth_policy::Dialect::Postgres)
         .map(Some)
@@ -838,21 +883,29 @@ const DB_RS: &str = r#"
 /// change to the rules.
 pub fn db_policies(role: &Role) -> RulePolicies {
     Policy::from_rules::<FilePolicy>(role)
-        // A request deletes no row: the index deletes, as its own role.
+        // A request deletes and changes no row: the index does, as its own
+        // role.
         .manual(Command::Delete, SqlExpr::never())
-        // Reads, inserts and deletes any row: the index records and forgets
-        // a file for any account, and the reconcile reads every row.
+        .manual(Command::Update, SqlExpr::never())
+        // Reads, inserts, changes and deletes any row: the index records
+        // and forgets a file for any account, claims it, sweeps it, gives
+        // it to another owner, and the reconcile reads every row.
         .writer(
             writer(),
-            [Command::Select, Command::Insert, Command::Delete],
+            [
+                Command::Select,
+                Command::Insert,
+                Command::Update,
+                Command::Delete,
+            ],
         )
         // `id` is a `bigserial`: the writer draws it.
         .sequence("brocanth_files_id_seq")
 }
 
-/// The role the index writes as: the only one that inserts or deletes a
-/// row. A request runs as `app_user`, so a request cannot forge a file's
-/// owner.
+/// The role the index writes as: the only one that inserts, changes or
+/// deletes a row. A request runs as `app_user`, so a request cannot forge
+/// a file's owner.
 ///
 /// The login the application connects with must be a member, or `SET
 /// ROLE` fails: add `.member("<your login role>")` here, as on `app_user`,
@@ -985,6 +1038,84 @@ impl Command for StorageReconcile {
 }
 "#;
 
+const SWEEP_RS: &str = r#"//! `storage-sweep` -- delete the uploads no record claimed
+//! (`docs/object-storage.md` D66 to D68).
+//!
+//! An upload that no record takes (a form that was not sent) stays in the
+//! store. A record claims the file it takes with `FileIndex::claim`; this
+//! command finds the rows no record claimed within `[storage_index]
+//! sweep_after` of their last put, and the reconcile did not backfill.
+//! Without a flag it reports and deletes nothing.
+//!
+//! ```text
+//! cargo run -- storage-sweep                    report every store
+//! cargo run -- storage-sweep --store public     one store
+//! cargo run -- storage-sweep --apply            delete them
+//! ```
+//!
+//! Run it from a scheduler once a day. Ordinary project code: rename it or
+//! delete it, and delete its line in `src/commands/mod.rs`.
+
+use brocanth_command::{anyhow, clap, cmd, Command, Context};
+
+/// Delete the uploads no record claimed, on request
+#[cmd]
+#[derive(clap::Args)]
+pub struct StorageSweep {
+    /// Only this store: `default`, or a named store's name
+    #[arg(long, value_name = "NAME")]
+    store: Option<String>,
+    /// Delete each unclaimed upload, its thumbnails and its row
+    #[arg(long)]
+    apply: bool,
+}
+
+impl Command for StorageSweep {
+    fn run(self, ctx: &mut Context) -> anyhow::Result<()> {
+        std::env::set_current_dir(ctx.root())?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        // The runtime first: a pool spawns its upkeep task on it.
+        let app = {
+            let _guard = runtime.enter();
+            crate::app::build().map_err(anyhow::Error::msg)?
+        };
+        runtime.block_on(async {
+            // The readiness checks open each store and create the table.
+            app.core
+                .readiness()
+                .check_all()
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let cx = app.core.context();
+            let index: &crate::plugins::storage_index::Index = cx.extract();
+            let index = &index.index;
+            let stores = index.registered();
+            if let Some(name) = &self.store {
+                if !stores.iter().any(|s| &s.name == name) {
+                    let names: Vec<&str> = stores.iter().map(|s| s.name.as_str()).collect();
+                    anyhow::bail!(
+                        "no store is named `{name}`\nhelp: name one of: {}",
+                        names.join(", ")
+                    );
+                }
+            }
+            for store in &stores {
+                if self.store.as_ref().is_some_and(|name| name != &store.name) {
+                    continue;
+                }
+                println!("{}", index.sweep(&store.name, self.apply).await?);
+            }
+            if !self.apply {
+                println!("help: --apply deletes the unclaimed uploads");
+            }
+            anyhow::Ok(())
+        })
+    }
+}
+"#;
+
 const AGENTS: &str = "\n\
     ## Files index\n\
     \n\
@@ -993,7 +1124,11 @@ const AGENTS: &str = "\n\
     when a write has one, so staff and the owner find the file in the Files\n\
     tab. Never read the index to serve a file: the download route does not.\n\
     A put fails when its row cannot be written, and the object stays;\n\
-    `cargo run -- storage-reconcile --apply` adds the row later.\n";
+    `cargo run -- storage-reconcile --apply` adds the row later.\n\
+    When a record takes a file, call `FileIndex::claim` in the same request\n\
+    and refuse the record when it answers `false`. With `[storage_index]\n\
+    sweep_after` set, `storage-sweep --apply` deletes each upload no record\n\
+    claimed.\n";
 
 const AGENTS_DB: &str = "\n\
     The database enforces `FilePolicy` too: a request reads only the rows the\n\

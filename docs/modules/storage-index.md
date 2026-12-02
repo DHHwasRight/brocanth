@@ -34,7 +34,7 @@ An option is set at build time in `src/modules/storage_index.rs`. A setting is r
 | Exports | `db_policies` (`crate::plugins::storage_index::db_policies`): with `policy` and `rls`, the path of a `fn(&Role) -> RulePolicies`: the database policies of `brocanth_files` and its writer role, for `schema()` |
 | Hooks | none |
 | Options (build time) | none |
-| Settings (run time) | `[storage_index]`: `migrate` |
+| Settings (run time) | `[storage_index]`: `migrate`, `sweep_after` |
 <!-- end generated: capabilities -->
 
 ## What it does
@@ -54,14 +54,23 @@ An option is set at build time in `src/modules/storage_index.rs`. A setting is r
   (`storage_index::Uploader`).
 - **A Files tab per store**, with the admin: `files` for the default store,
   `files_<name>` for a named one. A page of the store's files, newest
-  first, with filters (owner, type, filename prefix, dates, backfilled);
-  the detail with a preview through the download route; a delete with a
-  confirmation. The tab crosses the backoffice wire
+  first, with filters (owner, type, filename prefix, dates, backfilled)
+  and the number of files that match, counted up to 10,000; the detail
+  with a preview through the download route; a delete with a
+  confirmation; a change of owner. The tab crosses the backoffice wire
   (`brocanth_storage::admin::FilesData`).
 - **`storage-reconcile`**, with [`commands`](commands.md): reports the
   objects with no row and the rows with no object; `--apply` adds the
   missing rows (owner unknown), `--prune` deletes the dangling ones,
   `--store NAME` picks one store.
+- **Claims and `storage-sweep`.** When a record takes a file, call
+  `index.claim(store, &key)` in the same request; `false` means the file
+  is gone, and the user uploads again. With `[storage_index] sweep_after`
+  set (3600 seconds or more; 0, the default, is off), `cargo run --
+  storage-sweep` reports the uploads no record claimed within that time of
+  their last put, and `--apply` deletes them with their thumbnails and
+  rows. A backfilled row and a row from before the sweep are never swept.
+  Turn it on only once every record that takes a file claims it.
 
 ## Decisions
 
@@ -80,8 +89,8 @@ The design is `docs/object-storage.md` §10 (D36 to D53).
   are the policy's `admin`, as in `rls::staff`.
 - **With [`rls`](rls.md) too, the database checks it.** The policy is
   `#[db]`, and `db_policies` (exported to `schema()`) gives the request
-  role `SELECT` through the rule and no row to delete, and the
-  `storage_index` role `SELECT`, `INSERT` and `DELETE` on any row
+  role `SELECT` through the rule and no row to change or delete, and the
+  `storage_index` role `SELECT`, `INSERT`, `UPDATE` and `DELETE` on any row
   (`RulePolicies::writer`). The index writes as that role; the tab reads as
   the member of staff. Add the login role as a member of
   `storage_index`, as for `app_user`.
@@ -89,6 +98,15 @@ The design is `docs/object-storage.md` §10 (D36 to D53).
   `#[app_only]`: the tab checks it before it deletes, and the database
   gives the request role no row to delete (`.manual(Command::Delete,
   SqlExpr::never())`), so only the index's own role deletes.
+- **The sweep is opt-in and needs claims** (D66 to D68). Without
+  `sweep_after`, a put writes as before and nothing is swept. With it, a
+  second put of the same bytes moves the row's last put to now, so an
+  upload in flight keeps its file. The sweep locks each row and checks it
+  again before it deletes, so a claim or a put that comes first wins.
+- **A change of owner is staff only** (D69): the policy's `update` rule,
+  `#[app_only]` under `rls`, and the `storage_index` role writes it. With
+  `rls`, the role gains `UPDATE`: run `brocanth rls make <name>` after you
+  upgrade, before you set `sweep_after`.
 - **`remove` drops no data.** `brocanth remove storage-index` takes the
   wrap, the command and the tabs out and prints `DROP TABLE
   brocanth_files`. A later `add` prints the reconcile line, because the

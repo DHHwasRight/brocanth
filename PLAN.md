@@ -1042,6 +1042,12 @@ role that bypasses row-level security (it could write every table), and
 a join with `brocanth_objects` for one backend (a second code path for
 three columns).
 
+Since 2026-12-02 (`docs/object-storage.md` §12.3, D66 to D70): the
+application claims each file a record takes, an opt-in `storage-sweep`
+deletes the uploads no record claimed within `sweep_after`, staff change a
+file's owner through the policy's `update` rule, and a page counts its
+matches up to 10,000.
+
 ### ADR 16 — The backoffice wire carries the session; the application decides who asks and which rows.
 
 **Status:** accepted (2026-11-29); built (2026-11-30), phase 4, the

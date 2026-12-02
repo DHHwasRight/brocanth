@@ -2,9 +2,10 @@
 //! (`docs/object-storage.md` §10.4). Behind the `admin` feature.
 //!
 //! Three screens over the files index: a page of a store's files, newest
-//! first, with filters; the detail of one file with a preview through the
-//! download route; and a delete, one file at a time, with a confirmation.
-//! No rename, no replace, no change of owner (D50).
+//! first, with filters and a total; the detail of one file with a preview
+//! through the download route; and two changes, one file at a time: a
+//! delete with a confirmation, and a change of owner (D50, D69). No
+//! rename, no replace.
 //!
 //! The tab reads and deletes through [`FilesData`] (`docs/backoffice.md`
 //! §7.6), in this process or over the backoffice wire. The data side holds
@@ -15,7 +16,7 @@
 //!
 //! The key of the default store's tab is `files`, a named store's
 //! `files_<name>` ([`tab_key`]), so a role grants each store on its own
-//! (D46). `files.read` reads; `files.edit` deletes.
+//! (D46). `files.read` reads; `files.edit` deletes and changes an owner.
 
 use std::sync::Arc;
 
@@ -60,6 +61,8 @@ pub enum FileRule {
     View,
     /// A delete: the policy's `delete`.
     Delete,
+    /// A change of owner: the policy's `update`.
+    Update,
 }
 
 /// The row scope of a call: the project's policy, compiled for the call's
@@ -121,6 +124,18 @@ pub trait FilesData: Send + Sync + 'static {
     /// # Errors
     /// The failure as text; a row the rule refuses is an error.
     async fn delete(&self, who: &Principal<'_>, id: i64) -> Result<(), String>;
+
+    /// Gives one file to `owner` (an account key), or to nobody, under the
+    /// policy's `update` (D69).
+    ///
+    /// # Errors
+    /// The failure as text; a row the rule refuses is an error.
+    async fn set_owner(
+        &self,
+        who: &Principal<'_>,
+        id: i64,
+        owner: Option<String>,
+    ) -> Result<(), String>;
 }
 
 /// One call of [`FilesData`], as the wire carries it.
@@ -138,6 +153,13 @@ pub enum FilesCall {
         /// The row.
         id: i64,
     },
+    /// [`FilesData::set_owner`]. Needs `edit`.
+    Owner {
+        /// The row.
+        id: i64,
+        /// The new owner, or `None` for nobody.
+        owner: Option<String>,
+    },
 }
 
 /// What a [`FilesCall`] answers.
@@ -147,7 +169,7 @@ pub enum FilesAnswer {
     Page(FilesPage),
     /// To `File`.
     File(Option<FileView>),
-    /// To `Delete`.
+    /// To `Delete` and `Owner`.
     Done,
 }
 
@@ -352,6 +374,30 @@ impl FilesData for FilesSource {
             Err(e) => Err(e.to_string()),
         }
     }
+
+    async fn set_owner(
+        &self,
+        who: &Principal<'_>,
+        id: i64,
+        owner: Option<String>,
+    ) -> Result<(), String> {
+        // The admission test of the policy's `update`, as for a delete.
+        if self.row(who, id, FileRule::Update).await?.is_none() {
+            return Err(format!(
+                "no file {id} whose owner you may change in the store `{}`\nhelp: reload the \
+                 list; the file may be gone, or your role does not cover it",
+                self.store_name
+            ));
+        }
+        let owner = owner
+            .map(|o| o.trim().to_string())
+            .filter(|o| !o.is_empty());
+        self.index
+            .set_owner(&self.store_name, id, owner.as_deref())
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// The data side of a Files tab on the backoffice wire.
@@ -384,7 +430,7 @@ impl PanelServe for FilesServe {
     fn level(&self, call: &str) -> Result<Level, String> {
         decode(call).map(|call| match call {
             FilesCall::Page(_) | FilesCall::File { .. } => Level::Read,
-            FilesCall::Delete { .. } => Level::Edit,
+            FilesCall::Delete { .. } | FilesCall::Owner { .. } => Level::Edit,
         })
     }
 
@@ -394,6 +440,10 @@ impl PanelServe for FilesServe {
             FilesCall::File { id } => FilesAnswer::File(self.0.file(who, id).await?),
             FilesCall::Delete { id } => {
                 self.0.delete(who, id).await?;
+                FilesAnswer::Done
+            }
+            FilesCall::Owner { id, owner } => {
+                self.0.set_owner(who, id, owner).await?;
                 FilesAnswer::Done
             }
         };
@@ -450,6 +500,18 @@ impl FilesData for RemoteFiles {
 
     async fn delete(&self, who: &Principal<'_>, id: i64) -> Result<(), String> {
         match self.ask(who, &FilesCall::Delete { id }).await? {
+            FilesAnswer::Done => Ok(()),
+            _ => Err(WRONG.into()),
+        }
+    }
+
+    async fn set_owner(
+        &self,
+        who: &Principal<'_>,
+        id: i64,
+        owner: Option<String>,
+    ) -> Result<(), String> {
+        match self.ask(who, &FilesCall::Owner { id, owner }).await? {
             FilesAnswer::Done => Ok(()),
             _ => Err(WRONG.into()),
         }
@@ -572,6 +634,19 @@ impl Panel for FilesPanel {
             )));
         };
         if r.post {
+            if let Some(id) = r
+                .path
+                .strip_suffix("/owner")
+                .and_then(|id| id.parse::<i64>().ok())
+            {
+                if r.can_act {
+                    let owner = r.submission.get("owner").map(str::to_string);
+                    data.set_owner(&r.principal, id, owner)
+                        .await
+                        .map_err(failed)?;
+                }
+                return Ok(Some(PanelPage::redirect(r.url(&id.to_string()))));
+            }
             let Some(id) = r
                 .path
                 .strip_suffix("/delete")
@@ -638,6 +713,15 @@ impl FilesData for LateSource {
     async fn delete(&self, who: &Principal<'_>, id: i64) -> Result<(), String> {
         self.source()?.delete(who, id).await
     }
+
+    async fn set_owner(
+        &self,
+        who: &Principal<'_>,
+        id: i64,
+        owner: Option<String>,
+    ) -> Result<(), String> {
+        self.source()?.set_owner(who, id, owner).await
+    }
 }
 
 /// The filters of the list screen, from the query string (D48).
@@ -697,6 +781,15 @@ fn list(r: &PanelRequest<'_>, query: &FilesQuery, page: &FilesPage) -> String {
         ));
         return html;
     }
+    // The total of every page, counted up to a cap (D70).
+    let total = if page.more {
+        format!("More than {} files match.", crate::index::COUNT_CAP)
+    } else if page.total == 1 {
+        "1 file matches.".to_string()
+    } else {
+        format!("{} files match.", page.total)
+    };
+    html.push_str(&format!("<p class=\"{}\">{total}</p>", parts::muted()));
     html.push_str(&format!(
         "<table class=\"{}\"><thead><tr><th class=\"{th}\">File</th><th class=\"{th}\">Type</th>\
          <th class=\"{th}\">Size</th><th class=\"{th}\">Owner</th><th class=\"{th}\">Stored</th></tr></thead><tbody>",
@@ -799,6 +892,17 @@ fn detail(r: &PanelRequest<'_>, view: &FileView) -> String {
         Preview::None => {}
     }
     if r.can_act {
+        // Staff give a file to another account, or to nobody (D69).
+        html.push_str(&format!(
+            "<form method=\"post\" action=\"{action}\" class=\"{bar}\">\
+             <input class=\"{c}\" name=\"owner\" placeholder=\"account, or empty for nobody\" value=\"{owner}\"> \
+             <button class=\"{button}\" type=\"submit\">Change owner</button></form>",
+            action = escape(&r.url(&format!("{}/owner", row.id))),
+            bar = parts::bar(),
+            c = parts::control(),
+            button = parts::button(),
+            owner = escape(row.owner.as_deref().unwrap_or("")),
+        ));
         let warning = if view.shared {
             "This store dedupes: identical uploads share these bytes, and the delete removes \
              them for every record that holds the address."

@@ -710,3 +710,195 @@ fn the_reconcile_lists_a_gcs_bucket_by_shard() {
         .await;
     });
 }
+
+/// Moves the last put of every row of `store` back by `hours`.
+async fn age(db: &Scoped, hours: u32) {
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "UPDATE {}.brocanth_files SET put_at = put_at - interval '{hours} hours'",
+        db.schema
+    )))
+    .execute(&db.admin)
+    .await
+    .unwrap();
+}
+
+/// The sweep (D66 to D68): off until `sweep_after` is set, at least an
+/// hour; a report first; then each unclaimed, written row older than
+/// `sweep_after` goes with its object and its variants. A claimed row, a
+/// backfilled row, a fresh row and a row put again stay.
+#[test]
+fn the_sweep_deletes_only_the_uploads_no_record_claimed_in_time() {
+    with_db("index_sweep", async |db| {
+        let index = db.index().await;
+        let dir = tempfile::tempdir().unwrap();
+        let store = index.wrap(
+            "default",
+            Arc::new(LocalDisk::open(dir.path()).unwrap()),
+            None,
+        );
+        let said = index.sweep("default", false).await.unwrap_err().to_string();
+        assert!(
+            said.contains("sweep is off") && said.contains("help:"),
+            "{said}"
+        );
+        index.set_sweep_after(std::time::Duration::from_secs(60));
+        let said = index.sweep("default", false).await.unwrap_err().to_string();
+        assert!(
+            said.contains("under the hour") && said.contains("help:"),
+            "{said}"
+        );
+        index.set_sweep_after(std::time::Duration::from_secs(3600));
+        let said = index.sweep("public", false).await.unwrap_err().to_string();
+        assert!(said.contains("no store `public`"), "{said}");
+
+        let put = |bytes: &'static [u8]| {
+            let store = Arc::clone(&store);
+            async move { store.put(bytes, &ObjectInfo::new()).await.unwrap() }
+        };
+        let abandoned = put(b"abandoned").await;
+        let claimed = put(b"claimed").await;
+        let again = put(b"put again").await;
+        let spec = VariantSpec::parse("150x150t").unwrap();
+        store.put_variant(&abandoned, spec, b"thumb").await.unwrap();
+        // A backfilled row: the reconcile's, owner and time unknown.
+        let backfilled = put(b"backfilled").await;
+        let meta = store.meta(&backfilled).await.unwrap();
+        index.forget("default", &backfilled).await.unwrap();
+        assert!(index.record("default", &meta, None, true).await.unwrap());
+
+        assert!(index.claim("default", &claimed).await.unwrap());
+        assert!(
+            index.claim("default", &claimed).await.unwrap(),
+            "idempotent"
+        );
+        age(db, 2).await;
+        // A second put of the same bytes moves its last put to now: the
+        // form that sent it is still being filled.
+        assert_eq!(put(b"put again").await, again);
+        let fresh = put(b"fresh").await;
+
+        let report = index.sweep("default", false).await.unwrap();
+        assert_eq!((report.unclaimed, report.deleted), (1, 0), "{report}");
+        assert_eq!(report.bytes, b"abandoned".len() as u64);
+        assert!(
+            store.exists(&abandoned).await.unwrap(),
+            "a report deletes nothing"
+        );
+
+        let report = index.sweep("default", true).await.unwrap();
+        assert_eq!(report.deleted, 1, "{report}");
+        assert!(!store.exists(&abandoned).await.unwrap());
+        assert_eq!(store.get_variant(&abandoned, spec).await.unwrap(), None);
+        for kept in [claimed, again, backfilled, fresh] {
+            assert!(store.exists(&kept).await.unwrap());
+        }
+        assert_eq!(all(&index, "default").await.len(), 4);
+        // A claim of a swept file says no: the record must not keep it.
+        assert!(!index.claim("default", &abandoned).await.unwrap());
+    });
+}
+
+/// A claim of a row whose object is gone says no, and the row goes.
+#[test]
+fn a_claim_of_a_row_with_no_object_says_no() {
+    with_db("index_claim_missing", async |db| {
+        let index = db.index().await;
+        let dir = tempfile::tempdir().unwrap();
+        let disk = Arc::new(LocalDisk::open(dir.path()).unwrap());
+        let store = index.wrap("default", disk.clone(), None);
+        let key = store.put(PNG, &ObjectInfo::new()).await.unwrap();
+        disk.delete(&key).await.unwrap();
+        assert!(!index.claim("default", &key).await.unwrap());
+        assert!(all(&index, "default").await.is_empty());
+    });
+}
+
+/// A table from before the sweep gains its columns, and each row it held
+/// counts as claimed: the sweep never takes it (D68).
+#[test]
+fn a_table_from_before_the_sweep_keeps_its_rows_from_the_sweep() {
+    with_db("index_upgrade", async |db| {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "CREATE TABLE {s}.brocanth_files (
+                id bigserial PRIMARY KEY, store text NOT NULL,
+                address bytea NOT NULL CHECK (octet_length(address) = 32),
+                size bigint NOT NULL, content_type text NOT NULL, filename text,
+                owner text, created_at timestamptz NOT NULL DEFAULT now(),
+                backfilled boolean NOT NULL DEFAULT false, UNIQUE (store, address));
+             INSERT INTO {s}.brocanth_files (store, address, size, content_type, created_at)
+             VALUES ('default', decode(repeat('ab', 32), 'hex'), 1, 'text/plain',
+                     now() - interval '3 days');",
+            s = db.schema
+        )))
+        .execute(&db.admin)
+        .await
+        .unwrap();
+        let index = db.index().await;
+        index.migrate().await.expect("a second run changes nothing");
+        index.set_sweep_after(std::time::Duration::from_secs(3600));
+        let dir = tempfile::tempdir().unwrap();
+        index.wrap(
+            "default",
+            Arc::new(LocalDisk::open(dir.path()).unwrap()),
+            None,
+        );
+        let report = index.sweep("default", true).await.unwrap();
+        assert_eq!((report.unclaimed, report.deleted), (0, 0), "{report}");
+        assert_eq!(all(&index, "default").await.len(), 1);
+    });
+}
+
+/// A page counts the rows its filters match, on every page, up to the
+/// cap (D70). A change of owner moves a row between owners (D69).
+#[test]
+fn a_page_counts_its_matches_up_to_the_cap() {
+    with_db("index_total", async |db| {
+        let index = db.index().await;
+        for i in 0..3u8 {
+            let meta = ObjectMeta {
+                key: ObjectKey::from_bytes([i; 32]),
+                size: 1,
+                content_type: ContentType::parse("text/plain").unwrap(),
+                filename: None,
+            };
+            index
+                .record(
+                    "default",
+                    &meta,
+                    Some(if i == 0 { "ada" } else { "bob" }),
+                    false,
+                )
+                .await
+                .unwrap();
+        }
+        let page = |owner: Option<&str>, limit: u32| {
+            let index = index.clone();
+            let query = FilesQuery {
+                owner: owner.map(str::to_string),
+                limit,
+                ..FilesQuery::default()
+            };
+            async move { index.page("default", &query, None, None).await.unwrap() }
+        };
+        let first = page(None, 2).await;
+        assert_eq!((first.total, first.more, first.rows.len()), (3, false, 2));
+        assert_eq!(page(Some("bob"), 1).await.total, 2);
+        let id = page(Some("ada"), 1).await.rows[0].id;
+        assert!(index.set_owner("default", id, Some("bob")).await.unwrap());
+        assert_eq!(page(Some("bob"), 1).await.total, 3);
+        assert!(!index.set_owner("default", 999_999, None).await.unwrap());
+
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            "INSERT INTO {}.brocanth_files (store, address, size, content_type)
+             SELECT 'default', sha256(int4send(n)), 1, 'text/plain'
+             FROM generate_series(1, {}) AS n",
+            db.schema,
+            super::COUNT_CAP
+        )))
+        .execute(&db.admin)
+        .await
+        .unwrap();
+        let capped = page(None, 1).await;
+        assert_eq!((capped.total, capped.more), (super::COUNT_CAP, true));
+    });
+}

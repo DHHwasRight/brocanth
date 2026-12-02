@@ -74,6 +74,10 @@ brocanth_policy::policy! {
             who.admin => always,
             owner == who.account.clone() else deny,
         }
+        #[app_only("only the storage_index role changes a row, after the tab checked this rule")]
+        update {
+            who.admin => always,
+        }
         db {
             subjects: [
                 Visitor::default(),
@@ -85,12 +89,21 @@ brocanth_policy::policy! {
 }
 
 /// The database policies the module's `db_policies` writes: the request
-/// role reads through the rule and deletes nothing, the writer runs its
-/// three commands on any row.
+/// role reads through the rule and deletes and changes nothing, the writer
+/// runs its four commands on any row.
 fn db_policies(role: &Role, writer: Role) -> RulePolicies {
     Policy::from_rules::<FilePolicy>(role)
         .manual(Command::Delete, SqlExpr::never())
-        .writer(writer, [Command::Select, Command::Insert, Command::Delete])
+        .manual(Command::Update, SqlExpr::never())
+        .writer(
+            writer,
+            [
+                Command::Select,
+                Command::Insert,
+                Command::Update,
+                Command::Delete,
+            ],
+        )
         .sequence("brocanth_files_id_seq")
 }
 
@@ -230,7 +243,7 @@ async fn each_account_reads_its_own_rows_and_only_the_writer_writes_on_a_forced_
     assert!(table.force);
     let grants =
         |role: &str| -> Vec<String> { table.grants[role].iter().map(|p| p.to_string()).collect() };
-    assert_eq!(grants(&n.writer), ["SELECT", "INSERT", "DELETE"]);
+    assert_eq!(grants(&n.writer), ["SELECT", "INSERT", "UPDATE", "DELETE"]);
     assert!(!grants(&n.member).contains(&"INSERT".to_string()));
 
     let options = PgConnectOptions::from_str(&url)
@@ -314,6 +327,16 @@ async fn each_account_reads_its_own_rows_and_only_the_writer_writes_on_a_forced_
         .await
         .unwrap_or(0);
     assert_eq!(deleted, 0);
+    let updated = login
+        .transact_as(&me, async |tx| {
+            Ok(sqlx::query("UPDATE brocanth_files SET owner = 'ada'")
+                .execute(tx.connection())
+                .await?
+                .rows_affected())
+        })
+        .await
+        .unwrap_or(0);
+    assert_eq!(updated, 0, "a request changes no row");
     assert_eq!(as_(staff()).await.len(), 4);
 
     // The tab's data side, as Ada and as staff: the rule in the `WHERE`,
@@ -350,12 +373,62 @@ async fn each_account_reads_its_own_rows_and_only_the_writer_writes_on_a_forced_
         .await
         .is_err());
     let staff_who = Who::new(staff(), &["files.edit"]);
+    // Ada may not give Bob's file to herself; staff may (D69).
+    assert!(source
+        .set_owner(&Principal::new(&ada_who), bob_row, Some("ada".into()))
+        .await
+        .is_err());
+    source
+        .set_owner(&Principal::new(&staff_who), bob_row, Some("ada".into()))
+        .await
+        .unwrap();
+    assert_eq!(as_(ada()).await, [3, 2, 1], "the file is Ada's now");
+    source
+        .set_owner(&Principal::new(&staff_who), bob_row, Some(" ".into()))
+        .await
+        .unwrap();
+    assert_eq!(as_(ada()).await, [2, 1], "an empty owner is nobody");
     // The writer deletes the row: the object was never stored here.
     source
         .delete(&Principal::new(&staff_who), bob_row)
         .await
         .unwrap();
     assert_eq!(as_(staff()).await, [4, 2, 1]);
+
+    // With the sweep on, the writer moves the last put, claims and
+    // sweeps under row-level security: `UPDATE` and `FOR UPDATE` need
+    // its fourth command.
+    index.set_sweep_after(std::time::Duration::from_secs(3600));
+    let disk = Arc::new(LocalDisk::open(dir.path()).unwrap());
+    let swept = index.wrap("default", disk, None);
+    let kept = swept
+        .put(b"kept", &brocanth_storage::ObjectInfo::new())
+        .await
+        .unwrap();
+    let gone = swept
+        .put(b"gone", &brocanth_storage::ObjectInfo::new())
+        .await
+        .unwrap();
+    assert!(!index
+        .record("default", &swept.meta(&kept).await.unwrap(), None, false)
+        .await
+        .unwrap());
+    assert!(index.claim("default", &kept).await.unwrap());
+    exec(
+        &admin,
+        &format!(
+            "UPDATE {}.brocanth_files SET put_at = now() - interval '2 hours'",
+            n.schema
+        ),
+    )
+    .await;
+    // Every unclaimed row goes: the three recorded above, which never had
+    // an object here, and `gone`. Only the claimed one stays.
+    let report = index.sweep("default", true).await.unwrap();
+    assert_eq!(report.deleted, 4, "{report}");
+    assert_eq!(as_(staff()).await.len(), 1);
+    assert!(swept.exists(&kept).await.unwrap());
+    assert!(!swept.exists(&gone).await.unwrap());
 
     login.close().await;
     n.teardown(&admin).await;
@@ -393,6 +466,7 @@ fn scope(p: &Principal<'_>, rule: FileRule) -> Result<Option<brocanth_policy::Co
         FileRule::List => FilePolicy.list(&who),
         FileRule::View => FilePolicy.view(&who),
         FileRule::Delete => FilePolicy.delete(&who),
+        FileRule::Update => FilePolicy.update(&who),
     };
     pred.condition::<FileRecord>(Dialect::Postgres)
         .map(Some)
@@ -463,6 +537,8 @@ async fn the_files_tab_is_the_same_over_the_wire_and_its_data_side_holds_the_rul
         FilesAnswer::Page(FilesPage {
             rows: vec![row.clone()],
             next: Some(3),
+            total: 10_000,
+            more: true,
         }),
         FilesAnswer::File(Some(FileView {
             row,
@@ -661,6 +737,35 @@ async fn the_files_tab_is_the_same_over_the_wire_and_its_data_side_holds_the_rul
         "{detail}"
     );
     assert!(detail.contains("<img src=\"/files/"), "{detail}");
+    assert!(detail.contains("Change owner"), "{detail}");
+    // The list says how many files match (D70).
+    let (_, list) = send(&there, &ada_reader, "GET", "/admin/files", &[])
+        .await
+        .unwrap();
+    assert!(list.contains("files match."), "{list}");
+
+    // A change of owner over the wire: refused without `files.edit`, and
+    // refused for Ada, who is not staff, under the policy's `update` (D69).
+    let owner = format!("/admin/files/{}/owner", text_row.id);
+    let refused = send(&there, &ada_reader, "POST", &owner, &[("owner", "eve")]).await;
+    assert!(
+        refused.as_ref().is_err_and(|e| e.contains("files.edit")),
+        "{refused:?}"
+    );
+    let refused = send(
+        &there,
+        &Who::new(ada(), &["files.edit"]),
+        "POST",
+        &owner,
+        &[("owner", "eve")],
+    )
+    .await;
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("owner you may change")),
+        "{refused:?}"
+    );
 
     // A delete without `files.edit` is refused on the data side.
     let delete = format!("/admin/files/{}/delete", text_row.id);

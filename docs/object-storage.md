@@ -336,11 +336,10 @@ an upload in parts (it has no XML multipart API). Real GCS has both.
 Built since v1: named stores and the signed redirect (§9), the files
 index and the Files tab (§10), Azure and S3 session tokens (§11), a
 signed URL on Azure and so the redirect (§12.1), an S3 role assumed from
-a key (§12.2).
+a key (§12.2), and the files index extras: a sweep for uploads no record
+uses, a change of owner, and a total in the Files tab (§12.3).
 
 - Streaming through `Storage` and the upload route.
-- A sweep for uploads no record uses, a change of a file's owner, and a
-  total count in the Files tab (§10.8, answers 4, 6 and 7).
 
 ## 9. Named stores and signed downloads
 
@@ -770,9 +769,9 @@ Files tab on it", and the Files row of `docs/backoffice.md` §3 and §4.
 | D45 | The index writes as a system role, `storage_index`: `SELECT`, `INSERT` and `DELETE` on `brocanth_files`, every row. `brocanth-rls` gains `RulePolicies::writer(role, ops)` beside `inserter`. The request role only reads, through D44. | Decision 17 of `docs/policy-rls-bridge.md`: a system writer is not a user. The store writes for any account (a delete from application code, a reconcile), and `Storage` has no request identity. `inserter` has `INSERT` only, and a `DELETE … WHERE` also needs `SELECT`. |
 | D46 | The Files tab is one tab per store: key `files` for the default store, `files_<name>` for a named one. Its data contract is `FilesData` in `brocanth_storage::admin` (new feature `admin`): `page`, `file`, `delete`, with owned serde types and a `PanelServe`. | §9.1 said one store per tab, so RBAC grants each one. A contract from the start, so the tab crosses the wire with no edit (P1, P4 of `docs/backoffice.md` §7.6). |
 | D47 | The data side builds the row scope from the call's claim with the policy (`condition()`), ANDs it into the page query, and runs as the staff identity (decision 13). It does not take a scope from the caller. | P7: the data side must not trust the screen. The application links the policy (B1), so the rule has one copy. No filter after a paginated load. |
-| D48 | A page: newest first, keyset on `id DESC`, at most 100 rows, no total. Filters: owner (exact), type (`image` or `other`, or one media type), filename prefix, created before or after, backfilled. | A count under RLS on a large table is a scan per page view. Each filter is a column condition that the planner can use with the two indexes or with `LIMIT`. A "contains" search needs a trigram index, which is a later item. |
+| D48 | **The total: replaced by D70 (§12.3).** A page: newest first, keyset on `id DESC`, at most 100 rows, no total. Filters: owner (exact), type (`image` or `other`, or one media type), filename prefix, created before or after, backfilled. | A count under RLS on a large table is a scan per page view. Each filter is a column condition that the planner can use with the two indexes or with `LIMIT`. A "contains" search needs a trigram index, which is a later item. |
 | D49 | The detail shows the row and a preview through the existing download route. The data side checks `view`, mints a short token with the store's `FileTokens`, and answers the URL. A safe image shows as a thumbnail (`?thumb=`) when the store has thumbnails; any other type is a download link, never inline. | One serving path keeps `nosniff`, the sandbox CSP and the redirect rule (D29). The token opens one address in one store (D26). The browser reads the file from the application host, which is the backoffice host too (B6). |
-| D50 | "Edit" on the tab means delete, one file at a time, with a confirmation. The delete goes through the policy (`Verified` from `delete`), then `Indexed::delete`. On a store with `dedupe = true`, the confirmation says that the bytes are shared. No rename, no replace, no change of owner. | The filename belongs to the first upload and to the object (`storage.rs:74-80`). An address is its content or a random value, so a replace is a new file. A deduplicated address can belong to several records (`routes.rs:58-63`). |
+| D50 | **The change of owner: replaced by D69 (§12.3).** "Edit" on the tab means delete, one file at a time, with a confirmation. The delete goes through the policy (`Verified` from `delete`), then `Indexed::delete`. On a store with `dedupe = true`, the confirmation says that the bytes are shared. No rename, no replace, no change of owner. | The filename belongs to the first upload and to the object (`storage.rs:74-80`). An address is its content or a random value, so a replace is a new file. A deduplicated address can belong to several records (`routes.rs:58-63`). |
 | D51 | `[storage_index] migrate = true` creates the table at start (`CREATE TABLE IF NOT EXISTS`), as `[storage] migrate` does for `storage-db`. `check --deploy` gains `deploy/migrate` for `[storage_index]`. | The same shape as every module with a table. A deployment that runs its own migrations turns it off and takes `brocanth_storage::index::SCHEMA`. |
 | D52 | `brocanth remove storage-index` takes the decorator, the command and the tab out, and prints the `DROP TABLE brocanth_files` statement. It never drops (G16). A later `add` prints the reconcile `help:` line. | A dropped table cannot come back, and a remove is often followed by an add. The rows go stale while the module is out, and the reconcile repairs them. |
 | D53 | `storage-db` keeps its own tables. Its objects are indexed in `brocanth_files` like those of any other store. | One index for every backend. A join with `brocanth_objects` for one backend is a second code path for three columns of copy. |
@@ -809,7 +808,8 @@ secret, and anything that the download route needs (D38).
 
 Orphans: in v1, an orphan is drift, one of the rows above. An upload that
 no record uses (a form that was not sent) is not an orphan to the index,
-because the index cannot see the application's records. Open question 4.
+because the index cannot see the application's records. Open question 4,
+built in §12.3: the application claims, the sweep takes the rest.
 
 ### 10.4 The Files tab
 
@@ -1141,4 +1141,31 @@ What MinIO cannot prove: AWS's trust policy, the external id check and
 `role_duration` against the role's maximum session. MinIO takes
 `RoleArn` and `ExternalId` and does not check them. A real AWS account
 proves them, once by hand.
+
+### 12.3 The files index: a sweep, a change of owner, a total
+
+The three follow §10.8 answers 4, 6 and 7.
+
+| # | Decision | Reason |
+|---|---|---|
+| D66 | Two columns: `claimed_at` (NULL until a record takes the file) and `put_at` (the last put). `FileIndex::claim(store, key)` sets `claimed_at` and answers `false` when there is no row or no object. `storage-sweep` (generated with `commands`) reports the rows of each store that are unclaimed, not backfilled, and older than `[storage_index] sweep_after` since their last put; `--apply` deletes each object, its variants and its row. `sweep_after = 0`, the default, is off. | Answer 4: a claim the application calls, and an opt-in sweep of unclaimed rows older than a setting. A report first, as for the reconcile (answer 5). Off by default, because a sweep in an application that does not claim yet deletes every new file. |
+| D67 | `sweep_after` is at least an hour. With the sweep on, a second put of the same bytes moves `put_at` to now (`ON CONFLICT … DO UPDATE`). The sweep locks each row (`FOR UPDATE SKIP LOCKED`), checks it again, deletes the object through the store below the wrap, then the row, in one transaction. A claim that comes after a sweep checks that the object is there. | The grace period covers an upload in flight. On a store that dedupes, an old unclaimed row can be the address of a new upload; the touch keeps it. The lock makes a claim or a put wait, or win. The check after the claim closes the last window: a put whose object the sweep deleted just before its row came back. The record then refuses the file instead of keeping a dead address. |
+| D68 | A backfilled row is never swept. A table from before the sweep gains its two columns once, and each row it holds counts as claimed. Without the sweep, a put writes as before, with no `UPDATE`. | Neither the reconcile's rows nor the rows written before `claim` existed say whether a record holds them: the only safe answer is to keep them. A deployment whose database policies predate this change gives the writer no `UPDATE`, and an upload must not fail on a column only the sweep reads. |
+| D69 | A change of owner: `FileIndex::set_owner`, a form on the tab's detail (`files.edit`), the call `FilesCall::Owner` on the wire, and the policy's `update` rule, staff only. Under `rls` the rule is `#[app_only]`, the request role gets the floor `.manual(Command::Update, SqlExpr::never())`, and `storage_index` gains `UPDATE`. An empty owner is nobody. | Answer 6: `UPDATE` for the writer role and a write rule, with no change to the table. The same shape as the delete (D50, §10.9): the tab checks the rule, the writer writes. Only staff, because an account that gives a file away gives it to somebody who did not ask. |
+| D70 | A page answers `total`, the rows its filters match, counted up to 10,000 (`COUNT_CAP`), and `more` past it: `SELECT count(*) FROM (SELECT 1 … LIMIT 10001)`. The tab says "N files match" or "More than 10000 files match". | Answer 7 kept the cost off each page view. A capped count costs at most a scan of 10,001 index entries under the same `WHERE`, whatever the table's size, and staff see the number in the common case. |
+
+Tests:
+
+| Suite | Proven by |
+|---|---|
+| The sweep is off at 0 and refused under an hour; a report deletes nothing; `--apply` deletes the unclaimed row, its object and its variant, and keeps a claimed row, a backfilled row, a fresh row and a row put again; a claim of a swept file says no. | Postgres (own schema) |
+| A claim of a row with no object says no, and the row goes. A table from before the sweep keeps its rows from it. | Postgres |
+| A page counts its matches, on every page and with a filter, and stops at the cap; a change of owner moves a row between owners. | Postgres |
+| On a forced table: the writer has `SELECT`, `INSERT`, `UPDATE`, `DELETE`; a request changes no row; an account cannot change an owner from the tab, staff can; the writer touches, claims and sweeps under row-level security. | Postgres, the RLS test |
+| The generated module: `sweep_after`, `storage-sweep`, the `update` rule, the writer's `UPDATE`. | the `storage-index` golden and its generated run |
+
+Upgrade note: a project with `rls` regenerates its policies with
+`brocanth rls make <name>` before it sets `sweep_after`. The writer then
+holds `UPDATE`. Until then, puts work as before (D68), and a claim, a
+sweep or a change of owner fails with the database's error.
 
