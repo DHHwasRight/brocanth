@@ -1284,7 +1284,8 @@ async fn each_tab_serves_itself_over_the_wire() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_wire_answers_on_its_own_listener() {
     let server = application(Arc::new(Fixture::blog()));
-    let (addr, stopper) = server.listen("127.0.0.1:0").await.expect("it listens");
+    let listener = server.listen("127.0.0.1:0").await.expect("it listens");
+    let addr = listener.addr();
     let base = format!("http://{addr}");
     let client = WireClient::connect(&base, secret())
         .await
@@ -1304,5 +1305,114 @@ async fn the_wire_answers_on_its_own_listener() {
         taken.contains("help: set --backoffice.wire_addr"),
         "{taken}"
     );
-    stopper.stop();
+    listener.stop();
+}
+
+/// A wire whose sessions resolve after `delay`: a slow call. `started`
+/// turns true when a resolve begins, `answered` when it ends.
+fn slow_application(
+    delay: Duration,
+    started: Arc<std::sync::atomic::AtomicBool>,
+    answered: Arc<std::sync::atomic::AtomicBool>,
+) -> WireServer {
+    use std::sync::atomic::Ordering;
+    let principals = wire::resolve_with(move |session| {
+        let (started, answered) = (Arc::clone(&started), Arc::clone(&answered));
+        Box::pin(async move {
+            started.store(true, Ordering::SeqCst);
+            tokio::time::sleep(delay).await;
+            answered.store(true, Ordering::SeqCst);
+            Ok(sessions(&session))
+        })
+    });
+    WireServer::new(Arc::new(Fixture::blog()), secret())
+        .principals(principals)
+        .rows(unscoped())
+        .staff_ttl(Duration::ZERO)
+        .sign_in(sign_in())
+}
+
+/// A stop drains the wire's own listener: a slow call that started before
+/// the stop answers, and the drain -- what `before_stop` waits for before
+/// the plugins stop -- returns only after it (docs/backoffice.md §8, S17).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_wire_call_answers_before_the_drain_returns() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (started, answered) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let server = slow_application(
+        Duration::from_millis(500),
+        Arc::clone(&started),
+        Arc::clone(&answered),
+    );
+    let listener = server.listen("127.0.0.1:0").await.expect("it listens");
+    let base = format!("http://{}", listener.addr());
+    let client = WireClient::connect(&base, secret())
+        .await
+        .expect("it connects");
+    let call = tokio::spawn(async move { client.staff("reader").await });
+    wait_until(|| started.load(Ordering::SeqCst)).await;
+
+    listener
+        .drain(Duration::from_secs(10))
+        .await
+        .expect("the call answers inside the budget");
+    assert!(
+        answered.load(Ordering::SeqCst),
+        "the drain returned before the call answered"
+    );
+    let card = call.await.expect("no panic").expect("an answer");
+    assert_eq!(card.expect("staff").account, "1");
+    // Closed: a new call finds no listener.
+    assert!(std::net::TcpStream::connect(listener.addr()).is_err());
+    // A second drain has nothing to wait for.
+    listener
+        .drain(Duration::ZERO)
+        .await
+        .expect("drained already");
+}
+
+/// A call longer than the budget is cut off, and the drain says so with
+/// what to do: the plugins do not wait for ever.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wire_call_past_the_budget_is_cut_off_with_help() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (started, answered) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let server = slow_application(
+        Duration::from_secs(30),
+        Arc::clone(&started),
+        Arc::clone(&answered),
+    );
+    let listener = server.listen("127.0.0.1:0").await.expect("it listens");
+    let base = format!("http://{}", listener.addr());
+    let client = WireClient::connect(&base, secret())
+        .await
+        .expect("it connects");
+    let call = tokio::spawn(async move { client.staff("reader").await });
+    wait_until(|| started.load(Ordering::SeqCst)).await;
+
+    let begun = std::time::Instant::now();
+    let error = listener
+        .drain(Duration::from_millis(200))
+        .await
+        .expect_err("the call outlives the budget");
+    assert!(
+        begun.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        begun.elapsed()
+    );
+    assert!(
+        error.contains("help: raise `[server] shutdown_grace_secs`"),
+        "{error}"
+    );
+    assert!(!answered.load(Ordering::SeqCst));
+    assert!(
+        call.await.expect("no panic").is_err(),
+        "the call was cut off"
+    );
 }

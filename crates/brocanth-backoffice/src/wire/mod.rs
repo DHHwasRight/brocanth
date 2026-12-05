@@ -38,7 +38,7 @@ mod sign;
 pub use client::{WireClient, WirePanels};
 pub use journal::{Change, JournalEntry, RemoteJournal, Wrote, JOURNAL_QUEUE};
 pub use principals::{resolve_with, Nobody, Principals, Resolved, Resolving};
-pub use server::WireServer;
+pub use server::{WireListener, WireServer};
 pub use session::{cookie_value, cookies, with_cookies};
 pub use sign::{sign, ServiceSecret, Signed};
 

@@ -66,6 +66,63 @@ impl std::fmt::Debug for WireServer {
     }
 }
 
+/// The wire's own listener, from [`WireServer::listen`]: where it is bound,
+/// and how it stops.
+pub struct WireListener {
+    addr: std::net::SocketAddr,
+    stopper: brocanth_server::Stopper,
+    /// The accept loop. It ends when the calls in flight at the stop have
+    /// answered.
+    task: Mutex<Option<tokio::task::JoinHandle<Result<(), brocanth_server::ServeError>>>>,
+}
+
+impl std::fmt::Debug for WireListener {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WireListener")
+            .field("addr", &self.addr)
+            .finish_non_exhaustive()
+    }
+}
+
+impl WireListener {
+    /// The address the listener is bound to.
+    pub fn addr(&self) -> std::net::SocketAddr {
+        self.addr
+    }
+
+    /// Closes the listener and returns at once. The calls in flight still
+    /// answer, on their own tasks.
+    pub fn stop(&self) {
+        self.stopper.stop();
+    }
+
+    /// Closes the listener, then waits for the calls in flight to answer,
+    /// for `budget` at most. Each such call holds the application's
+    /// handles -- its pool, its sessions -- so a stop drains the wire
+    /// before the plugins stop (docs/backoffice.md §8, S17).
+    ///
+    /// # Errors
+    ///
+    /// When a call was still open after `budget`: the listener's task is
+    /// then aborted, and the call is cut off. The message has a `help:`
+    /// line.
+    pub async fn drain(&self, budget: Duration) -> Result<(), String> {
+        self.stopper.stop();
+        let Some(mut task) = lock(&self.task).take() else {
+            return Ok(());
+        };
+        if tokio::time::timeout(budget, &mut task).await.is_ok() {
+            return Ok(());
+        }
+        task.abort();
+        let _ = task.await;
+        Err(format!(
+            "a backoffice wire call was still open {budget:?} after the stop, so it was cut off\n\
+             help: raise `[server] shutdown_grace_secs`, or find the wire call that does not end"
+        ))
+    }
+}
+
 struct Inner {
     tabs: InProcess,
     secret: ServiceSecret,
@@ -219,15 +276,12 @@ impl WireServer {
     /// Serves the wire alone on a listener of its own at `addr`:
     /// `[backoffice] wire_addr` (docs/backoffice.md §8, S17). Every other
     /// path answers 404 there. The listener runs on the current runtime
-    /// until the answered stopper stops it.
+    /// until [`WireListener::stop`] or [`WireListener::drain`] stops it.
     ///
     /// # Errors
     ///
     /// When `addr` cannot be bound, with a `help:` line.
-    pub async fn listen(
-        self,
-        addr: &str,
-    ) -> Result<(std::net::SocketAddr, brocanth_server::Stopper), String> {
+    pub async fn listen(self, addr: &str) -> Result<WireListener, String> {
         let listening = brocanth_server::Server::bind(addr).await.map_err(|e| {
             format!(
                 "the backoffice wire could not listen at {addr}: {e}\n\
@@ -238,7 +292,7 @@ impl WireServer {
             .local_addr()
             .map_err(|e| format!("the backoffice wire's listener has no address: {e}"))?;
         let stopper = listening.stopper();
-        tokio::spawn(listening.run(move |request| {
+        let task = tokio::spawn(listening.run(move |request| {
             let server = self.clone();
             async move {
                 if server.answers(&request.path) {
@@ -248,7 +302,11 @@ impl WireServer {
                 }
             }
         }));
-        Ok((local, stopper))
+        Ok(WireListener {
+            addr: local,
+            stopper,
+            task: Mutex::new(Some(task)),
+        })
     }
 
     /// How many transactions are open now.

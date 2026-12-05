@@ -1352,6 +1352,23 @@ Choices the code made:
     application kept `App::shutdown` from running, and a SIGTERM ended
     with exit 1. A bad address or a taken port stops the start with a
     `help:` line.
+    **The drain (2026-12-05).** `before_stop` closes the wire's listener
+    and then waits (`WireListener::drain`) until each wire call in flight
+    has answered, before the public listener closes and before the
+    plugins stop. Reason: a wire call reads through the plugins' handles
+    (the pool, the sessions). Before, the stop only closed the listener,
+    and a call still in flight could meet a pool that had closed under
+    it. The wait is bounded by `[server] shutdown_grace_secs`
+    (`plugins::shutdown_grace`), the budget the rest of the stop already
+    counts against: a call past it is cut off, the stop logs a warning
+    with a `help:` line, and it goes on. Reason for this bound and not a
+    new setting: `serve` measures the whole stop against the grace period
+    from the signal, so a second budget could only be shorter, and an
+    orchestrator kills the process at the end of the grace anyway. The
+    cost: the public listener closes after the wire drain, so it accepts
+    a little longer. Tests: `a_slow_wire_call_answers_before_the_drain_returns`
+    and `a_wire_call_past_the_budget_is_cut_off_with_help` in
+    `crates/brocanth-backoffice/tests/wire.rs`.
 13. **The manifest (S16).** The application's container runs `serve` with
     the four flags; the secret is mounted with `subPath`, so a rotation
     needs a restart. The Ingress host is `<name>.example.com` and the

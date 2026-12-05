@@ -19696,7 +19696,7 @@ use brocanth::plugin_context::NoContext;
 use brocanth_admin::panel::remote::PanelWire;
 use brocanth_admin::policy::Principal;
 use brocanth_admin::{AdminConfig, LateCells, SharedData};
-use brocanth_backoffice::wire::{ServiceSecret, WireClient, WireServer};
+use brocanth_backoffice::wire::{ServiceSecret, WireClient, WireListener, WireServer};
 use brocanth_backoffice::{Claim, Contracted, Gate, InProcess, Role, SharedTabs};
 
 use crate::pages::Ctx;
@@ -19790,8 +19790,8 @@ struct Chosen {
     /// Where the wire answers alone, when not on the public listener.
     wire_addr: Option<String>,
     /// The wire's own listener, once [`Door`] opened it: where it is
-    /// bound, and what stops it.
-    wire_listener: Arc<OnceLock<(std::net::SocketAddr, brocanth_server::Stopper)>>,
+    /// bound, and what stops and drains it.
+    wire_listener: Arc<OnceLock<WireListener>>,
 }
 
 /// Checks `[backoffice]` when the application is built, in both binaries,
@@ -20142,21 +20142,30 @@ impl ServerWrap for Door {
             let Some((addr, server)) = wire else {
                 return Ok(());
             };
-            let (bound, stopper) = server.listen(&addr).await?;
+            let opened = server.listen(&addr).await?;
+            let bound = opened.addr();
             crate::plugins::say!(info, "the backoffice wire listens on http://{bound}"; addr = %bound);
-            let _ = listener.set((bound, stopper));
+            let _ = listener.set(opened);
             Ok(())
         }
     }
 
-    /// The wire's own listener closes with the public one, after the
-    /// observer's drain delay. Its open calls drain beside the public
-    /// listener's.
+    /// The wire's own listener closes before the public one, and the
+    /// calls in flight on it answer before the stop goes on: each holds
+    /// the plugins' handles, and the plugins stop after the public drain.
+    /// The wait is bounded by `[server] shutdown_grace_secs`, the same
+    /// budget as the rest of the stop (docs/backoffice.md §8, S17).
     fn before_stop(app: &crate::app::App) -> impl std::future::Future<Output = ()> {
-        if let Some((_, stopper)) = chosen(app).wire_listener.get() {
-            stopper.stop();
+        let listener = Arc::clone(&chosen(app).wire_listener);
+        let budget = crate::plugins::shutdown_grace().unwrap_or(crate::app::SHUTDOWN_GRACE);
+        async move {
+            let Some(listener) = listener.get() else {
+                return;
+            };
+            if let Err(why) = listener.drain(budget).await {
+                crate::plugins::say!(warn, "{why}");
+            }
         }
-        async {}
     }
 }
 
@@ -20442,7 +20451,7 @@ mod tests {
         crate::plugins::side_listeners(&app)
             .await
             .expect("the wire listens");
-        let (bound, _) = listener.get().expect("the wire's listener is open");
+        let bound = listener.get().expect("the wire's listener is open").addr();
         let wire = format!("http://{bound}");
         let client = WireClient::connect(&wire, secret()).await;
         assert!(
