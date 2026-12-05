@@ -1813,7 +1813,12 @@ Phase 8 is built (2026-12-05): this section's status, §0 (D17 replaced),
 `postgres.rs` module doc.
 
 Left open: D91 asks for a check by hand on real Azure, which may answer a
-copy inside one account as `pending`. The design's nightly run of the
-cloud memory rows at 1 GiB (§13.8) is not wired into CI; the tests read
-`BROCANTH_STREAM_MEMORY_MIB` for it.
+copy inside one account as `pending`.
+
+The nightly run of the memory rows at 1 GiB (§13.8) is wired (2026-12-05):
+the `database` job of `.github/workflows/ci.yml` runs `stream_memory` and
+`upload_memory` a second time with `BROCANTH_STREAM_MEMORY_MIB=1024`, on
+the schedule and on demand only. It is a step of that job, not a job of
+its own, because that job already starts Postgres, MinIO, the GCS emulator
+and Azurite. A pull request runs the rows once, at the default 256 MiB.
 

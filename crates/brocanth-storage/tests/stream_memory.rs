@@ -17,7 +17,7 @@
 //! `BROCANTH_STORAGE_TEST_S3`, `_GCS` and `_AZURE`, the Postgres row with
 //! `BROCANTH_TEST_DATABASE_URL` (feature `postgres`), as the conformance
 //! suite does. `BROCANTH_STREAM_MEMORY_MIB` sets the size (256 by default;
-//! the nightly job may ask for 1024).
+//! the nightly CI step sets 1024).
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};

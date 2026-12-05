@@ -11,7 +11,7 @@
 //!
 //! The disk rows always run. The MinIO row runs with
 //! `BROCANTH_STORAGE_TEST_S3` (feature `s3`). `BROCANTH_STREAM_MEMORY_MIB`
-//! sets the size (256 by default).
+//! sets the size (256 by default; the nightly CI step sets 1024).
 
 #![cfg(feature = "routes")]
 
