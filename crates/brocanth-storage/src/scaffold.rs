@@ -2038,3 +2038,44 @@ mod tests {
     }
 }
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::{routes_settings, settings, Backend};
+    use crate::named::RESERVED;
+
+    /// A store named like a key of `[storage]` or `[storage_routes]` makes
+    /// one TOML key a value and a table (D22): every key, of every backend,
+    /// with the `_file` and `_env` forms of a secret, is reserved.
+    #[test]
+    fn every_settings_key_is_a_reserved_store_name() {
+        let backends = [
+            Backend::Fs,
+            Backend::Db,
+            Backend::S3,
+            Backend::Gcs,
+            Backend::Azure,
+        ];
+        let declared = backends
+            .into_iter()
+            .flat_map(settings)
+            .chain(routes_settings(true, true, true));
+        let mut missing = Vec::new();
+        for setting in declared {
+            let mut keys = vec![setting.key.to_string()];
+            if setting.secret {
+                keys.push(format!("{}_file", setting.key));
+                keys.push(format!("{}_env", setting.key));
+            }
+            for key in keys {
+                if !RESERVED.contains(&key.as_str()) && !missing.contains(&key) {
+                    missing.push(key);
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "add these keys to brocanth_storage::named::RESERVED: {missing:?}"
+        );
+    }
+}

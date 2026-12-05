@@ -447,6 +447,14 @@ A handler reads `ctx.provided::<NamedStores, _>()?.public.store`.
 `storage-routes` builds one `FileRoutes` per store, each with its own
 store, tokens, path and guard.
 
+**The reserved words** (`named::RESERVED`): `default`, and every key of
+`[storage]` and `[storage_routes]`, of every backend, with the `_file` and
+`_env` forms of a secret. A test in `scaffold.rs` reads each backend's
+settings and fails on a key the list lacks. **Reason:** the list missed
+`session_token` and the Azure keys once (2026-12-05). The list stays a
+constant, not derived: `StoreName` runs without the `scaffold` feature,
+which holds the settings.
+
 **Who sees it.**
 
 - `brocanth explain`: `ObjectStore <- storage-fs (default)` and

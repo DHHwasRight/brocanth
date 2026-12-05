@@ -30,7 +30,8 @@ pub const MAX_NAME_LEN: usize = 24;
 /// `default` names the default store. The others are keys of `[storage]`
 /// (each backend's, and the `_file` and `_env` forms of a secret) and of
 /// `[storage_routes]`: a name equal to a key would make one TOML key mean a
-/// value and a table (D22).
+/// value and a table (D22). A test in `scaffold.rs` checks that each key
+/// the settings declare is here.
 pub const RESERVED: &[&str] = &[
     "default",
     // `[storage]`, every backend.
@@ -44,6 +45,9 @@ pub const RESERVED: &[&str] = &[
     "secret_access_key",
     "secret_access_key_file",
     "secret_access_key_env",
+    "session_token",
+    "session_token_file",
+    "session_token_env",
     "role_arn",
     "role_session_name",
     "role_external_id",
@@ -51,6 +55,11 @@ pub const RESERVED: &[&str] = &[
     "credentials",
     "credentials_file",
     "credentials_env",
+    "account",
+    "container",
+    "access_key",
+    "access_key_file",
+    "access_key_env",
     "prefix",
     "probe",
     "max_object_bytes",
