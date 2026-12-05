@@ -1480,3 +1480,297 @@ fn the_start_check_signs_and_names_the_img_src_to_add() {
     let proxy = rig(RoutesConfig::default(), true);
     assert_eq!(block_on(proxy.routes.check_signing()), Ok(()));
 }
+
+// ---------------------------------------------------------------------------
+// Ranges, HEAD and the stream (docs/object-storage.md D84, D85, §13.8)
+// ---------------------------------------------------------------------------
+
+/// A disk store that counts the reads of bytes: `get`, `get_range` and
+/// `open`.
+struct Counted {
+    disk: LocalDisk,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl Counted {
+    fn reads(&self) -> usize {
+        self.reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn read(&self) {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[async_trait::async_trait]
+impl Storage for Counted {
+    async fn put(
+        &self,
+        c: &[u8],
+        a: &ObjectInfo,
+    ) -> Result<ObjectKey, brocanth_storage::StorageError> {
+        self.disk.put(c, a).await
+    }
+    async fn put_at(
+        &self,
+        k: &ObjectKey,
+        c: &[u8],
+        a: &ObjectInfo,
+    ) -> Result<(), brocanth_storage::StorageError> {
+        self.disk.put_at(k, c, a).await
+    }
+    async fn get(&self, k: &ObjectKey) -> Result<Vec<u8>, brocanth_storage::StorageError> {
+        self.read();
+        self.disk.get(k).await
+    }
+    async fn get_range(
+        &self,
+        k: &ObjectKey,
+        r: brocanth_storage::ByteRange,
+    ) -> Result<Vec<u8>, brocanth_storage::StorageError> {
+        self.read();
+        self.disk.get_range(k, r).await
+    }
+    async fn open(
+        &self,
+        k: &ObjectKey,
+        r: Option<brocanth_storage::ByteRange>,
+    ) -> Result<brocanth_storage::Opened, brocanth_storage::StorageError> {
+        self.read();
+        self.disk.open(k, r).await
+    }
+    async fn meta(
+        &self,
+        k: &ObjectKey,
+    ) -> Result<brocanth_storage::ObjectMeta, brocanth_storage::StorageError> {
+        self.disk.meta(k).await
+    }
+    async fn exists(&self, k: &ObjectKey) -> Result<bool, brocanth_storage::StorageError> {
+        self.disk.exists(k).await
+    }
+    async fn delete(&self, k: &ObjectKey) -> Result<(), brocanth_storage::StorageError> {
+        self.disk.delete(k).await
+    }
+    async fn get_variant(
+        &self,
+        k: &ObjectKey,
+        s: VariantSpec,
+    ) -> Result<Option<Vec<u8>>, brocanth_storage::StorageError> {
+        self.disk.get_variant(k, s).await
+    }
+    async fn put_variant(
+        &self,
+        k: &ObjectKey,
+        s: VariantSpec,
+        c: &[u8],
+    ) -> Result<(), brocanth_storage::StorageError> {
+        self.disk.put_variant(k, s, c).await
+    }
+    fn streams(&self) -> bool {
+        true
+    }
+}
+
+/// A rig over a counting store, and one file of 100 known bytes.
+fn ranged() -> (Rig, Arc<Counted>, String, Vec<u8>, ObjectKey) {
+    let dir = tempfile::tempdir().unwrap();
+    let counted = Arc::new(Counted {
+        disk: LocalDisk::open(dir.path()).unwrap(),
+        reads: Default::default(),
+    });
+    let rig = rig_over(
+        dir,
+        counted.clone(),
+        RoutesConfig::default(),
+        true,
+        CsrfConfig::default(),
+        &[],
+    );
+    let bytes: Vec<u8> = (0..100u8).collect();
+    let key = block_on(counted.put(&bytes, &ObjectInfo::new())).unwrap();
+    let url = rig.routes.url(&key);
+    (rig, counted, url, bytes, key)
+}
+
+fn ranged_get(rig: &Rig, url: &str, headers: &[(&str, &str)]) -> TestResponse {
+    let mut request = TestRequest::get(url);
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    (rig.send)(request)
+}
+
+#[test]
+fn a_whole_file_streams_with_its_length_and_says_it_takes_ranges() {
+    let (rig, counted, url, bytes, _) = ranged();
+    let whole = get(&rig, &url);
+    assert_eq!(whole.status(), 200);
+    assert_eq!(whole.body(), bytes.as_slice());
+    assert_eq!(whole.header("content-length"), Some("100"));
+    assert_eq!(whole.header("accept-ranges"), Some("bytes"));
+    assert_eq!(whole.header("content-range"), None);
+    assert_eq!(counted.reads(), 1, "one open, no meta-then-get");
+}
+
+#[test]
+fn one_range_answers_206_with_its_content_range() {
+    let (rig, _, url, bytes, key) = ranged();
+    for (asked, start, end) in [
+        ("bytes=0-9", 0, 10),
+        ("bytes=-10", 90, 100),
+        ("bytes=10-", 10, 100),
+        ("bytes=95-500", 95, 100),
+        ("BYTES = 3-3", 3, 4),
+    ] {
+        let part = ranged_get(&rig, &url, &[("range", asked)]);
+        if asked.starts_with("BYTES =") {
+            // Not the grammar: a space before `=`. Ignored, so whole.
+            assert_eq!(part.status(), 200, "{asked}");
+            continue;
+        }
+        assert_eq!(part.status(), 206, "{asked}: {}", part.text());
+        assert_eq!(part.body(), &bytes[start..end], "{asked}");
+        assert_eq!(
+            part.header("content-range"),
+            Some(format!("bytes {start}-{}/100", end - 1).as_str()),
+            "{asked}"
+        );
+        assert_eq!(
+            part.header("content-length"),
+            Some((end - start).to_string().as_str())
+        );
+        assert_eq!(part.header("accept-ranges"), Some("bytes"));
+        // The same type, disposition and tag as the whole file.
+        assert_eq!(
+            part.header("content-type"),
+            Some("application/octet-stream")
+        );
+        assert!(part.header("content-disposition").is_some());
+        assert_eq!(part.header("etag"), Some(key.etag().as_str()));
+    }
+}
+
+#[test]
+fn a_range_past_the_end_is_416_with_the_size() {
+    let (rig, _, url, _, _) = ranged();
+    for asked in ["bytes=100-", "bytes=500-600", "bytes=-0"] {
+        let refused = ranged_get(&rig, &url, &[("range", asked)]);
+        assert_eq!(refused.status(), 416, "{asked}");
+        assert_eq!(refused.header("content-range"), Some("bytes */100"));
+        assert!(refused.text().contains("help:"), "{}", refused.text());
+    }
+}
+
+#[test]
+fn several_ranges_bad_ranges_and_a_stale_if_range_get_the_whole_file() {
+    let (rig, _, url, bytes, key) = ranged();
+    for headers in [
+        vec![("range", "bytes=0-1,5-6")],
+        vec![("range", "bytes=5-2")],
+        vec![("range", "bytes=x-")],
+        vec![("range", "lines=1-2")],
+        vec![("range", "bytes=0-9"), ("if-range", "\"another\"")],
+        vec![
+            ("range", "bytes=0-9"),
+            ("if-range", "Wed, 21 Oct 2015 07:28:00 GMT"),
+        ],
+    ] {
+        let whole = ranged_get(&rig, &url, &headers);
+        assert_eq!(whole.status(), 200, "{headers:?}");
+        assert_eq!(whole.body(), bytes.as_slice());
+    }
+    // The strong tag of this object: the range holds.
+    let etag = key.etag();
+    let part = ranged_get(&rig, &url, &[("range", "bytes=0-9"), ("if-range", &etag)]);
+    assert_eq!(part.status(), 206);
+    assert_eq!(part.body(), &bytes[..10]);
+    // A weak form of it never matches a range (RFC 9110 §13.1.5).
+    let weak = format!("W/{etag}");
+    let whole = ranged_get(&rig, &url, &[("range", "bytes=0-9"), ("if-range", &weak)]);
+    assert_eq!(whole.status(), 200);
+}
+
+#[test]
+fn head_reads_the_metadata_and_no_byte() {
+    let (rig, counted, url, _, key) = ranged();
+    let head = (rig.send)(TestRequest::new(Verb::Head, url));
+    assert_eq!(head.status(), 200);
+    assert!(head.body().is_empty());
+    assert_eq!(head.header("content-length"), Some("100"));
+    assert_eq!(head.header("accept-ranges"), Some("bytes"));
+    assert_eq!(head.header("etag"), Some(key.etag().as_str()));
+    assert_eq!(counted.reads(), 0, "a HEAD reads no byte");
+}
+
+#[test]
+fn a_thumbnail_of_a_source_past_the_cap_is_413_before_a_byte_is_read() {
+    /// Says every object is one byte past the cap.
+    struct Huge(Counted);
+    #[async_trait::async_trait]
+    impl Storage for Huge {
+        async fn put(
+            &self,
+            c: &[u8],
+            a: &ObjectInfo,
+        ) -> Result<ObjectKey, brocanth_storage::StorageError> {
+            self.0.put(c, a).await
+        }
+        async fn put_at(
+            &self,
+            k: &ObjectKey,
+            c: &[u8],
+            a: &ObjectInfo,
+        ) -> Result<(), brocanth_storage::StorageError> {
+            self.0.put_at(k, c, a).await
+        }
+        async fn get(&self, k: &ObjectKey) -> Result<Vec<u8>, brocanth_storage::StorageError> {
+            self.0.get(k).await
+        }
+        async fn meta(
+            &self,
+            k: &ObjectKey,
+        ) -> Result<brocanth_storage::ObjectMeta, brocanth_storage::StorageError> {
+            let mut meta = self.0.meta(k).await?;
+            meta.size = brocanth_storage::MAX_SOURCE_BYTES + 1;
+            Ok(meta)
+        }
+        async fn exists(&self, k: &ObjectKey) -> Result<bool, brocanth_storage::StorageError> {
+            self.0.exists(k).await
+        }
+        async fn delete(&self, k: &ObjectKey) -> Result<(), brocanth_storage::StorageError> {
+            self.0.delete(k).await
+        }
+        async fn get_variant(
+            &self,
+            k: &ObjectKey,
+            s: VariantSpec,
+        ) -> Result<Option<Vec<u8>>, brocanth_storage::StorageError> {
+            self.0.get_variant(k, s).await
+        }
+        async fn put_variant(
+            &self,
+            k: &ObjectKey,
+            s: VariantSpec,
+            c: &[u8],
+        ) -> Result<(), brocanth_storage::StorageError> {
+            self.0.put_variant(k, s, c).await
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let huge = Arc::new(Huge(Counted {
+        disk: LocalDisk::open(dir.path()).unwrap(),
+        reads: Default::default(),
+    }));
+    let rig = rig_over(
+        dir,
+        huge.clone(),
+        RoutesConfig::default(),
+        true,
+        CsrfConfig::default(),
+        &[],
+    );
+    let key = block_on(huge.put(&png(40, 20), &ObjectInfo::new())).unwrap();
+    let thumb = get(&rig, &format!("{}&thumb=150x150t", rig.routes.url(&key)));
+    assert_eq!(thumb.status(), 413, "{}", thumb.text());
+    assert_eq!(huge.0.reads(), 0, "the source was never read");
+}

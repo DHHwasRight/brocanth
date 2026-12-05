@@ -68,7 +68,7 @@ use crate::key::ObjectKey;
 use crate::meta::ContentType;
 use crate::spec::{CropAnchor, VariantFormat, VariantMode, VariantSpec};
 use crate::storage::Storage;
-use crate::{MAX_SOURCE_DIM, MAX_SOURCE_PIXELS};
+use crate::{MAX_SOURCE_BYTES, MAX_SOURCE_DIM, MAX_SOURCE_PIXELS};
 
 /// How many bytes the decoder may allocate: 256 MiB.
 const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
@@ -105,8 +105,9 @@ pub struct Variant {
 /// [`StorageError::NotFound`] when the object is not stored,
 /// [`StorageError::NotAnImage`] when it is not one,
 /// [`StorageError::ImageTooLarge`] when it declares more pixels than
-/// [`MAX_SOURCE_PIXELS`], and [`StorageError::Image`] when a codec refused the
-/// work.
+/// [`MAX_SOURCE_PIXELS`], [`StorageError::TooLarge`] when the source is
+/// larger than [`MAX_SOURCE_BYTES`] (read from its metadata, before a byte
+/// of it), and [`StorageError::Image`] when a codec refused the work.
 pub async fn derive_variant(
     store: &dyn Storage,
     key: &ObjectKey,
@@ -137,6 +138,15 @@ pub async fn derive_variant_with(
         return Ok(Variant {
             bytes,
             content_type,
+        });
+    }
+    // A source is read whole to be decoded. With streamed uploads it can be
+    // gigabytes, so its size is checked before a byte is read (D85).
+    let size = store.meta(key).await?.size;
+    if size > MAX_SOURCE_BYTES {
+        return Err(StorageError::TooLarge {
+            size,
+            limit: MAX_SOURCE_BYTES,
         });
     }
     let source = store.get(key).await?;

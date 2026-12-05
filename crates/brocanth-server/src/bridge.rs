@@ -398,12 +398,20 @@ pub fn to_core(request: Request) -> Result<CoreRequest, Unrepresentable> {
 
 /// The core's response into this crate's.
 ///
-/// Two headers are dropped on the way: `content-length` and
-/// `transfer-encoding`. Framing is this crate's job -- a buffered body is a
-/// `Bytes` of known length by the time hyper sees it, a streaming one is
-/// `chunked` because its length is unknowable, and `HEAD` needs the length
-/// the body *would* have had. A stale `content-length` from a response hook
-/// that rewrote a body would otherwise cut the response in half.
+/// Two headers are dropped on the way: `transfer-encoding` always, and
+/// `content-length` from a buffered body. Framing is this crate's job -- a
+/// buffered body is a `Bytes` of known length by the time hyper sees it,
+/// and `HEAD` needs the length the body *would* have had. A stale
+/// `content-length` from a response hook that rewrote a body would
+/// otherwise cut the response in half.
+///
+/// A stream keeps its `content-length`: only the handler knows it, and no
+/// hook rewrites a stream's bytes. A file download states the size it reads
+/// from the store, so a client sees a progress bar and knows a cut body for
+/// one (`docs/object-storage.md` D84). A stream with no `content-length` is
+/// `chunked`. A hook that wraps a stream and changes its bytes
+/// ([`Streaming::wrap`](brocanth::plugin_body::Streaming::wrap)) removes
+/// the header, as compression would.
 ///
 /// The body crosses by move, stream included: the core produced it and never
 /// polls it, and this crate polls it and never produces one.
@@ -417,9 +425,10 @@ pub fn to_core(request: Request) -> Result<CoreRequest, Unrepresentable> {
 /// Public for the caller [`to_core`] names.
 pub fn from_core(response: CoreResponse) -> Response {
     let (parts, body) = response.into_parts();
+    let streams = body.is_streaming();
     let mut headers = Vec::with_capacity(parts.headers.len());
     for (name, value) in parts.headers.iter() {
-        if name == CONTENT_LENGTH || name == TRANSFER_ENCODING {
+        if name == TRANSFER_ENCODING || (name == CONTENT_LENGTH && !streams) {
             continue;
         }
         let Ok(value) = value.to_str() else {
@@ -1079,6 +1088,36 @@ mod tests {
             )]
         );
         assert_eq!(out.body.bytes(), Some(&Bytes::from_static(b"ok")));
+    }
+
+    #[test]
+    fn a_stream_keeps_the_length_its_handler_states() {
+        struct Ten;
+        impl brocanth::plugin_body::BodyStream for Ten {
+            fn poll_chunk(
+                &mut self,
+                _: &mut std::task::Context<'_>,
+            ) -> brocanth::plugin_body::Chunk {
+                std::task::Poll::Ready(None)
+            }
+        }
+        let core = streaming(
+            200,
+            vec![
+                ("content-length".into(), "10".into()),
+                ("transfer-encoding".into(), "chunked".into()),
+            ],
+            brocanth::plugin_body::Streaming::new(Ten),
+        );
+        let out = from_core(core);
+        assert!(out.body.bytes().is_none(), "still a stream");
+        assert_eq!(
+            out.headers
+                .iter()
+                .filter(|(n, _)| n == "content-length" || n == "transfer-encoding")
+                .collect::<Vec<_>>(),
+            vec![&("content-length".to_string(), "10".to_string())]
+        );
     }
 
     // -----------------------------------------------------------------

@@ -7,6 +7,8 @@
 //! |---|---|
 //! | `POST {path}`, `multipart/form-data` | the guard, then the `file` part stored; `303` to `return_to`, or `201` with the address |
 //! | `GET {path}/{address}?token=…` | the object, when the token opens that address; with `downloads = redirect`, a `307` to a signed URL of the bucket |
+//! | `GET {path}/{address}?token=…` with `Range: bytes=a-b` | `206` with that range, streamed; `416` past the end |
+//! | `HEAD {path}/{address}?token=…` | the headers and the length, from the metadata; no byte is read |
 //! | `GET {path}/{address}?token=…&thumb=300x200t` | a thumbnail of it, from the cache or rendered |
 //! | `GET {path}/{address}?token=…&thumb=300x200t&fmt=webp` | the thumbnail in a format [`RoutesConfig::formats`] lists |
 //! | `GET {path}/{address}` | `403`, unless the routes are `public` |
@@ -60,6 +62,14 @@
 //!   a random address, so one holder's `delete` never removes the file of
 //!   another holder who uploaded the same bytes. Turn it on only when the
 //!   application counts references before it deletes.
+//! * **A file streams, and a range of it too.** The proxy reads one chunk
+//!   at a time through [`Storage::open`], with the size as its
+//!   `Content-Length`. One `bytes=` range answers `206`; several, or an
+//!   `If-Range` that is not this object's ETag, answer the whole file.
+//!   Every answer says `Accept-Ranges: bytes`, so a player seeks and a cut
+//!   download resumes (`docs/object-storage.md` D84). A thumbnail stays
+//!   buffered, and its source must be at most
+//!   [`MAX_SOURCE_BYTES`](crate::MAX_SOURCE_BYTES) (D85).
 //! * **A name outside ASCII survives.** `Content-Disposition` carries an
 //!   ASCII `filename=` and the real name in `filename*=` (RFC 6266).
 //! * **A download may redirect to the bucket, when the project opts in.**
@@ -82,13 +92,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use brocanth::plugin_api::PluginError;
-use brocanth::plugin_body::Body;
+use brocanth::plugin_body::{Body, BodyStream, Chunk, StreamError};
 use brocanth::plugin_hooks::{AsyncRequestHook, Flow, Request, RequestState, Response};
 use brocanth_input::multipart::{self, Limits, Multipart};
 
+use crate::bucket::{ByteRange, ByteStream};
 use crate::error::StorageError;
 use crate::key::ObjectKey;
 use crate::meta::{attachment, ContentType, Filename, ObjectInfo};
@@ -683,22 +695,47 @@ impl FileRoutes {
             set(&mut answer, http::header::CACHE_CONTROL, &cache);
             return answer;
         }
-        let (bytes, content_type, filename) = match thumb {
-            Some(spec) => match self.variant(&key, spec).await {
-                Ok(found) => found,
-                Err(answer) => return *answer,
-            },
-            None => {
+        let head = request.method() == http::Method::HEAD;
+        let (mut answer, content_type, filename) = match thumb {
+            // A thumbnail stays buffered (D85): it is small, and this
+            // process's own.
+            Some(spec) => {
+                let (bytes, content_type, filename) = match self.variant(&key, spec).await {
+                    Ok(found) => found,
+                    Err(answer) => return *answer,
+                };
+                let length = bytes.len() as u64;
+                let mut answer = http::Response::new(if head {
+                    Body::stream(Nothing)
+                } else {
+                    Body::from(bytes)
+                });
+                set(
+                    &mut answer,
+                    http::header::CONTENT_LENGTH,
+                    &length.to_string(),
+                );
+                (answer, content_type, filename)
+            }
+            // HEAD reads the metadata and no byte (D84).
+            None if head => {
                 let meta = match self.inner.store.meta(&key).await {
                     Ok(meta) => meta,
                     Err(e) => return failed(&e),
                 };
-                let bytes = match self.inner.store.get(&key).await {
-                    Ok(bytes) => bytes,
-                    Err(e) => return failed(&e),
-                };
-                (bytes, meta.content_type, meta.filename)
+                let mut answer = http::Response::new(Body::stream(Nothing));
+                set(
+                    &mut answer,
+                    http::header::CONTENT_LENGTH,
+                    &meta.size.to_string(),
+                );
+                set(&mut answer, http::header::ACCEPT_RANGES, "bytes");
+                (answer, meta.content_type, meta.filename)
             }
+            None => match self.open(request, &key, &etag).await {
+                Ok(opened) => opened,
+                Err(answer) => return *answer,
+            },
         };
         // A type that is not a sniffed image is the client's claim, so it is
         // not what the answer says: `text/html` from an upload form would
@@ -708,18 +745,10 @@ impl FileRoutes {
         } else {
             ContentType::octet_stream()
         };
-        let head = request.method() == http::Method::HEAD;
-        let length = bytes.len();
-        let mut answer = http::Response::new(Body::from(if head { Vec::new() } else { bytes }));
         set(
             &mut answer,
             http::header::CONTENT_TYPE,
             content_type.as_str(),
-        );
-        set(
-            &mut answer,
-            http::header::CONTENT_LENGTH,
-            &length.to_string(),
         );
         set(&mut answer, http::header::ETAG, &etag);
         set(&mut answer, http::header::CACHE_CONTROL, &cache);
@@ -738,6 +767,58 @@ impl FileRoutes {
             );
         }
         answer
+    }
+
+    /// The object as a stream: whole (`200`), or the one range the request
+    /// asks for (`206`), or `416` for a range past the end (D84). The
+    /// answer carries its length, `Accept-Ranges`, and for a `206` its
+    /// `Content-Range`; the caller adds the rest.
+    async fn open(
+        &self,
+        request: &Request,
+        key: &ObjectKey,
+        etag: &str,
+    ) -> Result<(Response, ContentType, Option<Filename>), Refusal> {
+        let store = &self.inner.store;
+        let size_of = async || match store.meta(key).await {
+            Ok(meta) => Ok(meta.size),
+            Err(e) => Err(Box::new(failed(&e))),
+        };
+        let range = match wanted(request, etag) {
+            Wanted::Whole => None,
+            Wanted::Span(start, last) => Some(ByteRange {
+                start,
+                end: last.map(|last| last.saturating_add(1)),
+            }),
+            // The last `n` bytes: the start needs the size.
+            Wanted::Suffix(n) => match size_of().await? {
+                0 => return Err(unsatisfiable(0)),
+                size => Some(ByteRange::from(size.saturating_sub(n))),
+            },
+            Wanted::Nothing => return Err(unsatisfiable(size_of().await?)),
+        };
+        let opened = match store.open(key, range).await {
+            Ok(opened) => opened,
+            Err(StorageError::InvalidRange) => return Err(unsatisfiable(size_of().await?)),
+            Err(e) => return Err(Box::new(failed(&e))),
+        };
+        let (start, end, size) = (opened.range.start, opened.range.end, opened.meta.size);
+        let mut answer = http::Response::new(Body::stream(StorageBody(opened.body)));
+        set(
+            &mut answer,
+            http::header::CONTENT_LENGTH,
+            &(end - start).to_string(),
+        );
+        set(&mut answer, http::header::ACCEPT_RANGES, "bytes");
+        if range.is_some() {
+            *answer.status_mut() = http::StatusCode::PARTIAL_CONTENT;
+            set(
+                &mut answer,
+                http::header::CONTENT_RANGE,
+                &format!("bytes {start}-{}/{size}", end - 1),
+            );
+        }
+        Ok((answer, opened.meta.content_type, opened.meta.filename))
     }
 
     /// `307` to a signed URL of the object (D29, D32).
@@ -816,7 +897,7 @@ impl FileRoutes {
                     415,
                     "the file is not an image, so it has no thumbnail",
                 )),
-                Err(StorageError::ImageTooLarge { .. }) => {
+                Err(StorageError::ImageTooLarge { .. } | StorageError::TooLarge { .. }) => {
                     Err(refuse(413, "the image is too large to make a thumbnail of"))
                 }
                 Err(e) => Err(Box::new(failed(&e))),
@@ -974,6 +1055,119 @@ fn param<'q>(query: &'q str, name: &str) -> Option<&'q str> {
         let (k, v) = pair.split_once('=')?;
         (k == name && !v.is_empty()).then_some(v)
     })
+}
+
+/// What a `Range` header asks of an object, read as RFC 9110 §14 says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// No range, one this server ignores (several, another unit, bad
+    /// syntax), or an `If-Range` that does not match: the whole object.
+    Whole,
+    /// `bytes=a-b` (`b` the last byte, inclusive) or `bytes=a-`.
+    Span(u64, Option<u64>),
+    /// `bytes=-n`: the last `n` bytes.
+    Suffix(u64),
+    /// `bytes=-0`: a range nothing satisfies.
+    Nothing,
+}
+
+/// Reads the `Range` of a request. A range is honoured only when an
+/// `If-Range` beside it names this object's strong ETag; any other
+/// `If-Range` (another tag, a weak one, a date) gets the whole object.
+/// Several ranges get the whole object too: RFC 9110 lets a server ignore
+/// them (D84).
+fn wanted(request: &Request, etag: &str) -> Wanted {
+    let header = |name| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|v: &http::HeaderValue| v.to_str().ok())
+    };
+    let Some(range) = header(http::header::RANGE) else {
+        return Wanted::Whole;
+    };
+    if header(http::header::IF_RANGE).is_some_and(|tag| tag.trim() != etag) {
+        return Wanted::Whole;
+    }
+    let range = range.trim();
+    let Some(spec) = range
+        .get(..6)
+        .filter(|unit| unit.eq_ignore_ascii_case("bytes="))
+        .map(|_| &range[6..])
+    else {
+        return Wanted::Whole;
+    };
+    if spec.contains(',') {
+        return Wanted::Whole;
+    }
+    let number = |text: &str| {
+        let text = text.trim();
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+    };
+    let Some((first, last)) = spec.split_once('-') else {
+        return Wanted::Whole;
+    };
+    match (first.trim().is_empty(), last.trim().is_empty()) {
+        (true, false) => match number(last) {
+            Some(0) => Wanted::Nothing,
+            Some(n) => Wanted::Suffix(n),
+            None => Wanted::Whole,
+        },
+        (false, true) => number(first).map_or(Wanted::Whole, |a| Wanted::Span(a, None)),
+        (false, false) => match (number(first), number(last)) {
+            (Some(a), Some(b)) if a <= b => Wanted::Span(a, Some(b)),
+            _ => Wanted::Whole,
+        },
+        (true, true) => Wanted::Whole,
+    }
+}
+
+/// `416` with the size, as RFC 9110 §15.5.17 asks.
+fn unsatisfiable(size: u64) -> Refusal {
+    let mut answer = plain(
+        416,
+        "the range is not inside the file\n\
+         help: ask for a range that starts before the file's size, or for no range",
+    );
+    set(
+        &mut answer,
+        http::header::CONTENT_RANGE,
+        &format!("bytes */{size}"),
+    );
+    set(&mut answer, http::header::ACCEPT_RANGES, "bytes");
+    Box::new(answer)
+}
+
+/// A store's stream as a response body, one chunk at a time. A chunk that
+/// fails ends the body with an error: the headers are sent, so the
+/// transport closes the connection and the client sees a body shorter
+/// than its `Content-Length`, and resumes with `Range` (§13.5, D89).
+struct StorageBody(ByteStream);
+
+impl BodyStream for StorageBody {
+    fn poll_chunk(&mut self, cx: &mut std::task::Context<'_>) -> Chunk {
+        match self.0.as_mut().poll_next(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(None) => Poll::Ready(None),
+            // No copy when the store holds the only reference.
+            Poll::Ready(Some(Ok(bytes))) => Poll::Ready(Some(Ok(Vec::from(bytes)))),
+            Poll::Ready(Some(Err(e))) => Poll::Ready(Some(Err(StreamError::new(format!(
+                "the file store failed during a download: {e}"
+            ))))),
+        }
+    }
+}
+
+/// The body of a `HEAD`: none. A stream, so the transport keeps the
+/// `Content-Length` the route set, the size of the body a `GET` would get.
+struct Nothing;
+
+impl BodyStream for Nothing {
+    fn poll_chunk(&mut self, _cx: &mut std::task::Context<'_>) -> Chunk {
+        Poll::Ready(None)
+    }
 }
 
 fn failed(error: &StorageError) -> Response {

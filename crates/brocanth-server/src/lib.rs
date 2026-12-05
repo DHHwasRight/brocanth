@@ -362,7 +362,9 @@ impl Response {
     ///
     /// The first bytes reach the client before the last are made, which is
     /// what SSE, a streamed shell and a large download all need. There is no
-    /// `content-length` and no `ETag`: neither is knowable here.
+    /// `content-length` and no `ETag`: neither is knowable here. A handler
+    /// that knows the length (a file of a known size) states it with
+    /// `with_header("content-length", ..)`, and the body is framed by it.
     ///
     /// A stream that may live a long time should implement
     /// [`BodyStream::finish`], or a deploy waits for it. See
@@ -1148,6 +1150,25 @@ mod tests {
         let response = Response::text(200, "0123456789").with_header("Content-Length", "10");
         let out = render(response, false, &StreamGate::new(), None);
         assert_eq!(out.headers().get_all("content-length").iter().count(), 0);
+    }
+
+    /// A file download streams and states its size: hyper frames the body
+    /// by it, and a `HEAD` says it with no body.
+    #[test]
+    fn a_stream_with_a_length_keeps_it_on_get_and_on_head() {
+        struct Empty;
+        impl BodyStream for Empty {
+            fn poll_chunk(&mut self, _: &mut Context<'_>) -> brocanth::plugin_body::Chunk {
+                Poll::Ready(None)
+            }
+        }
+        for head in [false, true] {
+            let response = Response::stream(200, "application/octet-stream", Empty)
+                .with_header("content-length", "10");
+            let out = render(response, head, &StreamGate::new(), None);
+            let lengths: Vec<_> = out.headers().get_all("content-length").iter().collect();
+            assert_eq!(lengths, ["10"], "head: {head}");
+        }
     }
 
     #[test]

@@ -341,7 +341,8 @@ a key (§12.2), and the files index extras: a sweep for uploads no record
 uses, a change of owner, and a total in the Files tab (§12.3).
 
 - Streaming through `Storage` and the upload route. Designed in §13
-  (accepted, 2026-12-05), not built.
+  (accepted, 2026-12-05). Streaming through `Storage` and ranged
+  downloads are built (phases 1 to 3); the streamed upload route is not.
 
 ## 9. Named stores and signed downloads
 
@@ -1181,7 +1182,8 @@ sweep or a change of owner fails with the database's error.
 
 ## 13. Streaming
 
-Status: accepted (2026-12-05). Phases 1 and 2 built (§13.12). It answers the last item of §8:
+Status: accepted (2026-12-05). Phases 1 to 3 built (§13.12); phases 4
+to 8 are not. It answers the last item of §8:
 "Streaming through `Storage` and the upload route". The owner accepted
 the recommended answer to each question of §13.10, so D71 replaces D17. The decisions number on from D70. Code
 references are to `main` at the date above.
@@ -1311,6 +1313,7 @@ Non-goals:
 | D90 | S3 keeps the create-only copy of D74: a `head`, then a copy that replaces. `copy_if_not_exists` stays unset. (Phase 1 spike, 2026-12-05.) | MinIO (the pinned image) takes a `CopyObject` with `If-None-Match: *` onto a taken key and replaces the object (`tests.rs`, `minio_ignores_if_none_match_on_a_copy`). Question 2 asked that both MinIO and AWS refuse it; MinIO does not, so AWS was not tried. |
 | D91 | An Azure copy is taken as done when the call returns. `CloudBucket::copy` does not poll `x-ms-copy-status`. (Phase 1 spike, 2026-12-05.) | Azurite answers `x-ms-copy-status: success` at once for a copy inside one account, with the whole object in place (`an_azure_copy_is_done_when_it_returns`). Real Azure was not tried: no test credentials. If it answers `pending` for a copy inside one account, a read soon after the promote can fail, so this stays open for a check by hand. |
 | D92 | The memory test holds `PgStorage` to six caps, not the three of §13.8, for a put and for a read at the cap. The source of `stream_memory.rs` allocates each chunk afresh, where §13.8 reused one shared chunk. | Measured with sqlx 0.9: a buffered put of one cap peaks at about five caps, a read at about four. The driver's buffers are most of it, and the buffered `put` costs the same without a stream. D76 needs a bound that is a multiple of the cap, and six caps is one. A fresh chunk per poll is what a socket gives; a store that kept the chunks without a copy would pass with a shared one and fails with fresh ones. |
+| D93 | `brocanth-server` keeps the `content-length` a streaming response states (`bridge::from_core`); it still drops it from a buffered one, and drops `transfer-encoding` always. A `HEAD` of a file answers an empty stream with the length. | D84 sends `Content-Length` with a streamed body, and `from_core` dropped it from every core response, so a download went out `chunked` with no size. A `HEAD` with an empty buffered body went out as `content-length: 0`, today as well. hyper frames an unknown-size body by a stated `content-length`, and keeps it for a `HEAD`. No hook rewrites a stream's bytes; one that wraps a stream removes the header. |
 
 ### 13.3 The `Storage` change
 
@@ -1619,7 +1622,7 @@ The owner took each recommended answer below (2026-12-05).
 |---|---|---|---|
 | 1 (built) | Library: `Opened`, the four methods and their defaults; forwarding in `Arc`, `Deferred`, `Indexed`; `Bucket::copy` (`FsBucket`, `CloudBucket`); `ObjectStorage` streaming put (peek, hash, staging, promote) and `open`; `LocalDisk` streaming put and `open`; `FsBucket::get` in chunks; `CloudBucket` part size, concurrency, abort guard; temp file guards. Spikes: S3 `If-None-Match` on `CopyObject` (MinIO; AWS by hand), Azure copy status on Azurite. | `Storage` and `Bucket` conformance rows; the abort and temp-file unit tests | 18-22 |
 | 2 (built) | Memory tests: the counting allocator binary, the generator, the bounds per backend. | `stream_memory.rs` | 4-6 |
-| 3 | Download route: `open`, `Range`, `206`, `416`, `If-Range`, `Accept-Ranges`, `HEAD` from `meta`, the `BodyStream` adapter; thumbnail source cap (D85). | route rows for ranges and `HEAD` | 8-10 |
+| 3 (built) | Download route: `open`, `Range`, `206`, `416`, `If-Range`, `Accept-Ranges`, `HEAD` from `meta`, the `BodyStream` adapter; thumbnail source cap (D85). | route rows for ranges and `HEAD` | 8-10 |
 | 4 | Core and server: `BodyPlans`, `RequestStream`, `RequestBody::take`; `Server::with_body_plans`, the streamed `read`, idle timeout, early 413; the bridge; `TestClient` chunks. | server rows | 12-16 |
 | 5 | Input: `multipart::Reader`; `parse_with` and `fields_only` over it. | the agreement test, byte by byte and in random splits | 8-10 |
 | 6 | Upload route: the plan from `FileRoutes`, `CsrfLift` on the prefix, the streamed upload into `put_stream` and `put_stream_at`, the semaphore, `upload_timeout`, `max_concurrent_uploads`; the generator (settings, `main` line), goldens, `brocanth explain` shows the plan. | route rows for uploads; `upload_memory.rs`; CLI goldens; generated runs of two shapes | 12-14 |
@@ -1672,4 +1675,16 @@ bytes with a global allocator. Measured at 256 MiB:
 A test that wraps `LocalDisk` and keeps the buffered default fails the
 disk bound, so the bound catches a store that buffers.
 `BROCANTH_STREAM_MEMORY_MIB` sets the size, for a nightly run at 1 GiB.
+
+Phase 3 is built (2026-12-05). The proxy download is one `open`, a
+`Body::Streaming` over the store's chunks, and the size as its
+`Content-Length`. One `bytes=` range (`a-b`, `a-`, `-n`) answers `206`
+with `Content-Range`; `bytes=-0` and a range past the end answer `416`
+with `Content-Range: bytes */<size>` and a `help:` line; several ranges,
+bad syntax, another unit, or an `If-Range` other than the strong ETag
+(a weak tag and a date included) answer `200` whole. A `HEAD` calls
+`meta` only. A thumbnail source past `MAX_SOURCE_BYTES` (64 MiB) is `413`
+from `meta`, before the source is read; the check is in
+`derive_variant_with`, so every caller has it. The one change outside
+the storage crate is D93.
 

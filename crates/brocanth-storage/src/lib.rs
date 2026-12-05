@@ -191,3 +191,12 @@ pub const MAX_SOURCE_DIM: u32 = 20_000;
 /// is reached. Above fifty megapixels, serving a thumbnail is not the job the
 /// application thought it was doing.
 pub const MAX_SOURCE_PIXELS: u64 = 50_000_000;
+
+/// The largest *source* a thumbnail is rendered from: sixty-four
+/// mebibytes.
+///
+/// A decoder needs the whole source in memory, and a streamed upload can
+/// be gigabytes. The size is read from the store's metadata before a byte
+/// of the source is (`docs/object-storage.md` D85); past it, the download
+/// route answers `413`.
+pub const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
