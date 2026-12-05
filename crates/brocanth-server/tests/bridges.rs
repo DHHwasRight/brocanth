@@ -1095,3 +1095,55 @@ async fn the_application_starts_before_the_first_request_and_stops_after_the_las
         "serving ended and the plugins were never stopped"
     );
 }
+
+// ---------------------------------------------------------------------------
+// A route with a body plan
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_planned_route_takes_its_body_as_a_stream_through_the_bridge() {
+    use brocanth::plugin_body::{next_chunk, BodyPlan, RequestBody};
+
+    let (app, router) = awaiting_application(|b| {
+        b.route(
+            "/upload",
+            Verb::Post,
+            waits(|cx: &mut RouteCx<'_, Base>| {
+                Box::pin(async move {
+                    let collected = cx.request().body().len();
+                    let Some(mut stream) = RequestBody::take(cx.request()) else {
+                        return Ok(ok(format!("no stream, {collected} collected")));
+                    };
+                    let mut size = 0;
+                    while let Some(chunk) = next_chunk(stream.as_mut()).await {
+                        size += chunk.expect("the body arrives").len();
+                    }
+                    Ok(ok(format!("streamed {size}, {collected} collected")))
+                })
+            }),
+        )
+        .expect("one route");
+    });
+    // Added after the build, as code that mounts a route later does: the
+    // bridge hands the application's plans to the server.
+    app.body_plans()
+        .add(BodyPlan::new(Verb::Post, "/upload", 1 << 20));
+    let server = Running::start(app, router).await;
+
+    let body = "x".repeat(70_000);
+    let response = send(
+        &server.addr,
+        &format!(
+            "POST /upload HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.ends_with("streamed 70000, 0 collected"),
+        "{response}"
+    );
+    assert!(response.contains("x-pipeline: 200"), "{response}");
+    server.stop().await;
+}

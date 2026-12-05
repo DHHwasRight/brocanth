@@ -23,6 +23,7 @@ use std::collections::HashMap;
 
 use thiserror::Error;
 
+use crate::plugin_body::BodyPlans;
 use crate::plugin_context::{ContextBuilder, Provided};
 use crate::plugin_health::{Readiness, ReadinessCheck};
 use crate::plugin_hooks::{Request, RequestState};
@@ -158,6 +159,7 @@ pub struct Lifecycle<'a> {
     instances: &'a [String],
     services: &'a mut Services,
     readiness: &'a Readiness,
+    body_plans: &'a BodyPlans,
 }
 
 impl<'a> Lifecycle<'a> {
@@ -168,6 +170,7 @@ impl<'a> Lifecycle<'a> {
         instances: &'a [String],
         services: &'a mut Services,
         readiness: &'a Readiness,
+        body_plans: &'a BodyPlans,
     ) -> Self {
         Self {
             stage,
@@ -176,6 +179,7 @@ impl<'a> Lifecycle<'a> {
             instances,
             services,
             readiness,
+            body_plans,
         }
     }
 
@@ -227,6 +231,17 @@ impl<'a> Lifecycle<'a> {
     /// example to refuse new work once shutdown began.
     pub fn readiness(&self) -> &Readiness {
         self.readiness
+    }
+
+    /// The routes whose request body the transport streams, shared.
+    ///
+    /// A plugin that serves a route which takes a large body adds a
+    /// [`BodyPlan`](crate::plugin_body::BodyPlan) for it here: the method,
+    /// the exact path and the most bytes it takes. The transport then hands
+    /// that route a stream in place of a collected body. See
+    /// [`crate::plugin_body`].
+    pub fn body_plans(&self) -> &BodyPlans {
+        self.body_plans
     }
 
     /// A service another plugin must have published, or an error that names

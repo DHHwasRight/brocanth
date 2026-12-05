@@ -5,6 +5,10 @@
 //! build one of these. This type is for the request that needs a header, a
 //! body that is not a form, or a verb that is neither.
 
+use std::collections::VecDeque;
+use std::task::{Context, Poll};
+
+use brocanth::plugin_body::{BodyError, BodyPlans, RequestBody, RequestChunk, RequestStream};
 use brocanth::plugin_hooks::Request;
 use brocanth::routing::Verb;
 
@@ -16,6 +20,9 @@ pub struct TestRequest {
     target: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    /// The size of each chunk the body is sent in, for a route with a body
+    /// plan. `None`: one chunk.
+    pieces: Option<Vec<usize>>,
     follow: bool,
 }
 
@@ -31,6 +38,7 @@ impl TestRequest {
             target: target.into(),
             headers: Vec::new(),
             body: Vec::new(),
+            pieces: None,
             follow: false,
         }
     }
@@ -88,6 +96,33 @@ impl TestRequest {
     #[must_use]
     pub fn body(mut self, content_type: &str, body: impl Into<Vec<u8>>) -> Self {
         self.body = body.into();
+        self.pieces = None;
+        self.header("content-type", content_type)
+    }
+
+    /// A body sent in these chunks, as a client on a slow line sends it.
+    ///
+    /// A route with a [`BodyPlan`](brocanth::plugin_body::BodyPlan) gets the
+    /// body as a stream that yields each chunk in turn, as
+    /// `brocanth-server` hands it over: an empty `Vec` body, and the stream
+    /// for `RequestBody::take`, counted against the plan's limit. Any other
+    /// route gets the chunks joined into one `Vec`, as the server collects
+    /// them. An empty chunk is sent as one, which a stream may yield.
+    #[must_use]
+    pub fn body_in_chunks<C: Into<Vec<u8>>>(
+        mut self,
+        content_type: &str,
+        chunks: impl IntoIterator<Item = C>,
+    ) -> Self {
+        let mut body = Vec::new();
+        let mut pieces = Vec::new();
+        for chunk in chunks {
+            let chunk = chunk.into();
+            pieces.push(chunk.len());
+            body.extend_from_slice(&chunk);
+        }
+        self.body = body;
+        self.pieces = Some(pieces);
         self.header("content-type", content_type)
     }
 
@@ -136,6 +171,11 @@ impl TestRequest {
             } else {
                 Vec::new()
             },
+            pieces: if keep_method {
+                self.pieces.clone()
+            } else {
+                None
+            },
             follow: true,
         };
         // A content type describes a body. Carrying one onto a GET with no
@@ -168,20 +208,68 @@ impl TestRequest {
 
     /// This request as the core's own type, under the client's headers.
     ///
+    /// A route in `plans` gets its body as a stream, as `brocanth-server`
+    /// hands it over: an empty `Vec` and a [`RequestBody`] extension. See
+    /// [`TestRequest::body_in_chunks`].
+    ///
     /// # Panics
     ///
     /// When the target is not a URI, or a header name or value is not one.
     /// Both are a mistake in the test rather than a thing under test.
-    pub(crate) fn build(&self, client_headers: &[(String, String)]) -> Request {
+    pub(crate) fn build(&self, client_headers: &[(String, String)], plans: &BodyPlans) -> Request {
         let mut builder = http::Request::builder()
             .method(self.verb.to_http())
             .uri(&self.target);
         for (name, value) in client_headers.iter().chain(self.headers.iter()) {
             builder = builder.header(name.as_str(), value.as_str());
         }
-        builder
-            .body(self.body.clone())
-            .unwrap_or_else(|e| panic!("`{} {}` is not a request: {e}", self.verb, self.target))
+        let path = self.target.split(['?', '#']).next().unwrap_or_default();
+        let plan = plans.find(self.verb, path);
+        let body = if plan.is_some() {
+            Vec::new()
+        } else {
+            self.body.clone()
+        };
+        let mut request = builder
+            .body(body)
+            .unwrap_or_else(|e| panic!("`{} {}` is not a request: {e}", self.verb, self.target));
+        if let Some(plan) = plan {
+            let sizes = self.pieces.clone().unwrap_or_else(|| vec![self.body.len()]);
+            let mut chunks = VecDeque::with_capacity(sizes.len());
+            let mut at = 0;
+            for size in sizes {
+                chunks.push_back(self.body[at..at + size].to_vec());
+                at += size;
+            }
+            request.extensions_mut().insert(RequestBody::new(Pieces {
+                chunks,
+                read: 0,
+                limit: plan.max_bytes(),
+            }));
+        }
+        request
+    }
+}
+
+/// A planned request's body in its chunks, counted against the plan as the
+/// server counts it.
+struct Pieces {
+    chunks: VecDeque<Vec<u8>>,
+    read: u64,
+    limit: u64,
+}
+
+impl RequestStream for Pieces {
+    fn poll_chunk(&mut self, _cx: &mut Context<'_>) -> RequestChunk {
+        let Some(chunk) = self.chunks.pop_front() else {
+            return Poll::Ready(None);
+        };
+        self.read += chunk.len() as u64;
+        if self.read > self.limit {
+            self.chunks.clear();
+            return Poll::Ready(Some(Err(BodyError::TooLarge { limit: self.limit })));
+        }
+        Poll::Ready(Some(Ok(chunk)))
     }
 }
 
@@ -373,7 +461,7 @@ mod tests {
     fn a_form_body_is_what_a_browser_would_send() {
         let request = TestRequest::post("/admin/user/create")
             .form(&[("name", "Ada Lovelace"), ("email", "ada@example.com")]);
-        let built = request.build(&[]);
+        let built = request.build(&[], &BodyPlans::new());
         assert_eq!(
             std::str::from_utf8(built.body()).expect("utf-8"),
             "name=Ada+Lovelace&email=ada%40example.com"
@@ -389,7 +477,7 @@ mod tests {
 
     #[test]
     fn the_query_reaches_the_request_as_a_query() {
-        let built = TestRequest::get("/admin/jobs?page=2").build(&[]);
+        let built = TestRequest::get("/admin/jobs?page=2").build(&[], &BodyPlans::new());
         assert_eq!(built.uri().path(), "/admin/jobs");
         assert_eq!(built.uri().query(), Some("page=2"));
     }

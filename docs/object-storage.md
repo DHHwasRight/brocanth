@@ -1182,8 +1182,8 @@ sweep or a change of owner fails with the database's error.
 
 ## 13. Streaming
 
-Status: accepted (2026-12-05). Phases 1 to 3 and 5 built (§13.12);
-phases 4 and 6 to 8 are not. It answers the last item of §8:
+Status: accepted (2026-12-05). Phases 1 to 5 built (§13.12); phases 6
+to 8 are not. It answers the last item of §8:
 "Streaming through `Storage` and the upload route". The owner accepted
 the recommended answer to each question of §13.10, so D71 replaces D17. The decisions number on from D70. Code
 references are to `main` at the date above.
@@ -1316,6 +1316,9 @@ Non-goals:
 | D93 | `brocanth-server` keeps the `content-length` a streaming response states (`bridge::from_core`); it still drops it from a buffered one, and drops `transfer-encoding` always. A `HEAD` of a file answers an empty stream with the length. | D84 sends `Content-Length` with a streamed body, and `from_core` dropped it from every core response, so a download went out `chunked` with no size. A `HEAD` with an empty buffered body went out as `content-length: 0`, today as well. hyper frames an unknown-size body by a stated `content-length`, and keeps it for a `HEAD`. No hook rewrites a stream's bytes; one that wraps a stream removes the header. |
 | D94 | `multipart::Reader` is push and pull: `push(chunk)` adds bytes, `close()` marks the end, and `next()` answers one event or `Ok(None)` for "push more". A file's bytes are lent (`Event::Bytes(&[u8])`) until the next call. (Phase 5, 2026-12-05.) | D81 had `push` answer the events. An answer from `push` must own its bytes, so each chunk is copied once more; a pull lends them from the reader's own buffer. The caller's loop is the same: push, then `while let Some(event) = reader.next()?`. |
 | D95 | The reader answers a fault at the first byte that breaks a rule. Two faults differ from the buffered parser of before: `BodyTooLarge` comes at the byte that passes the total, with the count pushed so far; and a file is `FileTooLarge` at the byte that passes `file_bytes`, also in a body that would later prove truncated. `parse_with` keeps its old answers: it checks the whole length first, and for a file over the cap it answers `Truncated` when no delimiter follows in the body. (Phase 5, 2026-12-05.) | A stream has no end in hand, and to wait for one would hold or read gigabytes before a 413. A buffered caller keeps the same fault for the same body, as the task asked: the old parser is kept as the test oracle and every sample, split anywhere, answers alike. |
+| D96 | A `BodyPlan` carries its own timeouts: idle (default 30 s, `BODY_IDLE`) and total (default 3600 s, `BODY_TOTAL`, question 10). Both start at the stream's first poll, not at the request head. The server's `body_timeout` does not apply to a planned route. (Phase 4, 2026-12-05.) | The server has no settings of its own, so `[storage_routes] upload_timeout` reaches it through the plan the storage plugin writes (phase 6). A timer from the head would cut a route that waits for its upload slot (D80) before it reads, and a client that waits for `100 Continue` would fail its first poll at once. |
+| D97 | `BodyPlans` is a shared handle, like `Readiness`. A plugin adds to it at any build stage (`Lifecycle::body_plans`), and code adds to it after the build (`App::body_plans`); a clone the server took sees each addition. A plan for the same method and path replaces the old one. `bridge::Bridge::serve` hands the application's plans to its `Server`. (Phase 4, 2026-12-05.) | A route source is mounted after the build, at a prefix the plugin may not know at `configure`. A shared list lets the mount add the plan, and keeps the server's read one lock per request head. The generated `main` line (§13.4 item 4) is phase 6, with the goldens. |
+| D98 | `TestClient` builds a planned request as the server does: an empty `Vec` and a `RequestBody` stream counted against the plan. `TestRequest::body_in_chunks` sets the chunks; a plain `body` is one chunk. An unplanned route gets the chunks joined. It does not answer the early 413 on `Content-Length`. (Phase 4, 2026-12-05.) | §13.4 had the test client always send a `Vec` and the route fall back to it. Then a route test would never drive the stream path the wire takes. A route that reads `RequestBody::take` first and falls back to `RequestBody::once(body)` passes both ways. |
 
 ### 13.3 The `Storage` change
 
@@ -1625,7 +1628,7 @@ The owner took each recommended answer below (2026-12-05).
 | 1 (built) | Library: `Opened`, the four methods and their defaults; forwarding in `Arc`, `Deferred`, `Indexed`; `Bucket::copy` (`FsBucket`, `CloudBucket`); `ObjectStorage` streaming put (peek, hash, staging, promote) and `open`; `LocalDisk` streaming put and `open`; `FsBucket::get` in chunks; `CloudBucket` part size, concurrency, abort guard; temp file guards. Spikes: S3 `If-None-Match` on `CopyObject` (MinIO; AWS by hand), Azure copy status on Azurite. | `Storage` and `Bucket` conformance rows; the abort and temp-file unit tests | 18-22 |
 | 2 (built) | Memory tests: the counting allocator binary, the generator, the bounds per backend. | `stream_memory.rs` | 4-6 |
 | 3 (built) | Download route: `open`, `Range`, `206`, `416`, `If-Range`, `Accept-Ranges`, `HEAD` from `meta`, the `BodyStream` adapter; thumbnail source cap (D85). | route rows for ranges and `HEAD` | 8-10 |
-| 4 | Core and server: `BodyPlans`, `RequestStream`, `RequestBody::take`; `Server::with_body_plans`, the streamed `read`, idle timeout, early 413; the bridge; `TestClient` chunks. | server rows | 12-16 |
+| 4 (built) | Core and server: `BodyPlans`, `RequestStream`, `RequestBody::take`; `Server::with_body_plans`, the streamed `read`, idle timeout, early 413; the bridge; `TestClient` chunks. | server rows | 12-16 |
 | 5 (built) | Input: `multipart::Reader`; `parse_with` and `fields_only` over it. | the agreement test, byte by byte and in random splits | 8-10 |
 | 6 | Upload route: the plan from `FileRoutes`, `CsrfLift` on the prefix, the streamed upload into `put_stream` and `put_stream_at`, the semaphore, `upload_timeout`, `max_concurrent_uploads`; the generator (settings, `main` line), goldens, `brocanth explain` shows the plan. | route rows for uploads; `upload_memory.rs`; CLI goldens; generated runs of two shapes | 12-14 |
 | 7 | Cleanup: `incoming/` in `storage-reconcile`; `tmp/` sweep at open; AGENTS lifecycle text for S3, GCS, Azure. | reconcile and sweep rows | 5-7 |
@@ -1701,4 +1704,23 @@ test body, its every prefix, 3000 mutated bodies, and every split (one
 byte at a time, two pieces at each offset, random cuts) give the same
 result through the old parser, `parse_with`, and the reader. A 4 MiB
 file in 4 KiB chunks keeps the reader under one chunk and a boundary.
+
+Phase 4 is built (2026-12-05). The core has `BodyPlan`, `BodyPlans`,
+`RequestStream`, `RequestBody` (`take`, and `once` for a body in
+memory), `next_chunk` (the poll as a future) and `BodyError`, whose
+`status` is 413, 408 or 400 with a `help:` line (D79, D96, D97). The
+server reads the plans at the request head. For a planned request it
+collects nothing: `Request::body` is empty and `Request::take_stream`
+gives the stream; `bridge::to_core` moves it into the `RequestBody`
+extension. A `Content-Length` over the plan is 413 before the handler.
+The stream counts the bytes, turns each `Bytes` into a `Vec` with no
+copy, and fails at the idle or the total timeout. A handler that answers
+before it polls reads nothing, and hyper sends no `100 Continue`.
+`tests/body_plans.rs` proves each rule over a real socket, and
+`bridges.rs` proves a plan that the application adds after the build.
+`TestClient` sends a body in chunks (D98). The same file closes the end
+to end check D93 left open: a streamed response that states
+`content-length` reaches a client over a real socket with that length,
+no `chunked`, and that many bytes on GET; a HEAD gets the same length,
+no body, and the stream is never polled.
 

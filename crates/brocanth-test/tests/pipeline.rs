@@ -503,3 +503,71 @@ fn a_redirect_to_another_host_is_not_dispatched_locally() {
     page.assert_redirects("https://elsewhere.example/away");
     assert!(page.redirect_chain().is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// A route with a body plan
+// ---------------------------------------------------------------------------
+
+/// Reads the body as a stream when the route has a plan, and says what it
+/// got: the size of each chunk, or the size of the collected body.
+fn chunk_counter() -> Handler<Base> {
+    Box::new(|cx: &mut RouteCx<'_, Base>| {
+        use brocanth::plugin_body::RequestBody;
+        let collected = cx.request().body().len();
+        let Some(mut stream) = RequestBody::take(cx.request()) else {
+            return Ok(html(200, &format!("collected {collected}")));
+        };
+        let mut poll = Context::from_waker(std::task::Waker::noop());
+        let mut sizes = Vec::new();
+        loop {
+            match stream.poll_chunk(&mut poll) {
+                Poll::Ready(Some(Ok(chunk))) => sizes.push(chunk.len().to_string()),
+                Poll::Ready(Some(Err(e))) => return Ok(html(e.status(), &e.to_string())),
+                Poll::Ready(None) => break,
+                Poll::Pending => panic!("a test body is always ready"),
+            }
+        }
+        Ok(html(
+            200,
+            &format!("chunks {} collected {collected}", sizes.join(",")),
+        ))
+    })
+}
+
+#[test]
+fn a_planned_route_gets_the_body_in_the_chunks_the_test_sent() {
+    use brocanth::plugin_body::BodyPlan;
+
+    let mut builder = Router::builder();
+    builder
+        .route("/upload", Verb::Post, chunk_counter())
+        .expect("a template");
+    builder
+        .route("/plain", Verb::Post, chunk_counter())
+        .expect("a template");
+    let app = AppBuilder::new().build().expect("an application");
+    app.body_plans()
+        .add(BodyPlan::new(Verb::Post, "/upload", 10));
+    let client = TestClient::serving(app, builder.build().expect("a table"));
+    let pieces: [&[u8]; 3] = [b"abc", b"", b"defg"];
+
+    // Planned: an empty `Vec`, and the chunks one by one.
+    let sent = client
+        .send(TestRequest::post("/upload?x=1").body_in_chunks("application/octet-stream", pieces));
+    sent.assert_ok();
+    assert_eq!(sent.text(), "chunks 3,0,4 collected 0");
+
+    // A whole body to a planned route is one chunk.
+    let sent = client.send(TestRequest::post("/upload").body("text/plain", "1234567"));
+    assert_eq!(sent.text(), "chunks 7 collected 0");
+
+    // Past the plan's limit, the stream says so, at the chunk that passes.
+    let sent =
+        client.send(TestRequest::post("/upload").body_in_chunks("text/plain", ["123456", "78901"]));
+    sent.assert_status(413);
+    assert!(sent.text().contains("help: "), "{}", sent.text());
+
+    // Not planned: the chunks arrive joined, as the server collects them.
+    let sent = client.send(TestRequest::post("/plain").body_in_chunks("text/plain", pieces));
+    assert_eq!(sent.text(), "collected 7");
+}

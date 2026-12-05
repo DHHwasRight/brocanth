@@ -42,7 +42,7 @@ use crate::plugin_api::{
     AnyInstance, Instance, Lifecycle, MiddlewareCatalog, MiddlewareOffer, Plugin, PluginError,
     Services, Stage,
 };
-use crate::plugin_body::StreamGate;
+use crate::plugin_body::{BodyPlans, StreamGate};
 use crate::plugin_context::{Base, Context, ContextBuilder, Provided};
 use crate::plugin_health::Readiness;
 use crate::plugin_hooks::{
@@ -407,6 +407,7 @@ pub struct AppBuilder<E = Base, H = NoHooks> {
     instances: Vec<Registered>,
     services: Services,
     readiness: Readiness,
+    body_plans: BodyPlans,
     setup: Option<SetupBlock>,
     hooks_off: Vec<HooksOff>,
     _providers: PhantomData<fn() -> E>,
@@ -443,6 +444,7 @@ impl AppBuilder<Base, NoHooks> {
             instances: Vec::new(),
             services: Services::new(),
             readiness: Readiness::new(),
+            body_plans: BodyPlans::new(),
             setup: None,
             hooks_off: Vec::new(),
             _providers: PhantomData,
@@ -700,6 +702,7 @@ impl<E, H> AppBuilder<E, H> {
             instances: self.instances,
             services: self.services,
             readiness: self.readiness,
+            body_plans: self.body_plans,
             setup: self.setup,
             hooks_off: self.hooks_off,
             _providers: PhantomData,
@@ -732,6 +735,7 @@ impl<E, H> AppBuilder<E, H> {
             &names,
             &mut self.services,
             &self.readiness,
+            &self.body_plans,
             |inst, lc| inst.configure(lc),
         )?;
         run_stage(
@@ -740,6 +744,7 @@ impl<E, H> AppBuilder<E, H> {
             &names,
             &mut self.services,
             &self.readiness,
+            &self.body_plans,
             |inst, lc| inst.register(lc),
         )?;
         run_stage(
@@ -748,6 +753,7 @@ impl<E, H> AppBuilder<E, H> {
             &names,
             &mut self.services,
             &self.readiness,
+            &self.body_plans,
             |inst, lc| inst.after_config(lc),
         )?;
 
@@ -785,6 +791,7 @@ impl<E, H> AppBuilder<E, H> {
             &names,
             &mut self.services,
             &self.readiness,
+            &self.body_plans,
             |inst, lc| inst.before_start(lc),
         )?;
 
@@ -797,6 +804,7 @@ impl<E, H> AppBuilder<E, H> {
             model: Arc::new(model),
             routes: RoutePlan::new(),
             streams: StreamGate::new(),
+            body_plans: self.body_plans,
             _providers: PhantomData,
             _families: PhantomData,
         })
@@ -1024,6 +1032,7 @@ fn run_stage<F>(
     names: &[String],
     services: &mut Services,
     readiness: &Readiness,
+    body_plans: &BodyPlans,
     mut hook: F,
 ) -> Result<(), BuildError>
 where
@@ -1031,7 +1040,15 @@ where
 {
     for reg in instances.iter_mut() {
         let name = reg.inner.name().to_string();
-        let mut lc = Lifecycle::new(stage, &name, reg.primary, names, services, readiness);
+        let mut lc = Lifecycle::new(
+            stage,
+            &name,
+            reg.primary,
+            names,
+            services,
+            readiness,
+            body_plans,
+        );
         hook(reg.inner.as_mut(), &mut lc).map_err(|source| BuildError::Hook {
             instance: name,
             stage,
@@ -1059,6 +1076,7 @@ pub struct App<E = Base, H = NoHooks> {
     model: Arc<ModelHooks>,
     routes: RoutePlan<E>,
     streams: StreamGate,
+    body_plans: BodyPlans,
     _providers: PhantomData<fn() -> E>,
     _families: PhantomData<fn() -> H>,
 }
@@ -1238,6 +1256,21 @@ impl<E, H> App<E, H> {
     /// awaits it under a budget it chooses.
     pub fn streams(&self) -> &StreamGate {
         &self.streams
+    }
+
+    /// The routes whose request body the transport streams, and not
+    /// collects.
+    ///
+    /// Plugins fill it from [`Lifecycle::body_plans`] while the application
+    /// builds, and code that mounts a route later adds to it here: it is
+    /// shared, so a clone the transport took sees the addition. The
+    /// transport reads it at each request head. `brocanth-server` takes a
+    /// clone with `Server::with_body_plans`, and its bridge does that for
+    /// a hand-written `main`. See [`BodyPlans`].
+    ///
+    /// [`Lifecycle::body_plans`]: crate::plugin_api::Lifecycle::body_plans
+    pub fn body_plans(&self) -> &BodyPlans {
+        &self.body_plans
     }
 
     /// The readiness checks the plugins registered, and the bit shutdown
@@ -1490,6 +1523,7 @@ impl<E, H: HookFamilies> App<E, H> {
             &names,
             &mut self.services,
             &self.readiness,
+            &self.body_plans,
             |inst, lc| inst.start(lc),
         )
     }
@@ -1729,6 +1763,53 @@ mod tests {
         fn after_config(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
             Err(PluginError::new("no database reachable"))
         }
+    }
+
+    // -- a plugin with a route that takes a large body ----------------------
+
+    struct Uploads;
+
+    impl Plugin for Uploads {
+        type Config = ();
+        type Provides = NoContext;
+        const NAME: &'static str = "uploads";
+
+        fn new(_config: ()) -> Self {
+            Self
+        }
+
+        fn configure(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+            lc.body_plans().add(crate::plugin_body::BodyPlan::new(
+                crate::routing::Verb::Post,
+                "/files",
+                1 << 30,
+            ));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_plugin_plans_a_streamed_body_at_configure_and_the_app_keeps_it() {
+        use crate::plugin_body::BodyPlan;
+        use crate::routing::Verb;
+
+        let app = AppBuilder::new().plugin(Uploads::new(())).build().unwrap();
+        let held = app.body_plans().clone();
+        assert_eq!(
+            held.find(Verb::Post, "/files").map(|plan| plan.max_bytes()),
+            Some(1 << 30)
+        );
+        assert_eq!(held.find(Verb::Put, "/files"), None, "one method");
+        assert_eq!(held.find(Verb::Post, "/files/"), None, "an exact path");
+
+        // Shared: a route mounted after the build adds to the clone the
+        // transport already holds.
+        app.body_plans().add(BodyPlan::new(Verb::Put, "/late", 10));
+        assert!(held.find(Verb::Put, "/late").is_some());
+        // The same method and path again replaces the plan.
+        app.body_plans().add(BodyPlan::new(Verb::Put, "/late", 20));
+        assert_eq!(held.all().len(), 2);
+        assert_eq!(held.find(Verb::Put, "/late").unwrap().max_bytes(), 20);
     }
 
     // -- lifecycle order ----------------------------------------------------

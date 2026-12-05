@@ -234,7 +234,7 @@ use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll};
 
 use brocanth::plugin_app::{App, BuildError};
-use brocanth::plugin_body::Body as CoreBody;
+use brocanth::plugin_body::{Body as CoreBody, RequestBody};
 use brocanth::plugin_hooks::{
     Begin, HandlerError, HookFamilies, Request as CoreRequest, RequestState,
     Response as CoreResponse,
@@ -347,6 +347,12 @@ impl std::error::Error for Unrepresentable {}
 /// [`http::Request`] has for it, and a bare [`SocketAddr`] extension
 /// beside it for a reader that cannot name [`Peer`].
 ///
+/// *The streamed body.* A route with a
+/// [`BodyPlan`](brocanth::plugin_body::BodyPlan) has an empty body and a
+/// stream ([`Request::take_stream`]). The stream moves into a
+/// [`RequestBody`] extension, so the core request stays a `Vec` and a
+/// handler takes the stream with [`RequestBody::take`].
+///
 /// Public for an application that runs its own dispatch inside
 /// [`App::begin_async`] and [`App::finish`], as a generated project does.
 ///
@@ -354,6 +360,8 @@ impl std::error::Error for Unrepresentable {}
 ///
 /// [`Unrepresentable`] when the path and the query do not make a URI.
 pub fn to_core(request: Request) -> Result<CoreRequest, Unrepresentable> {
+    let mut request = request;
+    let stream = request.take_stream();
     let Request {
         verb,
         path,
@@ -361,6 +369,7 @@ pub fn to_core(request: Request) -> Result<CoreRequest, Unrepresentable> {
         body,
         peer,
         headers,
+        stream: _,
     } = request;
 
     let target = if query.is_empty() {
@@ -392,6 +401,9 @@ pub fn to_core(request: Request) -> Result<CoreRequest, Unrepresentable> {
         // and does not depend on this one: `brocanth-middleware` reads it
         // for its proxy allow-list and its rate-limit key.
         out.extensions_mut().insert(peer);
+    }
+    if let Some(stream) = stream {
+        out.extensions_mut().insert(RequestBody::from_boxed(stream));
     }
     Ok(out)
 }
@@ -894,7 +906,9 @@ impl<E: 'static, H: HookFamilies, R: RouteKind<E>> Bridge<E, H, R> {
         // returned a streaming body; the listener closes it when it stops
         // accepting, which is ADR 2's `Begin` reaching the wire before
         // `App::shutdown` reaches the plugins.
-        let server = server.with_streams(self.app.streams().clone());
+        let server = server
+            .with_streams(self.app.streams().clone())
+            .with_body_plans(self.app.body_plans().clone());
 
         let mut bridge = Arc::new(self);
         let handle = Arc::clone(&bridge);
@@ -985,7 +999,20 @@ mod tests {
             body: Bytes::new(),
             peer: Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 4000)),
             headers,
+            stream: None,
         }
+    }
+
+    #[test]
+    fn a_streamed_body_crosses_as_an_extension_taken_once() {
+        let mut planned = request(vec![]);
+        planned.stream = Some(std::sync::Mutex::new(RequestBody::once(b"abc".to_vec())));
+        let core = to_core(planned).expect("a URI");
+        assert!(core.body().is_empty());
+        assert!(RequestBody::take(&core).is_some());
+        assert!(RequestBody::take(&core).is_none());
+        // A request with no plan carries no extension.
+        assert!(RequestBody::take(&to_core(request(vec![])).expect("a URI")).is_none());
     }
 
     #[test]

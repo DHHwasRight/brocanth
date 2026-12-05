@@ -119,15 +119,18 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use brocanth::plugin_body::{BodyStream, StreamError, StreamGate, Streaming};
+use brocanth::plugin_body::{
+    BodyError, BodyPlan, BodyPlans, BodyStream, RequestChunk, RequestStream, StreamError,
+    StreamGate, Streaming,
+};
 use brocanth::routing::Verb;
 use bytes::Bytes;
 use http_body_util::BodyExt;
-use hyper::body::{Frame, Incoming, SizeHint};
+use hyper::body::{Body as _, Frame, Incoming, SizeHint};
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use hyper_util::server::conn::auto;
@@ -206,7 +209,8 @@ pub struct Request {
     /// Everything after the first `?`, without it. Empty when there was none.
     pub query: String,
     /// The body, up to [`Server::max_body`]. Empty for the verbs that carry
-    /// none.
+    /// none, and for a route with a [`BodyPlan`]: its body is a stream, for
+    /// [`Request::take_stream`].
     pub body: Bytes,
     /// The TCP peer: the address at the other end of the socket.
     ///
@@ -216,6 +220,12 @@ pub struct Request {
     /// for a request built in process with [`Request::new`].
     pub peer: Option<SocketAddr>,
     headers: Vec<(String, String)>,
+    /// The body of a planned route, not yet read. See
+    /// [`Server::with_body_plans`]. In a `Mutex` only so that a `Request`
+    /// stays `Sync`, as it was: a handler holds `&Request` across an
+    /// `.await`. Nothing contends for it; [`Request::take_stream`] takes it
+    /// by `&mut`.
+    stream: Option<Mutex<Box<dyn RequestStream>>>,
 }
 
 impl Request {
@@ -233,7 +243,29 @@ impl Request {
             body: Bytes::new(),
             peer: None,
             headers: Vec::new(),
+            stream: None,
         }
+    }
+
+    /// The body of a route with a [`BodyPlan`], once, as a stream.
+    ///
+    /// [`None`] for every other route, whose body is [`Request::body`], and
+    /// at every call after the first. Nothing reads the socket until the
+    /// stream is polled, so a handler that refuses first costs no body. The
+    /// stream counts the bytes against the plan and applies its timeouts;
+    /// its [`BodyError`] carries the status to answer.
+    pub fn take_stream(&mut self) -> Option<Box<dyn RequestStream>> {
+        self.stream
+            .take()
+            .map(|held| held.into_inner().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Sets the body stream, for a request built in process (a wrapper, or
+    /// a test of a handler that reads a stream).
+    #[must_use]
+    pub fn with_stream(mut self, stream: impl RequestStream) -> Self {
+        self.stream = Some(Mutex::new(Box::new(stream)));
+        self
     }
 
     /// Adds a header. Repeat for a header that may appear more than once.
@@ -472,6 +504,7 @@ pub struct Server {
     drain: Option<Duration>,
     signals: Option<Duration>,
     limits: Limits,
+    body_plans: BodyPlans,
 }
 
 /// What one client may cost: in memory, in time, and in connections.
@@ -508,12 +541,14 @@ impl Server {
                 body_timeout: BODY_TIMEOUT,
                 max_connections: MAX_CONNECTIONS,
             },
+            body_plans: BodyPlans::new(),
         })
     }
 
     /// The most of a request body this server holds in memory, in bytes.
     /// A larger body gets 413 and never reaches the handler. Default
-    /// [`MAX_BODY`], 16 MiB.
+    /// [`MAX_BODY`], 16 MiB. A route with a [`BodyPlan`] has the plan's
+    /// limit instead, and its body is never held.
     #[must_use]
     pub fn max_body(mut self, bytes: usize) -> Self {
         self.limits.max_body = bytes;
@@ -531,7 +566,8 @@ impl Server {
     }
 
     /// How long a client has to send the whole body. Past it the request
-    /// gets 408 and the handler does not run. Default [`BODY_TIMEOUT`].
+    /// gets 408 and the handler does not run. Default [`BODY_TIMEOUT`]. A
+    /// route with a [`BodyPlan`] has the plan's timeouts instead.
     #[must_use]
     pub fn body_timeout(mut self, timeout: Duration) -> Self {
         self.limits.body_timeout = timeout;
@@ -580,6 +616,29 @@ impl Server {
     #[must_use]
     pub fn with_streams(mut self, streams: StreamGate) -> Self {
         self.streams = streams;
+        self
+    }
+
+    /// The routes whose request body this server streams, and not collects.
+    ///
+    /// The server reads the plans at each request head. For a request whose
+    /// method and exact path match a [`BodyPlan`], it collects nothing: the
+    /// handler gets an empty [`Request::body`] and the body as a stream from
+    /// [`Request::take_stream`] (through the bridge, `RequestBody::take` on
+    /// the core request). A `Content-Length` over the plan's limit is 413 at
+    /// once. Past that, the stream yields the error, and the handler answers
+    /// its status: 413 past the limit, 408 after the plan's idle timeout
+    /// (30 s with no byte) or its total timeout (one hour), 400 for a body
+    /// that broke off. Both timeouts start at the first poll, so a handler
+    /// that waits for a slot before it reads is not cut for the wait.
+    ///
+    /// Shared: a plan added to the [`BodyPlans`] after this call still
+    /// counts. [`bridge::Bridge::serve`](crate::bridge::Bridge::serve)
+    /// hands over the application's own
+    /// [`App::body_plans`](brocanth::plugin_app::App::body_plans).
+    #[must_use]
+    pub fn with_body_plans(mut self, plans: BodyPlans) -> Self {
+        self.body_plans = plans;
         self
     }
 
@@ -715,13 +774,15 @@ impl Server {
             let builder = builder.clone();
             let watcher = graceful.watcher();
             let streams = self.streams.clone();
+            let plans = self.body_plans.clone();
             connections.spawn(async move {
                 let service = service_fn(move |req: hyper::Request<Incoming>| {
                     let handle = Arc::clone(&handle);
                     let streams = streams.clone();
+                    let plans = plans.clone();
                     async move {
                         Ok::<_, Infallible>(
-                            exchange(req, peer, handle.as_ref(), &streams, limits).await,
+                            exchange(req, peer, handle.as_ref(), &streams, limits, &plans).await,
                         )
                     }
                 });
@@ -907,6 +968,7 @@ async fn exchange<F, Fut>(
     handle: &F,
     streams: &StreamGate,
     limits: Limits,
+    plans: &BodyPlans,
 ) -> hyper::Response<OutBody>
 where
     F: Fn(Request) -> Fut,
@@ -915,7 +977,7 @@ where
     // Taken before the request is read into ours, because reading consumes
     // it. Unused unless the page answers 101; then it is the connection.
     let switched = hyper::upgrade::on(&mut req);
-    let request = match read(req, peer, limits).await {
+    let request = match read(req, peer, limits, plans).await {
         Ok(request) => request,
         // A verb the router has no name for cannot be dispatched, and 404
         // would be a claim about the path, which may be perfectly good.
@@ -1069,6 +1131,7 @@ async fn read(
     req: hyper::Request<Incoming>,
     peer: SocketAddr,
     limits: Limits,
+    plans: &BodyPlans,
 ) -> Result<Request, Rejected> {
     let verb = Verb::from_http(req.method()).ok_or(Rejected::UnknownVerb)?;
 
@@ -1081,6 +1144,28 @@ async fn read(
         .iter()
         .map(|(name, value)| (name.as_str().to_string(), latin1(value.as_bytes())))
         .collect();
+
+    // A planned route reads its own body, as a stream. Nothing is read
+    // here, so hyper sends no `100 Continue` until the handler polls.
+    if let Some(plan) = plans.find(verb, &path) {
+        let declared = parts
+            .headers
+            .get(hyper::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok());
+        if declared.is_some_and(|length| length > plan.max_bytes()) {
+            return Err(Rejected::TooLarge);
+        }
+        return Ok(Request {
+            verb,
+            path,
+            query,
+            body: Bytes::new(),
+            peer: Some(peer),
+            headers,
+            stream: Some(Mutex::new(Box::new(Streamed::new(incoming, &plan)))),
+        });
+    }
 
     // Capped while reading rather than after: the point is not to hold it in
     // the first place.
@@ -1107,7 +1192,113 @@ async fn read(
         body,
         peer: Some(peer),
         headers,
+        stream: None,
     })
+}
+
+/// A timer a [`Streamed`] body holds.
+type Timer = Pin<Box<tokio::time::Sleep>>;
+
+/// The body of a planned route, read as the handler polls it.
+///
+/// It counts the bytes against the plan, and turns each `Bytes` into a
+/// `Vec` with `Vec::from`, which copies nothing when the buffer is not
+/// shared. The timers start at the first poll and run on the runtime that
+/// read the request head, so a handler may poll from a blocking thread.
+struct Streamed {
+    incoming: Incoming,
+    read: u64,
+    max_bytes: u64,
+    idle: Duration,
+    total: Duration,
+    runtime: tokio::runtime::Handle,
+    /// Started at the first poll: the idle timer and the deadline.
+    timers: Option<(Timer, Timer)>,
+    done: bool,
+}
+
+impl Streamed {
+    fn new(incoming: Incoming, plan: &BodyPlan) -> Self {
+        Self {
+            incoming,
+            read: 0,
+            max_bytes: plan.max_bytes(),
+            idle: plan.idle_timeout(),
+            total: plan.total_timeout(),
+            runtime: tokio::runtime::Handle::current(),
+            timers: None,
+            done: false,
+        }
+    }
+
+    /// Ends the stream with `error`: every later poll is the end.
+    fn fail(&mut self, error: BodyError) -> RequestChunk {
+        self.done = true;
+        Poll::Ready(Some(Err(error)))
+    }
+}
+
+impl RequestStream for Streamed {
+    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> RequestChunk {
+        if self.done {
+            return Poll::Ready(None);
+        }
+        let (idle, total) = (self.idle, self.total);
+        let runtime = &self.runtime;
+        let (_, deadline) = self.timers.get_or_insert_with(|| {
+            let _entered = runtime.enter();
+            let now = tokio::time::Instant::now();
+            (
+                Box::pin(tokio::time::sleep_until(now + idle)),
+                Box::pin(tokio::time::sleep_until(now + total)),
+            )
+        });
+        if deadline.as_mut().poll(cx).is_ready() {
+            return self.fail(BodyError::Slow { after: total });
+        }
+        loop {
+            match Pin::new(&mut self.incoming).poll_frame(cx) {
+                Poll::Ready(Some(Ok(frame))) => {
+                    // Trailers carry no body bytes.
+                    let Ok(data) = frame.into_data() else {
+                        continue;
+                    };
+                    self.read += data.len() as u64;
+                    if self.read > self.max_bytes {
+                        return self.fail(BodyError::TooLarge {
+                            limit: self.max_bytes,
+                        });
+                    }
+                    if let Some((idle_timer, _)) = &mut self.timers {
+                        idle_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + idle);
+                    }
+                    if data.is_empty() {
+                        continue;
+                    }
+                    return Poll::Ready(Some(Ok(Vec::from(data))));
+                }
+                Poll::Ready(Some(Err(e))) => {
+                    return self.fail(BodyError::Broken(e.to_string()));
+                }
+                Poll::Ready(None) => {
+                    self.done = true;
+                    return Poll::Ready(None);
+                }
+                Poll::Pending => {
+                    let expired = self
+                        .timers
+                        .as_mut()
+                        .is_some_and(|(idle_timer, _)| idle_timer.as_mut().poll(cx).is_ready());
+                    if expired {
+                        return self.fail(BodyError::Idle { after: idle });
+                    }
+                    return Poll::Pending;
+                }
+            }
+        }
+    }
 }
 
 /// A header value as text, every byte kept.
@@ -1256,6 +1447,7 @@ mod tests {
             body: Bytes::new(),
             peer: None,
             headers: vec![("content-type".into(), "text/plain".into())],
+            stream: None,
         };
         assert_eq!(request.header("Content-Type"), Some("text/plain"));
         assert_eq!(request.header("CONTENT-TYPE"), Some("text/plain"));

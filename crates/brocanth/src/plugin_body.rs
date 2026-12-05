@@ -43,6 +43,17 @@
 //! be stored beside the future that borrows it. A poll function has no such
 //! shape.
 //!
+//! # A request body that streams
+//!
+//! A request is `http::Request<Vec<u8>>`, collected whole before any hook
+//! runs, and that stays the default. A route that takes a large body (an
+//! upload) names itself in [`BodyPlans`] instead: the method, the exact path
+//! and the most bytes it takes. The transport reads the plans at the request
+//! head. For a planned request it collects nothing: the body is an empty
+//! `Vec`, and a [`RequestStream`] waits in the extensions for
+//! [`RequestBody::take`]. The core type stays, so no hook changes
+//! (`docs/object-storage.md` D79).
+//!
 //! # The core never polls a body
 //!
 //! It has no runtime, so it cannot. The core's job here is the *contract* —
@@ -76,8 +87,11 @@ use std::any::Any;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
+
+use crate::routing::Verb;
 
 // ---------------------------------------------------------------------------
 // The body
@@ -756,6 +770,318 @@ impl std::fmt::Debug for Drained<'_> {
 }
 
 // ---------------------------------------------------------------------------
+// The request body, streamed
+// ---------------------------------------------------------------------------
+
+/// How long a streamed request body may send nothing before it fails,
+/// unless its [`BodyPlan`] says otherwise.
+///
+/// The slowloris defence for a body that may take an hour: a client that
+/// stops sending is cut after this, however long it is allowed in all.
+pub const BODY_IDLE: Duration = Duration::from_secs(30);
+
+/// How long a streamed request body may take in all, unless its
+/// [`BodyPlan`] says otherwise.
+///
+/// One hour, the default of `[storage_routes] upload_timeout`: 5 GiB in an
+/// hour needs about 12 Mbit/s (`docs/object-storage.md` §13.10).
+pub const BODY_TOTAL: Duration = Duration::from_secs(3600);
+
+/// One route whose request body the transport streams.
+///
+/// The method and the **exact** path, because the transport decides before
+/// it reads a byte, and so before any router or hook runs. `max_bytes`
+/// replaces the server's `max_body` for this route; the stream fails with
+/// [`BodyError::TooLarge`] past it.
+///
+/// ```
+/// use std::time::Duration;
+/// use brocanth::plugin_body::BodyPlan;
+/// use brocanth::routing::Verb;
+///
+/// let plan = BodyPlan::new(Verb::Post, "/files", 64 << 20)
+///     .total(Duration::from_secs(600));
+/// assert_eq!(plan.path(), "/files");
+/// assert_eq!(plan.total_timeout(), Duration::from_secs(600));
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BodyPlan {
+    verb: Verb,
+    path: String,
+    max_bytes: u64,
+    idle: Duration,
+    total: Duration,
+}
+
+impl BodyPlan {
+    /// A plan for `verb` on `path`, at most `max_bytes`, with the timeouts
+    /// [`BODY_IDLE`] and [`BODY_TOTAL`].
+    pub fn new(verb: Verb, path: impl Into<String>, max_bytes: u64) -> Self {
+        Self {
+            verb,
+            path: path.into(),
+            max_bytes,
+            idle: BODY_IDLE,
+            total: BODY_TOTAL,
+        }
+    }
+
+    /// How long the body may send nothing.
+    #[must_use]
+    pub fn idle(mut self, timeout: Duration) -> Self {
+        self.idle = timeout;
+        self
+    }
+
+    /// How long the body may take in all.
+    #[must_use]
+    pub fn total(mut self, timeout: Duration) -> Self {
+        self.total = timeout;
+        self
+    }
+
+    /// The method this plan matches.
+    pub fn verb(&self) -> Verb {
+        self.verb
+    }
+
+    /// The exact path this plan matches.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The most bytes the body may carry.
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
+    /// See [`BodyPlan::idle`].
+    pub fn idle_timeout(&self) -> Duration {
+        self.idle
+    }
+
+    /// See [`BodyPlan::total`].
+    pub fn total_timeout(&self) -> Duration {
+        self.total
+    }
+}
+
+/// The routes whose request body the transport streams.
+///
+/// Every other request is collected whole under the server's `max_body`, as
+/// before, so a route reads `request.body()` as a `Vec` and no hook changes
+/// (`docs/object-storage.md` D79). A planned request arrives with an empty
+/// body and its stream in the extensions, for [`RequestBody::take`].
+///
+/// Shared, like [`Readiness`](crate::plugin_health::Readiness): plugins add
+/// to it while the application builds
+/// ([`Lifecycle::body_plans`](crate::plugin_api::Lifecycle::body_plans)),
+/// and the transport holds a clone and reads it at each request head.
+#[derive(Clone, Default)]
+pub struct BodyPlans {
+    plans: Arc<RwLock<Vec<BodyPlan>>>,
+}
+
+impl BodyPlans {
+    /// No plan: every body is collected.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds a plan. A plan for the same method and path replaces it, so a
+    /// plugin that configures twice does not leave two limits.
+    pub fn add(&self, plan: BodyPlan) {
+        let mut plans = self
+            .plans
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plans.retain(|held| held.verb != plan.verb || held.path != plan.path);
+        plans.push(plan);
+    }
+
+    /// The plan for this method and exact path, if there is one.
+    pub fn find(&self, verb: Verb, path: &str) -> Option<BodyPlan> {
+        self.plans
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|plan| plan.verb == verb && plan.path == path)
+            .cloned()
+    }
+
+    /// Every plan, in the order it was added. A copy.
+    pub fn all(&self) -> Vec<BodyPlan> {
+        self.plans
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether no route streams its body.
+    pub fn is_empty(&self) -> bool {
+        self.plans
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+    }
+}
+
+impl std::fmt::Debug for BodyPlans {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(self.all()).finish()
+    }
+}
+
+/// Why a streamed request body stopped before its end.
+///
+/// The transport answered nothing yet, so the route answers
+/// [`BodyError::status`]: it is the route that reads the body now, not the
+/// server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BodyError {
+    /// The body passed the plan's `max_bytes`.
+    TooLarge {
+        /// The plan's limit.
+        limit: u64,
+    },
+    /// No byte arrived for the plan's idle timeout.
+    Idle {
+        /// The idle timeout.
+        after: Duration,
+    },
+    /// The body took longer than the plan's total timeout.
+    Slow {
+        /// The total timeout.
+        after: Duration,
+    },
+    /// The body broke off or did not frame: a client that left, or bad
+    /// chunking.
+    Broken(String),
+}
+
+impl BodyError {
+    /// The status this deserves: 413, 408 or 400.
+    pub const fn status(&self) -> u16 {
+        match self {
+            Self::TooLarge { .. } => 413,
+            Self::Idle { .. } | Self::Slow { .. } => 408,
+            Self::Broken(_) => 400,
+        }
+    }
+}
+
+impl std::fmt::Display for BodyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooLarge { limit } => write!(
+                f,
+                "the request body is over the limit of {limit} bytes\n\
+                 help: send a smaller body, or raise the route's limit"
+            ),
+            Self::Idle { after } => write!(
+                f,
+                "the request body sent nothing for {} s\n\
+                 help: send the body without a pause, or raise the route's idle timeout",
+                after.as_secs()
+            ),
+            Self::Slow { after } => write!(
+                f,
+                "the request body took longer than {} s\n\
+                 help: send a smaller body or on a faster line, or raise the route's timeout",
+                after.as_secs()
+            ),
+            Self::Broken(why) => write!(
+                f,
+                "the request body broke off: {why}\n\
+                 help: send the whole body again"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for BodyError {}
+
+/// One chunk of a request body.
+pub type RequestChunk = Poll<Option<Result<Vec<u8>, BodyError>>>;
+
+/// A request body read one chunk at a time.
+///
+/// The request twin of [`BodyStream`], and a poll function for the same
+/// reason: the core has no runtime and no `futures`. The transport counts
+/// the bytes against the plan and applies its timeouts, so an
+/// implementation yields [`BodyError`] and the caller answers its status.
+/// [`next_chunk`] is the `async` spelling.
+///
+/// Nothing reads the socket until the stream is polled, so a route that
+/// refuses before its first poll costs no body (and no `100 Continue`).
+pub trait RequestStream: Send + 'static {
+    /// The next chunk, [`None`] at the end, or [`Poll::Pending`] with the
+    /// waker registered. An empty chunk is allowed and means nothing.
+    fn poll_chunk(&mut self, cx: &mut Context<'_>) -> RequestChunk;
+}
+
+/// The next chunk of `stream`, as a future.
+pub fn next_chunk(
+    stream: &mut dyn RequestStream,
+) -> impl Future<Output = Option<Result<Vec<u8>, BodyError>>> + '_ {
+    std::future::poll_fn(move |cx| stream.poll_chunk(cx))
+}
+
+/// A body that is already in memory, as one chunk.
+struct Once(Option<Vec<u8>>);
+
+impl RequestStream for Once {
+    fn poll_chunk(&mut self, _cx: &mut Context<'_>) -> RequestChunk {
+        Poll::Ready(self.0.take().map(Ok))
+    }
+}
+
+/// The request extension that carries a streamed body, once.
+///
+/// `http::Extensions` holds only `Clone + Send + Sync` values, so the stream
+/// sits in a shared slot and the first [`RequestBody::take`] empties it. A
+/// request that is not planned has no such extension; its body is the
+/// `Vec`, and [`RequestBody::once`] makes a stream of that, so one reader
+/// serves both (a test that builds a request by hand sends a `Vec`).
+#[derive(Clone)]
+pub struct RequestBody(Arc<Mutex<Option<Box<dyn RequestStream>>>>);
+
+impl RequestBody {
+    /// The extension for `stream`.
+    pub fn new(stream: impl RequestStream) -> Self {
+        Self::from_boxed(Box::new(stream))
+    }
+
+    /// The extension for a stream already boxed.
+    pub fn from_boxed(stream: Box<dyn RequestStream>) -> Self {
+        Self(Arc::new(Mutex::new(Some(stream))))
+    }
+
+    /// The stream of a planned request, once. [`None`] for a request that
+    /// is not planned, and at every call after the first.
+    pub fn take<B>(request: &http::Request<B>) -> Option<Box<dyn RequestStream>> {
+        request
+            .extensions()
+            .get::<RequestBody>()?
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+    }
+
+    /// A stream of bytes already in memory: one chunk, then the end.
+    pub fn once(bytes: Vec<u8>) -> Box<dyn RequestStream> {
+        Box::new(Once(Some(bytes)))
+    }
+}
+
+impl std::fmt::Debug for RequestBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RequestBody(..)")
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Markup a response hook adds to a page
 // ---------------------------------------------------------------------------
 
@@ -1095,5 +1421,77 @@ mod tests {
         assert!(html(" Text/HTML"));
         assert!(!html("application/json"));
         assert!(!is_html(None));
+    }
+
+    // -- the request body, streamed -----------------------------------------
+
+    #[test]
+    fn a_planned_stream_is_taken_once_and_an_unplanned_request_has_none() {
+        let mut request = http::Request::new(Vec::<u8>::new());
+        assert!(RequestBody::take(&request).is_none(), "not planned");
+
+        request
+            .extensions_mut()
+            .insert(RequestBody::from_boxed(RequestBody::once(b"abc".to_vec())));
+        // A clone of the request's extensions shares the one slot.
+        let copy = request.extensions().clone();
+        let mut stream = RequestBody::take(&request).expect("the first take");
+        assert!(RequestBody::take(&request).is_none(), "taken once");
+        assert!(copy.get::<RequestBody>().is_some());
+
+        let mut cx = Context::from_waker(Waker::noop());
+        assert_eq!(
+            stream.poll_chunk(&mut cx),
+            Poll::Ready(Some(Ok(b"abc".to_vec())))
+        );
+        assert_eq!(stream.poll_chunk(&mut cx), Poll::Ready(None));
+    }
+
+    #[test]
+    fn next_chunk_is_the_poll_as_a_future() {
+        let mut stream = RequestBody::once(b"xyz".to_vec());
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut next = std::pin::pin!(next_chunk(stream.as_mut()));
+        assert_eq!(
+            next.as_mut().poll(&mut cx),
+            Poll::Ready(Some(Ok(b"xyz".to_vec())))
+        );
+    }
+
+    #[test]
+    fn each_body_error_has_its_status_and_says_what_to_do() {
+        let cases = [
+            (BodyError::TooLarge { limit: 10 }, 413),
+            (
+                BodyError::Idle {
+                    after: Duration::from_secs(30),
+                },
+                408,
+            ),
+            (
+                BodyError::Slow {
+                    after: Duration::from_secs(3600),
+                },
+                408,
+            ),
+            (BodyError::Broken("reset".into()), 400),
+        ];
+        for (error, status) in cases {
+            assert_eq!(error.status(), status, "{error}");
+            assert!(error.to_string().contains("\nhelp: "), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_plan_has_the_default_timeouts_until_it_names_its_own() {
+        let plan = BodyPlan::new(Verb::Post, "/files", 5);
+        assert_eq!(plan.idle_timeout(), Duration::from_secs(30));
+        assert_eq!(plan.total_timeout(), Duration::from_secs(3600));
+        let plan = plan
+            .idle(Duration::from_secs(1))
+            .total(Duration::from_secs(2));
+        assert_eq!(plan.idle_timeout(), Duration::from_secs(1));
+        assert_eq!(plan.total_timeout(), Duration::from_secs(2));
+        assert!(BodyPlans::new().is_empty());
     }
 }

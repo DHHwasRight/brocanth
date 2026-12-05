@@ -358,7 +358,7 @@ impl<E: 'static, H: HookFamilies, R: TestRoute<E>> TestClient<E, H, R> {
     ///
     /// `brocanth-server`'s `Bridge::blocking`, without the socket.
     fn once(&self, request: &TestRequest) -> TestResponse {
-        let mut core = request.build(&self.headers);
+        let mut core = request.build(&self.headers, self.app.body_plans());
         let mut state = self.state();
         let plan = self.app.route_plan();
 
@@ -383,7 +383,7 @@ impl<E: 'static, H: HookFamilies, R: TestRoute<E>> TestClient<E, H, R> {
     /// pipeline split into [`App::begin_async`], the handler, and
     /// [`App::finish`], so the core never holds a future.
     async fn once_async(&self, request: &TestRequest) -> TestResponse {
-        let mut core = request.build(&self.headers);
+        let mut core = request.build(&self.headers, self.app.body_plans());
         let mut state = self.state();
         let plan = self.app.route_plan();
 
