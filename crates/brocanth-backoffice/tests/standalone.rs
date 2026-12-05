@@ -204,7 +204,9 @@ async fn nobody_gets_the_sign_in_link_and_staff_get_the_admin() {
 /// With `[backoffice] app_url`, the 403 page links to the application's
 /// sign-in page at that origin: in development the application listens on
 /// another port. `next` stays a path, which the application accepts only
-/// on its own host (S11). A URL that is not an origin stops the start.
+/// on its own host (S11): the application's return path, with the page
+/// asked for as `to`, so the browser comes back here after the sign-in. A
+/// URL that is not an origin stops the start.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_sign_in_link_reaches_the_application_at_its_url() {
     let addr = free_addr();
@@ -217,7 +219,9 @@ async fn the_sign_in_link_reaches_the_application_at_its_url() {
 
     let page = body(&get(&elsewhere, "/admin/post", None).await);
     assert!(
-        page.contains("href=\"http://127.0.0.1:3000/account/signin?next=/admin/post\""),
+        page.contains(
+            "href=\"http://127.0.0.1:3000/account/signin?next=/admin/_return%3Fto%3D/admin/post\""
+        ),
         "{page}"
     );
 

@@ -1943,6 +1943,16 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "backoffice.office_url",
+        help: "Where a browser reaches the backoffice binary: an origin, such as http://127.0.0.1:3001. After a sign-in from its 403 page, the application sends the browser back there, and to no other origin. Empty means none.",
+        flag: true,
+        file: "src/modules/backoffice.rs",
+        flags: crate::modules::backoffice::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
         path: "backoffice.service_secret",
         help: "The secret both binaries sign the wire with: 32 bytes or more, such as `openssl rand -hex 32`. Empty means none.",
         flag: false,
@@ -2414,6 +2424,10 @@ fn defaults() -> Vec<(&'static str, String)> {
         ("backoffice.data_url", format!("{:?}", backoffice.data_url)),
         ("backoffice.app_url", format!("{:?}", backoffice.app_url)),
         (
+            "backoffice.office_url",
+            format!("{:?}", backoffice.office_url),
+        ),
+        (
             "backoffice.service_secret",
             format!("{:?}", backoffice.service_secret),
         ),
@@ -2613,7 +2627,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 6d7bd5b71f37f54f
+// brocanth-digest: daf310956abfa4f1
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -2862,6 +2876,7 @@ pub mod backoffice {
         Wire,
         DataUrl,
         AppUrl,
+        OfficeUrl,
         TxTimeoutSecs,
         TxMax,
         WireAddr,
@@ -2877,6 +2892,7 @@ pub mod backoffice {
                 Key::Wire => "backoffice.wire",
                 Key::DataUrl => "backoffice.data_url",
                 Key::AppUrl => "backoffice.app_url",
+                Key::OfficeUrl => "backoffice.office_url",
                 Key::TxTimeoutSecs => "backoffice.tx_timeout_secs",
                 Key::TxMax => "backoffice.tx_max",
                 Key::WireAddr => "backoffice.wire_addr",
@@ -2906,7 +2922,7 @@ pub mod backoffice {
     }
 }
 
-// brocanth-digest: 6dc17b888fd45c28
+// brocanth-digest: 9b8f4473e577e747
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -3193,6 +3209,9 @@ embedded = true
 # Where a browser reaches the application, for the backoffice's sign-in link: an origin, such as http://127.0.0.1:3000. Empty means none.
 # Read by src/bin/backoffice.rs only. Empty: the link stays on the backoffice's own host, which serves both behind one proxy.
 # app_url = ""
+# Where a browser reaches the backoffice binary: an origin, such as http://127.0.0.1:3001. After a sign-in from its 403 page, the application sends the browser back there, and to no other origin. Empty means none.
+# Read by the application binary. Empty: the browser goes back to the page on the application's own host, which serves both behind one proxy.
+# office_url = ""
 # The secret both binaries sign the wire with: 32 bytes or more, such as `openssl rand -hex 32`. Empty means none.
 # service_secret = ""
 # Seconds the application keeps an idle transaction of the wire before it rolls it back.
@@ -4378,6 +4397,10 @@ pub struct Settings {
     /// Where a browser reaches the application, for the backoffice's
     /// sign-in link: an origin. `None`: the backoffice's own host.
     pub app_url: Option<String>,
+    /// Where a browser reaches the backoffice binary: an origin. After a
+    /// sign-in from its 403 page, the application sends the browser back
+    /// there, and to no other origin. `None`: this host.
+    pub office_url: Option<String>,
     /// The secret both binaries sign the wire with. Only from a file, a
     /// variable or `--backoffice.service_secret_file`/`_env`.
     pub service_secret: Option<String>,
@@ -4403,6 +4426,7 @@ impl std::fmt::Debug for Settings {
             .field("wire", &self.wire)
             .field("data_url", &self.data_url)
             .field("app_url", &self.app_url)
+            .field("office_url", &self.office_url)
             .field(
                 "service_secret",
                 &self.service_secret.as_ref().map(|_| "<redacted>"),
@@ -4423,6 +4447,7 @@ impl Default for Settings {
             wire: false,
             data_url: None,
             app_url: None,
+            office_url: None,
             service_secret: None,
             tx_timeout_secs: 30,
             tx_max: 32,
@@ -4444,6 +4469,9 @@ struct Chosen {
     /// The wire's own listener, once [`Door`] opened it: where it is
     /// bound, and what stops and drains it.
     wire_listener: Arc<OnceLock<WireListener>>,
+    /// `[backoffice] office_url`, checked: where the application sends a
+    /// browser back to the backoffice after a sign-in. Empty: this host.
+    office_url: String,
 }
 
 /// Checks `[backoffice]` when the application is built, in both binaries,
@@ -4507,12 +4535,20 @@ impl Plugin for Backoffice {
                 ))
             })?;
         }
+        let office_url = brocanth_backoffice::check_origin(
+            "office_url",
+            settings.office_url.as_deref().unwrap_or_default(),
+            "the backoffice",
+            "http://127.0.0.1:3001",
+        )
+        .map_err(PluginError::new)?;
         lc.services_mut().insert(Chosen {
             gate,
             wire,
             staff_ttl,
             wire_addr,
             wire_listener: Arc::default(),
+            office_url,
         });
         Ok(())
     }
@@ -4685,6 +4721,21 @@ fn built_wire(app: &crate::app::App) -> Option<WireServer> {
     Some(serve_panels(rows, &ctx))
 }
 
+/// The answer at the return path: `303` to the backoffice's page, or `400`
+/// when `to` is not a page of the backoffice.
+fn returned(back: Option<String>) -> brocanth_server::Response {
+    match back {
+        Some(location) => brocanth_server::Response::text(303, "")
+            .with_header("location", &location)
+            .with_header("cache-control", "no-store"),
+        None => brocanth_server::Response::text(
+            400,
+            "this address does not lead back to a page of the backoffice\n\
+             help: open the backoffice and follow the sign-in link of its page",
+        ),
+    }
+}
+
 impl ServerWrap for Door {
     fn wrap(app: &Arc<crate::app::App>, next: Handler) -> Handler {
         let chosen = chosen(app);
@@ -4693,6 +4744,11 @@ impl ServerWrap for Door {
         // `side_listeners`), and the public one does not serve it
         // (docs/backoffice.md §8, S17).
         let public_wire = chosen.wire_addr.is_none();
+        // After a sign-in from the standalone binary's 403 page, back to
+        // the backoffice's page at `office_url`, and nowhere else
+        // (docs/backoffice.md §8.9.11, 17).
+        let returning = (gate.role() == Role::App).then(|| gate.return_path());
+        let office_url = chosen.office_url.clone();
         // Built by the first call, when the plugins have started and the
         // admin's source can be reached. This application's, not the
         // process's.
@@ -4706,6 +4762,10 @@ impl ServerWrap for Door {
                 if let Some(server) = wire_server() {
                     return Box::pin(async move { server.handle(request).await });
                 }
+            }
+            if returning.as_deref() == Some(request.path.as_str()) {
+                let back = gate.return_location(&office_url, &request.query);
+                return Box::pin(async move { returned(back) });
             }
             if !gate.admits(&request.path) {
                 return Box::pin(async { brocanth_server::Response::text(404, "Not Found") });
@@ -5019,6 +5079,60 @@ mod tests {
         stopper.stop();
     }
 
+    /// After a sign-in from the standalone binary's 403 page, the
+    /// application sends the browser back to the backoffice's page at
+    /// `office_url`, and refuses every other address with a `help:` line
+    /// (docs/backoffice.md §8.9.11, 17).
+    #[tokio::test]
+    async fn the_return_after_a_sign_in_reaches_the_backoffice_and_nowhere_else() {
+        let mut app = crate::app::build().expect("the application builds");
+        let chosen = super::chosen(&app);
+        let chosen = super::Chosen {
+            gate: chosen.gate.clone(),
+            wire: None,
+            staff_ttl: chosen.staff_ttl,
+            wire_addr: None,
+            wire_listener: Arc::default(),
+            office_url: "http://127.0.0.1:3001".to_string(),
+        };
+        let back = chosen.gate.return_path();
+        app.core.services_mut().insert(chosen);
+        let app = Arc::new(app);
+        let handler = crate::plugins::wrap(&app, {
+            let app = Arc::clone(&app);
+            move |request| {
+                let app = Arc::clone(&app);
+                async move { crate::app::handle(&app, request).await }
+            }
+        });
+        let ask = |query: String| {
+            let mut request = brocanth_server::Request::new(Verb::Get, &back);
+            request.query = query;
+            handler(request)
+        };
+        let at = crate::modules::admin::MODULE.mount_at.trim_end_matches('/');
+
+        let accepted = ask(format!("to={at}%2Fpost%3Fpage%3D2")).await;
+        assert_eq!(accepted.status, 303);
+        assert_eq!(
+            accepted.header("location"),
+            Some(format!("http://127.0.0.1:3001{at}/post?page=2").as_str())
+        );
+        for refused in [
+            "to=https%3A%2F%2Fevil.example%2Fadmin".to_string(),
+            "to=%2F%2Fevil.example".to_string(),
+            format!("to=%2F%5Cevil.example{at}"),
+            "next=%2Fadmin".to_string(),
+        ] {
+            let answer = ask(refused.clone()).await;
+            assert_eq!(answer.status, 400, "{refused}");
+            assert_eq!(answer.header("location"), None, "{refused}");
+            let text =
+                String::from_utf8_lossy(answer.body.bytes().expect("a whole body")).into_owned();
+            assert!(text.contains("help: "), "{text}");
+        }
+    }
+
     /// With `wire_addr`, the wire stops with the public listener: the stop
     /// that closes one closes the other, and nothing of the wire still
     /// holds the application, so its plugins can stop and the process
@@ -5039,6 +5153,7 @@ mod tests {
             staff_ttl: chosen.staff_ttl,
             wire_addr: Some("127.0.0.1:0".to_string()),
             wire_listener: Arc::default(),
+            office_url: String::new(),
         };
         let listener = Arc::clone(&chosen.wire_listener);
         app.core.services_mut().insert(chosen);

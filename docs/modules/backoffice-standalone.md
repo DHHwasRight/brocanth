@@ -91,7 +91,11 @@ read (docs/backoffice.md §8.9, B). Each request:
    Nobody: a 403 page of its own, with a link to the application's
    sign-in page and `next`. The link is a path on the same host, or at
    `[backoffice] app_url` when it is set. `next` is always a path, which
-   the application accepts only on its own host.
+   the application accepts only on its own host. With `app_url`, `next` is
+   the application's return path, `<mount_at>/_return?to=<the page>`: after
+   the sign-in the application sends the browser back to that page at its
+   own `[backoffice] office_url`, and refuses any other address with a
+   `help:` line (docs/backoffice.md §8.9.11, 17).
 3. The CSRF hook runs, in an application of that one plugin.
 4. The context is filled by hand: the admin's settings, through the
    admin's own plugin, and the member of staff the application resolved.
@@ -134,8 +138,8 @@ on 3001. `config/backoffice.toml` sets `app_url` to the application, so
 the 403 page links to its sign-in page. Open the backoffice at
 `http://127.0.0.1:3001`: the session cookie is set for the host
 `127.0.0.1`, and a browser sends it to both ports. After the sign-in, the
-application sends you to `next` on its own port, where it serves the
-admin too (`embedded`). Go back to port 3001 for the backoffice.
+application sends you back to the page on port 3001: its development file
+sets `[backoffice] office_url` to `http://127.0.0.1:3001`.
 
 ## Limits
 

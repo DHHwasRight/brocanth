@@ -1831,7 +1831,8 @@ Choices the code made:
     sets it to `http://127.0.0.1:3000`. The binary checks it at start:
     `http` or `https`, a host and a port, and no path, query, fragment or
     user. `next` stays a path, so the application's `local_path` check is
-    unchanged.
+    unchanged. Since 2026-12-05 that path is the application's return
+    path, which sends the browser back to the backoffice (17).
 
     Reason: the setting is the operator's, not the request's, so it opens
     no redirect. The wire's `data_url` cannot serve: in a deploy it is an
@@ -1864,6 +1865,43 @@ Choices the code made:
     a resolved session for `staff_ttl_secs` too. The cleared cookie means
     the browser no longer sends it, so only a copied cookie reaches the
     admin in that time, which S6 already accepts.
+
+17. **Back to the backoffice after a sign-in** (2026-12-05). With
+    `app_url` (15), the sign-in landed on the application, not on the
+    backoffice's port. Now the 403 page's `next` is the application's
+    return path, `<mount_at>/_return?to=<the page asked for>`
+    (`Gate::return_path`, `standalone::sign_in_link_back`). `next` stays a
+    path on the application's host, so `auth-screens` keeps its
+    `next_path` check unchanged. After the sign-in the browser asks the
+    application for the return path, and `Door` answers it before the
+    gate: a `303` to `[backoffice] office_url` followed by `to`
+    (`Gate::return_location`).
+    - **The check.** `to` must be a path under the admin's mount: one `/`
+      first, no `//` at the start, no `\`, no control character, no `..`
+      step. Anything else, an absolute URL included, gets a `400` with a
+      `help:` line and no `Location`. The origin is never read from the
+      request: it is `office_url`, from the application's own
+      configuration, checked as an origin at start (`check_origin`, with a
+      `help:` line). Empty `office_url` sends the browser to `to` on the
+      application's own host, as when one host serves both. **Reason:** an
+      allowlist of one configured origin plus a path under the mount is
+      the smallest surface that works; a `next` that took a whole URL would
+      put the open-redirect check into `auth-screens`, which knows nothing
+      of the backoffice.
+    - **The setting is the application's, not the backoffice's.**
+      `office_url` is read by the application binary;
+      `backoffice-standalone` writes `http://127.0.0.1:3001`
+      (`DEFAULT_ADDR`'s origin) into the application's development file,
+      and the binary does not need it: it sends a path, and the
+      application adds the origin. **Reason:** the party that redirects is
+      the one that must own the allowlist.
+    - **Tests:** `the_return_goes_to_a_page_of_the_backoffice_and_nowhere_else`
+      (`gate.rs`), `the_link_back_names_the_return_and_the_page`
+      (`standalone.rs`), `the_sign_in_link_reaches_the_application_at_its_url`
+      (`tests/standalone.rs`), the generated
+      `the_return_after_a_sign_in_reaches_the_backoffice_and_nowhere_else`,
+      and `check_return` in `mise run standalone`, which follows the whole
+      way: 403 page, sign-in page, sign-in, return, backoffice page.
 
 Left open, for the owner:
 

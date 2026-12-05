@@ -34,7 +34,7 @@ use brocanth_config::{Config, Provenance};
 use brocanth_server::{Request, Response};
 
 use crate::contract::{StaffCard, TabError};
-use crate::gate::{Gate, Role};
+use crate::gate::{check_origin, Gate, Role};
 use crate::wire::{cookie_value, with_cookies, WireClient};
 
 /// The liveness probe: 200 while the binary runs.
@@ -74,6 +74,9 @@ struct Inner {
     ready: AtomicBool,
     /// [`log_out_path`] of the admin's mount.
     log_out: String,
+    /// [`Gate::return_path`] of the application, for the sign-in link at
+    /// `app_url`.
+    returning: String,
 }
 
 impl Door {
@@ -87,6 +90,7 @@ impl Door {
                 gate: Gate::new(Role::Backoffice, mount_at, true),
                 ready: AtomicBool::new(false),
                 log_out: log_out_path(mount_at),
+                returning: Gate::new(Role::App, mount_at, false).return_path(),
             }),
             app_url: Arc::from(""),
         }
@@ -96,7 +100,10 @@ impl Door {
     /// where a browser reaches the application: `[backoffice] app_url`.
     /// Empty: the link is a path on this binary's own host, as when one host
     /// serves both (S11). In development the application listens on
-    /// another port. `next` stays a path either way.
+    /// another port. `next` stays a path on the application either way:
+    /// with `app_url`, it is the application's [`Gate::return_path`], which
+    /// sends the browser back to the page on this binary after the sign-in
+    /// (docs/backoffice.md §8.9.11, 17).
     ///
     /// # Errors
     ///
@@ -205,7 +212,20 @@ impl Door {
         }
         match client.staff(&session).await {
             Err(error) => unavailable(&error),
-            Ok(None) => sign_in_page(&self.app_url, &welcome.sign_in.login_path, &request),
+            Ok(None) => {
+                let link = if self.app_url.is_empty() {
+                    sign_in_link(&welcome.sign_in.login_path, &request.path, &request.query)
+                } else {
+                    let back = sign_in_link_back(
+                        &welcome.sign_in.login_path,
+                        &self.inner.returning,
+                        &request.path,
+                        &request.query,
+                    );
+                    format!("{}{back}", self.app_url)
+                };
+                sign_in_page(&link)
+            }
             Ok(Some(card)) => with_cookies(cookies, admin(request, card)).await,
         }
     }
@@ -239,6 +259,20 @@ pub fn sign_in_link(login_path: &str, path: &str, query: &str) -> String {
     format!("{login_path}?next={}", encode(&next))
 }
 
+/// [`sign_in_link`] for an application on another origin: `next` is the
+/// application's `returning` path ([`Gate::return_path`]) with the page
+/// asked for as `to`, so the application sends the browser back here
+/// after the sign-in.
+pub fn sign_in_link_back(login_path: &str, returning: &str, path: &str, query: &str) -> String {
+    let page = if query.is_empty() {
+        path.to_string()
+    } else {
+        format!("{path}?{query}")
+    };
+    let next = format!("{returning}?to={}", encode(&page));
+    format!("{login_path}?next={}", encode(&next))
+}
+
 /// Checks `[backoffice] app_url`: empty, or an origin, `http` or `https`,
 /// a host and an optional port, with no path, query, fragment or user.
 /// Answers it with no trailing `/`.
@@ -247,42 +281,24 @@ pub fn sign_in_link(login_path: &str, path: &str, query: &str) -> String {
 ///
 /// It is not an origin, with a `help:` line.
 pub fn check_app_url(app_url: &str) -> Result<String, String> {
-    let url = app_url.trim();
-    if url.is_empty() {
-        return Ok(String::new());
-    }
-    let refuse = || {
-        format!(
-            "`[backoffice] app_url` is {app_url:?}, which is not an origin\n\
-             help: set it to where a browser reaches the application, such as \
-             http://127.0.0.1:3000, with no path, or leave it empty when one host serves both"
-        )
-    };
-    let rest = url
-        .strip_prefix("http://")
-        .or_else(|| url.strip_prefix("https://"))
-        .ok_or_else(refuse)?;
-    let host = rest.strip_suffix('/').unwrap_or(rest);
-    if host.is_empty() || host.contains(['/', '?', '#', '@']) || host.contains(char::is_whitespace)
-    {
-        return Err(refuse());
-    }
-    Ok(url.strip_suffix('/').unwrap_or(url).to_string())
+    check_origin(
+        "app_url",
+        app_url,
+        "the application",
+        "http://127.0.0.1:3000",
+    )
 }
 
-/// The 403 page for a request with no member of staff behind it (S11).
-fn sign_in_page(app_url: &str, login_path: &str, request: &Request) -> Response {
-    let link = format!(
-        "{app_url}{}",
-        sign_in_link(login_path, &request.path, &request.query)
-    );
+/// The 403 page for a request with no member of staff behind it (S11),
+/// with `link` to sign in.
+fn sign_in_page(link: &str) -> Response {
     let html = format!(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
          <title>Sign in</title>\n</head>\n<body>\n<main>\n<h1>Sign in</h1>\n\
          <p>This page is for staff. Sign in to see it.</p>\n\
          <p><a href=\"{}\">Sign in</a></p>\n</main>\n</body>\n</html>\n",
-        escape(&link)
+        escape(link)
     );
     Response::html(403, html).with_header("cache-control", "no-store")
 }
@@ -416,6 +432,14 @@ mod tests {
         assert_eq!(
             sign_in_link("/account/signin", "/admin", ""),
             "/account/signin?next=/admin"
+        );
+    }
+
+    #[test]
+    fn the_link_back_names_the_return_and_the_page() {
+        assert_eq!(
+            sign_in_link_back("/account/signin", "/admin/_return", "/admin/post", "page=2"),
+            "/account/signin?next=/admin/_return%3Fto%3D/admin/post%253Fpage%253D2"
         );
     }
 

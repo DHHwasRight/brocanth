@@ -10,7 +10,10 @@
 #    environment. It checks the probes, the 403 page and its sign-in link, a
 #    sign-in on the application, the admin and its tabs through the
 #    backoffice, "Log out" through both, `--settings`, a refused `[db]`
-#    flag, and readiness across a restart of the application.
+#    flag, and readiness across a restart of the application. A second
+#    backoffice with `app_url` checks the way back after a sign-in: the
+#    application sends the browser to the page on that backoffice, at its
+#    `office_url`, and refuses another origin.
 # 2. The image. A project generated for a build names this checkout by
 #    absolute path, outside the Docker build context, so the test copies
 #    `git archive HEAD` into the project as `vendor/brocanth` and points
@@ -38,6 +41,7 @@ pg_port=55440
 app_port=43110
 office_port=43111
 wire_port=43112
+return_port=43113
 image_app_port=43120
 image_office_port=43121
 email="ops@example.com"
@@ -69,7 +73,7 @@ fail() {
   exit 1
 }
 
-for port in $pg_port $app_port $office_port $wire_port $image_app_port $image_office_port; do
+for port in $pg_port $app_port $office_port $wire_port $return_port $image_app_port $image_office_port; do
   if lsof -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1; then
     fail "port $port is taken; free it or change it in scripts/standalone.sh"
   fi
@@ -139,6 +143,46 @@ check_backoffice() {
   log_out "$office" "$app" "$cookie"
 }
 
+# The way back after a sign-in (docs/backoffice.md §8.9.11, 17), against a
+# backoffice at `office` with `app_url` set to `app`: its 403 page links to
+# the application's sign-in page with the return path as `next`; after the
+# sign-in the application sends the browser back to the page on `office`,
+# its `office_url`, and it refuses an address on another origin.
+check_return() {
+  local office=$1 app=$2 dir="$work/return"
+  rm -rf "$dir" && mkdir -p "$dir"
+  wait_for "$office/readyz" 200 30
+  curl -s -o "$dir/page.html" "$office/admin/roles?page=1" || fail "the backoffice did not answer"
+  local link
+  link=$(sed -n 's/.*href="\([^"]*\)".*/\1/p' "$dir/page.html" | head -1 | sed 's/&amp;/\&/g')
+  case "$link" in
+    "$app/account/signin?next=/admin/_return"*) ;;
+    *) fail "the 403 page links to '$link', not to the sign-in page with the way back" ;;
+  esac
+  curl -s -D "$dir/form.headers" -o "$dir/form.html" "$link" || fail "the sign-in page did not answer"
+  local csrf next field
+  csrf=$(grep -i '^set-cookie: __Host-csrf_token=' "$dir/form.headers" | head -1 \
+    | sed -e 's/^[^:]*: //' -e 's/;.*//' | tr -d '\r')
+  next=$(grep -i '^set-cookie: auth_next=' "$dir/form.headers" | head -1 \
+    | sed -e 's/^[^:]*: //' -e 's/;.*//' | tr -d '\r')
+  field=$(sed -n 's/.*name="_csrf_token" value="\([^"]*\)".*/\1/p' "$dir/form.html" | head -1)
+  [ -n "$next" ] || fail "the sign-in page kept no next from '$link'"
+  curl -s -D "$dir/post.headers" -o /dev/null -H "cookie: $csrf; $next" \
+    --data-urlencode "email=$email" --data-urlencode "password=$password" \
+    --data-urlencode "_csrf_token=$field" "$app/account/signin" \
+    || fail "the sign-in post did not answer"
+  local landed
+  landed=$(grep -i '^location:' "$dir/post.headers" | head -1 | sed 's/^[^:]*: //' | tr -d '\r')
+  [ "$landed" = "/admin/_return?to=/admin/roles%3Fpage%3D1" ] \
+    || fail "the sign-in landed on '$landed', not on the way back"
+  local back
+  back=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' "$app$landed")
+  [ "$back" = "303 $office/admin/roles?page=1" ] \
+    || fail "the way back answered '$back', not 303 to the backoffice's page"
+  [ "$(status "$app/admin/_return?to=https%3A%2F%2Fevil.example%2Fadmin")" = 400 ] \
+    || fail "the way back took another origin"
+}
+
 # "Log out": the admin's button posts to the backoffice, which answers 307
 # to the application's sign-out; the same form, posted there, ends the
 # session, and the backoffice then answers 403 to it.
@@ -202,6 +246,7 @@ start_app() {
     MY_BLOG_ADDR="127.0.0.1:$app_port" "$bin/my-blog" serve --superuser.email="$email" \
     --backoffice.wire=true --backoffice.embedded=false \
     --backoffice.wire_addr="127.0.0.1:$wire_port" \
+    --backoffice.office_url="http://127.0.0.1:$return_port" \
     --backoffice.service_secret_file="$secret" >>"$work/app.log" 2>&1) &
   app_pid=$!
   pids+=("$app_pid")
@@ -223,6 +268,15 @@ wait_for "http://127.0.0.1:$office_port/up" 200 20
 [ "$(status "http://127.0.0.1:$office_port/readyz")" = 503 ] || fail "/readyz is not 503 with no application"
 start_app
 check_backoffice "http://127.0.0.1:$office_port" "http://127.0.0.1:$app_port"
+(cd "$work/office" && exec env -i PATH="$PATH" HOME="$HOME" "$bin/backoffice" \
+  --backoffice.addr="127.0.0.1:$return_port" --backoffice.app_url="http://127.0.0.1:$app_port" \
+  --backoffice.data_url="http://127.0.0.1:$wire_port" \
+  --backoffice.service_secret_file="$secret" >>"$work/return.log" 2>&1) &
+return_pid=$!
+pids+=("$return_pid")
+check_return "http://127.0.0.1:$return_port" "http://127.0.0.1:$app_port"
+kill -TERM "$return_pid" 2>/dev/null || true
+wait "$return_pid" 2>/dev/null || true
 
 settings=$(cd "$work/office" && env -i PATH="$PATH" HOME="$HOME" "$bin/backoffice" "${office_args[@]}" --settings)
 if grep -q 'db\.' <<<"$settings"; then

@@ -73,7 +73,7 @@ pub use contract::{
     TabData, TabError, TabTransaction, Write,
 };
 #[cfg(feature = "runtime")]
-pub use gate::{check_addr, Gate, Role};
+pub use gate::{check_addr, check_origin, Gate, Role};
 #[cfg(feature = "runtime")]
 pub use json::Json;
 #[cfg(feature = "runtime")]
