@@ -385,12 +385,15 @@ async fn run(
     }
 
     // One gate: a stop at the listener and a stop at `App::shutdown`
-    // close the same set of response streams.
+    // close the same set of response streams. A route with a body plan
+    // (an upload) gets its body as a stream, under its own limit, and
+    // not collected under `max_body`.
     let server = brocanth_server::Server::bind(addr)
         .await
         .map_err(|e| e.to_string())?
         .max_body(plugins::max_body()?)
-        .with_streams(app.core.streams().clone());
+        .with_streams(app.core.streams().clone())
+        .with_body_plans(app.core.body_plans().clone());
     let bound = server.local_addr().map_err(|e| e.to_string())?;
     let stopper = server.stopper();
 
@@ -2127,6 +2130,26 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "storage_routes.upload_timeout",
+        help: "Seconds one upload may take in all.",
+        flag: true,
+        file: "src/modules/storage_routes.rs",
+        flags: crate::modules::storage_routes::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
+        path: "storage_routes.max_concurrent_uploads",
+        help: "Uploads in flight at once; the next one waits for a slot.",
+        flag: true,
+        file: "src/modules/storage_routes.rs",
+        flags: crate::modules::storage_routes::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
         path: "storage_routes.dedupe",
         help: "Store identical uploads once, at their content address.",
         flag: true,
@@ -2533,6 +2556,14 @@ fn defaults() -> Vec<(&'static str, String)> {
             format!("{:?}", storage_routes.max_bytes),
         ),
         (
+            "storage_routes.upload_timeout",
+            format!("{:?}", storage_routes.upload_timeout),
+        ),
+        (
+            "storage_routes.max_concurrent_uploads",
+            format!("{:?}", storage_routes.max_concurrent_uploads),
+        ),
+        (
             "storage_routes.dedupe",
             format!("{:?}", storage_routes.dedupe),
         ),
@@ -2716,7 +2747,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 7e35efec5bae3d71
+// brocanth-digest: 6f58e1f8190d6b13
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -3005,6 +3036,8 @@ pub mod storage_routes {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Key {
         MaxBytes,
+        UploadTimeout,
+        MaxConcurrentUploads,
         Dedupe,
     }
 
@@ -3013,6 +3046,8 @@ pub mod storage_routes {
         pub const fn path(self) -> &'static str {
             match self {
                 Key::MaxBytes => "storage_routes.max_bytes",
+                Key::UploadTimeout => "storage_routes.upload_timeout",
+                Key::MaxConcurrentUploads => "storage_routes.max_concurrent_uploads",
                 Key::Dedupe => "storage_routes.dedupe",
             }
         }
@@ -3160,7 +3195,7 @@ pub mod i18n_routing {
     }
 }
 
-// brocanth-digest: e5ce27a439147dee
+// brocanth-digest: fa7c223ad0ca4cf0
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -3413,7 +3448,8 @@ pub const MODULE: Module = Module { ..Module::DEFAULT };
 //! [storage_routes] in the config file, an environment variable, or a flag.
 //!
 //! No field turns this hook off, because the module needs it:
-//! - `storage_routes.answer`: answer POST {path} and GET {path}/{address}.
+//! - `storage_routes.answer`: answer POST {path}, its body streamed under
+//!   max_bytes, and GET {path}/{address}.
 
 // `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
 #[allow(unused_imports)]
@@ -3604,9 +3640,18 @@ token_ttl = 120
 
 [storage_routes]
 # The largest file accepted, in bytes.
-# At most `max_body_bytes` under [server] (16 MiB by default): a larger value
-# stops the start, because the server would refuse the upload first.
+# At most 5368709120 (5 GiB). The upload streams to the store as it arrives,
+# so a large value costs no memory, and `max_body_bytes` under [server] does
+# not cap it.
 max_bytes = 2097152
+# Seconds one upload may take in all.
+# 5 GiB in an hour needs about 12 Mbit/s: raise it for larger files on slow
+# lines. An upload that sends nothing for 30 seconds stops before.
+upload_timeout = 3600
+# Uploads in flight at once; the next one waits for a slot.
+# Each upload to a bucket holds about 15 MiB of parts. One that waits more than
+# 30 seconds for a slot gets 503 with Retry-After.
+max_concurrent_uploads = 8
 # Store identical uploads once, at their content address.
 # Off, each upload has an address of its own. On, a delete removes the file
 # for every holder: count the references before you delete.
@@ -4457,15 +4502,23 @@ mod tests {
 //! A plain form works with no script. The CSRF check reads no multipart
 //! body, so the `lift` hook copies the form's CSRF field into the header the
 //! check reads, before it runs. The field and the header are the `[csrf]`
-//! ones: this plugin reads them from the CSRF plugin and keeps no copy.
+//! ones: this plugin reads them from the CSRF plugin and keeps no copy. Put
+//! the token field before the file input: the body is read once, as it
+//! arrives, and a token after the file is a 403.
 //!
 //! ```html
 //! <form method="post" action="/files" enctype="multipart/form-data">
+//!   <input type="hidden" name="_csrf_token" value="…">
 //!   <input type="hidden" name="return_to" value="/posts/new">
 //!   <input type="file" name="file">
 //!   <button>Upload</button>
 //! </form>
 //! ```
+//!
+//! The upload streams to the store as it arrives: the server does not
+//! collect its body, and `max_bytes` (up to 5 GiB) is its limit, not
+//! `[server] max_body_bytes`. `upload_timeout` bounds its time, and
+//! `max_concurrent_uploads` how many run at once.
 //!
 //! Each upload is stored at an address of its own, unless `dedupe` is on.
 //! With `dedupe`, identical files share one object, and a `delete` removes
@@ -4519,6 +4572,10 @@ impl UploadGuard for Guard {
 pub struct Settings {
     /// The largest file accepted, in bytes.
     pub max_bytes: usize,
+    /// Seconds one upload may take in all.
+    pub upload_timeout: u64,
+    /// Uploads in flight at once; the next one waits for a slot.
+    pub max_concurrent_uploads: usize,
     /// Store identical uploads once, at their content address.
     pub dedupe: bool,
 }
@@ -4527,6 +4584,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             max_bytes: 2_097_152,
+            upload_timeout: 3600,
+            max_concurrent_uploads: 8,
             dedupe: false,
         }
     }
@@ -4577,7 +4636,10 @@ impl Plugin for StorageRoutes {
         let config = RoutesConfig {
             path: crate::modules::storage_routes::MODULE.path.to_string(),
             max_bytes: self.settings.max_bytes,
-            server_max_body: Some(crate::plugins::max_body().map_err(PluginError::new)?),
+            upload_timeout: std::time::Duration::from_secs(self.settings.upload_timeout),
+            uploads: brocanth_storage::routes::UploadSlots::new(
+                self.settings.max_concurrent_uploads,
+            ),
             public: crate::modules::storage_routes::MODULE.public,
             thumbnails: false,
             dedupe: self.settings.dedupe,
@@ -4586,6 +4648,11 @@ impl Plugin for StorageRoutes {
             ..RoutesConfig::default()
         };
         self.routes = Some(FileRoutes::new(store, tokens, config, Guard)?);
+        // The upload's body streams to the store as it arrives, under
+        // `max_bytes` and `upload_timeout`: the server does not collect it.
+        if let Some(routes) = &self.routes {
+            routes.plan_uploads(lc.body_plans());
+        }
         Ok(())
     }
 }
@@ -4893,6 +4960,11 @@ a page. A download needs a token: mint it with `FileStore::tokens` after
 your policy allowed the read, and never log the URL. Do not write an
 upload or download page beside these routes.
 
+In an upload form, put the CSRF token field before the file input: the
+upload streams, and a token after the file is a 403. `max_bytes` under
+`[storage_routes]` is the upload's limit (up to 5 GiB), not
+`[server] max_body_bytes`.
+
 ## Decisions that belong to the person
 
 The modules in this project are the person's choice. Do not add or
@@ -4921,7 +4993,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 527316cc92ba894f -->
+<!-- brocanth-digest: f4e0de3b802e5dde -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.

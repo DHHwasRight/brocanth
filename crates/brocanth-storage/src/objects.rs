@@ -96,10 +96,13 @@ impl ObjectStorage {
         self
     }
 
-    /// Stores objects of at most `limit` bytes.
+    /// Stores objects of at most `limit` bytes, and never more than
+    /// [`MAX_STREAM_BYTES`](crate::MAX_STREAM_BYTES), 5 GiB: a larger limit
+    /// is held at it (D87). A stream with a content address is published
+    /// by a copy, and S3 copies at most 5 GiB.
     #[must_use]
     pub fn with_max_object_bytes(mut self, limit: u64) -> Self {
-        self.max_object_bytes = limit;
+        self.max_object_bytes = limit.min(crate::storage::MAX_STREAM_BYTES);
         self
     }
 
@@ -572,6 +575,18 @@ pub(crate) fn origin_of(url: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::origin_of;
+
+    /// One ceiling on every store (D87): a larger limit is held at 5 GiB.
+    #[test]
+    fn the_object_limit_is_held_at_5_gib() {
+        let dir = tempfile::tempdir().unwrap();
+        let bucket = std::sync::Arc::new(crate::FsBucket::open(dir.path()).unwrap());
+        let store = super::ObjectStorage::new(bucket);
+        let held = store.clone().with_max_object_bytes(u64::MAX);
+        assert_eq!(held.max_object_bytes, crate::MAX_STREAM_BYTES);
+        let lower = store.with_max_object_bytes(1024);
+        assert_eq!(lower.max_object_bytes, 1024);
+    }
 
     #[test]
     fn the_origin_is_the_scheme_and_the_authority() {

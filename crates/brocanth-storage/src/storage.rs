@@ -57,6 +57,17 @@ use async_trait::async_trait;
 
 use std::time::Duration;
 
+/// The largest object a stream may carry, on every backend: 5 GiB
+/// (`docs/object-storage.md` D87).
+///
+/// S3 copies at most 5 GiB in one `CopyObject`, and a streamed put with a
+/// content address is published by a copy (D73). One ceiling for every
+/// store keeps a swap of store from changing what fits.
+/// [`ObjectStorage::with_max_object_bytes`](crate::ObjectStorage::with_max_object_bytes)
+/// holds its limit at it, and the upload route refuses a `max_bytes`
+/// above it.
+pub const MAX_STREAM_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
 use crate::bucket::{next, once, ByteRange, ByteStream};
 use crate::error::StorageError;
 use crate::key::ObjectKey;

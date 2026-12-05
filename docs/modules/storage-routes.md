@@ -33,9 +33,9 @@ An option is set at build time in `src/modules/storage_routes.rs`. A setting is 
 | Contributes | `AgentsSection` `storage-routes`: which file routes exist, and how a file is served |
 | Collects | none |
 | Exports | none |
-| Hooks | `answer` (Cache, required): answer POST {path} and GET {path}/{address}; `lift` (Guard, on by default): copy an upload form's CSRF field into the header the CSRF check reads |
+| Hooks | `answer` (Cache, required): answer POST {path}, its body streamed under max_bytes, and GET {path}/{address}; `lift` (Guard, on by default): copy an upload form's CSRF field into the header the CSRF check reads |
 | Options (build time) | `path` = `"/files"`, mount, Machine: Where the routes answer: uploads at {path}, files at {path}/{address}.; `public` = `false`: Serve a file to a request with no token. Off, every download needs a token. |
-| Settings (run time) | `[storage_routes]`: `max_bytes`, `dedupe` |
+| Settings (run time) | `[storage_routes]`: `max_bytes`, `upload_timeout`, `max_concurrent_uploads`, `dedupe` |
 <!-- end generated: capabilities -->
 
 ## Named stores

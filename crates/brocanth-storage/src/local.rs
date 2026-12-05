@@ -347,6 +347,8 @@ impl LocalDisk {
         about: &ObjectInfo,
         max_bytes: u64,
     ) -> Result<ObjectKey, StorageError> {
+        // One ceiling on every backend (D87).
+        let max_bytes = max_bytes.min(crate::storage::MAX_STREAM_BYTES);
         if let Some(key) = key {
             // A no-op when something is there, before a byte is read.
             if self.exists(&key).await? {

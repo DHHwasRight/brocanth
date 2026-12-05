@@ -1688,6 +1688,7 @@ dependencies = [
  "brocanth-policy",
  "brocanth-rls",
  "brocanth-scaffold",
+ "brocanth-server",
  "brocanth-storage",
  "brocanth-test",
  "bytes",

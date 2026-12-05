@@ -156,8 +156,12 @@ reqwest = { version = "0.13", default-features = false }
 # tests/files_index.rs: the file policy the `storage-index` module writes,
 # as `policy!` `#[db]`, its database policies on a forced table, its
 # agreement test, and the Files tab over the backoffice loopback. A real
-# reactor, because the index talks to Postgres.
-tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# reactor, because the index talks to Postgres. `time`, `net` and
+# `io-util` for tests/upload_memory.rs, which uploads over a socket, and
+# the upload slot test of tests/routes.rs.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+# tests/upload_memory.rs: a real server in front of the routes.
+brocanth-server = { workspace = true, features = ["bridge"] }
 brocanth-policy = { workspace = true, features = ["macro"] }
 brocanth-rls = { workspace = true, features = ["agreement"] }
 brocanth-db.workspace = true
@@ -178,7 +182,9 @@ runtime = ["dep:tokio"]
 variants = ["runtime", "dep:image", "tokio/sync"]
 
 # The upload and download routes, as request hooks. See `crate::routes`.
-routes = ["dep:brocanth", "dep:http", "dep:brocanth-input"]
+# `tokio/sync` for the upload slots, `tokio/time` for how long an upload
+# waits for one (`docs/object-storage.md` D80).
+routes = ["dep:brocanth", "dep:http", "dep:brocanth-input", "runtime", "tokio/sync", "tokio/time"]
 
 # The scaffold module, for `brocanth create`. Off by default: see the
 # dependency line above for why the generator is not an application's

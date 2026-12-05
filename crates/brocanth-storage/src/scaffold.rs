@@ -495,11 +495,14 @@ fn settings(backend: Backend) -> Vec<Setting> {
             )
             .note("Off for a start with no network; the first upload then finds the problem."),
         );
-        out.push(Setting::integer(
-            "max_object_bytes",
-            67_108_864,
-            "The largest object stored, in bytes.",
-        ));
+        out.push(
+            Setting::integer(
+                "max_object_bytes",
+                67_108_864,
+                "The largest object stored, in bytes.",
+            )
+            .note("At most 5368709120 (5 GiB): a larger value is held at it."),
+        );
     }
     out.push(
         Setting::text(
@@ -1233,7 +1236,7 @@ impl Module for StorageRoutes {
         .after("storage")
         .hook(
             "answer",
-            "answer POST {path} and GET {path}/{address}",
+            "answer POST {path}, its body streamed under max_bytes, and GET {path}/{address}",
             Hook::required().phase(brocanth_scaffold::Phase::Cache),
         )
         .hook(
@@ -1589,7 +1592,12 @@ const ROUTES_AGENTS: &str = "\n\
     answers no until you change it. It is async: ask the policy there, not in\n\
     a page. A download needs a token: mint it with `FileStore::tokens` after\n\
     your policy allowed the read, and never log the URL. Do not write an\n\
-    upload or download page beside these routes.\n";
+    upload or download page beside these routes.\n\
+    \n\
+    In an upload form, put the CSRF token field before the file input: the\n\
+    upload streams, and a token after the file is a 403. `max_bytes` under\n\
+    `[storage_routes]` is the upload's limit (up to 5 GiB), not\n\
+    `[server] max_body_bytes`.\n";
 
 const ROUTES_AGENTS_REDIRECT: &str = "\n\
     `downloads = \"redirect\"` under `[storage_routes]` answers a download with\n\
@@ -1606,8 +1614,27 @@ fn routes_settings(thumbnails: bool, image: bool, cloud: bool) -> Vec<Setting> {
             "The largest file accepted, in bytes.",
         )
         .note(
-            "At most `max_body_bytes` under [server] (16 MiB by default): a larger value\n\
-             stops the start, because the server would refuse the upload first.",
+            "At most 5368709120 (5 GiB). The upload streams to the store as it arrives,\n\
+             so a large value costs no memory, and `max_body_bytes` under [server] does\n\
+             not cap it.",
+        ),
+        Setting::integer(
+            "upload_timeout",
+            3600,
+            "Seconds one upload may take in all.",
+        )
+        .note(
+            "5 GiB in an hour needs about 12 Mbit/s: raise it for larger files on slow\n\
+             lines. An upload that sends nothing for 30 seconds stops before.",
+        ),
+        Setting::integer(
+            "max_concurrent_uploads",
+            8,
+            "Uploads in flight at once; the next one waits for a slot.",
+        )
+        .note(
+            "Each upload to a bucket holds about 15 MiB of parts. One that waits more than\n\
+             30 seconds for a slot gets 503 with Retry-After.",
         ),
         Setting::bool(
             "dedupe",
@@ -1863,15 +1890,23 @@ const ROUTES_RS: &str = r##"//! The upload and download routes, as this applicat
 //! A plain form works with no script. The CSRF check reads no multipart
 //! body, so the `lift` hook copies the form's CSRF field into the header the
 //! check reads, before it runs. The field and the header are the `[csrf]`
-//! ones: this plugin reads them from the CSRF plugin and keeps no copy.
+//! ones: this plugin reads them from the CSRF plugin and keeps no copy. Put
+//! the token field before the file input: the body is read once, as it
+//! arrives, and a token after the file is a 403.
 //!
 //! ```html
 //! <form method="post" action="/files" enctype="multipart/form-data">
+//!   <input type="hidden" name="_csrf_token" value="…">
 //!   <input type="hidden" name="return_to" value="/posts/new">
 //!   <input type="file" name="file">
 //!   <button>Upload</button>
 //! </form>
 //! ```
+//!
+//! The upload streams to the store as it arrives: the server does not
+//! collect its body, and `max_bytes` (up to 5 GiB) is its limit, not
+//! `[server] max_body_bytes`. `upload_timeout` bounds its time, and
+//! `max_concurrent_uploads` how many run at once.
 //!
 //! Each upload is stored at an address of its own, unless `dedupe` is on.
 //! With `dedupe`, identical files share one object, and a `delete` removes
@@ -1922,6 +1957,10 @@ impl UploadGuard for Guard {
 pub struct Settings {
     /// The largest file accepted, in bytes.
     pub max_bytes: usize,
+    /// Seconds one upload may take in all.
+    pub upload_timeout: u64,
+    /// Uploads in flight at once; the next one waits for a slot.
+    pub max_concurrent_uploads: usize,
     /// Store identical uploads once, at their content address.
     pub dedupe: bool,
 @THUMB_FIELD@@REDIRECT_FIELD@}
@@ -1930,6 +1969,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             max_bytes: 2_097_152,
+            upload_timeout: 3600,
+            max_concurrent_uploads: 8,
             dedupe: false,
 @THUMB_DEFAULT@@REDIRECT_DEFAULT@        }
     }
@@ -1980,7 +2021,10 @@ impl Plugin for StorageRoutes {
 @THUMB_PARSE@@REDIRECT_PARSE@        let config = RoutesConfig {
             path: @PATH@.to_string(),
             max_bytes: self.settings.max_bytes,
-            server_max_body: Some(crate::plugins::max_body().map_err(PluginError::new)?),
+            upload_timeout: std::time::Duration::from_secs(self.settings.upload_timeout),
+            uploads: brocanth_storage::routes::UploadSlots::new(
+                self.settings.max_concurrent_uploads,
+            ),
             public: @PUBLIC@,
             @THUMBNAILS@
             dedupe: self.settings.dedupe,
@@ -1988,7 +2032,12 @@ impl Plugin for StorageRoutes {
             csrf_header,@REDIRECT_CONFIG@
             ..RoutesConfig::default()
         };
-@BUILD@        Ok(())
+@BUILD@        // The upload's body streams to the store as it arrives, under
+        // `max_bytes` and `upload_timeout`: the server does not collect it.
+        if let Some(routes) = &self.routes {
+            routes.plan_uploads(lc.body_plans());
+        }
+        Ok(())
     }
 }
 

@@ -1182,8 +1182,8 @@ sweep or a change of owner fails with the database's error.
 
 ## 13. Streaming
 
-Status: accepted (2026-12-05). Phases 1 to 5 built (§13.12); phases 6
-to 8 are not. It answers the last item of §8:
+Status: accepted (2026-12-05). Phases 1 to 6 built (§13.12); phases 7
+and 8 are not. It answers the last item of §8:
 "Streaming through `Storage` and the upload route". The owner accepted
 the recommended answer to each question of §13.10, so D71 replaces D17. The decisions number on from D70. Code
 references are to `main` at the date above.
@@ -1319,6 +1319,13 @@ Non-goals:
 | D96 | A `BodyPlan` carries its own timeouts: idle (default 30 s, `BODY_IDLE`) and total (default 3600 s, `BODY_TOTAL`, question 10). Both start at the stream's first poll, not at the request head. The server's `body_timeout` does not apply to a planned route. (Phase 4, 2026-12-05.) | The server has no settings of its own, so `[storage_routes] upload_timeout` reaches it through the plan the storage plugin writes (phase 6). A timer from the head would cut a route that waits for its upload slot (D80) before it reads, and a client that waits for `100 Continue` would fail its first poll at once. |
 | D97 | `BodyPlans` is a shared handle, like `Readiness`. A plugin adds to it at any build stage (`Lifecycle::body_plans`), and code adds to it after the build (`App::body_plans`); a clone the server took sees each addition. A plan for the same method and path replaces the old one. `bridge::Bridge::serve` hands the application's plans to its `Server`. (Phase 4, 2026-12-05.) | A route source is mounted after the build, at a prefix the plugin may not know at `configure`. A shared list lets the mount add the plan, and keeps the server's read one lock per request head. The generated `main` line (§13.4 item 4) is phase 6, with the goldens. |
 | D98 | `TestClient` builds a planned request as the server does: an empty `Vec` and a `RequestBody` stream counted against the plan. `TestRequest::body_in_chunks` sets the chunks; a plain `body` is one chunk. An unplanned route gets the chunks joined. It does not answer the early 413 on `Content-Length`. (Phase 4, 2026-12-05.) | §13.4 had the test client always send a `Vec` and the route fall back to it. Then a route test would never drive the stream path the wire takes. A route that reads `RequestBody::take` first and falls back to `RequestBody::once(body)` passes both ways. |
+| D99 | For a plain form, the CSRF lift reads the fields before the first file part (64 KiB at most) before the upload guard runs, and leaves the reader in the request for the upload. So the guard runs before the first byte of the file, not before the first byte of the body. A fetch caller that sends the header has nothing read before the guard. The CSRF check, not the lift, refuses a multipart post with no token before its file: 403, with a `help:` line that says to put the field before the file input. (Phase 6, 2026-12-05.) | The CSRF check runs before the guard (`Phase::Guard`, then `Phase::Cache`), and it needs the token, so the token must be read first. D82 asked that a refused upload cost no body; it now costs at most the fields. The check refuses, so `[csrf] exempt` still lets an upload with no token through, which a refusal in the lift would break. |
+| D100 | An upload that waits for a slot longer than `UploadSlots::wait` (30 s, the idle timeout) answers 503 with `Retry-After` and a `help:` line. Until then it waits, and reads nothing. (Phase 6, 2026-12-05.) | Question 4: the ninth upload waits and does not fail. But the body's timers start at its first poll (D96), so with no limit a queue that never moves holds each waiting connection for ever. 30 s keeps a short queue a wait and makes a stuck one a clear answer. |
+| D101 | The slots are an `UploadSlots` value in `RoutesConfig` (default 8), shared by clone, beside `upload_timeout` (default 3600 s). The routes of each named store copy the default store's configuration, so all of them share one set of slots. (Phase 6, 2026-12-05.) | D80 asks for one bound per process. A value in the configuration needs no global, and a test gets slots of its own. |
+| D102 | The generated `main` always calls `.with_body_plans(…)`, with or without `storage-routes`. `RoutesConfig::server_max_body` stays, not read and deprecated: its note says to remove it and to add that line to `main`. (Phase 6, 2026-12-05.) | Question 6 made `BodyPlans` public for an application's own routes, so the line must be there before the first plan, not added by one module. A project generated before keeps compiling, and the warning names the one line it needs to stream. |
+| D103 | The 5 GiB ceiling: `FileRoutes::new` refuses a `max_bytes` above `MAX_STREAM_BYTES` with a `help:` line. `ObjectStorage::with_max_object_bytes` holds a larger limit at the ceiling, and `LocalDisk` caps a streamed put at it. The setting notes say so. (Phase 6, 2026-12-05.) | Question 5. `with_max_object_bytes` returns `Self`, so a refusal there would change its signature and each generated cloud plugin. Above 5 GiB a streamed put with a content address cannot be published on S3, so no larger value can work. |
+| D104 | When an upload fails after its file is stored (fields past 64 KiB after the file, a body that breaks after it), the route deletes the object if it has an address of its own. A deduped address stays. (Phase 6, 2026-12-05.) | The client got an error and holds no link, so the object has no holder. A deduped address may also be another upload's, so a delete could remove a file somebody holds (the reason `dedupe` is off by default). |
+| D105 | `brocanth explain` shows no body plan of its own. It shows `max_bytes`, `upload_timeout` and `max_concurrent_uploads` as settings, and the `answer` hook says the body streams. (Phase 6, 2026-12-05.) | `explain` reads the manifests and builds nothing (`commands/explain.rs`); the plan is made at run time, from the settings it already shows. §13.11 had it show the plan. |
 
 ### 13.3 The `Storage` change
 
@@ -1630,7 +1637,7 @@ The owner took each recommended answer below (2026-12-05).
 | 3 (built) | Download route: `open`, `Range`, `206`, `416`, `If-Range`, `Accept-Ranges`, `HEAD` from `meta`, the `BodyStream` adapter; thumbnail source cap (D85). | route rows for ranges and `HEAD` | 8-10 |
 | 4 (built) | Core and server: `BodyPlans`, `RequestStream`, `RequestBody::take`; `Server::with_body_plans`, the streamed `read`, idle timeout, early 413; the bridge; `TestClient` chunks. | server rows | 12-16 |
 | 5 (built) | Input: `multipart::Reader`; `parse_with` and `fields_only` over it. | the agreement test, byte by byte and in random splits | 8-10 |
-| 6 | Upload route: the plan from `FileRoutes`, `CsrfLift` on the prefix, the streamed upload into `put_stream` and `put_stream_at`, the semaphore, `upload_timeout`, `max_concurrent_uploads`; the generator (settings, `main` line), goldens, `brocanth explain` shows the plan. | route rows for uploads; `upload_memory.rs`; CLI goldens; generated runs of two shapes | 12-14 |
+| 6 (built) | Upload route: the plan from `FileRoutes`, `CsrfLift` on the prefix, the streamed upload into `put_stream` and `put_stream_at`, the semaphore, `upload_timeout`, `max_concurrent_uploads`; the generator (settings, `main` line), goldens, `brocanth explain` shows the plan. | route rows for uploads; `upload_memory.rs`; CLI goldens; generated runs of two shapes | 12-14 |
 | 7 | Cleanup: `incoming/` in `storage-reconcile`; `tmp/` sweep at open; AGENTS lifecycle text for S3, GCS, Azure. | reconcile and sweep rows | 5-7 |
 | 8 | Docs: §0 rows, D17 marked replaced, ADR 17 in `PLAN.md`, `docs/modules/storage*.md`, the `storage.rs` module doc, the `postgres.rs` doc. | `docs_check`, `readme` | 3 |
 | | Total | | 70-88 |
@@ -1723,4 +1730,42 @@ to end check D93 left open: a streamed response that states
 `content-length` reaches a client over a real socket with that length,
 no `chunked`, and that many bytes on GET; a HEAD gets the same length,
 no body, and the stream is never polled.
+
+Phase 6 is built (2026-12-05). The upload route streams.
+
+- **The plan.** `FileRoutes::plan_uploads` adds `POST {path}` with
+  `max_bytes` and 64 KiB, and `upload_timeout` as its total time. The
+  generated plugin calls it at `after_config`, and `AnyRoutes` does it for
+  each named store. The generated `main` hands the plans to the server
+  (D102).
+- **The body.** `routes/upload.rs` holds the request stream and a
+  `multipart::Reader` over it. The CSRF lift reads up to the first file
+  part and leaves the two in the request (D99). The upload takes them, or
+  the stream, or the collected body as one chunk (a request with no plan,
+  a test that calls `upload` by hand). The first file part in the field
+  goes to `put_stream` (with `dedupe`) or `put_stream_at`, as a stream
+  that ends at the part's end and gives the reader back, so the fields
+  after the file are still read. Any other file part is read and dropped.
+  An empty file is a 400 before the store is called.
+- **The answers.** A body that stops is the status of its cause, with
+  `connection: close`: 413 past `max_bytes` (from the reader, or the
+  store), 408 idle or slow, 400 broken or bad multipart, 413 for fields
+  past 64 KiB. The store aborts, so nothing stays (D78, D104).
+- **The slots.** `UploadSlots` (D100, D101). An upload takes one after the
+  guard and before its first read.
+- **The ceiling.** 5 GiB on every backend (D103).
+
+Measured over a real socket, with the CSRF check and the routes, 256 MiB
+sent in 64 KiB chunks (`tests/upload_memory.rs`):
+
+| Store | Peak above the baseline | Bound |
+|---|---|---|
+| `LocalDisk` | 1.9 MiB | 4 MiB |
+| `ObjectStorage<FsBucket>` | 1.9 MiB | 4 MiB |
+| `ObjectStorage` on MinIO | 15 MiB | 24 MiB |
+
+The peak counts the client's chunks too, as it runs in the same process.
+A chunked body to a route with `max_bytes = 2 MiB` is a 413 after the
+client wrote 3 to 6 MiB of a 256 MiB body: the route stopped reading, and
+the socket buffers took the rest. Nothing is stored.
 

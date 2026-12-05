@@ -405,12 +405,15 @@ async fn run(
     }
 
     // One gate: a stop at the listener and a stop at `App::shutdown`
-    // close the same set of response streams.
+    // close the same set of response streams. A route with a body plan
+    // (an upload) gets its body as a stream, under its own limit, and
+    // not collected under `max_body`.
     let server = brocanth_server::Server::bind(addr)
         .await
         .map_err(|e| e.to_string())?
         .max_body(plugins::max_body()?)
-        .with_streams(app.core.streams().clone());
+        .with_streams(app.core.streams().clone())
+        .with_body_plans(app.core.body_plans().clone());
     let bound = server.local_addr().map_err(|e| e.to_string())?;
     let stopper = server.stopper();
 

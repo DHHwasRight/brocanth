@@ -385,12 +385,15 @@ async fn run(
     }
 
     // One gate: a stop at the listener and a stop at `App::shutdown`
-    // close the same set of response streams.
+    // close the same set of response streams. A route with a body plan
+    // (an upload) gets its body as a stream, under its own limit, and
+    // not collected under `max_body`.
     let server = brocanth_server::Server::bind(addr)
         .await
         .map_err(|e| e.to_string())?
         .max_body(plugins::max_body()?)
-        .with_streams(app.core.streams().clone());
+        .with_streams(app.core.streams().clone())
+        .with_body_plans(app.core.body_plans().clone());
     let bound = server.local_addr().map_err(|e| e.to_string())?;
     let stopper = server.stopper();
 
@@ -2458,6 +2461,7 @@ prefix = ""
 # Off for a start with no network; the first upload then finds the problem.
 probe = true
 # The largest object stored, in bytes.
+# At most 5368709120 (5 GiB): a larger value is held at it.
 max_object_bytes = 67108864
 # Signs file tokens and keys object addresses.
 # Development only, and the one line to change first. While it is this

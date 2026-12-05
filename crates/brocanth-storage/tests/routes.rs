@@ -4,8 +4,13 @@
 #![cfg(feature = "routes")]
 
 use std::future::Future;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
+use std::time::Duration;
+
+use brocanth::plugin_body::{BodyError, RequestBody, RequestChunk, RequestStream};
+use brocanth::plugin_hooks::RequestState;
 
 use brocanth::plugin_api::{Plugin, PluginError};
 use brocanth::plugin_app::AppBuilder;
@@ -14,7 +19,7 @@ use brocanth::plugin_hooks::{HookRegistrar, HookSource, OnAsyncRequest};
 use brocanth::plugin_order::{Order, Phase};
 use brocanth::routing::Verb;
 use brocanth_middleware::{Csrf, CsrfConfig};
-use brocanth_storage::routes::{Downloads, FileRoutes, RoutesConfig};
+use brocanth_storage::routes::{Downloads, FileRoutes, RoutesConfig, UploadSlots};
 use brocanth_storage::{
     FileTokenKey, FileTokens, LocalDisk, ObjectInfo, ObjectKey, Storage, VariantFormat, VariantSpec,
 };
@@ -54,6 +59,15 @@ impl Plugin for Files {
 
     fn new(routes: FileRoutes) -> Self {
         Self { routes }
+    }
+
+    /// As the generated plugin does: the upload's body streams.
+    fn after_config(
+        &mut self,
+        lc: &mut brocanth::plugin_api::Lifecycle<'_>,
+    ) -> Result<(), PluginError> {
+        self.routes.plan_uploads(lc.body_plans());
+        Ok(())
     }
 }
 
@@ -936,31 +950,70 @@ fn a_path_or_a_limit_that_cannot_work_is_refused_when_built() {
 }
 
 #[test]
-fn an_upload_limit_above_the_server_cap_is_refused_when_built() {
+fn an_upload_limit_is_capped_at_5_gib_and_not_by_the_server() {
     let dir = tempfile::tempdir().unwrap();
     let store: Arc<dyn Storage> = Arc::new(LocalDisk::open(dir.path()).unwrap());
-    let build = |max_bytes: usize, server_max_body: Option<usize>| {
+    let build = |config: RoutesConfig| {
         FileRoutes::new(
             store.clone(),
             tokens(),
-            RoutesConfig {
-                max_bytes,
-                server_max_body,
-                ..RoutesConfig::default()
-            },
+            config,
             |_: &http::Request<Vec<u8>>, _: &brocanth::plugin_hooks::RequestState| true,
         )
     };
-    let err = build(2_000, Some(1_000)).expect_err("above the cap");
+    let ceiling = brocanth_storage::MAX_STREAM_BYTES as usize;
+    assert_eq!(ceiling, 5 << 30);
+    // Past the server's 16 MiB: the upload streams under its own plan.
+    build(RoutesConfig {
+        max_bytes: 100 << 20,
+        ..RoutesConfig::default()
+    })
+    .expect("past the server cap");
+    build(RoutesConfig {
+        max_bytes: ceiling,
+        ..RoutesConfig::default()
+    })
+    .expect("at the ceiling");
+    let err = build(RoutesConfig {
+        max_bytes: ceiling + 1,
+        ..RoutesConfig::default()
+    })
+    .expect_err("past the ceiling");
     let text = err.to_string();
-    assert!(text.contains("max_bytes is 2000"), "{text}");
     assert!(
-        text.contains("help:") && text.contains("max_body_bytes"),
+        text.contains("max_bytes is 5368709121") && text.contains("help:"),
         "{text}"
     );
+    let err = build(RoutesConfig {
+        uploads: UploadSlots::new(0),
+        ..RoutesConfig::default()
+    })
+    .expect_err("no slot");
+    assert!(err.to_string().contains("max_concurrent_uploads"), "{err}");
+    let err = build(RoutesConfig {
+        upload_timeout: Duration::ZERO,
+        ..RoutesConfig::default()
+    })
+    .expect_err("no time");
+    assert!(err.to_string().contains("upload_timeout"), "{err}");
+}
 
-    build(1_000, Some(1_000)).expect("equal to the cap");
-    build(usize::MAX, None).expect("no cap known");
+#[test]
+fn the_upload_plans_its_body_with_the_limit_and_the_timeout() {
+    let config = RoutesConfig {
+        max_bytes: 100 << 20,
+        upload_timeout: Duration::from_secs(600),
+        path: "/uploads/".to_string(),
+        ..RoutesConfig::default()
+    };
+    let rig = rig(config, true);
+    let plan = rig.routes.body_plan();
+    assert_eq!(plan.verb(), Verb::Post);
+    assert_eq!(plan.path(), "/uploads");
+    // The file, and 64 KiB for the fields and the boundaries.
+    assert_eq!(plan.max_bytes(), (100 << 20) + 64 * 1024);
+    assert_eq!(plan.total_timeout(), Duration::from_secs(600));
+    assert_eq!(plan.idle_timeout(), brocanth::plugin_body::BODY_IDLE);
 }
 
 #[test]
@@ -968,7 +1021,9 @@ fn the_defaults_are_what_the_module_doc_says() {
     let config = RoutesConfig::default();
     assert_eq!(config.path, "/files");
     assert_eq!(config.max_bytes, 2_097_152);
-    assert_eq!(config.server_max_body, None);
+    assert_eq!(config.upload_timeout, Duration::from_secs(3600));
+    assert_eq!(config.uploads.size(), 8);
+    assert_eq!(config.uploads.wait_time(), Duration::from_secs(30));
     assert_eq!(config.field, "file");
     assert!(!config.public);
     assert!(config.thumbnails);
@@ -1773,4 +1828,284 @@ fn a_thumbnail_of_a_source_past_the_cap_is_413_before_a_byte_is_read() {
     let thumb = get(&rig, &format!("{}&thumb=150x150t", rig.routes.url(&key)));
     assert_eq!(thumb.status(), 413, "{}", thumb.text());
     assert_eq!(huge.0.reads(), 0, "the source was never read");
+}
+
+// ---------------------------------------------------------------------------
+// The upload streams (`docs/object-storage.md` §13.8, D82, D83)
+// ---------------------------------------------------------------------------
+
+/// A file part, then the fields after it, then the end: a form whose
+/// `return_to` or token comes after the file.
+fn form_file_first(file: (&str, &str, &[u8]), after: &[(&str, &str)]) -> Vec<u8> {
+    let (filename, content_type, bytes) = file;
+    let mut body = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\
+         Content-Type: {content_type}\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(b"\r\n");
+    for (name, value) in after {
+        body.extend_from_slice(
+            format!("--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
+        );
+    }
+    body.extend_from_slice(b"--b--\r\n");
+    body
+}
+
+/// A form: `before` fields, the file, then `after` fields.
+fn form_around(before: &[(&str, &str)], file: &[u8], after: &[(&str, &str)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    for (name, value) in before {
+        body.extend_from_slice(
+            format!("--b\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
+                .as_bytes(),
+        );
+    }
+    body.extend(form_file_first(("a.bin", "x/y", file), after));
+    body
+}
+
+/// Every regular file under `dir`: the store's objects, its sidecars and
+/// its temporary files. Not the `.gitignore` the store writes at open.
+fn files_under(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(at) = stack.pop() {
+        for entry in std::fs::read_dir(&at).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.file_name().is_some_and(|n| n != ".gitignore") {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
+
+/// Bytes that differ along their length, so a lost or doubled chunk shows.
+fn pattern(size: usize) -> Vec<u8> {
+    (0..size).map(|i| (i % 251) as u8).collect()
+}
+
+#[test]
+fn an_upload_streams_in_chunks_of_any_size_and_keeps_a_return_to_after_the_file() {
+    let config = RoutesConfig {
+        max_bytes: 4 << 20,
+        ..deduping()
+    };
+    let rig = rig(config, true);
+    let bytes = pattern(3 << 20);
+    let body = form_around(
+        &[("_csrf_token", CSRF)],
+        &bytes,
+        &[("return_to", "/posts/1")],
+    );
+    // Odd chunks: a boundary, a header and the file each cut somewhere.
+    let chunks: Vec<Vec<u8>> = body.chunks(7_777).map(<[u8]>::to_vec).collect();
+    let sent = (rig.send)(
+        TestRequest::post("/files")
+            .header("cookie", &format!("__Host-csrf_token={CSRF}"))
+            .body_in_chunks("multipart/form-data; boundary=b", chunks),
+    );
+    assert_eq!(sent.status(), 303, "{}", sent.text());
+    let back = sent.location().unwrap().to_string();
+    assert!(back.starts_with("/posts/1?file="), "{back}");
+    let key = ObjectKey::of(&bytes);
+    assert!(back.contains(&key.to_hex()), "{back}");
+    assert_eq!(block_on(rig.store.get(&key)).unwrap(), bytes);
+}
+
+#[test]
+fn a_token_after_the_file_is_a_403_with_help_and_stores_nothing() {
+    let rig = rig(deduping(), true);
+    let bytes = b"file first".to_vec();
+    let sent = upload(
+        &rig,
+        form_file_first(("a.txt", "text/plain", &bytes), &[("_csrf_token", CSRF)]),
+    );
+    assert_eq!(sent.status(), 403, "{}", sent.text());
+    let text = sent.text();
+    assert!(
+        text.contains("help:") && text.contains("before the file input"),
+        "{text}"
+    );
+    assert!(!block_on(rig.store.exists(&ObjectKey::of(&bytes))).unwrap());
+}
+
+#[test]
+fn a_second_file_part_is_read_and_dropped() {
+    let rig = rig(deduping(), true);
+    let first = b"the first file".to_vec();
+    let second = b"the second file".to_vec();
+    let mut body = form(&[("_csrf_token", CSRF)], ("a.txt", "text/plain", &first));
+    body.truncate(body.len() - b"--b--\r\n".len());
+    for name in ["file", "other"] {
+        body.extend_from_slice(
+            format!(
+                "--b\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"b.txt\"\r\n\r\n"
+            )
+            .as_bytes(),
+        );
+        body.extend_from_slice(&second);
+        body.extend_from_slice(b"\r\n");
+    }
+    body.extend_from_slice(b"--b--\r\n");
+    let sent = upload(&rig, body);
+    assert_eq!(sent.status(), 201, "{}", sent.text());
+    assert_eq!(sent.text(), ObjectKey::of(&first).to_hex());
+    assert!(!block_on(rig.store.exists(&ObjectKey::of(&second))).unwrap());
+}
+
+#[test]
+fn fields_past_64_kib_are_a_413_and_the_file_before_them_is_deleted() {
+    let rig = rig(RoutesConfig::default(), true);
+    let long = "x".repeat(70 * 1024);
+    let body = form_around(&[("_csrf_token", CSRF)], b"kept?", &[("note", &long)]);
+    let sent = upload(&rig, body);
+    assert_eq!(sent.status(), 413, "{}", sent.text());
+    assert!(sent.text().contains("help:"), "{}", sent.text());
+    let left = files_under(rig._dir.path());
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// A request body from a list of chunks: each chunk or error, then the
+/// end, or with `hang` nothing ever again. It counts its polls.
+struct Scripted {
+    chunks: std::collections::VecDeque<Result<Vec<u8>, BodyError>>,
+    hang: bool,
+    polls: Arc<AtomicUsize>,
+}
+
+impl RequestStream for Scripted {
+    fn poll_chunk(&mut self, _cx: &mut Context<'_>) -> RequestChunk {
+        self.polls.fetch_add(1, Ordering::SeqCst);
+        match self.chunks.pop_front() {
+            Some(chunk) => Poll::Ready(Some(chunk)),
+            None if self.hang => Poll::Pending,
+            None => Poll::Ready(None),
+        }
+    }
+}
+
+/// A multipart `POST /files` whose body streams `chunks`, as a fetch
+/// caller sends it, and the count of its polls.
+fn streamed(
+    chunks: Vec<Result<Vec<u8>, BodyError>>,
+    hang: bool,
+) -> (http::Request<Vec<u8>>, Arc<AtomicUsize>) {
+    let polls = Arc::new(AtomicUsize::new(0));
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri("/files")
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(Vec::new())
+        .unwrap();
+    request.extensions_mut().insert(RequestBody::new(Scripted {
+        chunks: chunks.into(),
+        hang,
+        polls: Arc::clone(&polls),
+    }));
+    (request, polls)
+}
+
+fn routes_over(dir: &std::path::Path, config: RoutesConfig, open: bool) -> FileRoutes {
+    FileRoutes::new(
+        Arc::new(LocalDisk::open(dir).unwrap()),
+        tokens(),
+        config,
+        move |_: &http::Request<Vec<u8>>, _: &RequestState| open,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_body_that_breaks_inside_the_file_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let routes = routes_over(dir.path(), RoutesConfig::default(), true);
+    let body = form(&[], ("a.bin", "x/y", &pattern(100_000)));
+    let (request, _) = streamed(
+        vec![
+            Ok(body[..60_000].to_vec()),
+            Err(BodyError::Broken("the client left".to_string())),
+        ],
+        false,
+    );
+    let answer = block_on(routes.upload(&request, &RequestState::new()));
+    assert_eq!(answer.status(), 400);
+    assert_eq!(
+        answer.headers().get("connection").unwrap(),
+        "close",
+        "the rest of the body is unread"
+    );
+    let left = files_under(dir.path());
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn the_guard_refuses_before_a_byte_of_the_body_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let routes = routes_over(dir.path(), RoutesConfig::default(), false);
+    let (request, polls) = streamed(vec![Ok(form(&[], ("a.txt", "x/y", b"x")))], false);
+    let answer = block_on(routes.upload(&request, &RequestState::new()));
+    assert_eq!(answer.status(), 403);
+    assert_eq!(polls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn an_upload_with_no_plan_reads_the_collected_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let routes = routes_over(dir.path(), deduping(), true);
+    let bytes = b"collected".to_vec();
+    let request = http::Request::builder()
+        .method("POST")
+        .uri("/files")
+        .header("content-type", "multipart/form-data; boundary=b")
+        .body(form(&[], ("a.txt", "text/plain", &bytes)))
+        .unwrap();
+    let answer = block_on(routes.upload(&request, &RequestState::new()));
+    assert_eq!(answer.status(), 201);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_upload_waits_for_a_slot_and_is_a_503_when_none_comes_free() {
+    let dir = tempfile::tempdir().unwrap();
+    let slots = UploadSlots::new(1).wait(Duration::from_millis(200));
+    let config = RoutesConfig {
+        uploads: slots.clone(),
+        ..deduping()
+    };
+    let routes = routes_over(dir.path(), config, true);
+    // The first upload sends a part of its file and then nothing: it holds
+    // the one slot.
+    let body = form(&[], ("a.bin", "x/y", &pattern(10_000)));
+    let (request, _) = streamed(vec![Ok(body[..5_000].to_vec())], true);
+    let holder = {
+        let routes = routes.clone();
+        tokio::spawn(async move {
+            let state = RequestState::new();
+            routes.upload(&request, &state).await.status()
+        })
+    };
+    while slots.free() > 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let state = RequestState::new();
+    let (waiting, polls) = streamed(vec![Ok(form(&[], ("b.txt", "x/y", b"b")))], false);
+    let answer = routes.upload(&waiting, &state).await;
+    assert_eq!(answer.status(), 503);
+    assert_eq!(answer.headers().get("retry-after").unwrap(), "1");
+    assert_eq!(
+        polls.load(Ordering::SeqCst),
+        0,
+        "a waiting upload reads nothing"
+    );
+    // The holder leaves: its slot comes free, and the next upload runs.
+    holder.abort();
+    let _ = holder.await;
+    let (next, _) = streamed(vec![Ok(form(&[], ("c.txt", "x/y", b"c")))], false);
+    assert_eq!(routes.upload(&next, &state).await.status(), 201);
 }

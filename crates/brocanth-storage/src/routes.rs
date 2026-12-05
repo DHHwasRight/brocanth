@@ -36,8 +36,28 @@
 //! * **The upload passes the CSRF check, and a form needs no script for it.**
 //!   `middleware-csrf` reads its token from a urlencoded body or a header,
 //!   never from a multipart body. The [`CsrfLift`] hook runs before the
-//!   check, reads the form's token field out of an upload to `{path}`, and
-//!   puts it in the header the check reads. The check itself is unchanged.
+//!   check, reads the form's fields up to the first file part, and puts the
+//!   token field in the header the check reads. The check itself is
+//!   unchanged. So the token field comes before the file input: a token
+//!   after the file is not read, and the check answers `403` with a
+//!   `help:` line that says so. The body is read once, so the lift leaves
+//!   what it read for the upload (`docs/object-storage.md` D83).
+//! * **An upload streams to the store.** The server collects no body for
+//!   `POST {path}`: [`FileRoutes::plan_uploads`] registers a body plan of
+//!   `max_bytes` and 64 KiB for the fields, with
+//!   [`RoutesConfig::upload_timeout`] as its total time. The file part goes
+//!   to [`Storage::put_stream`] (or `put_stream_at`) as it arrives, so an
+//!   upload of any size holds a bounded amount of memory, and
+//!   `[server] max_body_bytes` does not cap it. At most
+//!   [`MAX_STREAM_BYTES`](crate::MAX_STREAM_BYTES), 5 GiB (D82, D87). The
+//!   guard runs before the first byte of the file is read. The text fields
+//!   before and after the file are kept (64 KiB in all); another file part
+//!   is read and dropped.
+//! * **A few uploads at a time.** An upload takes one of
+//!   [`RoutesConfig::uploads`] (8 by default) before it reads its file, and
+//!   waits for one when all are taken: a waiting upload reads nothing. One
+//!   that waits past [`UploadSlots::wait`] is a `503` with `Retry-After`
+//!   (D80).
 //! * **What is served inline is what the bytes are.** The type comes from
 //!   the store, which sniffed it. Anything that is not a recognised image
 //!   is an attachment of type `application/octet-stream`, with `nosniff`
@@ -96,17 +116,25 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use brocanth::plugin_api::PluginError;
-use brocanth::plugin_body::{Body, BodyStream, Chunk, StreamError};
+use brocanth::plugin_body::{
+    Body, BodyPlan, BodyPlans, BodyStream, Chunk, RequestBody, StreamError, BODY_TOTAL,
+};
 use brocanth::plugin_hooks::{AsyncRequestHook, Flow, Request, RequestState, Response};
-use brocanth_input::multipart::{self, Limits, Multipart};
+use brocanth::routing::Verb;
+use brocanth_input::multipart::{self, FileHead, Limits};
 
 use crate::bucket::{ByteRange, ByteStream};
 use crate::error::StorageError;
 use crate::key::ObjectKey;
 use crate::meta::{attachment, ContentType, Filename, ObjectInfo};
 use crate::spec::{VariantFormat, VariantSpec};
-use crate::storage::Storage;
+use crate::storage::{Storage, MAX_STREAM_BYTES};
 use crate::token::{now, FileToken, FileTokens, UnixTime};
+
+mod upload;
+
+use self::upload::{Back, FileBody, Handback, Incoming, Lifted, Outcome, Part, Stop, FIELD_BYTES};
+pub use self::upload::{UploadSlots, DEFAULT_MAX_CONCURRENT_UPLOADS, DEFAULT_SLOT_WAIT};
 
 type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -116,12 +144,24 @@ pub struct RoutesConfig {
     /// Where the routes answer: uploads at `{path}`, files at
     /// `{path}/{address}`.
     pub path: String,
-    /// The largest file accepted, in bytes.
+    /// The largest file accepted, in bytes. At most
+    /// [`MAX_STREAM_BYTES`](crate::MAX_STREAM_BYTES), 5 GiB. The upload
+    /// streams, so `[server] max_body_bytes` does not cap it.
     pub max_bytes: usize,
-    /// The server's request body cap, `[server] max_body_bytes`. A
-    /// `max_bytes` above it is refused at start: the server would cut the
-    /// upload off with a 413 first. `None` skips the check.
+    /// Not read. The upload streams under its own body plan
+    /// ([`FileRoutes::plan_uploads`]), so the server's cap no longer bounds
+    /// it.
+    #[deprecated(
+        note = "the upload streams under its own body plan: remove this field, and add \
+                `.with_body_plans(app.core.body_plans().clone())` to the server in src/main.rs"
+    )]
     pub server_max_body: Option<usize>,
+    /// How long one upload's body may take in all: the total timeout of
+    /// its body plan. One hour by default; 5 GiB in an hour needs about
+    /// 12 Mbit/s. A body that sends nothing for 30 seconds stops before.
+    pub upload_timeout: Duration,
+    /// The uploads in flight at once. A clone shares them.
+    pub uploads: UploadSlots,
     /// The multipart field that holds the file.
     pub field: String,
     /// Serve a file to a request with no token.
@@ -210,9 +250,12 @@ pub const MAX_SIGNED_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 /// go; when none has expired, all go. A URL is about a kilobyte.
 const SIGNED_CACHE_ENTRIES: usize = 4096;
 
-/// The largest file by default: 2 MiB, well under the server's default
-/// request body cap of 16 MiB.
+/// The largest file by default: 2 MiB.
 pub const DEFAULT_MAX_BYTES: usize = 2 * 1024 * 1024;
+
+/// How long one upload may take by default: one hour
+/// ([`BODY_TOTAL`](brocanth::plugin_body::BODY_TOTAL)).
+pub const DEFAULT_UPLOAD_TIMEOUT: Duration = BODY_TOTAL;
 
 pub use crate::spec::DEFAULT_THUMB_SIZES;
 
@@ -221,7 +264,10 @@ impl Default for RoutesConfig {
         Self {
             path: "/files".to_string(),
             max_bytes: DEFAULT_MAX_BYTES,
+            #[allow(deprecated)]
             server_max_body: None,
+            upload_timeout: DEFAULT_UPLOAD_TIMEOUT,
+            uploads: UploadSlots::default(),
             field: "file".to_string(),
             public: false,
             thumbnails: true,
@@ -349,7 +395,7 @@ impl FileRoutes {
     ///
     /// # Errors
     /// The path does not start with `/`, a limit is zero, or `max_bytes` is
-    /// above `server_max_body`.
+    /// above [`MAX_STREAM_BYTES`](crate::MAX_STREAM_BYTES).
     pub fn new(
         store: Arc<dyn Storage>,
         tokens: FileTokens,
@@ -370,12 +416,24 @@ impl FileRoutes {
                  help: set it to the largest file you take, in bytes",
             ));
         }
-        if let Some(cap) = config.server_max_body.filter(|cap| config.max_bytes > *cap) {
+        if config.max_bytes as u64 > MAX_STREAM_BYTES {
             return Err(PluginError::new(format!(
-                "[storage_routes] max_bytes is {}, above the server's request body cap of {cap} bytes, so a file that large gets 413 before it reaches the routes\n\
-                 help: lower `max_bytes` under [storage_routes] to at most {cap}, or raise `max_body_bytes` under [server]",
+                "[storage_routes] max_bytes is {}, above the ceiling of {MAX_STREAM_BYTES} bytes (5 GiB): S3 copies at most that much to publish a streamed upload\n\
+                 help: set `max_bytes` under [storage_routes] to at most {MAX_STREAM_BYTES}",
                 config.max_bytes
             )));
+        }
+        if config.uploads.size() == 0 {
+            return Err(PluginError::new(
+                "[storage_routes] max_concurrent_uploads is 0, so no upload ever starts\n\
+                 help: set `max_concurrent_uploads` under [storage_routes] to the uploads you take at once, such as 8",
+            ));
+        }
+        if config.upload_timeout < Duration::from_secs(1) {
+            return Err(PluginError::new(
+                "[storage_routes] upload_timeout is under one second, so every upload times out\n\
+                 help: set `upload_timeout` under [storage_routes] to a number of seconds, such as 3600",
+            ));
         }
         if config.thumbnails && config.thumb_sizes.is_empty() {
             return Err(PluginError::new(
@@ -513,13 +571,38 @@ impl FileRoutes {
         Limits {
             file_bytes: max,
             // The file, plus room for the text fields and the boundaries.
-            total_bytes: max.saturating_add(64 * 1024),
+            total_bytes: max.saturating_add(FIELD_BYTES),
             parts: 16,
             ..Limits::DEFAULT
         }
     }
 
+    /// The body plan of the upload: `POST {path}`, at most `max_bytes` and
+    /// 64 KiB for the fields and the boundaries, in at most
+    /// [`RoutesConfig::upload_timeout`] (D79, D80).
+    pub fn body_plan(&self) -> BodyPlan {
+        BodyPlan::new(
+            Verb::Post,
+            self.inner.config.path.clone(),
+            self.limits().total_bytes as u64,
+        )
+        .total(self.inner.config.upload_timeout)
+    }
+
+    /// Adds [`FileRoutes::body_plan`] to `plans`, so the server streams the
+    /// upload's body to the route and does not collect it. Call it from the
+    /// plugin, with `Lifecycle::body_plans`. Without it the upload still
+    /// works, under the server's `max_body`.
+    pub fn plan_uploads(&self, plans: &BodyPlans) {
+        plans.add(self.body_plan());
+    }
+
     /// Answers one upload. The request is a `POST` to the upload path.
+    ///
+    /// The guard first, then an upload slot: neither reads a byte. Then
+    /// the body as it arrives, from where the CSRF lift stopped. The first
+    /// file part in the field goes to the store as a stream; the text
+    /// fields before and after it are kept; any other file is dropped.
     pub async fn upload(&self, request: &Request, state: &RequestState) -> Response {
         let config = &self.inner.config;
         if !self.inner.guard.may_upload(request, state).await {
@@ -529,51 +612,52 @@ impl FileRoutes {
                  help: the application decides who may upload in its UploadGuard",
             );
         }
-        let sent = match read_multipart(request, self.limits()) {
-            Ok(sent) => sent,
+        let boundary = match boundary_of(request) {
+            Ok(boundary) => boundary,
             Err(answer) => return *answer,
         };
-        let Some(file) = sent.file(&config.field) else {
+        let owner = self.inner.guard.uploader(request, state).await;
+        let Some(_slot) = config.uploads.take().await else {
+            return busy(&config.uploads);
+        };
+        let mut incoming = match Lifted::take(request) {
+            Some(lifted) => lifted,
+            None => match Incoming::of(request, &boundary, self.limits()) {
+                Ok(incoming) => incoming,
+                Err(fault) => return plain(fault.status(), &fault.to_string()),
+            },
+        };
+        let mut stored: Option<ObjectKey> = None;
+        loop {
+            match incoming.next().await {
+                Ok(Part::File(head)) if stored.is_none() && head.name() == config.field => {
+                    match self.store_file(head, incoming, owner.clone()).await {
+                        Ok((back, key)) => {
+                            incoming = back;
+                            stored = Some(key);
+                        }
+                        Err(answer) => return *answer,
+                    }
+                }
+                Ok(Part::End) => break,
+                // A field is kept; the bytes of any other file are dropped.
+                Ok(_) => {}
+                Err(stop) => {
+                    self.forget(stored).await;
+                    return stopped(&stop);
+                }
+            }
+        }
+        let Some(key) = stored else {
             return plain(
                 400,
                 &format!("the form has no file in the `{}` field", config.field),
             );
         };
-        if file.is_empty() {
-            return plain(400, "the file is empty");
-        }
-        let mut about = ObjectInfo::new();
-        if let Some(name) = file.filename() {
-            about = about.with_filename(name);
-        }
-        if let Some(declared) = file.declared_type() {
-            about = about.with_declared_type(declared);
-        }
-        if let Some(owner) = self.inner.guard.uploader(request, state).await {
-            about = about.with_owner(owner);
-        }
-        let stored = if config.dedupe {
-            self.inner.store.put(file.bytes(), &about).await
-        } else {
-            // An address of its own: see the module header.
-            match ObjectKey::random() {
-                Ok(key) => self
-                    .inner
-                    .store
-                    .put_at(&key, file.bytes(), &about)
-                    .await
-                    .map(|()| key),
-                Err(e) => Err(e),
-            }
-        };
-        let key = match stored {
-            Ok(key) => key,
-            Err(e) => return failed(&e),
-        };
         let token = self.inner.tokens.issue(&key);
         let hex = key.to_hex();
         let location = format!("{}/{hex}?token={}", config.path, token.as_str());
-        match sent.field("return_to").filter(|to| is_local(to)) {
+        match incoming.field("return_to").filter(|to| is_local(to)) {
             Some(to) => {
                 // The query goes before a fragment: after it, the browser
                 // keeps it on the client and the page never reads it.
@@ -589,6 +673,81 @@ impl FileRoutes {
                 set(&mut answer, http::header::LOCATION, &location);
                 answer
             }
+        }
+    }
+
+    /// Streams one file part to the store, and gives the body back at its
+    /// end with the address. An empty file stores nothing. A body that
+    /// stops inside the file leaves nothing (the store aborts, D78).
+    async fn store_file(
+        &self,
+        head: FileHead,
+        mut incoming: Incoming,
+        owner: Option<String>,
+    ) -> Result<(Incoming, ObjectKey), Refusal> {
+        let config = &self.inner.config;
+        let first = match incoming.next().await {
+            Ok(Part::Bytes(bytes)) => bytes,
+            Ok(_) => return Err(refuse(400, "the file is empty")),
+            Err(stop) => return Err(Box::new(stopped(&stop))),
+        };
+        let mut about = ObjectInfo::new();
+        if let Some(name) = head.filename() {
+            about = about.with_filename(name);
+        }
+        if let Some(declared) = head.declared_type() {
+            about = about.with_declared_type(declared);
+        }
+        if let Some(owner) = owner {
+            about = about.with_owner(owner);
+        }
+        let back: Back = Arc::default();
+        let body: ByteStream = Box::pin(FileBody::new(incoming, first, Arc::clone(&back)));
+        let limit = config.max_bytes as u64;
+        let store = &self.inner.store;
+        let stored = if config.dedupe {
+            store.put_stream(body, &about, limit).await
+        } else {
+            // An address of its own: see the module header.
+            match ObjectKey::random() {
+                Ok(key) => store
+                    .put_stream_at(&key, body, &about, limit)
+                    .await
+                    .map(|()| key),
+                Err(e) => Err(e),
+            }
+        };
+        let handback = back
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        let Some(Handback { incoming, outcome }) = handback else {
+            // The store still holds the body, so it cannot be read on.
+            self.forget(stored.ok()).await;
+            return Err(refuse(500, "the file store failed; try again"));
+        };
+        match (stored, outcome) {
+            (Ok(key), Outcome::Ended) => Ok((incoming, key)),
+            (stored, Outcome::Stopped(stop)) => {
+                self.forget(stored.ok()).await;
+                Err(Box::new(stopped(&stop)))
+            }
+            (Err(e), _) => Err(Box::new(failed(&e))),
+            // Stored before the file ended: the store read less than the
+            // client sent, so the object is not the file.
+            (Ok(key), Outcome::Dropped) => {
+                self.forget(Some(key)).await;
+                Err(refuse(500, "the file store failed; try again"))
+            }
+        }
+    }
+
+    /// Deletes an object this upload stored at an address of its own, when
+    /// the upload fails after the store. A deduped address may be another
+    /// upload's too, so it stays.
+    async fn forget(&self, key: Option<ObjectKey>) {
+        if let (Some(key), false) = (key, self.inner.config.dedupe) {
+            let _ = self.inner.store.delete(&key).await;
         }
     }
 
@@ -932,6 +1091,7 @@ impl AsyncRequestHook for FileRoutes {
             let path = request.uri().path();
             if path.trim_end_matches('/') == self.inner.config.path {
                 if request.method() == http::Method::POST {
+                    collected_as_stream(request);
                     return Ok(Flow::respond(self.upload(request, state).await));
                 }
                 // `GET {path}` is the application's: a page may list files.
@@ -961,34 +1121,47 @@ pub struct CsrfLift {
 impl CsrfLift {
     /// Does the copy on one request. Changes nothing when the request is not
     /// a multipart `POST` to the upload path, when the header is already
-    /// there, or when the form has no such field.
-    pub fn lift(&self, request: &mut Request) {
+    /// there, or when no token field comes before the first file part.
+    ///
+    /// It reads the body up to the first file part: the fields, 64 KiB at
+    /// most. It leaves what it read in the request, and the upload goes on
+    /// from there. A fault in that part waits for the upload, which answers
+    /// it after the guard.
+    pub async fn lift(&self, request: &mut Request) {
         let config = &self.routes.inner.config;
         if request.method() != http::Method::POST
             || request.uri().path().trim_end_matches('/') != config.path
             || request.headers().contains_key(config.csrf_header.as_str())
+            || request.extensions().get::<Lifted>().is_some()
         {
             return;
         }
-        // A file past `max_bytes` still lets its token through: the upload
-        // hook then answers 413, which says more than the CSRF check's 403.
-        let limits = self.routes.limits();
-        let limits = Limits {
-            file_bytes: limits.total_bytes,
-            ..limits
-        };
-        let Ok(sent) = read_multipart_fields(request, limits) else {
+        let Ok(boundary) = boundary_of(request) else {
             return;
         };
-        let Some(token) = sent.field(&config.csrf_field) else {
+        collected_as_stream(request);
+        let Ok(mut incoming) = Incoming::of(request, &boundary, self.routes.limits()) else {
             return;
         };
-        if let (Ok(name), Ok(value)) = (
-            http::HeaderName::from_bytes(config.csrf_header.as_bytes()),
-            http::HeaderValue::from_str(token),
-        ) {
-            request.headers_mut().insert(name, value);
+        loop {
+            match incoming.next().await {
+                Ok(Part::File(head)) => {
+                    incoming.hold(head);
+                    break;
+                }
+                Ok(Part::Field) => {}
+                Ok(_) | Err(_) => break,
+            }
         }
+        if let Some(token) = incoming.field(&config.csrf_field) {
+            if let (Ok(name), Ok(value)) = (
+                http::HeaderName::from_bytes(config.csrf_header.as_bytes()),
+                http::HeaderValue::from_str(token),
+            ) {
+                request.headers_mut().insert(name, value);
+            }
+        }
+        request.extensions_mut().insert(Lifted::new(incoming));
     }
 }
 
@@ -998,9 +1171,26 @@ impl AsyncRequestHook for CsrfLift {
         request: &'a mut Request,
         _state: &'a mut RequestState,
     ) -> BoxFuture<'a, Result<Flow, PluginError>> {
-        self.lift(request);
-        Box::pin(async { Ok(Flow::Continue) })
+        Box::pin(async move {
+            self.lift(request).await;
+            Ok(Flow::Continue)
+        })
     }
+}
+
+/// Moves a collected body into the stream it would have been, with no
+/// copy, so one reader serves a planned request and one that is not. A
+/// request that already has a stream, or a body the lift read, keeps it.
+fn collected_as_stream(request: &mut Request) {
+    if request.extensions().get::<RequestBody>().is_some()
+        || request.extensions().get::<Lifted>().is_some()
+    {
+        return;
+    }
+    let body = std::mem::take(request.body_mut());
+    request
+        .extensions_mut()
+        .insert(RequestBody::from_boxed(RequestBody::once(body)));
 }
 
 fn boundary_of(request: &Request) -> Result<String, Refusal> {
@@ -1021,16 +1211,28 @@ fn boundary_of(request: &Request) -> Result<String, Refusal> {
         .ok_or_else(|| refuse(400, "the content type names no boundary"))
 }
 
-fn read_multipart(request: &Request, limits: Limits) -> Result<Multipart, Refusal> {
-    let boundary = boundary_of(request)?;
-    Multipart::parse_with(request.body(), &boundary, limits)
-        .map_err(|fault| refuse(fault.status(), &fault.to_string()))
+/// The answer to a body that stopped. The rest of the body is unread, so
+/// the connection closes.
+fn stopped(stop: &Stop) -> Response {
+    let (status, said) = stop.said();
+    let mut answer = plain(status, &said);
+    set(&mut answer, http::header::CONNECTION, "close");
+    answer
 }
 
-fn read_multipart_fields(request: &Request, limits: Limits) -> Result<Multipart, Refusal> {
-    let boundary = boundary_of(request)?;
-    Multipart::fields_only(request.body(), &boundary, limits)
-        .map_err(|fault| refuse(fault.status(), &fault.to_string()))
+/// `503` when no upload slot came free in time (D80, D100).
+fn busy(slots: &UploadSlots) -> Response {
+    let wait = slots.wait_time().as_secs().max(1);
+    let mut answer = plain(
+        503,
+        &format!(
+            "all {} upload slots are taken, and none came free in {wait} s\n\
+             help: try again in a moment, or raise `max_concurrent_uploads` under [storage_routes]",
+            slots.size()
+        ),
+    );
+    set(&mut answer, http::header::RETRY_AFTER, &wait.to_string());
+    answer
 }
 
 /// A refusal, boxed: a `Response` is large, and most results are `Ok`.

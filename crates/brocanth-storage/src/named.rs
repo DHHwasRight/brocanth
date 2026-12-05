@@ -71,6 +71,8 @@ pub const RESERVED: &[&str] = &[
     // `src/modules/storage_routes.rs`, not keys of the section, so a store
     // may be called `public`.
     "max_bytes",
+    "upload_timeout",
+    "max_concurrent_uploads",
     "dedupe",
     "thumb_sizes",
     "formats",
@@ -306,6 +308,14 @@ mod routes {
             }
         }
 
+        /// Adds the upload's body plan of every store's routes to `plans`
+        /// ([`FileRoutes::plan_uploads`]).
+        pub fn plan_uploads(&self, plans: &brocanth::plugin_body::BodyPlans) {
+            for routes in self.routes.iter() {
+                routes.plan_uploads(plans);
+            }
+        }
+
         /// The CSRF lift of every store's routes, as one hook.
         pub fn csrf_lift(&self) -> AnyLift {
             AnyLift {
@@ -345,10 +355,12 @@ mod routes {
             request: &'a mut Request,
             _state: &'a mut RequestState,
         ) -> BoxFuture<'a, Result<Flow, PluginError>> {
-            for lift in self.lifts.iter() {
-                lift.lift(request);
-            }
-            Box::pin(async { Ok(Flow::Continue) })
+            Box::pin(async move {
+                for lift in self.lifts.iter() {
+                    lift.lift(request).await;
+                }
+                Ok(Flow::Continue)
+            })
         }
     }
 }

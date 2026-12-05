@@ -67,7 +67,7 @@ use brocanth::plugin_hooks::{
     RequestState, Response, ResponseHead, ResponseHook,
 };
 
-use crate::form_field;
+use crate::{form_field, text};
 
 /// The width of a token: 256 bits, the same as every other secret in this
 /// workspace mints.
@@ -454,6 +454,11 @@ impl Hook {
                 self.config.field
             ),
         };
+        self.refuse_with(why, how)
+    }
+
+    /// The 403, with what to do next.
+    fn refuse_with(&self, why: &str, how: String) -> Flow {
         let mut response = Response::new(Body::from(format!("{why}\nhelp: {how}\n").into_bytes()));
         *response.status_mut() = http::StatusCode::FORBIDDEN;
         response.headers_mut().insert(
@@ -492,6 +497,18 @@ impl RequestHook for Hook {
             return Ok(Flow::Continue);
         }
         let Some(sent) = self.submitted(request) else {
+            if is_multipart(request) {
+                // An upload reads its body once, as it arrives, so the
+                // token is read only before the file
+                // (`docs/object-storage.md` D83).
+                return Ok(self.refuse_with(
+                    "this multipart request carried no CSRF token before its first file part",
+                    format!(
+                        "put the `{}` field before the file input in the form: a token after the file is not read",
+                        self.config.field
+                    ),
+                ));
+            }
             return Ok(self.refuse("this request carried no CSRF token"));
         };
         let Some(held) = held else {
@@ -563,6 +580,18 @@ fn safe(method: &http::Method) -> bool {
         *method,
         http::Method::GET | http::Method::HEAD | http::Method::OPTIONS | http::Method::TRACE
     )
+}
+
+/// Whether the body is `multipart/form-data`: an upload, whose token the
+/// upload route lifts from the fields before the first file part.
+fn is_multipart(request: &Request) -> bool {
+    text(request.headers(), http::header::CONTENT_TYPE).is_some_and(|kind| {
+        kind.split(';')
+            .next()
+            .unwrap_or(kind)
+            .trim()
+            .eq_ignore_ascii_case("multipart/form-data")
+    })
 }
 
 /// One cookie out of the request.
@@ -851,6 +880,39 @@ mod tests {
     fn a_post_with_no_token_is_refused() {
         let (flow, _) = run(&hook(), form(Some(&token()), None));
         assert_eq!(status(&flow), Some(http::StatusCode::FORBIDDEN));
+    }
+
+    /// An upload reads its token only before the file, so the refusal of
+    /// a multipart post says where the field goes.
+    #[test]
+    fn a_multipart_post_with_no_token_says_to_put_it_before_the_file() {
+        let jar = format!("__Host-csrf_token={}", token());
+        let upload = request(
+            http::Method::POST,
+            "/files",
+            &[
+                ("content-type", "multipart/form-data; boundary=b"),
+                ("cookie", &jar),
+            ],
+            "",
+        );
+        let (flow, _) = run(&hook(), upload);
+        let Flow::Respond(response) = flow else {
+            panic!("a multipart post with no token passed");
+        };
+        assert_eq!(response.status(), http::StatusCode::FORBIDDEN);
+        let said = String::from_utf8(response.body().buffered().unwrap().to_vec()).unwrap();
+        assert!(
+            said.contains("help: put the `_csrf_token` field before the file input"),
+            "{said}"
+        );
+        // A urlencoded form keeps its message.
+        let (flow, _) = run(&hook(), form(Some(&token()), None));
+        let Flow::Respond(response) = flow else {
+            panic!("a form with no token passed");
+        };
+        let said = String::from_utf8(response.body().buffered().unwrap().to_vec()).unwrap();
+        assert!(!said.contains("file input"), "{said}");
     }
 
     #[test]
