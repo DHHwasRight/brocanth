@@ -62,7 +62,9 @@ An option is set at build time in `src/modules/storage_index.rs`. A setting is r
 - **`storage-reconcile`**, with [`commands`](commands.md): reports the
   objects with no row and the rows with no object; `--apply` adds the
   missing rows (owner unknown), `--prune` deletes the dangling ones,
-  `--store NAME` picks one store.
+  `--store NAME` picks one store. For a bucket it also reports the staging
+  uploads under `incoming/` older than a day, which a process that stopped
+  mid-upload left, and `--apply` deletes them.
 - **Claims and `storage-sweep`.** When a record takes a file, call
   `index.claim(store, &key)` in the same request; `false` means the file
   is gone, and the user uploads again. With `[storage_index] sweep_after`

@@ -63,6 +63,10 @@ Which settings the default store gets follows its own backend: a project
 with a disk default and `storage-s3@public` writes `downloads` under
 `[storage_routes.public]`, and not under `[storage_routes]`.
 
+`upload_timeout` and `max_concurrent_uploads` are the default store's: the
+named stores' uploads share the one set of slots, so the bound holds for
+the whole process. Each store's upload streams under its own `max_bytes`.
+
 The thumbnails, `dedupe` and the formats are the default store's. A
 thumbnail lives in the store of its object. With [`image`](image.md),
 `crate::plugins::image::src_in(ctx, "public", &key, size, format)` links a
@@ -73,9 +77,25 @@ thumbnail at the path that store's routes answer at.
 - `POST /files` takes a `multipart/form-data` form and stores its `file`
   part. It answers `303` to the form's `return_to` field with `?file=` and
   `&token=` added, or `201` with the address when there is no `return_to`.
+- The upload streams. The server does not collect its body: the route
+  reads it as it arrives and puts the file part in the store as a stream,
+  so a file of any size up to `max_bytes` holds a bounded amount of memory
+  (about 2 MiB on a disk, 15 MiB on a bucket). `max_bytes` goes up to
+  5 GiB, and `[server] max_body_bytes` does not cap it. A body past
+  `max_bytes` is a `413` when the route reaches that byte; nothing is
+  stored.
+- Put the CSRF token field before the file input in a form. The `lift`
+  hook reads the fields up to the first file; a token after the file is a
+  `403` with a `help:` line that says so. A fetch caller that sends the
+  header has no such rule.
+- At most `max_concurrent_uploads` uploads (8) run at once. The next one
+  waits and reads nothing; one that waits 30 s is a `503` with
+  `Retry-After`. `upload_timeout` (one hour) bounds one upload, and a body
+  that sends nothing for 30 s stops before.
 - `GET /files/{address}?token=` serves the file. The token comes from
   `FileStore::tokens`, which your page calls after your policy allowed the
-  read. Without a valid token the answer is `403`.
+  read. Without a valid token the answer is `403`. The file streams, one
+  `Range` answers `206`, and `HEAD` reads no byte.
 - With [`storage-thumbnails`](storage-thumbnails.md), `&thumb=WxH` serves a
   thumbnail in a size that `thumb_sizes` lists. Any other size is a `400`.
 - With [`image`](image.md), `&fmt=webp` beside `&thumb=` converts the
@@ -189,7 +209,9 @@ Section `[storage_routes]`, the plugin's instance name, not the module key. Envi
 
 | Key | Kind | File value | Flag | Help |
 |---|---|---|---|---|
-| `max_bytes` | integer | `2097152` | `--storage_routes.max_bytes` | The largest file accepted, in bytes. At most `[server] max_body_bytes` (16 MiB by default): a larger value stops the start, because the server would refuse the upload first. |
+| `max_bytes` | integer | `2097152` | `--storage_routes.max_bytes` | The largest file accepted, in bytes. At most 5368709120 (5 GiB). The upload streams to the store as it arrives, so a large value costs no memory, and `max_body_bytes` under [server] does not cap it. |
+| `upload_timeout` | integer | `3600` | `--storage_routes.upload_timeout` | Seconds one upload may take in all. 5 GiB in an hour needs about 12 Mbit/s: raise it for larger files on slow lines. An upload that sends nothing for 30 seconds stops before. |
+| `max_concurrent_uploads` | integer | `8` | `--storage_routes.max_concurrent_uploads` | Uploads in flight at once; the next one waits for a slot. Each upload to a bucket holds about 15 MiB of parts. One that waits more than 30 seconds for a slot gets 503 with Retry-After. |
 | `dedupe` | bool | `false` | `--storage_routes.dedupe` | Store identical uploads once, at their content address. Off, each upload has an address of its own. On, a delete removes the file for every holder: count the references before you delete. |
 | `thumb_sizes` | list | `["150x150t", "300x200", "600x600f"]` | `--storage_routes.thumb_sizes` | With [`storage-thumbnails`](storage-thumbnails.md) only. The only sizes `?thumb=` may ask for; any other is a 400. |
 | `downloads` | text | `"proxy"` | `--storage_routes.downloads` | With [`storage-s3`](storage-s3.md), [`storage-gcs`](storage-gcs.md) or [`storage-azure`](storage-azure.md) only. `"proxy"` sends the bytes from this process; `"redirect"` answers 307 to a signed URL of the bucket. |

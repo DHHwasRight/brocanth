@@ -68,6 +68,19 @@ anything else as an attachment of type `application/octet-stream`. A new
 upload of a non-image also stores `Content-Disposition: attachment` on the
 object. Keep the bucket private.
 
+**Large uploads.** An upload streams to the bucket: up to 5 MiB in one
+request, then in 5 MiB parts, two in flight, so a put holds about 15 MiB
+whatever the size. A put with a content address goes to
+`incoming/<seconds>-<random>` first, then is copied create-only to its
+address and the staging object deleted. `max_object_bytes` goes up to
+5 GiB, one ceiling for every backend. A process that stops in the middle
+leaves parts no listing shows, or a staging object. Set a lifecycle rule
+on the bucket, with the bucket's own tools: abort incomplete multipart
+uploads after 1 day, and delete objects with the prefix `incoming/`
+(inside `prefix`) at age 1. The application never writes the bucket's
+policy. With [`storage-index`](storage-index.md), `storage-reconcile
+--apply` deletes staging objects older than a day too.
+
 **Credentials.** A service-account key in JSON, read from a file with
 `--storage.credentials_file`, or none: then the application default
 credentials answer (`GOOGLE_APPLICATION_CREDENTIALS`, `gcloud`, the
@@ -93,7 +106,7 @@ All under `[storage]`.
 | `endpoint` | text | `""` | `--storage.endpoint` | An emulator's URL. Empty means Google. |
 | `prefix` | text | `""` | `--storage.prefix` | A folder inside the bucket. |
 | `probe` | bool | `true` | `--storage.probe` | Check the bucket and the credentials before the server listens. |
-| `max_object_bytes` | integer | `67108864` | `--storage.max_object_bytes` | The largest object stored, in bytes. |
+| `max_object_bytes` | integer | `67108864` | `--storage.max_object_bytes` | The largest object stored, in bytes. At most 5368709120 (5 GiB): a larger value is held at it. |
 
 ## Read more
 

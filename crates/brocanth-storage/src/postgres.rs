@@ -15,10 +15,13 @@
 //! Postgres offers two ways to hold a blob and they are not close.
 //!
 //! **A large object** (`pg_largeobject`) streams, seeks, and goes past a
-//! gigabyte. All three are worth nothing here. [`Storage`] takes `&[u8]` and
-//! answers `Vec<u8>`, so there is no streaming to do and no offset to seek
-//! to: the whole value is materialised in memory at both ends before it
-//! reaches this crate and after it leaves. What a large object *costs* is
+//! gigabyte. None of the three is worth its cost here. [`Storage`] streams
+//! now ([`Storage::put_stream`], [`Storage::open`]), but this backend keeps
+//! the buffered defaults: a stream is collected under the cap below, one
+//! value at a time, and [`Storage::streams`] answers `false`
+//! (`docs/object-storage.md` D76). A project with files past the cap
+//! wants an object store, which streams in a bounded memory up to 5 GiB.
+//! What a large object *costs* is
 //! severe. It lives in one cluster-wide system table rather than in the
 //! objects table, so row-level security, a per-table grant and a `pg_dump` of
 //! one schema all stop applying to it. It is referenced by an OID, and
@@ -35,7 +38,7 @@
 //! rather than half of one. Its ceiling is one gigabyte per value.
 //!
 //! So: `bytea`, and the ceiling is not the reason to pick the other one,
-//! because the trait's own signature imposes a lower one.
+//! because the memory this backend holds per value imposes a lower one.
 //!
 //! # The ceiling this backend imposes, and why it is not a gigabyte
 //!
@@ -49,11 +52,10 @@
 //! the same in reverse, and every concurrent request pays it again. At the
 //! hard limit one upload is three gigabytes of transient memory and a protocol
 //! message at the edge of what the wire format can describe. Thirty-two
-//! mebibytes covers an avatar, a logo, a photograph and a contract, which is
-//! what a `Vec<u8>`-shaped trait is for; two hundred and fifty-six is where
-//! this backend stops pretending, and a store that needs more than that per
-//! object wants an object store and a streaming trait, not a bigger number
-//! here.
+//! mebibytes covers an avatar, a logo, a photograph and a contract; two
+//! hundred and fifty-six is where this backend stops pretending, and a
+//! store that needs more than that per object wants an object store, which
+//! streams, not a bigger number here.
 //!
 //! The limit is checked before the statement runs, so an oversized object
 //! never reaches the server and the refusal is a [`StorageError::TooLarge`]

@@ -72,6 +72,19 @@ user delegation key and signs with it: give that identity the Storage Blob
 Delegator role too. A SAS credential (`AZURE_STORAGE_SAS_KEY`) cannot sign
 another SAS: the start check of a redirecting store says so.
 
+**Large uploads.** An upload streams to the container: up to 5 MiB in one
+request, then in 5 MiB blocks, two in flight, so a put holds about 15 MiB
+whatever the size. A put with a content address goes to
+`incoming/<seconds>-<random>` first, then is copied create-only to its
+address and the staging blob deleted. `max_object_bytes` goes up to
+5 GiB, one ceiling for every backend. A process that stops in the middle
+leaves blocks that expire on their own after 7 days, or a staging blob.
+Set a lifecycle management rule on the storage account, with its own
+tools: delete blobs with the prefix `<container>/incoming/` (inside
+`prefix`) 1 day after their last change. The application never writes
+the account's policy. With [`storage-index`](storage-index.md),
+`storage-reconcile --apply` deletes staging blobs older than a day too.
+
 **Credentials.** The account key, read from a file with
 `--storage.access_key_file`, or none: then the Azure credential chain
 answers (the `AZURE_*` variables, a client secret, an AKS workload
@@ -104,7 +117,7 @@ All under `[storage]`.
 | `endpoint` | text | `""` | `--storage.endpoint` | The account's URL, for an emulator. Empty means `https://<account>.blob.core.windows.net`. |
 | `prefix` | text | `""` | `--storage.prefix` | A folder inside the container. |
 | `probe` | bool | `true` | `--storage.probe` | Check the container and the credentials before the server listens. |
-| `max_object_bytes` | integer | `67108864` | `--storage.max_object_bytes` | The largest object stored, in bytes. |
+| `max_object_bytes` | integer | `67108864` | `--storage.max_object_bytes` | The largest object stored, in bytes. At most 5368709120 (5 GiB): a larger value is held at it. |
 
 ## Read more
 

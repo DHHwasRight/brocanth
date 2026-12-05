@@ -33,7 +33,7 @@ Read first: `crates/brocanth-storage` (`storage.rs`, `local.rs`,
 | D14 | A bad config fails the start: empty `bucket` at `configure`, a missing bucket or a refused credential at the readiness check before bind. `probe = false` skips the network check. | The error comes at deploy, with a `help:` line, not at the first upload. The flag covers an offline start. |
 | D15 | Metadata (media type, original name) is object metadata on S3 and GCS, a sidecar on a disk, a column in Postgres. Postgres holds no new data. | Owner rule: Postgres only for metadata, and no second database. The object carries what it needs to be served. |
 | D16 | The download route keeps proxying the bytes. Signed URLs exist on the traits; the route does not redirect to one in v1. **Replaced by D28 to D34 (§9) for a store that opts in.** | The route sets `Content-Disposition`, `nosniff` and the CSP that make a hostile upload harmless. A redirect to a bucket loses them unless each URL carries response overrides; that is a design of its own. |
-| D17 | Streaming is in `Bucket` (put and get). `Storage` keeps `&[u8]` and `Vec<u8>`, and gains `get_range` and `signed_url`. | The HTTP edge reads a whole multipart body under `max_body_bytes` (16 MiB) before it calls the store, so a streaming `Storage` would stream nothing today. Code that moves large files uses the `Bucket` it builds. **Replaced by D71 (§13, accepted).** |
+| D17 | Streaming is in `Bucket` (put and get). `Storage` keeps `&[u8]` and `Vec<u8>`, and gains `get_range` and `signed_url`. | The HTTP edge reads a whole multipart body under `max_body_bytes` (16 MiB) before it calls the store, so a streaming `Storage` would stream nothing today. Code that moves large files uses the `Bucket` it builds. **Replaced by D71 (§13, built 2026-12-05).** |
 | D18 | Tests: one conformance suite, run on every backend. Disk always; Postgres, MinIO and fake-gcs-server when their variable is set, like the Postgres tests. | The suite is the definition of a backend. A skip is loud. |
 
 ## 1. What exists
@@ -337,12 +337,15 @@ an upload in parts (it has no XML multipart API). Real GCS has both.
 Built since v1: named stores and the signed redirect (§9), the files
 index and the Files tab (§10), Azure and S3 session tokens (§11), a
 signed URL on Azure and so the redirect (§12.1), an S3 role assumed from
-a key (§12.2), and the files index extras: a sweep for uploads no record
-uses, a change of owner, and a total in the Files tab (§12.3).
+a key (§12.2), the files index extras: a sweep for uploads no record
+uses, a change of owner, and a total in the Files tab (§12.3), and
+streaming through `Storage`, ranged downloads and the streamed upload
+route (§13, built 2026-12-05).
 
-- Streaming through `Storage` and the upload route. Designed in §13
-  (accepted, 2026-12-05). Streaming through `Storage` and ranged
-  downloads are built (phases 1 to 3); the streamed upload route is not.
+Nothing from v1 is deferred now. What §13 left out on purpose is in its
+non-goals (§13.1): resumable uploads, streamed thumbnails, Postgres
+streaming, multi-range answers, and a scaffold for an application's own
+streamed route.
 
 ## 9. Named stores and signed downloads
 
@@ -1182,11 +1185,26 @@ sweep or a change of owner fails with the database's error.
 
 ## 13. Streaming
 
-Status: accepted (2026-12-05). Phases 1 to 7 built (§13.12); phase 8
-is not. It answers the last item of §8:
+Status: accepted and built (2026-12-05), all eight phases (§13.12; ADR
+17 in `PLAN.md`). It answers the last item of §8:
 "Streaming through `Storage` and the upload route". The owner accepted
-the recommended answer to each question of §13.10, so D71 replaces D17. The decisions number on from D70. Code
-references are to `main` at the date above.
+the recommended answer to each question of §13.10, so D71 replaces D17.
+The decisions number on from D70; the build added D90 to D106. Code
+references in §13.0 to §13.11 are to `main` before the build.
+
+What changed from the design as accepted, each with its decision: S3
+keeps a head then a copy for create-only (D90); an Azure copy is done
+when the call returns (D91); Postgres holds six caps, not three (D92);
+the server keeps a stream's `content-length` (D93); the reader is push
+and pull (D94); a stream's faults come at the first bad byte (D95); a
+plan has its own timeouts and is a shared handle (D96, D97); the test
+client streams (D98); the CSRF lift reads the fields before the guard
+(D99); a waiting upload is a 503 after 30 s (D100); the slots are a
+value in the configuration (D101); the generated `main` always hands the
+plans over (D102); `ObjectStorage` holds its limit at 5 GiB (D103); a
+failed upload deletes its own object (D104); `explain` shows the
+settings, not a plan (D105); the staging sweep is a public function
+(D106).
 
 ### 13.0 What buffers today
 
@@ -1640,7 +1658,7 @@ The owner took each recommended answer below (2026-12-05).
 | 5 (built) | Input: `multipart::Reader`; `parse_with` and `fields_only` over it. | the agreement test, byte by byte and in random splits | 8-10 |
 | 6 (built) | Upload route: the plan from `FileRoutes`, `CsrfLift` on the prefix, the streamed upload into `put_stream` and `put_stream_at`, the semaphore, `upload_timeout`, `max_concurrent_uploads`; the generator (settings, `main` line), goldens, `brocanth explain` shows the plan. | route rows for uploads; `upload_memory.rs`; CLI goldens; generated runs of two shapes | 12-14 |
 | 7 (built) | Cleanup: `incoming/` in `storage-reconcile`; `tmp/` sweep at open; AGENTS lifecycle text for S3, GCS, Azure. | reconcile and sweep rows | 5-7 |
-| 8 | Docs: §0 rows, D17 marked replaced, ADR 17 in `PLAN.md`, `docs/modules/storage*.md`, the `storage.rs` module doc, the `postgres.rs` doc. | `docs_check`, `readme` | 3 |
+| 8 (built) | Docs: §0 rows, D17 marked replaced, ADR 17 in `PLAN.md`, `docs/modules/storage*.md`, the `storage.rs` module doc, the `postgres.rs` doc. | `docs_check`, `readme` | 3 |
 | | Total | | 70-88 |
 
 Phases 1 to 3 need no server change and ship first: they give `Storage`
@@ -1788,4 +1806,14 @@ Phase 7 is built (2026-12-05). The backstops of D78:
   a day (S3, GCS), and expire `incoming/` after a day (all three; Azure's
   uncommitted blocks expire in 7 days on their own). Nothing writes a
   bucket policy (question 8).
+
+Phase 8 is built (2026-12-05): this section's status, §0 (D17 replaced),
+§8, ADR 17 in `PLAN.md`, the module pages (`storage`, `storage-routes`,
+`storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`) and the
+`postgres.rs` module doc.
+
+Left open: D91 asks for a check by hand on real Azure, which may answer a
+copy inside one account as `pending`. The design's nightly run of the
+cloud memory rows at 1 GiB (§13.8) is not wired into CI; the tests read
+`BROCANTH_STREAM_MEMORY_MIB` for it.
 

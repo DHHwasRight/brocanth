@@ -68,6 +68,19 @@ anything else as an attachment of type `application/octet-stream`. A new
 upload of a non-image also stores `Content-Disposition: attachment` on the
 object. Keep the bucket private.
 
+**Large uploads.** An upload streams to the bucket: up to 5 MiB in one
+request, then in 5 MiB parts, two in flight, so a put holds about 15 MiB
+whatever the size. A put with a content address goes to
+`incoming/<seconds>-<random>` first, then is copied create-only to its
+address and the staging object deleted. `max_object_bytes` goes up to
+5 GiB, the most one S3 copy takes. A process that stops in the middle
+leaves parts no listing shows, or a staging object. Set a lifecycle rule
+on the bucket, with the bucket's own tools: abort incomplete multipart
+uploads after 1 day, and expire `incoming/` (inside `prefix`) after 1
+day. The application never writes the bucket's policy. With
+[`storage-index`](storage-index.md), `storage-reconcile --apply` deletes
+staging objects older than a day too.
+
 **Credentials.** `access_key_id` and `secret_access_key`, or neither: then
 the AWS credential chain answers (the `AWS_*` variables, a web identity
 token on EKS, the container credentials on ECS, the instance role). The
@@ -127,7 +140,7 @@ All under `[storage]`.
 | `role_duration` | integer | `3600` | `--storage.role_duration` | Seconds one set of the role's credentials lives, from 900 to 43200. |
 | `prefix` | text | `""` | `--storage.prefix` | A folder inside the bucket. |
 | `probe` | bool | `true` | `--storage.probe` | Check the bucket and the credentials before the server listens. |
-| `max_object_bytes` | integer | `67108864` | `--storage.max_object_bytes` | The largest object stored, in bytes. |
+| `max_object_bytes` | integer | `67108864` | `--storage.max_object_bytes` | The largest object stored, in bytes. At most 5368709120 (5 GiB): a larger value is held at it. |
 
 ## Read more
 

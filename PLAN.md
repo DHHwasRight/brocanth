@@ -1085,3 +1085,44 @@ developer's own code, so one copy compiled twice cannot drift, where a
 facade would. The cost: an admin line that reads application state builds
 and fails when it runs. Rejected: a facade of the names the admin's file
 uses (§8.9.1, A).
+
+### ADR 17 — A file streams through `Storage` and through the file routes; a route names its streamed body in a plan.
+
+**Status:** accepted and built (2026-12-05). **Touches:** `brocanth`
+(`BodyPlan`, `BodyPlans`, `RequestStream`, `RequestBody`,
+`Lifecycle::body_plans`), `brocanth-server` (`Server::with_body_plans`,
+the streamed read, the stream's `content-length`), `brocanth-input`
+(`multipart::Reader`), `brocanth-storage` (`Storage::put_stream`,
+`put_stream_at`, `open`, `streams`; `Bucket::copy`; the routes; the
+sweeps), `brocanth-middleware` (the CSRF check's `help:` line for an
+upload), `brocanth-test` (`body_in_chunks`), the generated `main`, and the
+modules `storage-routes`, `storage-s3`, `storage-gcs`, `storage-azure` and
+`storage-index`. Replaces D17 of `docs/object-storage.md`. **Design:**
+`docs/object-storage.md` §13 (D71 to D106).
+
+Before, every path held a whole file in memory, an upload about three
+times: the request body, the multipart copy and the store's copy. The
+server's 16 MiB body cap was the cap on a file. Now `Storage` gains four
+methods with buffered defaults, so every backend and test double still
+compiles, and the disk and bucket stores override them. A put holds about
+64 KiB on a disk and 15 MiB on a bucket, whatever the size, up to one
+ceiling of 5 GiB for every backend (S3 copies at most that to publish a
+staged upload). A download is one `open`, streamed, with one `Range`
+answered `206` and a `HEAD` that reads no byte. The request side keeps the
+core request a `Vec`: a plugin names a route in `BodyPlans` (method, exact
+path, limit, timeouts), the server reads that route's body as a stream
+into an extension, and every other request is collected as before. So no
+hook signature changes. The upload route reads its stream with a sans-IO
+multipart reader, the one grammar of the crate. Reason: large files were
+the last item of the storage design, and the cost of buffering grows with
+the file, where the cost of a plan is one line per route. Rejected: a
+streamed body type on every request (every hook and handler reads
+`body()` as a `Vec`), a side handler before the pipeline (it skips CSRF,
+the session and the rate limit), spooling to a local file to find the
+content address (a disk the size of the file, and twice the latency), and
+chunked rows in Postgres (a schema and a second read path for a backend
+chosen for one thing to back up; Postgres stays buffered under its cap).
+The costs: a form puts its CSRF token before the file input, as browsers
+send fields in document order; and a process that stops mid-upload leaves
+parts or a staging object, which a bucket lifecycle rule (AGENTS text) and
+`storage-reconcile --apply` take, never a policy this application writes.

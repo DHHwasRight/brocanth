@@ -96,6 +96,30 @@ and every caller holds `Arc<dyn Storage>`. A project made before the Kind
 keeps its backend: `storage` with `db` reads as `storage-db`. The design is
 in [`docs/object-storage.md`](../object-storage.md).
 
+## Large files
+
+`Storage` moves a file as a stream as well as a slice. `put_stream` and
+`put_stream_at` take a `ByteStream` and a limit; `open` answers the file,
+or one range of it, as a stream. They keep the rules of `put` and `get`:
+the type sniffed from the bytes, the first upload's filename, dedupe, and
+the files index row. A job or a command that moves a large file uses
+them, through the same `Arc<dyn Storage>`.
+
+| Backend | Streams | Memory per put | Largest object |
+|---|---|---|---|
+| `storage-fs` | yes | about 64 KiB | 5 GiB |
+| `storage-s3`, `storage-gcs`, `storage-azure` | yes | about 15 MiB (5 MiB parts, two in flight) | `max_object_bytes`, at most 5 GiB |
+| `storage-db` | no: it collects the stream under its cap | the object | 256 MiB (`max_object_bytes` ceiling) |
+
+`Storage::streams` says which. 5 GiB is one ceiling for every backend
+(`MAX_STREAM_BYTES`): a stream with a content address is staged under
+`incoming/` and copied to its address, and S3 copies at most 5 GiB. A
+process that stops in the middle leaves a staging object or a temporary
+file. A disk store removes temporary files older than a day when it
+opens; for a bucket, see the lifecycle rule in its module page, and
+`storage-reconcile` with [`storage-index`](storage-index.md). The upload
+route ([`storage-routes`](storage-routes.md)) streams the same way.
+
 ## Named stores
 
 A project has one default store and zero or more named ones
