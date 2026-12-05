@@ -403,3 +403,35 @@ seven daily files.
   none. Delete them by schedule (`find <dir>/data/log -mtime +7 -delete`),
   or use a ring of names as above. **Reason:** a deletion inside the
   server process is a policy each deploy sets differently.
+
+## 12. A picked port another process takes first
+
+With `port = 0`, brocanth picks a free port and passes it to Postgres. The
+picker binds port 0 and releases it, so another process can take that port
+before Postgres binds it. Two servers started in parallel then get the same
+port, and the second start fails. (2026-12-05)
+
+- **Pick again.** When the start fails because the port is taken, the
+  start picks a new port and tries again, at most five times. **Reason:**
+  a port cannot be reserved and handed to another process; only a retry
+  closes the race.
+- **Read the log, not a guess.** The start reads the lines `pg_ctl` added
+  to `data/start.log` during this try. `Address already in use` or the
+  socket's `.s.PGSQL.<port>.lock` means the port is taken. Any other
+  failure fails the start at once, with its `help:` line. **Reason:** a
+  retry on any failure hides a real fault and multiplies its cost.
+- **One address taken is taken.** Postgres starts when it binds one
+  address of `localhost` and not the other (`::1` or `127.0.0.1`). The
+  start then stops it and picks again. **Reason:** a client that resolves
+  `localhost` to the other address reaches another process, which refuses
+  the password or serves other data.
+- **A fixed port never changes.** A port set in the config fails the start
+  when it is taken, with the `help:` line. **Reason:** a client or a
+  firewall rule may depend on that port; a silent change breaks it.
+- **English only.** Postgres writes these lines in English unless
+  `lc_messages` names another language. With a translated log the start
+  fails as before, with its `help:` line.
+- **Test:** `a_picked_port_another_process_holds_is_picked_again` in
+  `embedded.rs` holds two ports, the first on both addresses and the second
+  on `::1` only, and feeds them to the picker. The start lands on a third
+  port. `mise run embedded` runs it (`--lib`).

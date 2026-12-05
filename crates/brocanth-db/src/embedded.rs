@@ -313,7 +313,8 @@ pub struct EmbeddedConfig {
     /// The directory for the binaries, the data and the passwords. Relative
     /// to the working directory: `cargo run` starts in the project root.
     pub dir: PathBuf,
-    /// The port on localhost. 0 takes a free one at each start.
+    /// The port on localhost. 0 takes a free one at each start, and another
+    /// when a process takes it first. A fixed port never changes.
     pub port: u16,
     /// The database the URL names, created at the first start.
     pub database: String,
@@ -542,6 +543,15 @@ impl EmbeddedPostgres {
     /// written, the archive cannot be installed or does not match its pin,
     /// the port is taken, or the server does not answer.
     pub fn start(config: &EmbeddedConfig) -> Result<Self, EmbeddedError> {
+        Self::start_with(config, free_port)
+    }
+
+    /// [`EmbeddedPostgres::start`], with `pick` in place of [`free_port`]
+    /// for `port = 0`. A test passes a port another process holds.
+    fn start_with(
+        config: &EmbeddedConfig,
+        mut pick: impl FnMut() -> std::io::Result<u16> + Send + 'static,
+    ) -> Result<Self, EmbeddedError> {
         if config.database.is_empty() {
             return Err(EmbeddedError::Config {
                 message: "the database name is empty".to_string(),
@@ -591,7 +601,7 @@ impl EmbeddedPostgres {
             let _setup = lock_file(&dir.join("setup.lock"))?;
             runtime.block_on(async {
                 if state.running.is_none() {
-                    state.running = Some(join_or_start(&dir, &config, socket).await?);
+                    state.running = Some(join_or_start(&dir, &config, socket, &mut pick).await?);
                 }
                 state.users += 1;
                 let settings = state.running.as_ref().map(|r| r.settings.clone());
@@ -689,6 +699,7 @@ async fn join_or_start(
     dir: &Path,
     config: &EmbeddedConfig,
     socket: Option<PathBuf>,
+    pick: &mut dyn FnMut() -> std::io::Result<u16>,
 ) -> Result<Running, EmbeddedError> {
     let password = superuser_password(dir, config)?;
     let given = password.given;
@@ -751,15 +762,7 @@ async fn join_or_start(
                 });
                 (data, before)
             });
-            server.start().await.map_err(|e| EmbeddedError::Server {
-                action: "start",
-                message: e.to_string(),
-                help: format!(
-                    "read {}; a taken port is fixed by `port = 0` under [db_embedded]; \
-                     Postgres refuses to run as root",
-                    log.display()
-                ),
-            })?;
+            start_server(&mut server, config, &log, pick).await?;
             let settings = server.settings().clone();
             if config.mode == Mode::Production {
                 // Kept exclusive: a second process is refused.
@@ -800,6 +803,74 @@ async fn join_or_start(
         }
         Err(TryLockError::Error(source)) => Err(lock_io(source)),
     }
+}
+
+/// How many ports a start with `port = 0` tries.
+const PORT_TRIES: usize = 5;
+
+/// A port free on localhost now. Another process can take it before the
+/// server binds it: [`start_server`] then picks again.
+fn free_port() -> std::io::Result<u16> {
+    Ok(std::net::TcpListener::bind(("127.0.0.1", 0))?
+        .local_addr()?
+        .port())
+}
+
+/// Starts `server`, which no process runs. With `port = 0`, `pick` gives
+/// the port. When the start log shows that another process holds it, the
+/// server starts again on a new port, at most [`PORT_TRIES`] times. A fixed
+/// port never changes: its failure is the error.
+async fn start_server(
+    server: &mut ManuallyDrop<PostgreSQL>,
+    config: &EmbeddedConfig,
+    log: &Path,
+    pick: &mut dyn FnMut() -> std::io::Result<u16>,
+) -> Result<(), EmbeddedError> {
+    let error = |message: String| EmbeddedError::Server {
+        action: "start",
+        message,
+        help: format!(
+            "read {}; a taken port is fixed by `port = 0` under [db_embedded]; \
+             Postgres refuses to run as root",
+            log.display()
+        ),
+    };
+    let picked = config.port == 0;
+    for tries in 1..=PORT_TRIES {
+        if picked {
+            let mut settings = server.settings().clone();
+            settings.port = pick().map_err(|e| error(format!("no free port on localhost: {e}")))?;
+            // Assigned whole: the old handle is not dropped, so nothing stops.
+            *server = ManuallyDrop::new(PostgreSQL::new(settings));
+        }
+        let mut from = std::fs::metadata(log).map_or(0, |m| m.len());
+        let started = server.start().await;
+        let port = server.settings().port;
+        let taken = picked && port_taken(&read_from(log, &mut from), port);
+        let message = match started {
+            Ok(()) if !taken => return Ok(()),
+            // One address of `localhost` is another process's: a client
+            // that resolves to it reaches that process.
+            Ok(()) => {
+                let _ = server.stop().await;
+                format!("another process holds port {port} on one address of localhost")
+            }
+            Err(e) => e.to_string(),
+        };
+        if !taken || tries == PORT_TRIES {
+            return Err(error(message));
+        }
+    }
+    unreachable!("the last try returns")
+}
+
+/// Whether a start log says that another process holds `port`: a bind that
+/// failed, or the socket's lock file. Postgres writes these lines in
+/// English unless `lc_messages` names another language.
+fn port_taken(log: &str, port: u16) -> bool {
+    let lock = format!(".s.PGSQL.{port}.lock");
+    log.lines()
+        .any(|line| line.contains("Address already in use") || line.contains(&lock))
 }
 
 /// The refusal of a second owner of a production server.
@@ -2523,6 +2594,82 @@ mod tests {
         assert!(app_password(&config).is_err());
         config.app_password = Some(String::new());
         assert_eq!(app_password(&config).expect("empty"), None);
+    }
+
+    #[test]
+    fn a_start_log_names_a_taken_port() {
+        let log = "LOG:  could not bind IPv6 address \"::1\": Address already in use\n\
+                   HINT:  Is another postmaster already running on port 5433?";
+        assert!(port_taken(log, 5433));
+        assert!(port_taken(
+            "FATAL:  lock file \"/tmp/.s.PGSQL.5433.lock\" already exists",
+            5433
+        ));
+        assert!(!port_taken(
+            "FATAL:  lock file \"/tmp/.s.PGSQL.5434.lock\" already exists",
+            5433
+        ));
+        assert!(!port_taken(
+            "FATAL:  data directory has wrong ownership",
+            5433
+        ));
+    }
+
+    /// Listeners on one free port, on each address.
+    fn hold(addresses: &[&str]) -> (u16, Vec<std::net::TcpListener>) {
+        let mut port = 0;
+        let mut held = Vec::new();
+        for address in addresses {
+            let listener = std::net::TcpListener::bind((*address, port)).expect("a listener");
+            port = listener.local_addr().expect("an address").port();
+            held.push(listener);
+        }
+        (port, held)
+    }
+
+    /// A start with `port = 0` picks again past ports another process holds;
+    /// a fixed port that another process holds fails. Under `mise run
+    /// embedded`: it starts a real server.
+    #[test]
+    fn a_picked_port_another_process_holds_is_picked_again() {
+        if !archive_on_machine() {
+            eprintln!("skipped: no Postgres archive on this machine (`mise run embedded`)");
+            return;
+        }
+        let ipv6 = std::net::TcpListener::bind(("::1", 0)).is_ok();
+        // Both addresses of localhost: the server binds none and stops.
+        let (both, _both) = hold(if ipv6 {
+            &["127.0.0.1", "::1"]
+        } else {
+            &["127.0.0.1"]
+        });
+        // `::1` alone: the server binds 127.0.0.1 and runs.
+        let (one, _one) = hold(if ipv6 { &["::1"] } else { &["127.0.0.1"] });
+        let dir = temp("embedded-port");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut config = EmbeddedConfig::new(&dir, "brocanth_test");
+
+        config.port = both;
+        let error = EmbeddedPostgres::start_with(&config, || panic!("a fixed port is not picked"))
+            .expect_err("a fixed port another process holds fails");
+        assert!(error.to_string().contains("help: "), "{error}");
+
+        config.port = 0;
+        let mut ports = vec![both, one].into_iter();
+        let server = EmbeddedPostgres::start_with(&config, move || match ports.next() {
+            Some(port) => Ok(port),
+            None => free_port(),
+        })
+        .expect("the start picks a third port");
+        assert!(![both, one].contains(&server.port()), "{}", server.port());
+        assert!(server.url().contains(&format!(":{}/", server.port())));
+        let log = std::fs::read_to_string(dir.join("data/start.log")).expect("the log");
+        assert!(log.contains(&format!("port {both}")), "{log}");
+        if ipv6 {
+            assert!(log.contains(&format!("port {one}")), "{log}");
+        }
+        server.stop().expect("the server stops");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
