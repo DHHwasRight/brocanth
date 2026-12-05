@@ -4423,6 +4423,16 @@ record. A signed URL or a file token is a bearer credential: mint one
 only after your policy allowed the read. Secrets come from
 `--storage.<key>_file`, never a flag.
 
+A large upload goes to the container in blocks. The blocks of an upload
+that never completes expire on their own after 7 days. Set a lifecycle
+management rule on the storage account, with its own tools: delete
+blobs with the prefix `<container>/incoming/` (inside `[storage]
+prefix`, if set) 1 day after their last change. This application never
+writes the account's policy.
+With `storage-index`, `storage-reconcile --apply` also deletes what
+stays under `incoming/` after a day; only the bucket's rule reaches the
+parts of an upload that never completed.
+
 Named stores: `media` (an Azure Blob Storage container). Reach one with
 `ctx.provided::<NamedStores, _>()?.media.store`, and mint its tokens with
 `.media.tokens`: a token of one store opens nothing in another. Each
@@ -4475,7 +4485,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 3338d7f86faf0a13 -->
+<!-- brocanth-digest: 86e60b1be386f127 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.

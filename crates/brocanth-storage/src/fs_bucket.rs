@@ -74,6 +74,8 @@ impl FsBucket {
         let tmp = root.join(TMP);
         fs::create_dir_all(&tmp).map_err(|e| StorageError::io("create a storage directory", e))?;
         restrict(&tmp)?;
+        // What a process that stopped mid-write left (D78).
+        crate::local::sweep_tmp(&root, crate::local::TMP_STALE);
         Ok(Self { root })
     }
 

@@ -832,15 +832,16 @@ mod disk {
     }
 
     /// The temporary directory is cleaned on the failure path and emptied by
-    /// the rename on the success path. Neither is a sweep, and a process that
-    /// dies between the two leaves a file nothing will ever reclaim.
+    /// the rename on the success path. A process that dies between the two
+    /// leaves a file that only the sweep at the next `open` reclaims, once
+    /// it is a day old (D78).
     ///
     /// `nothing_is_left_in_the_temporary_directory` proves the success path.
     /// This proves the other half of the claim -- that the leftover is never
-    /// *served* -- and records that it is also never removed.
+    /// *served* -- and that only an old one is removed, by `open`.
     #[test]
-    fn a_crashed_write_leaves_a_temporary_file_that_is_unreachable_and_unreclaimed() {
-        let (_dir, store) = store();
+    fn a_crashed_write_leaves_a_temporary_file_that_is_unreachable_until_open_sweeps_it() {
+        let (dir, store) = store();
         let orphan = store.root().join("tmp").join("0123456789abcdef");
         std::fs::write(&orphan, b"half of an upload").unwrap();
 
@@ -855,16 +856,46 @@ mod disk {
         walk(&store.root().join("variants"), &mut served);
         assert!(!served.iter().any(|p| p == &orphan));
 
-        // And nothing reclaims it, now or after any number of later writes.
+        // A write does not reclaim it, and an open keeps it while it is
+        // young: its writer may still be at work in another process.
         for i in 0..5 {
             store
                 .put_blocking(format!("later {i}").as_bytes(), &ObjectInfo::new())
                 .unwrap();
         }
-        assert!(
-            orphan.exists(),
-            "a sweep appeared; if this crate grew one, delete this assertion"
-        );
+        LocalDisk::open(dir.path()).unwrap();
+        assert!(orphan.exists(), "a young temporary file stays");
+
+        // A day old, the next open removes it.
+        let two_days = std::time::Duration::from_secs(2 * 86_400);
+        std::fs::File::options()
+            .write(true)
+            .open(&orphan)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - two_days)
+            .unwrap();
+        LocalDisk::open(dir.path()).unwrap();
+        assert!(!orphan.exists(), "an old temporary file goes at open");
+    }
+
+    /// `FsBucket` sweeps its `tmp/` at open as `LocalDisk` does (D78).
+    #[test]
+    fn a_disk_bucket_sweeps_old_temporary_files_at_open() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::FsBucket::open(dir.path()).unwrap();
+        let old = dir.path().join("tmp").join("old");
+        let young = dir.path().join("tmp").join("young");
+        std::fs::write(&old, b"left by a crash").unwrap();
+        std::fs::write(&young, b"in flight").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(90_000))
+            .unwrap();
+        crate::FsBucket::open(dir.path()).unwrap();
+        assert!(!old.exists());
+        assert!(young.exists());
     }
 
     #[test]

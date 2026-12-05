@@ -45,7 +45,9 @@
 //!
 //! [`Storage::put_stream`] writes each chunk to `tmp/` while it hashes it,
 //! then renames the file onto its address, as `put` does. A put that fails
-//! or whose future is dropped removes its temporary file.
+//! or whose future is dropped removes its temporary file. A process that
+//! stops mid-write cannot, so [`LocalDisk::open`] removes the files in
+//! `tmp/` older than a day.
 //! [`Storage::open`] reads 64 KiB at a time (`docs/object-storage.md`
 //! D73, D77, D78).
 //!
@@ -132,6 +134,7 @@ impl LocalDisk {
                 .map_err(|e| StorageError::io("create a storage directory", e))?;
             restrict(&dir)?;
         }
+        sweep_tmp(&root, TMP_STALE);
         Ok(Self {
             root,
             hash_key: None,
@@ -776,4 +779,39 @@ pub(crate) fn restrict_file(file: &fs::File) -> Result<(), StorageError> {
 #[cfg(not(unix))]
 pub(crate) fn restrict_file(_file: &fs::File) -> Result<(), StorageError> {
     Ok(())
+}
+
+/// How old a temporary file must be before `open` removes it: one day
+/// (D78). A write in flight is far younger: an upload takes at most
+/// `[storage_routes] upload_timeout`, one hour by default.
+pub(crate) const TMP_STALE: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// Removes the files in `<root>/tmp` last changed more than `older_than`
+/// ago, and answers how many went.
+///
+/// A put that fails, or whose future drops, removes its own temporary file
+/// ([`TempFile`]). A process that stops in the middle cannot, so `open`
+/// sweeps what is old enough to have no writer left (D78). It ignores
+/// every error: a file it cannot read or remove stays, and the next open
+/// tries again.
+pub(crate) fn sweep_tmp(root: &Path, older_than: std::time::Duration) -> usize {
+    let Ok(entries) = fs::read_dir(root.join(TMP)) else {
+        return 0;
+    };
+    let now = std::time::SystemTime::now();
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let old = meta
+            .modified()
+            .ok()
+            .and_then(|at| now.duration_since(at).ok())
+            .is_some_and(|age| age >= older_than);
+        if meta.is_file() && old && fs::remove_file(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
 }

@@ -943,7 +943,8 @@ const COMMAND_RS: &str = r#"//! `storage-reconcile` -- the files index against t
 //! ```text
 //! cargo run -- storage-reconcile                    report every store
 //! cargo run -- storage-reconcile --store public     one store
-//! cargo run -- storage-reconcile --apply            add a row per object with none
+//! cargo run -- storage-reconcile --apply            add a row per object with none,
+//!                                                   delete staging uploads a day old
 //! cargo run -- storage-reconcile --prune            delete each row with no object
 //! ```
 //!
@@ -961,7 +962,8 @@ pub struct StorageReconcile {
     /// Only this store: `default`, or a named store's name
     #[arg(long, value_name = "NAME")]
     store: Option<String>,
-    /// Add a row for each object with no row; its owner is unknown
+    /// Add a row for each object with no row (its owner is unknown), and
+    /// delete the staging uploads older than a day
     #[arg(long)]
     apply: bool,
     /// Delete each row whose object is gone
@@ -1029,7 +1031,7 @@ impl Command for StorageReconcile {
             }
             if !self.apply && !self.prune {
                 println!(
-                    "help: --apply adds the missing rows, --prune deletes the rows with no object"
+                    "help: --apply adds the missing rows and deletes old staging uploads, --prune deletes the rows with no object"
                 );
             }
             anyhow::Ok(())

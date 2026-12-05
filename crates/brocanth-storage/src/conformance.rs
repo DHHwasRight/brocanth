@@ -732,6 +732,51 @@ pub async fn storage_streams(
     assert_eq!(meta.filename.unwrap().as_str(), "one.bin");
     store.delete(&random).await.unwrap();
     no_staging(below.as_ref()).await;
+
+    // The sweep of the staging prefix takes what is older than a day, by
+    // the time in the name, and only with `delete` (D78).
+    if let Some(b) = below.as_ref() {
+        use crate::objects::{sweep_staging, StagingSweep, STAGING_PREFIX, STAGING_STALE};
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let old = ObjectPath::parse(&format!("{STAGING_PREFIX}{}-ab12", now - 2 * 86_400)).unwrap();
+        let new = ObjectPath::parse(&format!("{STAGING_PREFIX}{now}-cd34")).unwrap();
+        let foreign = ObjectPath::parse(&format!("{STAGING_PREFIX}notes.txt")).unwrap();
+        for p in [&old, &new, &foreign] {
+            b.put(p, b"staged".as_slice().into(), PutOptions::new())
+                .await
+                .expect("put a staging object");
+        }
+        let found = sweep_staging(b.as_ref(), STAGING_STALE, false)
+            .await
+            .expect("a sweep");
+        assert_eq!(
+            found,
+            StagingSweep {
+                stale: 1,
+                deleted: 0
+            }
+        );
+        assert!(b.head(&old).await.is_ok(), "a report deletes nothing");
+        let swept = sweep_staging(b.as_ref(), STAGING_STALE, true)
+            .await
+            .expect("a sweep");
+        assert_eq!(
+            swept,
+            StagingSweep {
+                stale: 1,
+                deleted: 1
+            }
+        );
+        assert!(matches!(b.head(&old).await, Err(StorageError::NotFound)));
+        assert!(b.head(&new).await.is_ok(), "a young one stays");
+        assert!(b.head(&foreign).await.is_ok(), "a name with no time stays");
+        b.delete(&new).await.unwrap();
+        b.delete(&foreign).await.unwrap();
+        no_staging(below.as_ref()).await;
+    }
 }
 
 /// The `Bucket` contract, under `base`, a prefix no other run uses.

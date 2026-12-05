@@ -319,7 +319,7 @@ fn agents(backend: Backend) -> String {
             "`brocanth remove storage-azure` returns to\na directory",
         ),
     };
-    format!(
+    let mut out = format!(
         "\n## Files\n\
          \n\
          Uploads live in {here}.\n\
@@ -330,8 +330,52 @@ fn agents(backend: Backend) -> String {
          record. A signed URL or a file token is a bearer credential: mint one\n\
          only after your policy allowed the read. Secrets come from\n\
          `--storage.<key>_file`, never a flag.\n"
-    )
+    );
+    let lifecycle = match backend {
+        Backend::S3 => LIFECYCLE_S3,
+        Backend::Gcs => LIFECYCLE_GCS,
+        Backend::Azure => LIFECYCLE_AZURE,
+        Backend::Fs | Backend::Db => return out,
+    };
+    out.push_str(lifecycle);
+    out.push_str(LIFECYCLE_SWEEP);
+    out
 }
+
+const LIFECYCLE_SWEEP: &str = "\
+    With `storage-index`, `storage-reconcile --apply` also deletes what\n\
+    stays under `incoming/` after a day; only the bucket's rule reaches the\n\
+    parts of an upload that never completed.\n";
+
+// The bucket rules a streamed upload needs (`docs/object-storage.md`
+// §13.7, D78). The application cannot read or write a bucket's lifecycle
+// with the credentials it has, so the text says what to set, and
+// `storage-reconcile` sweeps `incoming/` without it. Nothing here writes
+// a bucket policy (§13.10, question 8).
+
+const LIFECYCLE_S3: &str = "\n\
+    A large upload goes to the bucket in parts. A process that stops in the\n\
+    middle leaves parts that cost money and that no listing shows. Set a\n\
+    lifecycle rule on the bucket, with the bucket's own tools: abort\n\
+    incomplete multipart uploads after 1 day, and expire objects under\n\
+    `incoming/` (inside `[storage] prefix`, if set) after 1 day. This\n\
+    application never writes the bucket's policy.\n";
+
+const LIFECYCLE_GCS: &str = "\n\
+    A large upload goes to the bucket in parts. A process that stops in the\n\
+    middle leaves parts that cost money and that no listing shows. Set a\n\
+    lifecycle rule on the bucket, with the bucket's own tools: abort\n\
+    incomplete multipart uploads after 1 day, and delete objects with the\n\
+    prefix `incoming/` (inside `[storage] prefix`, if set) at age 1. This\n\
+    application never writes the bucket's policy.\n";
+
+const LIFECYCLE_AZURE: &str = "\n\
+    A large upload goes to the container in blocks. The blocks of an upload\n\
+    that never completes expire on their own after 7 days. Set a lifecycle\n\
+    management rule on the storage account, with its own tools: delete\n\
+    blobs with the prefix `<container>/incoming/` (inside `[storage]\n\
+    prefix`, if set) 1 day after their last change. This application never\n\
+    writes the account's policy.\n";
 
 /// The `[storage]` settings: where the objects live, the one secret, and the
 /// token's life.

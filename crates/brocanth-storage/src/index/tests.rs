@@ -439,10 +439,41 @@ async fn reconciles(index: &FileIndex, name: &str, raw: Arc<dyn Storage>, invent
         filename: None,
     };
     assert!(index.record(name, &gone, Some("7"), false).await.unwrap());
+    // In a bucket, a staging object two days old: a process stopped
+    // mid-upload (D78).
+    let staged = match &inventory {
+        Inventory::Bucket(bucket) => {
+            let then = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                - 2 * 86_400;
+            let path = crate::bucket::ObjectPath::parse(&format!(
+                "{}{then}-ab12",
+                crate::objects::STAGING_PREFIX
+            ))
+            .unwrap();
+            bucket
+                .put(
+                    &path,
+                    b"left".as_slice().into(),
+                    crate::bucket::PutOptions::new(),
+                )
+                .await
+                .unwrap();
+            1
+        }
+        Inventory::Postgres(_) => 0,
+    };
 
     let report = reconcile(index, name, &inventory, raw.as_ref(), Mode::default())
         .await
         .unwrap();
+    assert_eq!(
+        (report.stale_staging, report.staging_deleted),
+        (staged, 0),
+        "{report}"
+    );
     assert_eq!(
         (
             report.objects,
@@ -469,6 +500,7 @@ async fn reconciles(index: &FileIndex, name: &str, raw: Arc<dyn Storage>, invent
     .await
     .unwrap();
     assert_eq!(applied.added, 2, "{applied}");
+    assert_eq!(applied.staging_deleted, staged, "{applied}");
     let rows = all(index, name).await;
     assert_eq!(rows.len(), 6);
     let low_row = rows.iter().find(|r| r.address == low.to_hex()).unwrap();
@@ -499,6 +531,7 @@ async fn reconciles(index: &FileIndex, name: &str, raw: Arc<dyn Storage>, invent
         (5, 5, 0, 0),
         "{clean}"
     );
+    assert_eq!(clean.stale_staging, 0, "{clean}");
 }
 
 #[test]

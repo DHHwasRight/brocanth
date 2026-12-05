@@ -152,10 +152,68 @@ fn variant_path(key: &ObjectKey, spec: VariantSpec) -> ObjectPath {
 pub const STAGING_PREFIX: &str = "incoming/";
 
 fn staging_path() -> Result<ObjectPath, StorageError> {
-    let secs = std::time::SystemTime::now()
+    ObjectPath::parse(&format!("{STAGING_PREFIX}{}-{}", unix_now(), temp_name()?))
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    ObjectPath::parse(&format!("{STAGING_PREFIX}{secs}-{}", temp_name()?))
+        .map_or(0, |d| d.as_secs())
+}
+
+/// How old a staging object must be before a sweep takes it: one day
+/// (D78). A put in flight is far younger: an upload takes at most
+/// `[storage_routes] upload_timeout`, one hour by default.
+pub const STAGING_STALE: Duration = Duration::from_secs(24 * 3600);
+
+/// What [`sweep_staging`] found, and what it deleted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StagingSweep {
+    /// Staging objects older than the age asked.
+    pub stale: u64,
+    /// Of those, the ones deleted.
+    pub deleted: u64,
+}
+
+/// The staging objects under [`STAGING_PREFIX`] older than `older_than`,
+/// by the time in their name, and with `delete`, deleted (D78).
+///
+/// A staging object stays only when a process stopped between the upload
+/// and the publish, or between the publish and the delete: every failure
+/// the process sees deletes its own. So an old one has no owner. A name
+/// with no time in it is not this crate's, and stays. `storage-reconcile`
+/// calls it; the bucket's own lifecycle rule is the other backstop, and
+/// the only one for parts of an upload that never completed.
+///
+/// # Errors
+/// What the bucket answered to the listing. A delete that fails is not
+/// counted, and the sweep goes on.
+pub async fn sweep_staging(
+    bucket: &dyn Bucket,
+    older_than: Duration,
+    delete: bool,
+) -> Result<StagingSweep, StorageError> {
+    let now = unix_now();
+    let mut sweep = StagingSweep::default();
+    for listed in bucket.list(STAGING_PREFIX).await? {
+        let Some(name) = listed.path.as_str().strip_prefix(STAGING_PREFIX) else {
+            continue;
+        };
+        let Some(at) = name
+            .split_once('-')
+            .and_then(|(secs, _)| secs.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        if now.saturating_sub(at) < older_than.as_secs() {
+            continue;
+        }
+        sweep.stale += 1;
+        if delete && bucket.delete(&listed.path).await.is_ok() {
+            sweep.deleted += 1;
+        }
+    }
+    Ok(sweep)
 }
 
 impl ObjectStorage {

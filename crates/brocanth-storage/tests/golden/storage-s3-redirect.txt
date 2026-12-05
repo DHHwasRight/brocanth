@@ -4244,6 +4244,16 @@ record. A signed URL or a file token is a bearer credential: mint one
 only after your policy allowed the read. Secrets come from
 `--storage.<key>_file`, never a flag.
 
+A large upload goes to the bucket in parts. A process that stops in the
+middle leaves parts that cost money and that no listing shows. Set a
+lifecycle rule on the bucket, with the bucket's own tools: abort
+incomplete multipart uploads after 1 day, and expire objects under
+`incoming/` (inside `[storage] prefix`, if set) after 1 day. This
+application never writes the bucket's policy.
+With `storage-index`, `storage-reconcile --apply` also deletes what
+stays under `incoming/` after a day; only the bucket's rule reaches the
+parts of an upload that never completed.
+
 ## File routes
 
 Who may upload is `may_upload` in `src/plugins/storage_routes/mod.rs`. It
@@ -4291,7 +4301,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 711644cb437b6ea7 -->
+<!-- brocanth-digest: 47c277f8d0dd9d5b -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.

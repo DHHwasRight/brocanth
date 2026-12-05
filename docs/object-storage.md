@@ -1182,8 +1182,8 @@ sweep or a change of owner fails with the database's error.
 
 ## 13. Streaming
 
-Status: accepted (2026-12-05). Phases 1 to 6 built (§13.12); phases 7
-and 8 are not. It answers the last item of §8:
+Status: accepted (2026-12-05). Phases 1 to 7 built (§13.12); phase 8
+is not. It answers the last item of §8:
 "Streaming through `Storage` and the upload route". The owner accepted
 the recommended answer to each question of §13.10, so D71 replaces D17. The decisions number on from D70. Code
 references are to `main` at the date above.
@@ -1326,6 +1326,7 @@ Non-goals:
 | D103 | The 5 GiB ceiling: `FileRoutes::new` refuses a `max_bytes` above `MAX_STREAM_BYTES` with a `help:` line. `ObjectStorage::with_max_object_bytes` holds a larger limit at the ceiling, and `LocalDisk` caps a streamed put at it. The setting notes say so. (Phase 6, 2026-12-05.) | Question 5. `with_max_object_bytes` returns `Self`, so a refusal there would change its signature and each generated cloud plugin. Above 5 GiB a streamed put with a content address cannot be published on S3, so no larger value can work. |
 | D104 | When an upload fails after its file is stored (fields past 64 KiB after the file, a body that breaks after it), the route deletes the object if it has an address of its own. A deduped address stays. (Phase 6, 2026-12-05.) | The client got an error and holds no link, so the object has no holder. A deduped address may also be another upload's, so a delete could remove a file somebody holds (the reason `dedupe` is off by default). |
 | D105 | `brocanth explain` shows no body plan of its own. It shows `max_bytes`, `upload_timeout` and `max_concurrent_uploads` as settings, and the `answer` hook says the body streams. (Phase 6, 2026-12-05.) | `explain` reads the manifests and builds nothing (`commands/explain.rs`); the plan is made at run time, from the settings it already shows. §13.11 had it show the plan. |
+| D106 | The staging sweep is a public function, `objects::sweep_staging(bucket, older_than, delete)`. `storage-reconcile` calls it for each store listed from a bucket, reports what is older than a day (`STAGING_STALE`), and deletes it with `--apply`. The `tmp/` sweep at open goes by each file's last change, since a temporary name holds no time. (Phase 7, 2026-12-05.) | `storage-reconcile` exists only with `storage-index`. A project without the index calls the function from a job, or relies on the bucket's rule. `--apply` already means "repair what the report found" (D43), so it needs no flag of its own. |
 
 ### 13.3 The `Storage` change
 
@@ -1638,7 +1639,7 @@ The owner took each recommended answer below (2026-12-05).
 | 4 (built) | Core and server: `BodyPlans`, `RequestStream`, `RequestBody::take`; `Server::with_body_plans`, the streamed `read`, idle timeout, early 413; the bridge; `TestClient` chunks. | server rows | 12-16 |
 | 5 (built) | Input: `multipart::Reader`; `parse_with` and `fields_only` over it. | the agreement test, byte by byte and in random splits | 8-10 |
 | 6 (built) | Upload route: the plan from `FileRoutes`, `CsrfLift` on the prefix, the streamed upload into `put_stream` and `put_stream_at`, the semaphore, `upload_timeout`, `max_concurrent_uploads`; the generator (settings, `main` line), goldens, `brocanth explain` shows the plan. | route rows for uploads; `upload_memory.rs`; CLI goldens; generated runs of two shapes | 12-14 |
-| 7 | Cleanup: `incoming/` in `storage-reconcile`; `tmp/` sweep at open; AGENTS lifecycle text for S3, GCS, Azure. | reconcile and sweep rows | 5-7 |
+| 7 (built) | Cleanup: `incoming/` in `storage-reconcile`; `tmp/` sweep at open; AGENTS lifecycle text for S3, GCS, Azure. | reconcile and sweep rows | 5-7 |
 | 8 | Docs: §0 rows, D17 marked replaced, ADR 17 in `PLAN.md`, `docs/modules/storage*.md`, the `storage.rs` module doc, the `postgres.rs` doc. | `docs_check`, `readme` | 3 |
 | | Total | | 70-88 |
 
@@ -1768,4 +1769,23 @@ The peak counts the client's chunks too, as it runs in the same process.
 A chunked body to a route with `max_bytes = 2 MiB` is a 413 after the
 client wrote 3 to 6 MiB of a 256 MiB body: the route stopped reading, and
 the socket buffers took the rest. Nothing is stored.
+
+Phase 7 is built (2026-12-05). The backstops of D78:
+
+- **`tmp/` at open.** `LocalDisk::open` and `FsBucket::open` remove the
+  files in `tmp/` last changed more than a day ago (`TMP_STALE`). A young
+  file stays: its writer may be another process. Errors are ignored; the
+  next open tries again.
+- **`incoming/` in the reconcile.** `objects::sweep_staging` lists the
+  staging prefix and reads the age from the name
+  (`incoming/<seconds>-<hex>`). A name with no time stays. The reconcile
+  report says `N staging uploads older than a day, M deleted`, and
+  `--apply` deletes them (D106). The conformance suite checks the sweep
+  on the disk bucket, MinIO, fake-gcs-server and Azurite; the reconcile
+  tests on a disk, S3 and Azure.
+- **AGENTS text.** `storage-s3`, `storage-gcs` and `storage-azure` say to
+  set the bucket's lifecycle rule: abort incomplete multipart uploads after
+  a day (S3, GCS), and expire `incoming/` after a day (all three; Azure's
+  uncommitted blocks expire in 7 days on their own). Nothing writes a
+  bucket policy (question 8).
 

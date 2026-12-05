@@ -3616,6 +3616,16 @@ record. A signed URL or a file token is a bearer credential: mint one
 only after your policy allowed the read. Secrets come from
 `--storage.<key>_file`, never a flag.
 
+A large upload goes to the bucket in parts. A process that stops in the
+middle leaves parts that cost money and that no listing shows. Set a
+lifecycle rule on the bucket, with the bucket's own tools: abort
+incomplete multipart uploads after 1 day, and delete objects with the
+prefix `incoming/` (inside `[storage] prefix`, if set) at age 1. This
+application never writes the bucket's policy.
+With `storage-index`, `storage-reconcile --apply` also deletes what
+stays under `incoming/` after a day; only the bucket's rule reaches the
+parts of an upload that never completed.
+
 Named stores: `public` (an S3 bucket), `media` (a Google Cloud Storage bucket). Reach one with
 `ctx.provided::<NamedStores, _>()?.public.store`, and mint its tokens with
 `.public.tokens`: a token of one store opens nothing in another. Each
@@ -3645,7 +3655,7 @@ recommendation, and wait for the answer.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 91822af8ea9a4f6e -->
+<!-- brocanth-digest: 26f72fb4ea03b25b -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.

@@ -12,6 +12,7 @@ use crate::error::StorageError;
 use crate::fs_bucket::FsBucket;
 use crate::index::{failed, key_of, shard_range, FileIndex};
 use crate::key::ObjectKey;
+use crate::objects::{sweep_staging, STAGING_STALE};
 use crate::storage::Storage;
 
 /// Where the objects of one store are listed from: what the store holds,
@@ -109,7 +110,8 @@ impl Inventory {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Mode {
     /// Add a row for each object with no row: `backfilled = true`, owner
-    /// `NULL` (`--apply`, D43).
+    /// `NULL` (`--apply`, D43). Delete the staging objects older than a
+    /// day (D78).
     pub apply: bool,
     /// Delete each row with no object (`--prune`).
     pub prune: bool,
@@ -132,6 +134,11 @@ pub struct Report {
     pub added: u64,
     /// Rows deleted (`--prune`).
     pub pruned: u64,
+    /// Staging objects under `incoming/` older than a day: what a process
+    /// that stopped mid-upload left (D78).
+    pub stale_staging: u64,
+    /// Of those, the ones deleted (`--apply`).
+    pub staging_deleted: u64,
 }
 
 impl std::fmt::Display for Report {
@@ -143,6 +150,13 @@ impl std::fmt::Display for Report {
         )?;
         if self.added > 0 || self.pruned > 0 {
             write!(f, "; added {}, pruned {}", self.added, self.pruned)?;
+        }
+        if self.stale_staging > 0 {
+            write!(
+                f,
+                "; {} staging uploads older than a day, {} deleted",
+                self.stale_staging, self.staging_deleted
+            )?;
         }
         Ok(())
     }
@@ -159,6 +173,12 @@ impl std::fmt::Display for Report {
 /// listing stays. `--apply` reads each object's `meta` from `store`: one
 /// `head` per object on a cloud, which is why the report comes first.
 ///
+/// A bucket's staging prefix is swept too: the staging objects older than
+/// a day are reported, and with `--apply` deleted ([`sweep_staging`],
+/// D78).
+///
+/// [`sweep_staging`]: crate::objects::sweep_staging
+///
 /// # Errors
 /// What the index or the backend answered.
 pub async fn reconcile(
@@ -172,6 +192,11 @@ pub async fn reconcile(
         store: name.to_string(),
         ..Report::default()
     };
+    if let Inventory::Bucket(bucket) = inventory {
+        let swept = sweep_staging(bucket.as_ref(), STAGING_STALE, mode.apply).await?;
+        report.stale_staging = swept.stale;
+        report.staging_deleted = swept.deleted;
+    }
     for shard in 0..=u8::MAX {
         let rows = index.addresses(name, shard).await?;
         let objects = inventory.shard(shard).await?;
