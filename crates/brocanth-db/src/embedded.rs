@@ -826,16 +826,25 @@ async fn start_server(
     log: &Path,
     pick: &mut dyn FnMut() -> std::io::Result<u16>,
 ) -> Result<(), EmbeddedError> {
+    let picked = config.port == 0;
     let error = |message: String| EmbeddedError::Server {
         action: "start",
         message,
-        help: format!(
-            "read {}; a taken port is fixed by `port = 0` under [db_embedded]; \
-             Postgres refuses to run as root",
-            log.display()
-        ),
+        help: if picked {
+            format!(
+                "read {}; when each picked port was taken, stop the process that \
+                 starts servers on localhost, or set a fixed `port` under [db_embedded]; \
+                 Postgres refuses to run as root",
+                log.display()
+            )
+        } else {
+            format!(
+                "read {}; a taken port is fixed by `port = 0` under [db_embedded]; \
+                 Postgres refuses to run as root",
+                log.display()
+            )
+        },
     };
-    let picked = config.port == 0;
     for tries in 1..=PORT_TRIES {
         if picked {
             let mut settings = server.settings().clone();
