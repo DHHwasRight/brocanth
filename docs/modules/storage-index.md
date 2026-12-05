@@ -74,6 +74,22 @@ An option is set at build time in `src/modules/storage_index.rs`. A setting is r
   rows. A backfilled row and a row from before the sweep are never swept.
   Turn it on only once every record that takes a file claims it.
 
+## Upgrading
+
+- **With [`rls`](rls.md): run `brocanth rls make <name>` before you set
+  `sweep_after`.** The sweep, the claim and the change of owner write as
+  the `storage_index` role, which now needs `UPDATE` on `brocanth_files`
+  (D68, D69). A project made before that holds its old policies, and
+  `brocanth add` does not rewrite them. Run `rls make`, then `migrate up`
+  (`rls make` applies nothing). Until then, a put works as before while
+  `sweep_after` is 0; a claim, a change of owner, a sweep, and with
+  `sweep_after` set a second put of the same bytes, fail with the
+  database's permission error. A project without `rls` needs no step.
+
+  Why here: the config comment of `sweep_after` reaches only a new
+  project, which already has the new policies, because `brocanth add`
+  never rewrites a key that a config file holds.
+
 ## Decisions
 
 The design is `docs/object-storage.md` §10 (D36 to D53).

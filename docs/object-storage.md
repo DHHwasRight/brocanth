@@ -1181,7 +1181,10 @@ Tests:
 Upgrade note: a project with `rls` regenerates its policies with
 `brocanth rls make <name>` before it sets `sweep_after`. The writer then
 holds `UPDATE`. Until then, puts work as before (D68), and a claim, a
-sweep or a change of owner fails with the database's error.
+sweep or a change of owner fails with the database's error. The module
+page says it where an upgrading user reads it
+(`docs/modules/storage-index.md`, "Upgrading"): a config comment reaches
+only a new project, because `brocanth add` never rewrites a key.
 
 ## 13. Streaming
 
