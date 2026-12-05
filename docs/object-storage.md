@@ -7,7 +7,7 @@ replaces D6 and D16. §10, the files index and the Files tab, is built
 (2026-11-30): ADR 15 records it (D36 to D53). §11, Azure Blob Storage and
 S3 session tokens, is built (2026-11-29). §12, the deferred items of §8,
 is built (2026-12-02): D60 and after. §13, streaming through `Storage`
-and the routes, is proposed (2026-12-05): D71 to D89.
+and the routes, is accepted (2026-12-05): D71 to D89.
 
 Read first: `crates/brocanth-storage` (`storage.rs`, `local.rs`,
 `postgres.rs`, `deferred.rs`, `routes.rs`), `docs/module-capabilities.md`
@@ -33,7 +33,7 @@ Read first: `crates/brocanth-storage` (`storage.rs`, `local.rs`,
 | D14 | A bad config fails the start: empty `bucket` at `configure`, a missing bucket or a refused credential at the readiness check before bind. `probe = false` skips the network check. | The error comes at deploy, with a `help:` line, not at the first upload. The flag covers an offline start. |
 | D15 | Metadata (media type, original name) is object metadata on S3 and GCS, a sidecar on a disk, a column in Postgres. Postgres holds no new data. | Owner rule: Postgres only for metadata, and no second database. The object carries what it needs to be served. |
 | D16 | The download route keeps proxying the bytes. Signed URLs exist on the traits; the route does not redirect to one in v1. **Replaced by D28 to D34 (§9) for a store that opts in.** | The route sets `Content-Disposition`, `nosniff` and the CSP that make a hostile upload harmless. A redirect to a bucket loses them unless each URL carries response overrides; that is a design of its own. |
-| D17 | Streaming is in `Bucket` (put and get). `Storage` keeps `&[u8]` and `Vec<u8>`, and gains `get_range` and `signed_url`. | The HTTP edge reads a whole multipart body under `max_body_bytes` (16 MiB) before it calls the store, so a streaming `Storage` would stream nothing today. Code that moves large files uses the `Bucket` it builds. **To be replaced by D71 (§13, proposed).** |
+| D17 | Streaming is in `Bucket` (put and get). `Storage` keeps `&[u8]` and `Vec<u8>`, and gains `get_range` and `signed_url`. | The HTTP edge reads a whole multipart body under `max_body_bytes` (16 MiB) before it calls the store, so a streaming `Storage` would stream nothing today. Code that moves large files uses the `Bucket` it builds. **Replaced by D71 (§13, accepted).** |
 | D18 | Tests: one conformance suite, run on every backend. Disk always; Postgres, MinIO and fake-gcs-server when their variable is set, like the Postgres tests. | The suite is the definition of a backend. A skip is loud. |
 
 ## 1. What exists
@@ -341,7 +341,7 @@ a key (§12.2), and the files index extras: a sweep for uploads no record
 uses, a change of owner, and a total in the Files tab (§12.3).
 
 - Streaming through `Storage` and the upload route. Designed in §13
-  (proposed, 2026-12-05), not built.
+  (accepted, 2026-12-05), not built.
 
 ## 9. Named stores and signed downloads
 
@@ -1179,11 +1179,11 @@ Upgrade note: a project with `rls` regenerates its policies with
 holds `UPDATE`. Until then, puts work as before (D68), and a claim, a
 sweep or a change of owner fails with the database's error.
 
-## 13. Streaming (proposed)
+## 13. Streaming
 
-Status: proposed (2026-12-05). Not built. It answers the last item of §8:
-"Streaming through `Storage` and the upload route". When the owner
-accepts it, D71 replaces D17. The decisions number on from D70. Code
+Status: accepted (2026-12-05). Not built. It answers the last item of §8:
+"Streaming through `Storage` and the upload route". The owner accepted
+the recommended answer to each question of §13.10, so D71 replaces D17. The decisions number on from D70. Code
 references are to `main` at the date above.
 
 ### 13.0 What buffers today
@@ -1571,7 +1571,9 @@ and the test harness, and it varies by platform.
 | Streaming methods required, buffered ones defaults | The clean end state | Breaks `LocalDisk`, `PgStorage`, `Deferred`, `Indexed` and every test double at once |
 | Code that streams uses `Bucket` (D17, today) | No change | Skips the sniffing, the first-owner rule and the index; no `LocalDisk` or Postgres |
 
-### 13.10 Open questions for the owner
+### 13.10 Questions answered by the owner
+
+The owner took each recommended answer below (2026-12-05).
 
 1. **Staging plus copy for a dedupe stream.** Recommended: yes (D73).
    Trade-off: an extra request and a delete per new object, a 5 GiB cap
