@@ -6,7 +6,8 @@ and signed downloads, is built (2026-11-27): ADR 14 records it, and it
 replaces D6 and D16. §10, the files index and the Files tab, is built
 (2026-11-30): ADR 15 records it (D36 to D53). §11, Azure Blob Storage and
 S3 session tokens, is built (2026-11-29). §12, the deferred items of §8,
-is built (2026-12-02): D60 and after.
+is built (2026-12-02): D60 and after. §13, streaming through `Storage`
+and the routes, is proposed (2026-12-05): D71 to D89.
 
 Read first: `crates/brocanth-storage` (`storage.rs`, `local.rs`,
 `postgres.rs`, `deferred.rs`, `routes.rs`), `docs/module-capabilities.md`
@@ -32,7 +33,7 @@ Read first: `crates/brocanth-storage` (`storage.rs`, `local.rs`,
 | D14 | A bad config fails the start: empty `bucket` at `configure`, a missing bucket or a refused credential at the readiness check before bind. `probe = false` skips the network check. | The error comes at deploy, with a `help:` line, not at the first upload. The flag covers an offline start. |
 | D15 | Metadata (media type, original name) is object metadata on S3 and GCS, a sidecar on a disk, a column in Postgres. Postgres holds no new data. | Owner rule: Postgres only for metadata, and no second database. The object carries what it needs to be served. |
 | D16 | The download route keeps proxying the bytes. Signed URLs exist on the traits; the route does not redirect to one in v1. **Replaced by D28 to D34 (§9) for a store that opts in.** | The route sets `Content-Disposition`, `nosniff` and the CSP that make a hostile upload harmless. A redirect to a bucket loses them unless each URL carries response overrides; that is a design of its own. |
-| D17 | Streaming is in `Bucket` (put and get). `Storage` keeps `&[u8]` and `Vec<u8>`, and gains `get_range` and `signed_url`. | The HTTP edge reads a whole multipart body under `max_body_bytes` (16 MiB) before it calls the store, so a streaming `Storage` would stream nothing today. Code that moves large files uses the `Bucket` it builds. |
+| D17 | Streaming is in `Bucket` (put and get). `Storage` keeps `&[u8]` and `Vec<u8>`, and gains `get_range` and `signed_url`. | The HTTP edge reads a whole multipart body under `max_body_bytes` (16 MiB) before it calls the store, so a streaming `Storage` would stream nothing today. Code that moves large files uses the `Bucket` it builds. **To be replaced by D71 (§13, proposed).** |
 | D18 | Tests: one conformance suite, run on every backend. Disk always; Postgres, MinIO and fake-gcs-server when their variable is set, like the Postgres tests. | The suite is the definition of a backend. A skip is loud. |
 
 ## 1. What exists
@@ -339,7 +340,8 @@ signed URL on Azure and so the redirect (§12.1), an S3 role assumed from
 a key (§12.2), and the files index extras: a sweep for uploads no record
 uses, a change of owner, and a total in the Files tab (§12.3).
 
-- Streaming through `Storage` and the upload route.
+- Streaming through `Storage` and the upload route. Designed in §13
+  (proposed, 2026-12-05), not built.
 
 ## 9. Named stores and signed downloads
 
@@ -1176,4 +1178,451 @@ Upgrade note: a project with `rls` regenerates its policies with
 `brocanth rls make <name>` before it sets `sweep_after`. The writer then
 holds `UPDATE`. Until then, puts work as before (D68), and a claim, a
 sweep or a change of owner fails with the database's error.
+
+## 13. Streaming (proposed)
+
+Status: proposed (2026-12-05). Not built. It answers the last item of §8:
+"Streaming through `Storage` and the upload route". When the owner
+accepts it, D71 replaces D17. The decisions number on from D70. Code
+references are to `main` at the date above.
+
+### 13.0 What buffers today
+
+Every path below holds a whole object in memory at least once.
+
+| Path | Where | What it holds |
+|---|---|---|
+| Request body | `brocanth-server/src/lib.rs:1085-1099` | `Limited::new(incoming, max_body).collect()`: the whole body, before any hook runs. One cap for every route (`MAX_BODY`, 16 MiB, `:145`) and one timeout for the whole body (`BODY_TIMEOUT`, 60 s, `:153`). |
+| Bridge | `brocanth-server/src/bridge.rs:372` | `CoreRequest::new(body.to_vec())`: a second copy. The core request is `http::Request<Vec<u8>>` (`brocanth/src/plugin_hooks.rs:104`). |
+| Multipart | `brocanth-input/src/multipart.rs:252`, `:324` | `FilePart` owns a `Vec<u8>` copy of the file. `parse_with` takes `&[u8]`. |
+| CSRF lift | `brocanth-storage/src/routes.rs:884-910` | `Multipart::fields_only` reads the whole body a second time to find the token. |
+| Upload | `routes.rs:520`, `:543-556` | `store.put(file.bytes(), ..)`. `max_bytes` must sit under `max_body` (`:361-366`). |
+| `ObjectStorage::put_at` | `objects.rs:150-188` | `content.into()` copies the slice into `Bytes` (`bucket.rs`, `From<&[u8]> for Body`). |
+| `Storage` | `storage.rs:91`, `:113`, `:198` | `&[u8]` in, `Vec<u8>` out. The module doc says why (`:35-40`). |
+| Download | `routes.rs:692-713` | `meta`, then `get` whole, then `Body::from(Vec)`. A `HEAD` also reads the whole object and drops it (`:696`). No `Range`. |
+| `FsBucket::get` | `fs_bucket.rs:340-366` | `read_to_end` of the range into one chunk. |
+| `LocalDisk` | `local.rs:202`, `:324` | `get_blocking` reads whole; `write_atomic` writes a slice. |
+| `PgStorage` | `postgres.rs:340-350` | one `bytea` value, 32 MiB default, 256 MiB ceiling (`:109`, `:117`). |
+| Thumbnails | `variants.rs:142` | `store.get(key)` of the source, then the decode. |
+
+So one upload of N bytes holds about 3N at its peak: the request `Vec`,
+the `FilePart` and the `Bytes` copy. One download holds N, a `HEAD`
+included.
+
+What already streams:
+
+- **`Bucket`.** `Body::Stream` (`bucket.rs:187`) and `GetObject.body`
+  (`:361`) are `ByteStream`s (`:42`). `CloudBucket::put` reads up to
+  `SINGLE_PUT_BYTES` (8 MiB, `cloud.rs:91`), then goes up in parts with
+  `put_multipart_opts` and `WriteMultipart`, and aborts on a stream error
+  or a size past the limit (`cloud.rs:849-948`). `CloudBucket::get` streams
+  `GetResult::into_stream` (`cloud.rs:951-998`). `FsBucket::put` writes a
+  stream to `tmp/` and renames (`fs_bucket.rs:252-336`).
+- **The response.** `Body::Streaming` and `BodyStream` (`plugin_body.rs:90`,
+  `:278`) are built (G1). Compression and conditional GET leave a stream
+  and a `206` alone (`brocanth-middleware/src/compression.rs:12-26`, `:237`;
+  `conditional_get.rs:144`).
+
+What does not need whole bytes:
+
+- **The files index.** `Indexed::record` reads `meta` after the put and
+  writes size, type and filename (`index/indexed.rs:66-80`). It stores no
+  content hash: the address is the hash, or a random value. The size is
+  known when the put ends, and the row is written then.
+- **The backoffice wire.** `FilesData` carries rows and a preview URL
+  (D49), never bytes.
+- **Sniffing.** `ContentType::sniff` reads at most 12 bytes
+  (`meta.rs:84-100`).
+- **The address.** SHA-256 and HMAC-SHA256 hash incrementally
+  (`key.rs:133-136`).
+
+What `object_store` 0.14.2 gives, read in the version in `Cargo.lock`:
+
+| Fact | Evidence |
+|---|---|
+| `WriteMultipart::new` cuts 5 MiB parts. `put` spawns a part as soon as one is full, whatever is in flight. `wait_for_capacity(n)` is the backpressure. | `src/upload.rs:136-147`, `:167`, `:202-215` |
+| `abort` stops the tasks and aborts the upload. Nothing aborts on drop: no `Drop` for `WriteMultipart` or for the S3, GCS or Azure upload. | `src/upload.rs:220-224`; `grep 'impl Drop'` finds only `local.rs` and `client/http/spawn.rs` |
+| Azure's `abort` does nothing: uncommitted blocks expire after 7 days. | `src/azure/mod.rs:323-326`, `:430-434` |
+| The S3 client says a crash can leave parts, and a lifecycle rule is the caller's job. | `src/aws/mod.rs:457-460` |
+| A completed multipart upload on S3 overwrites: `CompleteMultipartMode::Overwrite`. | `src/aws/mod.rs:710` |
+| `copy_opts` with `CopyMode::Create`: GCS sends `x-goog-if-generation-match: 0`, Azure `If-None-Match: *`. S3 needs `copy_if_not_exists` set, else `NotSupported`; its `multipart` mode copies no attributes. | `src/gcp/client.rs:575-594`, `src/azure/client.rs:1000-1002`, `src/aws/mod.rs:405-470`, `src/aws/precondition.rs:48-55` |
+| S3 copy is one `CopyObject` call, so 5 GiB at most on AWS. Azure copy does not wait for `x-ms-copy-status`. | `src/aws/client.rs:651`, `src/azure/client.rs:944-1011` |
+| `get_opts` takes a `GetRange` and answers `GetResult` with `meta`, `range`, `attributes`; `into_stream` is the body. | `src/lib.rs:1075`, `:1816-1831`, `:1891` |
+
+hyper 1.12 (the lock's version) sends `100 Continue` only when the
+handler first polls the body (`hyper/src/proto/h1/conn.rs`, the
+`Reading::Continue` arm). A route that refuses before it reads makes the
+client send nothing.
+
+### 13.1 Goals and non-goals
+
+Goals:
+
+1. **Download streams.** The proxy route reads one chunk at a time. It
+   answers `Range` with `206`. A `HEAD` reads no bytes.
+2. **Upload streams.** The upload route reads the multipart body as it
+   arrives and puts the file part as a stream. The route's own
+   `max_bytes` is the limit, not `[server] max_body_bytes`.
+3. **`Storage` streams.** A caller that is not the route (a job, an
+   import, a command) puts and reads a stream through `Arc<dyn Storage>`,
+   with the same rules: sniffed type, first upload owns the metadata,
+   dedupe, the index row.
+4. **Memory has a bound per request** that does not grow with the
+   object: about 16 MiB for a cloud put, 1 MiB for a disk put, 1 MiB for
+   any download (D77).
+5. **No partial object is ever visible**, after any failure (D78).
+
+Non-goals:
+
+- **Server-side copy for callers.** Content addressing makes a copy the
+  same address (`storage.rs`, "No copy or rename"). A copy exists only
+  inside `ObjectStorage`, to publish a staged upload (D73, D88).
+- **Resumable uploads** (tus, S3 presigned parts from the browser). A
+  signed `Put` stays off `Storage` (§2.2).
+- **Streaming thumbnails.** A decoder needs the whole source (D85).
+- **Postgres streaming** (D76).
+- **Multi-range responses** (`multipart/byteranges`) (D84).
+- **Streaming request bodies for every handler.** The server change is
+  general, but this design wires one user: `storage-routes` (question 6).
+
+### 13.2 Decisions, one line each
+
+| # | Decision | Reason |
+|---|---|---|
+| D71 | `Storage` gains four methods with defaults: `put_stream`, `put_stream_at`, `open`, and `streams`. The buffered methods stay required and unchanged. Replaces D17 when built. | Every current backend, decorator and test double compiles unchanged. A default that buffers is correct, only not bounded. Buffered defaults over streaming ones would break every implementor; defaults both ways recurse forever when neither is written. |
+| D72 | Each decorator forwards the four methods: `Arc<T>` (`storage.rs:254`), `Deferred` (`deferred.rs:58`), `Indexed` (`index/indexed.rs:85`). The conformance suite asserts that `streams()` survives each wrap. | A decorator that keeps a default buffers in silence, and the memory bound is gone with no error. The check makes the omission fail a test. |
+| D73 | A streamed put with a content address hashes and sniffs on the fly. `ObjectStorage` puts the stream at `incoming/<unix seconds>-<random hex>`, then at the end `Bucket::copy`s it create-only to `objects/<hash>` and deletes the staging object. `put_stream_at` (a random or caller key) streams straight to `objects/<key>`. `LocalDisk` writes to `tmp/` while it hashes, then links, as today. | The address is the hash of bytes that have not arrived yet, and a multipart upload names its path at the start. A copy inside the bucket costs no transfer through the application. The routes' default is `dedupe = false` (`routes.rs:222`), so most uploads take the straight path. |
+| D74 | `Bucket` gains `copy(from, to, create_only)`. `FsBucket`: a hard link (create-only and atomic), with the check-then-rename fallback it already has. `CloudBucket`: `copy_opts`. On S3, create-only is a `head` then an overwrite, unless the phase 1 spike shows `If-None-Match: *` works on `CopyObject` (question 2). | `copy_opts` is the only server-side copy in the client. GCS and Azure have an atomic create-only copy; S3 has one only through a setting whose AWS form drops the attributes. Both copies hold the same bytes by construction, so the race on S3 can only change which upload's filename and declared type win. |
+| D75 | `ObjectStorage` holds the first 512 bytes (or the whole stream, if shorter) before its first bucket call. The type, the disposition (D31) and the filename are fixed from them. | `put_multipart_opts` takes the attributes at the start. `sniff` needs 12 bytes; 512 leaves room for a later sniffer at no real cost. |
+| D76 | `PgStorage` does not stream. It keeps the defaults: `put_stream` collects up to the smaller of the caller's limit and its own (32 MiB, ceiling 256 MiB) and refuses with `TooLarge` as soon as the count passes; `open` reads the value and answers one chunk. `streams()` is false. | Large objects stay rejected for the reasons in `postgres.rs:13-37`. Chunked rows are a new schema, a migration and a second read path, for a backend chosen for "one thing to back up", not for large files. The cap keeps the memory bounded: at most one cap per request. |
+| D77 | The bound for a cloud put: 5 MiB parts, at most 2 in flight (`wait_for_capacity(2)`), and `SINGLE_PUT_BYTES` equal to the part size. So at most about 15 MiB per put (one part filling, two in flight). `FsBucket::get` and `LocalDisk::open` read 64 KiB chunks. | Today a cloud put can hold 8 MiB plus four 5 MiB parts in flight plus one filling: about 33 MiB (`cloud.rs:892`, `:939`). 5 MiB is the S3 and GCS minimum part. Two in flight keep one upload busy while the next part fills. |
+| D78 | A failed or dropped streamed put leaves nothing visible and cleans what it can. A guard on the multipart writer spawns `abort` when it drops before `finish`. A guard on a temp file removes it on drop. A failed promote deletes the staging object. The backstops: a bucket lifecycle rule (AGENTS text), `storage-reconcile` reports and deletes staging objects older than a day, and `LocalDisk` and `FsBucket` remove `tmp/` files older than a day at open. | hyper drops the handler's future when the client leaves, and nothing in `object_store` aborts on drop. A process crash still leaks, so a sweep must exist. The time in the staging name gives the age with no change to `Listed` (`bucket.rs:353`). |
+| D79 | The core gains `BodyPlans`: a list of (method, exact path, max bytes) that plugins fill at `configure`. The server reads it at the request head. A planned request gets an empty `Vec` body and a take-once `RequestStream` in its extensions. Every other request is collected under `max_body` as today. | The core request stays `http::Request<Vec<u8>>`, so no hook changes. The server must decide before it reads, and only a plugin knows which route takes a large body. An exact path keeps the rule simple to read in `brocanth explain`. |
+| D80 | A streamed body has an idle timeout (30 s with no frame) and a total timeout (`[storage_routes] upload_timeout`, default 3600 s). Uploads in flight share a process-wide semaphore (`[storage_routes] max_concurrent_uploads`, default 8), taken before the first read. | The 60 s whole-body timeout cuts a large upload on a slow line. The idle timeout keeps the slowloris defence. A waiting upload does not read, so TCP holds the client back. The semaphore bounds the sum of D77 across uploads: 8 × 15 MiB. |
+| D81 | `brocanth-input` gains a sans-IO multipart reader, `multipart::Reader`: `push(chunk)` answers events (field, file start, file bytes, file end, end), under the same `Limits` and `Fault`. `Multipart::parse_with` becomes a loop over it. | One grammar, not two that drift. Sans-IO keeps the crate free of a runtime, as the core is. The buffered tests then test the streaming reader too. |
+| D82 | The upload route: the guard runs before the first byte; the file part streams into `put_stream` or `put_stream_at` with `max_bytes` as the limit; text fields before and after the file are kept (64 KiB in total); other file parts are read and dropped. For a streamed route the check `max_bytes <= max_body` (`routes.rs:361-366`) goes. | A refused upload costs no body (and no `100 Continue`). `return_to` may come after the file in a form, so fields after it must still count. Today the route ignores other files; dropping them as they pass keeps that, with no memory. |
+| D83 | `CsrfLift` reads only the fields before the first file part. The generated form already puts the hidden token first; a token after the file is not lifted, and the CSRF check answers 403 with a `help:` line that says to put the token field before the file input. The reader's state goes back into the extension for the upload hook. | The body can be read once. A browser sends fields in document order. A header (`fetch`) still works as today. |
+| D84 | Download: one `open` call (head and stream in one request on a cloud), `Body::Streaming`, `Content-Length` from the head. One `bytes=` range answers `206` with `Content-Range`; a suffix range (`-500`) works; `If-Range` with the strong ETag works; several ranges answer `200` whole; a range past the end answers `416` with `Content-Range: bytes */<size>`. Every proxy answer says `Accept-Ranges: bytes`. `HEAD` reads `meta` only. The redirect (D28 to D34) does not change. | RFC 9110 lets a server ignore a multi-range request. Video players and resumed downloads ask one range. The address is the content, so the ETag is strong and `If-Range` is exact. |
+| D85 | Thumbnails stay buffered. The route reads `meta` first and refuses a source over `MAX_SOURCE_BYTES` (64 MiB) with 413 before it reads a byte. | The decoder needs the whole image. With streaming uploads a source can be gigabytes; today the pixel cap stops the decode, but only after `get` (`variants.rs:142`). |
+| D86 | The files index and the backoffice wire do not change. `Indexed` forwards the streaming methods and records after the put ends, from `meta`. | The index stores no hash and reads the size after the put (§13.0). The wire carries no bytes. |
+| D87 | A streamed object is at most 5 GiB. `max_object_bytes` and `[storage_routes] max_bytes` accept up to that ceiling. The defaults do not change (64 MiB, 2 MiB). | S3 `CopyObject` stops at 5 GiB, and D73 copies. One ceiling for every cloud keeps a store swap from changing what fits. |
+| D88 | `Storage` gains no `copy`. `Bucket::copy` is for `ObjectStorage` and code that owns a prefix. | Under content addressing a copy is the same address (`storage.rs:35-46`). |
+| D89 | A download stream keeps the default `BodyStream::finish` (end when done). A stop cuts it at the drain budget. | A file that stops halfway is a broken file, so it should end if it can. A client that was cut resumes with `Range` (D84). |
+
+### 13.3 The `Storage` change
+
+```rust
+/// What `open` answers: the object's metadata, the bytes it covers, and
+/// the body.
+pub struct Opened {
+    pub meta: ObjectMeta,
+    pub range: std::ops::Range<u64>,
+    pub body: ByteStream,
+}
+
+#[async_trait]
+pub trait Storage: Send + Sync + 'static {
+    // … every current method, unchanged …
+
+    /// Stores a stream at the address its bytes hash to. At most
+    /// `max_bytes`; past it, `TooLarge`, and nothing is stored.
+    async fn put_stream(&self, body: ByteStream, about: &ObjectInfo, max_bytes: u64)
+        -> Result<ObjectKey, StorageError> {
+        let bytes = collect(body, max_bytes).await?; // stops at max_bytes + 1
+        self.put(&bytes, about).await
+    }
+
+    /// The same at a caller's address (`ObjectKey::random`).
+    async fn put_stream_at(&self, key: &ObjectKey, body: ByteStream, about: &ObjectInfo,
+        max_bytes: u64) -> Result<(), StorageError> {
+        let bytes = collect(body, max_bytes).await?;
+        self.put_at(key, &bytes, about).await
+    }
+
+    /// Opens an object, or the part `range` covers, as a stream.
+    async fn open(&self, key: &ObjectKey, range: Option<ByteRange>)
+        -> Result<Opened, StorageError> {
+        let meta = self.meta(key).await?;
+        let (range, bytes) = match range {
+            Some(r) => (r.within(meta.size)?, self.get_range(key, r).await?),
+            None => (0..meta.size, self.get(key).await?),
+        };
+        Ok(Opened { meta, range, body: once(bytes.into()) })
+    }
+
+    /// True when the methods above hold a bounded amount in memory.
+    fn streams(&self) -> bool { false }
+}
+```
+
+- **Object-safe.** No generic method; `ByteStream` is already a boxed
+  `dyn Stream` (`bucket.rs:42`); `async_trait` boxes the futures.
+- **Backward compatible.** A backend that does nothing gets correct,
+  buffering behaviour. `put` and `get` stay for small objects and every
+  current caller.
+- **`max_bytes` is the caller's.** A backend applies its own limit too
+  (`ObjectStorage::max_object_bytes`, `PgStorage`'s cap) and refuses at the
+  smaller one.
+
+Per backend:
+
+| Backend | `put_stream` | `put_stream_at` | `open` | `streams()` |
+|---|---|---|---|---|
+| `ObjectStorage<CloudBucket>` (S3, GCS, Azure) | peek 512 B (D75), hash on the fly, `Bucket::put` with `Body::Stream` to `incoming/…`; at the end `head(objects/<hash>)`: there, delete staging (dedupe); not there, `copy` create-only, delete staging. `Exists` on copy is success (the first upload won). | peek, `head` (there: answer `Ok`), `Bucket::put` streamed to `objects/<key>`, create-only | `Bucket::get` with the range: one request; `meta` from the head (the mapping of `objects.rs:206-221`) | true |
+| `ObjectStorage<FsBucket>` | as above; `copy` is a hard link, so the promote moves no data | as above | `FsBucket::get` in 64 KiB chunks (D77) | true |
+| `LocalDisk` | write chunks to `tmp/<random>` on the blocking pool while hashing; at the end the same link or rename publish as `write_atomic` (`local.rs:324`), sidecar first as today | the same, with the key given | open the file, seek, read 64 KiB chunks | true |
+| `PgStorage` | default (D76) | default | default | false |
+| `Deferred`, `Indexed`, `Arc<T>` | forward (D72); `Indexed` records after the inner call ends | forward | forward | forward |
+
+`CloudBucket::put` changes in three places (`cloud.rs:849-948`):
+`SINGLE_PUT_BYTES` becomes 5 MiB, `wait_for_capacity(4)` becomes 2, and
+the `WriteMultipart` sits in a guard whose `Drop` spawns its `abort` on
+the current runtime when `finish` did not run (D78). The
+`wait_for_capacity` error path also aborts (today it returns without an
+abort, `cloud.rs:939-941`).
+
+`FsBucket::put` (`fs_bucket.rs:252-336`) holds the temp path in a guard
+that removes the file on drop. Today a dropped future leaves the file.
+
+### 13.4 The request side
+
+Today a handler cannot read a body as a stream: the server collects it
+before it builds the `Request` (`lib.rs:1085`), and the core type is a
+`Vec`. The change, in four parts:
+
+1. **Core (`brocanth`, `plugin_body.rs`).** `BodyPlans` (method, exact
+   path, `max_bytes`) and `RequestStream`, a poll trait like `BodyStream`
+   (`poll_chunk(&mut self, cx) -> Chunk`), so the core gains no
+   dependency. `RequestBody::take(&Request) -> Option<Box<dyn
+   RequestStream>>` reads it from the extensions. The extension holds
+   `Arc<Mutex<Option<…>>>`, because `http::Extensions` needs `Clone +
+   Send + Sync`. `App::body_plans()` sits beside `App::streams()`
+   (`plugin_app.rs:1239`).
+2. **Server (`brocanth-server`).** `Server::with_body_plans(plans)`
+   beside `with_streams` (`lib.rs:579`). In `read` (`lib.rs:1066`): when
+   a plan matches the method and path, the body is not collected.
+   `Request` gains `stream: Option<…>` over hyper's `Incoming`: it counts
+   bytes against the plan's limit, applies the idle timeout (D80), and
+   turns `Bytes` into `Vec<u8>` with `Vec::from` (no copy when the
+   buffer is unique). A `Content-Length` above the plan's limit is 413
+   at once. `to_core` (`bridge.rs:356-372`) moves the stream into the
+   extension. The 413, 400 and 408 that `read` answers today come from
+   the route instead, through the error the stream yields.
+3. **Input (`brocanth-input`).** `multipart::Reader` (D81). It holds one
+   partial header block and a boundary's worth of look-behind, so its
+   memory is the chunk plus about 1 KiB.
+4. **Generated `main`.** `.with_body_plans(app.core.body_plans().clone())`
+   after `.max_body(…)` (`brocanth-cli/src/commands/create.rs:2825`), and
+   the same in `bridge.rs` for a hand-written `main`.
+
+**Backpressure** is hyper's: nothing reads the socket until the reader
+polls, and `WriteMultipart::wait_for_capacity(2)` holds the reader while
+two parts are in flight. **`max_body` per route** is the plan's
+`max_bytes`: `max_bytes + 64 KiB` for the upload route (the file, the
+fields, the boundaries; the same margin as `routes.rs:499-509`).
+
+**Tests that build requests by hand** (`brocanth-test`) send a `Vec`
+body. The upload hook reads `RequestBody::take` and falls back to the
+`Vec` as one chunk, so every current route test runs unchanged.
+`TestClient` gains a way to send a body in chunks.
+
+### 13.5 The response side
+
+```text
+GET /files/<address>?token=…        token, thumb and fmt checks as today
+  redirect store, GET, no thumb  -> 307 (unchanged, D28-D34)
+  HEAD                           -> meta only; 200 with Content-Length, Accept-Ranges
+  Range: bytes=a-b, If-Range ok  -> open(key, Some(range)); 206, Content-Range: bytes a-b/size
+  Range past the end             -> 416, Content-Range: bytes */size
+  several ranges, or If-Range no -> open(key, None); 200
+  otherwise                      -> open(key, None); 200, Content-Length: size
+```
+
+- The body is `Body::stream(StorageBody(opened.body))`: an adapter from
+  `ByteStream` to `BodyStream`. It maps a chunk error to `StreamError`;
+  the transport then closes the connection, and the client sees a short
+  body against its `Content-Length`.
+- The headers stay as `routes.rs:713-740` sets them: the type rule,
+  `nosniff`, `attachment` and `sandbox` for a non-image, the ETag and the
+  cache line. `If-None-Match` still answers 304 first.
+- A `206` carries the same `Content-Type` and `Content-Disposition` as a
+  `200`. Compression never touches it (`compression.rs:237`).
+- `?thumb=` stays buffered (D85): a variant is small and this process's own.
+
+### 13.6 What depends on whole bytes, decided
+
+| Need | Today | Decision |
+|---|---|---|
+| Content address (dedupe) | `ObjectKey::of(content)` (`key.rs:133`) | hash on the fly; staging plus copy (D73) |
+| Keyed address | `ObjectKey::keyed` (HMAC) | the same; HMAC is incremental |
+| Content-type sniffing | `ContentType::resolve(content, ..)` | the first 512 bytes (D75) |
+| Size limit | `content.len()` before the put | counted per chunk; `TooLarge` the moment it passes |
+| Files index | `meta` after the put | unchanged (D86) |
+| Thumbnails, `image` | `store.get` whole | stay buffered, source capped by `meta` first (D85) |
+| Backoffice wire | carries no bytes | unchanged (D86) |
+| Signed redirect | no bytes through the process | unchanged |
+| Postgres | one `bytea` | stays buffered, capped (D76) |
+
+### 13.7 Failure modes
+
+| Event | What happens | What stays |
+|---|---|---|
+| Client leaves mid-upload | hyper drops the handler; the writer guard spawns `abort`; the temp file guard removes the file | nothing visible. On Azure the uncommitted blocks expire in 7 days. |
+| Client sends past `max_bytes` | the count passes the limit: `TooLarge`, abort, 413; the server closes the connection (the body is unread) | nothing |
+| Stream error from the client (bad chunking) | the error goes up the stream: abort, 400 | nothing |
+| Idle 30 s, or past `upload_timeout` | the stream yields a timeout: abort, 408 with `connection: close` | nothing |
+| Backend error on a part | `WriteMultipart` fails; `finish` aborts (`upload.rs:232-235`); the route answers 503 with `help:` | nothing |
+| Crash between the last part and `complete` | the process is gone | an incomplete multipart upload: the lifecycle rule takes it |
+| Crash between `complete` and the promote | the staging object is complete | `incoming/…`: `storage-reconcile` reports it; `--apply` deletes it after a day |
+| Crash between the promote and the staging delete | the object is published | the staging copy: as above |
+| Crash between the put and the index row | as §10.3 | an object with no row: `--apply` |
+| Backend error mid-download | headers are sent; the stream yields an error; the transport closes | the client has a short body and resumes with `Range` |
+| Stop during a download | drain budget, then the transport drops the stream (D89) | as above |
+| Two identical uploads promote together | GCS, Azure: one copy wins, the other gets `Exists`, which is success. S3: both copies land; the bytes are equal | the metadata of one of them (D74) |
+
+**Abandoned multipart uploads.** An explicit abort covers every failure
+the process sees. It cannot cover a crash. The backstop is the bucket's
+own rule: S3 and GCS `AbortIncompleteMultipartUpload` after one day, and
+an `incoming/` prefix rule (delete after one day) on S3, GCS and Azure.
+The application cannot read a bucket's lifecycle with the credentials it
+has, so `check --deploy` cannot check it. The AGENTS section of
+`storage-s3`, `storage-gcs` and `storage-azure` says to set it, and the
+sweep in `storage-reconcile` covers `incoming/` without it.
+
+### 13.8 Tests
+
+Rows added to §7:
+
+| Suite | Adds | Backends |
+|---|---|---|
+| `Storage` conformance | `put_stream` of 20 MiB in odd-sized chunks gives the address `put` gives for the same bytes | every backend |
+| | the type is sniffed from a stream whose first chunk is 3 bytes; the disposition (D31) is stored | every backend; disposition on clouds |
+| | a stream past `max_bytes` is `TooLarge`; `exists` is false; `incoming/` is empty | every backend |
+| | a stream that yields an error mid-way: the error comes back; nothing visible; `incoming/` empty | every backend |
+| | a second `put_stream` of the same bytes keeps the first filename (first owner) | every backend |
+| | `put_stream_at` streams to the key; a second one at that key is a no-op | every backend |
+| | `open` with no range, a bounded range, an open range, and a range past the end (`InvalidRange`) | every backend |
+| | `streams()` is true through `Arc`, `Deferred` and `Indexed` for `ObjectStorage` and `LocalDisk`, false for `PgStorage` | always; Postgres with its variable |
+| `Bucket` conformance | `copy` create-only: a copy to a free path; `Exists` on a taken path (not S3 unless the spike passes); the attributes survive the copy | `FsBucket`, MinIO, fake-gcs-server (no create-only, §7), Azurite |
+| unit (`cloud.rs`) | a writer dropped before `finish` calls `abort` once; a `wait_for_capacity` error aborts | always: an `object_store::memory::InMemory` behind a counting wrapper |
+| unit (`fs_bucket.rs`, `local.rs`) | a dropped put leaves no file in `tmp/`; `open` removes `tmp/` files older than a day and keeps newer ones | always |
+| reconcile | `incoming/` objects older than a day are reported and, with `--apply`, deleted; newer ones stay | disk; MinIO, GCS, Azurite with their variables |
+| multipart (`brocanth-input`) | the reader and `parse_with` agree on every current test body, fed one byte at a time and in random splits; every `Fault` at the same point | always |
+| server | a planned route gets no collected body; `Content-Length` over the plan is 413 at once; over the plan while streaming is 413 from the route; idle past 30 s is 408; an unplanned route keeps `max_body`; a guard refusal sends no `100 Continue` and reads no body | always |
+| routes (`brocanth-test`) | `206` for `bytes=0-9`, `bytes=-10`, `bytes=10-`; `416` past the end; `If-Range` with another ETag answers `200`; two ranges answer `200`; `HEAD` calls no `get` (a counting store); `Accept-Ranges`; the token, CSRF, `return_to` after the file; a token after the file is 403 with `help:`; a second file part is dropped | always |
+| CLI | goldens gain `upload_timeout` and `max_concurrent_uploads` under `[storage_routes]` and the `with_body_plans` line in `main`; one generated run of the `storage-s3-redirect` and `storage-index` shapes | always; generated run per the scoped rule |
+
+**How the memory bound is proven.** A test binary of its own,
+`crates/brocanth-storage/tests/stream_memory.rs`, installs a
+`#[global_allocator]` that wraps `System` and counts live bytes and the
+peak. nextest runs each test in its own process, so each test has its own
+peak. Each test warms up (one small put and get), resets the peak, then
+moves 256 MiB from a generator that yields one shared 64 KiB `Bytes`
+again and again (so the source allocates nothing), and reads it back
+through `open` into a hasher. Assertions on peak minus baseline:
+
+| Backend | Put bound | Open bound |
+|---|---|---|
+| `LocalDisk`, `ObjectStorage<FsBucket>` | 1 MiB | 1 MiB |
+| `ObjectStorage` on MinIO, fake-gcs-server, Azurite | 24 MiB (15 MiB of parts plus the HTTP client) | 4 MiB |
+| `PgStorage` | `TooLarge` past the cap; a put at the cap peaks under 3 × cap | under 3 × cap |
+
+A second binary, `tests/upload_memory.rs`, starts a real
+`brocanth_server::Server` with `FileRoutes` on a disk store, sends a
+256 MiB multipart body from a hyper client with a streamed body, and
+asserts the peak under 4 MiB, the stored size and the address. It also
+sends 8 MiB to a route with `max_bytes = 2 MiB` and checks that the 413
+comes after about 2 MiB was read. The nightly job runs the cloud rows at
+1 GiB. An RSS check was rejected: it counts the pages the allocator keeps
+and the test harness, and it varies by platform.
+
+### 13.9 Options considered
+
+**How a content-addressed stream finds its address.**
+
+| Option | For | Against |
+|---|---|---|
+| **Stage in the bucket, then copy (recommended, D73)** | Memory stays bounded; no local disk; the copy runs inside the provider; the same code on every cloud | One extra request and one delete per new object; S3 copy stops at 5 GiB; S3 create-only copy is a head then an overwrite; an Azure copy may report pending (spike in phase 1) |
+| Spool to a local temp file, then upload with create-only | No copy; an atomic create-only single put up to the threshold | Needs disk equal to the object; on Cloud Run `/tmp` is memory; the upload starts only after the client finished, so latency doubles |
+| Buffer whole in memory | No new code | The problem this design exists to solve |
+| No dedupe for a stream: always a random address | Simplest; streams straight | `put_stream` would mean something other than `put`; a project that dedupes loses it for large files |
+
+**How the server hands a body to a handler.**
+
+| Option | For | Against |
+|---|---|---|
+| **A plan per route, a stream in an extension (recommended, D79)** | No hook signature changes; the core type stays; opt-in per route; default unchanged | The server must know the route at the head: an exact path match only |
+| `http::Request<RequestBody>` with `Buffered` and `Streaming`, as the response has | The general shape; every handler could stream | Every request hook and handler reads `body()` as a `Vec` today; a large change for one route |
+| A side handler before the pipeline | Small | Skips auth, CSRF, rate limits and the guard's session: the security rules live in the pipeline |
+
+**Postgres.**
+
+| Option | For | Against |
+|---|---|---|
+| **Stay buffered with the cap (recommended, D76)** | No schema change; the cap bounds memory; `streams()` says false | Objects over 256 MiB need another backend |
+| Chunked rows (`brocanth_object_chunks`) | Streams both ways; transactional; RLS and `pg_dump` cover it | A new table and migration, a second read path, dedupe through a rename in SQL |
+| Large objects | Stream and seek | Rejected in `postgres.rs:13-29`: outside RLS and grants, leaks on a missed `lo_unlink` |
+
+**The trait shape.**
+
+| Option | For | Against |
+|---|---|---|
+| **New streaming methods, buffered defaults (recommended, D71)** | Every implementor compiles; opt-in per backend | A decorator that forgets to forward buffers in silence; D72's test covers it |
+| Streaming methods required, buffered ones defaults | The clean end state | Breaks `LocalDisk`, `PgStorage`, `Deferred`, `Indexed` and every test double at once |
+| Code that streams uses `Bucket` (D17, today) | No change | Skips the sniffing, the first-owner rule and the index; no `LocalDisk` or Postgres |
+
+### 13.10 Open questions for the owner
+
+1. **Staging plus copy for a dedupe stream.** Recommended: yes (D73).
+   Trade-off: an extra request and a delete per new object, a 5 GiB cap
+   on S3, and a staging prefix to sweep. Spooling to disk avoids the copy
+   and needs a disk the size of the file.
+2. **Create-only copy on S3.** Recommended: a `head` then an overwrite,
+   unless the phase 1 spike shows that MinIO and AWS both refuse a
+   `CopyObject` with `If-None-Match: *` on a taken key; then set
+   `copy_if_not_exists` to that header. Trade-off: in the race, the later
+   upload's filename and declared type can win on S3, for objects whose
+   bytes are equal.
+3. **Postgres stays buffered.** Recommended: yes (D76). Trade-off: a
+   `storage-db` project keeps a 256 MiB ceiling per object.
+4. **`max_concurrent_uploads` default.** Recommended: 8. Trade-off: the
+   ninth upload waits (it does not fail) while 8 run; 8 × 15 MiB is
+   120 MiB of parts at most.
+5. **5 GiB ceiling for every backend.** Recommended: yes (D87).
+   Trade-off: a disk or Azure store could go further; one ceiling keeps a
+   store swap from changing what fits.
+6. **Streaming bodies for application handlers.** Recommended: make
+   `BodyPlans` and `multipart::Reader` public, document them, and wire
+   only `storage-routes` now. Trade-off: no scaffold helps an application
+   that wants its own streamed route until a later item.
+7. **The CSRF token before the file.** Recommended: yes (D83). Trade-off:
+   a hand-written form with the token after the file input fails with a
+   403 and a `help:` line, where it works today.
+8. **The lifecycle rule.** Recommended: AGENTS text for each cloud module,
+   and the `storage-reconcile` sweep of `incoming/`; no write to a bucket
+   policy. Trade-off: incomplete multipart parts after a crash cost money
+   until somebody sets the rule.
+9. **A minimum upload rate.** Recommended: no; the idle timeout, the total
+   timeout and the semaphore are enough. Trade-off: a client that sends
+   one byte every 29 s holds an upload slot up to `upload_timeout`.
+10. **`upload_timeout` default.** Recommended: 3600 s. Trade-off: 5 GiB in
+    an hour needs about 12 Mbit/s; a slower client must raise it.
+
+### 13.11 Phases
+
+| Phase | Work | Tests it adds | Hours |
+|---|---|---|---|
+| 1 | Library: `Opened`, the four methods and their defaults; forwarding in `Arc`, `Deferred`, `Indexed`; `Bucket::copy` (`FsBucket`, `CloudBucket`); `ObjectStorage` streaming put (peek, hash, staging, promote) and `open`; `LocalDisk` streaming put and `open`; `FsBucket::get` in chunks; `CloudBucket` part size, concurrency, abort guard; temp file guards. Spikes: S3 `If-None-Match` on `CopyObject` (MinIO; AWS by hand), Azure copy status on Azurite. | `Storage` and `Bucket` conformance rows; the abort and temp-file unit tests | 18-22 |
+| 2 | Memory tests: the counting allocator binary, the generator, the bounds per backend. | `stream_memory.rs` | 4-6 |
+| 3 | Download route: `open`, `Range`, `206`, `416`, `If-Range`, `Accept-Ranges`, `HEAD` from `meta`, the `BodyStream` adapter; thumbnail source cap (D85). | route rows for ranges and `HEAD` | 8-10 |
+| 4 | Core and server: `BodyPlans`, `RequestStream`, `RequestBody::take`; `Server::with_body_plans`, the streamed `read`, idle timeout, early 413; the bridge; `TestClient` chunks. | server rows | 12-16 |
+| 5 | Input: `multipart::Reader`; `parse_with` and `fields_only` over it. | the agreement test, byte by byte and in random splits | 8-10 |
+| 6 | Upload route: the plan from `FileRoutes`, `CsrfLift` on the prefix, the streamed upload into `put_stream` and `put_stream_at`, the semaphore, `upload_timeout`, `max_concurrent_uploads`; the generator (settings, `main` line), goldens, `brocanth explain` shows the plan. | route rows for uploads; `upload_memory.rs`; CLI goldens; generated runs of two shapes | 12-14 |
+| 7 | Cleanup: `incoming/` in `storage-reconcile`; `tmp/` sweep at open; AGENTS lifecycle text for S3, GCS, Azure. | reconcile and sweep rows | 5-7 |
+| 8 | Docs: §0 rows, D17 marked replaced, ADR 17 in `PLAN.md`, `docs/modules/storage*.md`, the `storage.rs` module doc, the `postgres.rs` doc. | `docs_check`, `readme` | 3 |
+| | Total | | 70-88 |
+
+Phases 1 to 3 need no server change and ship first: they give `Storage`
+streaming to code that is not the route, and bounded, ranged downloads.
+Phases 4 and 5 do not depend on each other. Phase 6 needs 1, 4 and 5.
 
