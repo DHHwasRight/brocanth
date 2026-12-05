@@ -1181,7 +1181,7 @@ sweep or a change of owner fails with the database's error.
 
 ## 13. Streaming
 
-Status: accepted (2026-12-05). Phase 1 built (§13.12). It answers the last item of §8:
+Status: accepted (2026-12-05). Phases 1 and 2 built (§13.12). It answers the last item of §8:
 "Streaming through `Storage` and the upload route". The owner accepted
 the recommended answer to each question of §13.10, so D71 replaces D17. The decisions number on from D70. Code
 references are to `main` at the date above.
@@ -1310,6 +1310,7 @@ Non-goals:
 | D89 | A download stream keeps the default `BodyStream::finish` (end when done). A stop cuts it at the drain budget. | A file that stops halfway is a broken file, so it should end if it can. A client that was cut resumes with `Range` (D84). |
 | D90 | S3 keeps the create-only copy of D74: a `head`, then a copy that replaces. `copy_if_not_exists` stays unset. (Phase 1 spike, 2026-12-05.) | MinIO (the pinned image) takes a `CopyObject` with `If-None-Match: *` onto a taken key and replaces the object (`tests.rs`, `minio_ignores_if_none_match_on_a_copy`). Question 2 asked that both MinIO and AWS refuse it; MinIO does not, so AWS was not tried. |
 | D91 | An Azure copy is taken as done when the call returns. `CloudBucket::copy` does not poll `x-ms-copy-status`. (Phase 1 spike, 2026-12-05.) | Azurite answers `x-ms-copy-status: success` at once for a copy inside one account, with the whole object in place (`an_azure_copy_is_done_when_it_returns`). Real Azure was not tried: no test credentials. If it answers `pending` for a copy inside one account, a read soon after the promote can fail, so this stays open for a check by hand. |
+| D92 | The memory test holds `PgStorage` to six caps, not the three of §13.8, for a put and for a read at the cap. The source of `stream_memory.rs` allocates each chunk afresh, where §13.8 reused one shared chunk. | Measured with sqlx 0.9: a buffered put of one cap peaks at about five caps, a read at about four. The driver's buffers are most of it, and the buffered `put` costs the same without a stream. D76 needs a bound that is a multiple of the cap, and six caps is one. A fresh chunk per poll is what a socket gives; a store that kept the chunks without a copy would pass with a shared one and fails with fresh ones. |
 
 ### 13.3 The `Storage` change
 
@@ -1617,7 +1618,7 @@ The owner took each recommended answer below (2026-12-05).
 | Phase | Work | Tests it adds | Hours |
 |---|---|---|---|
 | 1 (built) | Library: `Opened`, the four methods and their defaults; forwarding in `Arc`, `Deferred`, `Indexed`; `Bucket::copy` (`FsBucket`, `CloudBucket`); `ObjectStorage` streaming put (peek, hash, staging, promote) and `open`; `LocalDisk` streaming put and `open`; `FsBucket::get` in chunks; `CloudBucket` part size, concurrency, abort guard; temp file guards. Spikes: S3 `If-None-Match` on `CopyObject` (MinIO; AWS by hand), Azure copy status on Azurite. | `Storage` and `Bucket` conformance rows; the abort and temp-file unit tests | 18-22 |
-| 2 | Memory tests: the counting allocator binary, the generator, the bounds per backend. | `stream_memory.rs` | 4-6 |
+| 2 (built) | Memory tests: the counting allocator binary, the generator, the bounds per backend. | `stream_memory.rs` | 4-6 |
 | 3 | Download route: `open`, `Range`, `206`, `416`, `If-Range`, `Accept-Ranges`, `HEAD` from `meta`, the `BodyStream` adapter; thumbnail source cap (D85). | route rows for ranges and `HEAD` | 8-10 |
 | 4 | Core and server: `BodyPlans`, `RequestStream`, `RequestBody::take`; `Server::with_body_plans`, the streamed `read`, idle timeout, early 413; the bridge; `TestClient` chunks. | server rows | 12-16 |
 | 5 | Input: `multipart::Reader`; `parse_with` and `fields_only` over it. | the agreement test, byte by byte and in random splits | 8-10 |
@@ -1655,4 +1656,20 @@ Phase 1 is built (2026-12-05).
   through `put_stream_at`. It still has no multipart API, so its streams
   stay under one part (300 KiB); S3, Azure, the disks and Postgres move
   20 MiB.
+
+Phase 2 is built (2026-12-05). `tests/stream_memory.rs` counts live
+bytes with a global allocator. Measured at 256 MiB:
+
+| Backend | Put peak | Open peak | Bound |
+|---|---|---|---|
+| `LocalDisk` | 65 KiB | 64 KiB | 1 MiB |
+| `ObjectStorage<FsBucket>` | 128 KiB | 64 KiB | 1 MiB |
+| `ObjectStorage` on MinIO | 13.1 MiB | 1.2 MiB | 24 MiB, 4 MiB |
+| `ObjectStorage` on Azurite | 13.1 MiB | 1.1 MiB | 24 MiB, 4 MiB |
+| fake-gcs-server, open of 32 MiB (no multipart put) | | 1.2 MiB | 4 MiB |
+| `PgStorage`, 8 MiB cap | about 5 caps | about 4 caps | 6 caps (D92) |
+
+A test that wraps `LocalDisk` and keeps the buffered default fails the
+disk bound, so the bound catches a store that buffers.
+`BROCANTH_STREAM_MEMORY_MIB` sets the size, for a nightly run at 1 GiB.
 
