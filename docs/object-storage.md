@@ -1182,8 +1182,8 @@ sweep or a change of owner fails with the database's error.
 
 ## 13. Streaming
 
-Status: accepted (2026-12-05). Phases 1 to 3 built (§13.12); phases 4
-to 8 are not. It answers the last item of §8:
+Status: accepted (2026-12-05). Phases 1 to 3 and 5 built (§13.12);
+phases 4 and 6 to 8 are not. It answers the last item of §8:
 "Streaming through `Storage` and the upload route". The owner accepted
 the recommended answer to each question of §13.10, so D71 replaces D17. The decisions number on from D70. Code
 references are to `main` at the date above.
@@ -1314,6 +1314,8 @@ Non-goals:
 | D91 | An Azure copy is taken as done when the call returns. `CloudBucket::copy` does not poll `x-ms-copy-status`. (Phase 1 spike, 2026-12-05.) | Azurite answers `x-ms-copy-status: success` at once for a copy inside one account, with the whole object in place (`an_azure_copy_is_done_when_it_returns`). Real Azure was not tried: no test credentials. If it answers `pending` for a copy inside one account, a read soon after the promote can fail, so this stays open for a check by hand. |
 | D92 | The memory test holds `PgStorage` to six caps, not the three of §13.8, for a put and for a read at the cap. The source of `stream_memory.rs` allocates each chunk afresh, where §13.8 reused one shared chunk. | Measured with sqlx 0.9: a buffered put of one cap peaks at about five caps, a read at about four. The driver's buffers are most of it, and the buffered `put` costs the same without a stream. D76 needs a bound that is a multiple of the cap, and six caps is one. A fresh chunk per poll is what a socket gives; a store that kept the chunks without a copy would pass with a shared one and fails with fresh ones. |
 | D93 | `brocanth-server` keeps the `content-length` a streaming response states (`bridge::from_core`); it still drops it from a buffered one, and drops `transfer-encoding` always. A `HEAD` of a file answers an empty stream with the length. | D84 sends `Content-Length` with a streamed body, and `from_core` dropped it from every core response, so a download went out `chunked` with no size. A `HEAD` with an empty buffered body went out as `content-length: 0`, today as well. hyper frames an unknown-size body by a stated `content-length`, and keeps it for a `HEAD`. No hook rewrites a stream's bytes; one that wraps a stream removes the header. |
+| D94 | `multipart::Reader` is push and pull: `push(chunk)` adds bytes, `close()` marks the end, and `next()` answers one event or `Ok(None)` for "push more". A file's bytes are lent (`Event::Bytes(&[u8])`) until the next call. (Phase 5, 2026-12-05.) | D81 had `push` answer the events. An answer from `push` must own its bytes, so each chunk is copied once more; a pull lends them from the reader's own buffer. The caller's loop is the same: push, then `while let Some(event) = reader.next()?`. |
+| D95 | The reader answers a fault at the first byte that breaks a rule. Two faults differ from the buffered parser of before: `BodyTooLarge` comes at the byte that passes the total, with the count pushed so far; and a file is `FileTooLarge` at the byte that passes `file_bytes`, also in a body that would later prove truncated. `parse_with` keeps its old answers: it checks the whole length first, and for a file over the cap it answers `Truncated` when no delimiter follows in the body. (Phase 5, 2026-12-05.) | A stream has no end in hand, and to wait for one would hold or read gigabytes before a 413. A buffered caller keeps the same fault for the same body, as the task asked: the old parser is kept as the test oracle and every sample, split anywhere, answers alike. |
 
 ### 13.3 The `Storage` change
 
@@ -1624,7 +1626,7 @@ The owner took each recommended answer below (2026-12-05).
 | 2 (built) | Memory tests: the counting allocator binary, the generator, the bounds per backend. | `stream_memory.rs` | 4-6 |
 | 3 (built) | Download route: `open`, `Range`, `206`, `416`, `If-Range`, `Accept-Ranges`, `HEAD` from `meta`, the `BodyStream` adapter; thumbnail source cap (D85). | route rows for ranges and `HEAD` | 8-10 |
 | 4 | Core and server: `BodyPlans`, `RequestStream`, `RequestBody::take`; `Server::with_body_plans`, the streamed `read`, idle timeout, early 413; the bridge; `TestClient` chunks. | server rows | 12-16 |
-| 5 | Input: `multipart::Reader`; `parse_with` and `fields_only` over it. | the agreement test, byte by byte and in random splits | 8-10 |
+| 5 (built) | Input: `multipart::Reader`; `parse_with` and `fields_only` over it. | the agreement test, byte by byte and in random splits | 8-10 |
 | 6 | Upload route: the plan from `FileRoutes`, `CsrfLift` on the prefix, the streamed upload into `put_stream` and `put_stream_at`, the semaphore, `upload_timeout`, `max_concurrent_uploads`; the generator (settings, `main` line), goldens, `brocanth explain` shows the plan. | route rows for uploads; `upload_memory.rs`; CLI goldens; generated runs of two shapes | 12-14 |
 | 7 | Cleanup: `incoming/` in `storage-reconcile`; `tmp/` sweep at open; AGENTS lifecycle text for S3, GCS, Azure. | reconcile and sweep rows | 5-7 |
 | 8 | Docs: §0 rows, D17 marked replaced, ADR 17 in `PLAN.md`, `docs/modules/storage*.md`, the `storage.rs` module doc, the `postgres.rs` doc. | `docs_check`, `readme` | 3 |
@@ -1687,4 +1689,16 @@ bad syntax, another unit, or an `If-Range` other than the strong ETag
 from `meta`, before the source is read; the check is in
 `derive_variant_with`, so every caller has it. The one change outside
 the storage crate is D93.
+
+Phase 5 is built (2026-12-05). `brocanth_input::multipart::Reader` is
+the one grammar (D81, D94, D95). It holds the last chunk, a boundary of
+look-behind, one partial header line under `header_bytes` (a longer line
+is dropped as it arrives and fails at its CRLF), and the text field it
+reads. A file's bytes pass through. `Multipart::parse_with` and
+`fields_only` push the body in 64 KiB slices and copy a file once, from
+the body. The old buffered parser stays in the tests as the oracle. Every
+test body, its every prefix, 3000 mutated bodies, and every split (one
+byte at a time, two pieces at each offset, random cuts) give the same
+result through the old parser, `parse_with`, and the reader. A 4 MiB
+file in 4 KiB chunks keeps the reader under one chunk and a boundary.
 
