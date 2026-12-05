@@ -11,11 +11,12 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 
+use crate::bucket::{ByteRange, ByteStream};
 use crate::error::StorageError;
 use crate::key::ObjectKey;
 use crate::meta::{ObjectInfo, ObjectMeta};
 use crate::spec::VariantSpec;
-use crate::storage::Storage;
+use crate::storage::{Opened, Storage};
 
 /// A [`Storage`] that forwards to a store set later. Cheap to clone: every
 /// clone sees the store [`Deferred::set`] gives any of them.
@@ -102,11 +103,7 @@ impl Storage for Deferred {
         self.store()?.put_variant(key, spec, content).await
     }
 
-    async fn get_range(
-        &self,
-        key: &ObjectKey,
-        range: crate::bucket::ByteRange,
-    ) -> Result<Vec<u8>, StorageError> {
+    async fn get_range(&self, key: &ObjectKey, range: ByteRange) -> Result<Vec<u8>, StorageError> {
         self.store()?.get_range(key, range).await
     }
 
@@ -126,6 +123,40 @@ impl Storage for Deferred {
 
     async fn signing_origin(&self) -> Result<Option<String>, StorageError> {
         self.store()?.signing_origin().await
+    }
+
+    async fn put_stream(
+        &self,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<ObjectKey, StorageError> {
+        self.store()?.put_stream(body, about, max_bytes).await
+    }
+
+    async fn put_stream_at(
+        &self,
+        key: &ObjectKey,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<(), StorageError> {
+        self.store()?
+            .put_stream_at(key, body, about, max_bytes)
+            .await
+    }
+
+    async fn open(
+        &self,
+        key: &ObjectKey,
+        range: Option<ByteRange>,
+    ) -> Result<Opened, StorageError> {
+        self.store()?.open(key, range).await
+    }
+
+    /// The store behind, once set; before, `false`, as `can_sign`.
+    fn streams(&self) -> bool {
+        self.store().is_ok_and(|store| store.streams())
     }
 }
 

@@ -1181,7 +1181,7 @@ sweep or a change of owner fails with the database's error.
 
 ## 13. Streaming
 
-Status: accepted (2026-12-05). Not built. It answers the last item of §8:
+Status: accepted (2026-12-05). Phase 1 built (§13.12). It answers the last item of §8:
 "Streaming through `Storage` and the upload route". The owner accepted
 the recommended answer to each question of §13.10, so D71 replaces D17. The decisions number on from D70. Code
 references are to `main` at the date above.
@@ -1308,6 +1308,8 @@ Non-goals:
 | D87 | A streamed object is at most 5 GiB. `max_object_bytes` and `[storage_routes] max_bytes` accept up to that ceiling. The defaults do not change (64 MiB, 2 MiB). | S3 `CopyObject` stops at 5 GiB, and D73 copies. One ceiling for every cloud keeps a store swap from changing what fits. |
 | D88 | `Storage` gains no `copy`. `Bucket::copy` is for `ObjectStorage` and code that owns a prefix. | Under content addressing a copy is the same address (`storage.rs:35-46`). |
 | D89 | A download stream keeps the default `BodyStream::finish` (end when done). A stop cuts it at the drain budget. | A file that stops halfway is a broken file, so it should end if it can. A client that was cut resumes with `Range` (D84). |
+| D90 | S3 keeps the create-only copy of D74: a `head`, then a copy that replaces. `copy_if_not_exists` stays unset. (Phase 1 spike, 2026-12-05.) | MinIO (the pinned image) takes a `CopyObject` with `If-None-Match: *` onto a taken key and replaces the object (`tests.rs`, `minio_ignores_if_none_match_on_a_copy`). Question 2 asked that both MinIO and AWS refuse it; MinIO does not, so AWS was not tried. |
+| D91 | An Azure copy is taken as done when the call returns. `CloudBucket::copy` does not poll `x-ms-copy-status`. (Phase 1 spike, 2026-12-05.) | Azurite answers `x-ms-copy-status: success` at once for a copy inside one account, with the whole object in place (`an_azure_copy_is_done_when_it_returns`). Real Azure was not tried: no test credentials. If it answers `pending` for a copy inside one account, a read soon after the promote can fail, so this stays open for a check by hand. |
 
 ### 13.3 The `Storage` change
 
@@ -1614,7 +1616,7 @@ The owner took each recommended answer below (2026-12-05).
 
 | Phase | Work | Tests it adds | Hours |
 |---|---|---|---|
-| 1 | Library: `Opened`, the four methods and their defaults; forwarding in `Arc`, `Deferred`, `Indexed`; `Bucket::copy` (`FsBucket`, `CloudBucket`); `ObjectStorage` streaming put (peek, hash, staging, promote) and `open`; `LocalDisk` streaming put and `open`; `FsBucket::get` in chunks; `CloudBucket` part size, concurrency, abort guard; temp file guards. Spikes: S3 `If-None-Match` on `CopyObject` (MinIO; AWS by hand), Azure copy status on Azurite. | `Storage` and `Bucket` conformance rows; the abort and temp-file unit tests | 18-22 |
+| 1 (built) | Library: `Opened`, the four methods and their defaults; forwarding in `Arc`, `Deferred`, `Indexed`; `Bucket::copy` (`FsBucket`, `CloudBucket`); `ObjectStorage` streaming put (peek, hash, staging, promote) and `open`; `LocalDisk` streaming put and `open`; `FsBucket::get` in chunks; `CloudBucket` part size, concurrency, abort guard; temp file guards. Spikes: S3 `If-None-Match` on `CopyObject` (MinIO; AWS by hand), Azure copy status on Azurite. | `Storage` and `Bucket` conformance rows; the abort and temp-file unit tests | 18-22 |
 | 2 | Memory tests: the counting allocator binary, the generator, the bounds per backend. | `stream_memory.rs` | 4-6 |
 | 3 | Download route: `open`, `Range`, `206`, `416`, `If-Range`, `Accept-Ranges`, `HEAD` from `meta`, the `BodyStream` adapter; thumbnail source cap (D85). | route rows for ranges and `HEAD` | 8-10 |
 | 4 | Core and server: `BodyPlans`, `RequestStream`, `RequestBody::take`; `Server::with_body_plans`, the streamed `read`, idle timeout, early 413; the bridge; `TestClient` chunks. | server rows | 12-16 |
@@ -1627,4 +1629,30 @@ The owner took each recommended answer below (2026-12-05).
 Phases 1 to 3 need no server change and ship first: they give `Storage`
 streaming to code that is not the route, and bounded, ranged downloads.
 Phases 4 and 5 do not depend on each other. Phase 6 needs 1, 4 and 5.
+
+### 13.12 Built: what the code chose
+
+Phase 1 is built (2026-12-05).
+
+- **`Storage`** has `Opened`, `put_stream`, `put_stream_at`, `open` and
+  `streams`, with the defaults of §13.3. `storage::collect` is the
+  buffered read the defaults use: it stops at the chunk that passes the
+  limit. `PgStorage` keeps the defaults but caps the read at its own limit
+  (D76).
+- **Wrappers.** `Arc<T>`, `Deferred` and `Indexed` forward the four
+  methods. `src/tests/streams.rs` wraps a probe store that logs
+  each call, and fails when a wrapper reaches a buffered method in place
+  of a streaming one, or when `streams()` does not pass through (D72).
+- **`Bucket::copy`** has a default (a get, then a streamed put), so a
+  bucket of an application's own keeps compiling. `FsBucket` links;
+  `CloudBucket` copies on the server (D90, D91).
+- **The staging guard.** A `put_stream` future dropped between the
+  upload and the promote spawns the delete of its staging object.
+- **The emulators.** fake-gcs-server drops the media type and the
+  metadata on a copy, where real GCS keeps them. The conformance flag
+  `Can::copies` is `false` for it, so the GCS run checks the bytes of a
+  copy and of a streamed put with a content address, and checks the sniff
+  through `put_stream_at`. It still has no multipart API, so its streams
+  stay under one part (300 KiB); S3, Azure, the disks and Postgres move
+  20 MiB.
 

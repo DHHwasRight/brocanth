@@ -7,6 +7,12 @@
 
 use crate::key::ObjectKey;
 
+/// How many bytes of a stream a store holds before it starts to write:
+/// the type, the disposition and the filename are fixed from them
+/// (`docs/object-storage.md` D75). [`ContentType::sniff`] reads twelve; the
+/// rest leaves room for a later sniffer.
+pub(crate) const SNIFF_BYTES: usize = 512;
+
 /// A media type that is safe to put in a header.
 ///
 /// A newtype rather than a `String`, and a parser rather than a trim, because

@@ -4,13 +4,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 
-use crate::bucket::ByteRange;
+use crate::bucket::{ByteRange, ByteStream};
 use crate::error::StorageError;
 use crate::index::FileIndex;
 use crate::key::ObjectKey;
 use crate::meta::{ObjectInfo, ObjectMeta};
 use crate::spec::VariantSpec;
-use crate::storage::Storage;
+use crate::storage::{Opened, Storage};
 
 /// A store whose writes also write the files index (`docs/object-storage.md`
 /// D39). The generated plugin wraps each store, default and named, with its
@@ -164,5 +164,43 @@ impl<S: Storage> Storage for Indexed<S> {
 
     async fn signing_origin(&self) -> Result<Option<String>, StorageError> {
         self.inner.signing_origin().await
+    }
+
+    /// The object, then its row, as `put` (D86): the row is written from
+    /// `meta` once the stream has ended.
+    async fn put_stream(
+        &self,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<ObjectKey, StorageError> {
+        let key = self.inner.put_stream(body, about, max_bytes).await?;
+        self.record(&key, about).await?;
+        Ok(key)
+    }
+
+    async fn put_stream_at(
+        &self,
+        key: &ObjectKey,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<(), StorageError> {
+        self.inner
+            .put_stream_at(key, body, about, max_bytes)
+            .await?;
+        self.record(key, about).await
+    }
+
+    async fn open(
+        &self,
+        key: &ObjectKey,
+        range: Option<ByteRange>,
+    ) -> Result<Opened, StorageError> {
+        self.inner.open(key, range).await
+    }
+
+    fn streams(&self) -> bool {
+        self.inner.streams()
     }
 }

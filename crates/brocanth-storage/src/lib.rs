@@ -170,7 +170,7 @@ pub use spec::{CropAnchor, VariantFormat, VariantMode, VariantSpec, MAX_VARIANT_
 
 #[cfg(feature = "postgres")]
 pub use postgres::{PgStorage, DEFAULT_MAX_OBJECT_BYTES, OBJECT_SIZE_CEILING};
-pub use storage::Storage;
+pub use storage::{Opened, Storage};
 pub use token::{FileToken, FileTokenKey, FileTokens, UnixTime, DEFAULT_TTL};
 
 #[cfg(feature = "variants")]

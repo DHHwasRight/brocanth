@@ -97,11 +97,12 @@ pub mod sql;
 use async_trait::async_trait;
 use sqlx::{PgPool, Row as _};
 
+use crate::bucket::ByteStream;
 use crate::error::StorageError;
 use crate::key::{HashKey, ObjectKey};
 use crate::meta::{ContentType, Filename, ObjectInfo, ObjectMeta};
 use crate::spec::VariantSpec;
-use crate::storage::Storage;
+use crate::storage::{collect, Storage};
 
 /// The largest object a new [`PgStorage`] stores: thirty-two mebibytes.
 ///
@@ -445,6 +446,31 @@ impl Storage for PgStorage {
             Err(e) if is_missing_parent(&e) => Err(StorageError::NotFound),
             Err(e) => Err(backend("store a variant", e)),
         }
+    }
+
+    /// Buffered, as the default, but the read stops at the smaller of
+    /// `max_bytes` and this store's own limit: one cap per request at most
+    /// (`docs/object-storage.md` D76). `open` keeps the default, and
+    /// `streams` answers `false`.
+    async fn put_stream(
+        &self,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<ObjectKey, StorageError> {
+        let bytes = collect(body, max_bytes.min(self.max_object_bytes)).await?;
+        self.put(&bytes, about).await
+    }
+
+    async fn put_stream_at(
+        &self,
+        key: &ObjectKey,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<(), StorageError> {
+        let bytes = collect(body, max_bytes.min(self.max_object_bytes)).await?;
+        self.put_at(key, &bytes, about).await
     }
 }
 

@@ -19,25 +19,27 @@
 //! last segment ending `.meta`, and `.gitignore` at the root. A list never
 //! answers them.
 //!
-//! A get reads the bytes it covers in one call and answers them as one
-//! chunk. Ask for a range to bound the memory a read takes. A disk cannot
-//! sign a URL, so [`Bucket::signed_url`] answers `None`.
+//! A get reads the bytes it covers in chunks of 64 KiB, one at a time, as
+//! the reader asks for them (D77). A put removes its temporary file
+//! however it ends, a dropped future included (D78). A copy is a hard link.
+//! A disk cannot sign a URL, so [`Bucket::signed_url`] answers `None`.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use bytes::Bytes;
 
 use crate::bucket::{
-    check_prefix, next, once, Body, Bucket, ByteRange, GetObject, Listed, ObjectHead, ObjectPath,
+    check_prefix, next, Body, Bucket, ByteRange, GetObject, Listed, ObjectHead, ObjectPath,
     PutOptions, SignedGet, SignedMethod,
 };
 use crate::error::StorageError;
-use crate::local::{offload, remove_if_present, restrict, restrict_file, temp_name};
+use crate::local::{
+    file_chunks, offload, remove_if_present, restrict, restrict_file, temp_name, TempFile,
+};
 
 const TMP: &str = "tmp";
 const META_SUFFIX: &str = ".meta";
@@ -243,6 +245,20 @@ fn publish(
     write_atomic(root, &sidecar_path, side.as_bytes())
 }
 
+/// A copy of `src` in `tmp/`, written and flushed: for a filesystem with no
+/// hard links.
+fn copy_to_tmp(root: &Path, src: &Path) -> Result<TempFile, StorageError> {
+    let tmp = TempFile::under(root)?;
+    let mut from = fs::File::open(src).map_err(|e| StorageError::io("read an object", e))?;
+    let mut to =
+        fs::File::create(tmp.path()).map_err(|e| StorageError::io("create a temporary file", e))?;
+    restrict_file(&to)?;
+    std::io::copy(&mut from, &mut to).map_err(|e| StorageError::io("copy an object", e))?;
+    to.sync_all()
+        .map_err(|e| StorageError::io("flush a temporary file", e))?;
+    Ok(tmp)
+}
+
 fn too_large(size: u64, limit: u64) -> StorageError {
     StorageError::TooLarge { size, limit }
 }
@@ -259,7 +275,10 @@ impl Bucket for FsBucket {
         let dest = self.file(path)?;
         let limit = options.max_bytes;
         let root = self.root.clone();
-        let tmp = root.join(TMP).join(temp_name()?);
+        // Removed when this put ends, however it ends: a dropped future
+        // (the client left) leaves no file in `tmp/` (D78).
+        let guard = TempFile::under(&root)?;
+        let tmp = guard.path().to_path_buf();
         let side = sidecar(options.content_type.as_deref(), &options.metadata);
 
         let opened = tmp.clone();
@@ -306,28 +325,18 @@ impl Bucket for FsBucket {
         }
         .await;
 
-        let (file, size) = match written {
-            Ok(done) => done,
-            Err(e) => {
-                let _ = fs::remove_file(&tmp);
-                return Err(e);
-            }
-        };
+        let (file, size) = written?;
         let create_only = options.create_only;
-        let finished = tmp.clone();
-        let result = offload(move || {
+        offload(move || {
             // The rename publishes the name, the sync the bytes; only this
             // order survives a power cut (see `LocalDisk`).
             file.sync_all()
                 .map_err(|e| StorageError::io("flush a temporary file", e))?;
             drop(file);
-            publish(&root, &finished, &dest, create_only, &side)
+            publish(&root, &tmp, &dest, create_only, &side)
         })
-        .await;
-        if result.is_err() {
-            let _ = fs::remove_file(&tmp);
-        }
-        result?;
+        .await?;
+        drop(guard);
         Ok(ObjectHead {
             path: path.clone(),
             size,
@@ -353,14 +362,10 @@ impl Bucket for FsBucket {
             let mut f = fs::File::open(&file).map_err(|e| StorageError::io("read an object", e))?;
             f.seek(SeekFrom::Start(range.start))
                 .map_err(|e| StorageError::io("read an object", e))?;
-            let mut out = Vec::with_capacity((range.end - range.start) as usize);
-            f.take(range.end - range.start)
-                .read_to_end(&mut out)
-                .map_err(|e| StorageError::io("read an object", e))?;
             Ok(GetObject {
                 head,
+                body: file_chunks(f, range.end - range.start),
                 range,
-                body: once(Bytes::from(out)),
             })
         })
         .await
@@ -397,6 +402,57 @@ impl Bucket for FsBucket {
             let mut out = Vec::new();
             walk(&root, &dir, &prefix, &mut out)?;
             Ok(out)
+        })
+        .await
+    }
+
+    /// A hard link: no byte moves, and a create-only link fails on a taken
+    /// name, atomically. The sidecar is written after, as a put writes it.
+    /// A filesystem with no hard links gets a copy through `tmp/`, and a
+    /// create-only copy there is a check, then a rename.
+    async fn copy(
+        &self,
+        from: &ObjectPath,
+        to: &ObjectPath,
+        create_only: bool,
+    ) -> Result<(), StorageError> {
+        let src = self.file(from)?;
+        let dest = self.file(to)?;
+        let root = self.root.clone();
+        offload(move || {
+            fs::metadata(&src).map_err(|e| StorageError::io("read an object's size", e))?;
+            let side = fs::read_to_string(sidecar_of(&src)).ok();
+            make_parent(&root, &dest)?;
+            if create_only {
+                match fs::hard_link(&src, &dest) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        return Err(StorageError::Exists);
+                    }
+                    Err(_) => {
+                        let tmp = copy_to_tmp(&root, &src)?;
+                        if dest.exists() {
+                            return Err(StorageError::Exists);
+                        }
+                        fs::rename(tmp.path(), &dest)
+                            .map_err(|e| StorageError::io("publish an object", e))?;
+                    }
+                }
+            } else {
+                // Link to a temporary name, then rename: a replace is
+                // atomic only through a rename.
+                let tmp = TempFile::under(&root)?;
+                let tmp = match fs::hard_link(&src, tmp.path()) {
+                    Ok(()) => tmp,
+                    Err(_) => copy_to_tmp(&root, &src)?,
+                };
+                fs::rename(tmp.path(), &dest)
+                    .map_err(|e| StorageError::io("publish an object", e))?;
+            }
+            match side {
+                Some(text) => write_atomic(&root, &sidecar_of(&dest), text.as_bytes()),
+                None => remove_if_present(&sidecar_of(&dest), "remove an object's metadata"),
+            }
         })
         .await
     }

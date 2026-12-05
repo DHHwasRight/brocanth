@@ -30,28 +30,41 @@
 //!   stored before keep no stored disposition; the signed override still
 //!   covers them.
 //!
+//! * **A stream stays a stream** (`docs/object-storage.md` D73 to D75).
+//!   [`Storage::put_stream`] holds the first 512 bytes to fix the type,
+//!   then streams the rest to `incoming/<seconds>-<random>` while it
+//!   hashes it, copies that create-only to the address, and deletes the
+//!   staging object. [`Storage::put_stream_at`] streams straight to its
+//!   address. [`Storage::open`] is one `get`.
+//!
 //! The filename is stored as the metadata entry `filename`. On a disk that
 //! is the `filename:` line `LocalDisk` writes, so the two read each other's
 //! objects.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 
-use crate::bucket::{Bucket, ByteRange, ObjectPath, PutOptions, SignedGet, SignedMethod};
+use crate::bucket::{
+    next, Body, Bucket, ByteRange, ByteStream, ObjectHead, ObjectPath, PutOptions, SignedGet,
+    SignedMethod,
+};
 use crate::error::StorageError;
-use crate::key::{HashKey, ObjectKey};
-use crate::meta::{attachment, ContentType, Filename, ObjectInfo, ObjectMeta};
+use crate::key::{HashKey, Hasher, ObjectKey};
+use crate::local::temp_name;
+use crate::meta::{attachment, ContentType, Filename, ObjectInfo, ObjectMeta, SNIFF_BYTES};
 use crate::spec::VariantSpec;
-use crate::storage::Storage;
+use crate::storage::{Opened, Storage};
 
 /// The largest object a new [`ObjectStorage`] stores: sixty-four mebibytes.
 ///
-/// The trait hands the whole object over as a slice, so this is memory at
-/// both ends of every concurrent request. Raise it with
-/// [`ObjectStorage::with_max_object_bytes`]; a file larger than a few
-/// hundred mebibytes wants [`Bucket::put`] with a stream instead.
+/// `put` and `get` hand the whole object over as a slice, so this is memory
+/// at both ends of every concurrent request. Raise it with
+/// [`ObjectStorage::with_max_object_bytes`] for objects that go through
+/// [`Storage::put_stream`] and [`Storage::open`], which hold a bounded
+/// amount whatever the size.
 pub const DEFAULT_MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
 
 const FILENAME: &str = "filename";
@@ -130,12 +143,174 @@ fn variant_path(key: &ObjectKey, spec: VariantSpec) -> ObjectPath {
         .expect("hex and a variant spec are a valid path")
 }
 
+/// Where a streamed put with a content address goes first:
+/// `incoming/<unix seconds>-<random hex>`. The time gives a sweep the age
+/// with no change to [`Listed`](crate::bucket::Listed) (D78).
+pub const STAGING_PREFIX: &str = "incoming/";
+
+fn staging_path() -> Result<ObjectPath, StorageError> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    ObjectPath::parse(&format!("{STAGING_PREFIX}{secs}-{}", temp_name()?))
+}
+
 impl ObjectStorage {
     async fn delete_variants(&self, key: &ObjectKey) -> Result<(), StorageError> {
         for listed in self.bucket.list(&variant_prefix(key)).await? {
             self.bucket.delete(&listed.path).await?;
         }
         Ok(())
+    }
+
+    /// What `put` stores beside the bytes, from the first bytes: the type
+    /// they sniff as, the filename, the disposition (D31, D75).
+    fn put_options(&self, head: &[u8], about: &ObjectInfo, max_bytes: u64) -> PutOptions {
+        let content_type = ContentType::resolve(head, about.declared_type.as_ref());
+        let mut options = PutOptions::new()
+            .with_content_type(content_type.as_str())
+            .with_max_bytes(max_bytes);
+        if let Some(name) = &about.filename {
+            options = options.with_metadata(FILENAME, name.as_str());
+        }
+        if !content_type.is_safe_to_inline() {
+            options = options.with_content_disposition(attachment(about.filename.as_ref()));
+        }
+        options
+    }
+
+    /// Copies a staged upload to its address, create-only, unless the
+    /// address holds it already. `Exists` is success: the first upload won,
+    /// and its bytes are these bytes.
+    async fn promote(&self, staging: &ObjectPath, key: &ObjectKey) -> Result<(), StorageError> {
+        let path = object_path(key);
+        match self.bucket.head(&path).await {
+            Ok(_) => return Ok(()),
+            Err(StorageError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+        match self.bucket.copy(staging, &path, true).await {
+            Ok(()) | Err(StorageError::Exists) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+fn meta_of(key: &ObjectKey, head: &ObjectHead) -> ObjectMeta {
+    ObjectMeta {
+        key: *key,
+        size: head.size,
+        content_type: head
+            .content_type
+            .as_deref()
+            .and_then(ContentType::parse)
+            .unwrap_or_else(ContentType::octet_stream),
+        filename: head
+            .metadata
+            .get(FILENAME)
+            .and_then(|name| Filename::sanitise(name)),
+    }
+}
+
+/// Reads the first `want` bytes of a stream, or all of it when it is
+/// shorter, and answers them with the rest of the stream. Counts against
+/// `limit` as it reads.
+async fn peek(
+    mut body: ByteStream,
+    want: usize,
+    limit: u64,
+) -> Result<(Bytes, ByteStream), StorageError> {
+    let mut head = Vec::new();
+    while head.len() < want {
+        match next(&mut body).await {
+            None => break,
+            Some(chunk) => {
+                let chunk = chunk?;
+                let size = head.len() as u64 + chunk.len() as u64;
+                if size > limit {
+                    return Err(StorageError::TooLarge { size, limit });
+                }
+                head.extend_from_slice(&chunk);
+            }
+        }
+    }
+    Ok((Bytes::from(head), body))
+}
+
+/// The peeked bytes, then the rest, each chunk fed to the hasher (when
+/// there is one) on its way to the bucket.
+struct Hashing {
+    head: Option<Bytes>,
+    rest: ByteStream,
+    hasher: Option<Arc<Mutex<Hasher>>>,
+}
+
+impl futures_core::Stream for Hashing {
+    type Item = Result<Bytes, StorageError>;
+
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        let chunk = match self.head.take() {
+            Some(head) => Some(Ok(head)),
+            None => match self.rest.as_mut().poll_next(cx) {
+                std::task::Poll::Pending => return std::task::Poll::Pending,
+                std::task::Poll::Ready(chunk) => chunk,
+            },
+        };
+        if let (Some(Ok(bytes)), Some(hasher)) = (&chunk, &self.hasher) {
+            hasher
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .update(bytes);
+        }
+        std::task::Poll::Ready(chunk)
+    }
+}
+
+/// The peeked bytes, then the rest, fed to `hasher` when there is one.
+fn rejoin(head: Bytes, rest: ByteStream, hasher: Option<Arc<Mutex<Hasher>>>) -> ByteStream {
+    Box::pin(Hashing {
+        head: Some(head),
+        rest,
+        hasher,
+    })
+}
+
+/// Deletes a staging object when it drops armed: a put whose future was
+/// dropped between the upload and the promote leaves nothing in
+/// `incoming/` (D78). Spawned on the current runtime; with none, the
+/// sweep takes it.
+struct Staged {
+    bucket: Arc<dyn Bucket>,
+    path: Option<ObjectPath>,
+}
+
+impl Staged {
+    /// Deletes it now, and disarms the guard.
+    async fn delete(mut self) -> Result<(), StorageError> {
+        match self.path.take() {
+            Some(path) => self.bucket.delete(&path).await,
+            None => Ok(()),
+        }
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let Some(path) = self.path.take() else {
+            return;
+        };
+        #[cfg(feature = "runtime")]
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let bucket = self.bucket.clone();
+            runtime.spawn(async move {
+                let _ = bucket.delete(&path).await;
+            });
+        }
+        #[cfg(not(feature = "runtime"))]
+        let _ = path;
     }
 }
 
@@ -168,19 +343,11 @@ impl Storage for ObjectStorage {
             Err(StorageError::NotFound) => {}
             Err(e) => return Err(e),
         }
-        let content_type = ContentType::resolve(content, about.declared_type.as_ref());
-        let mut options = PutOptions::new()
-            .with_content_type(content_type.as_str())
-            .with_max_bytes(self.max_object_bytes)
-            .create_only();
-        if let Some(name) = &about.filename {
-            options = options.with_metadata(FILENAME, name.as_str());
-        }
         // D31: any URL that reaches the object, signed with overrides or
         // not, saves it rather than renders it.
-        if !content_type.is_safe_to_inline() {
-            options = options.with_content_disposition(attachment(about.filename.as_ref()));
-        }
+        let options = self
+            .put_options(content, about, self.max_object_bytes)
+            .create_only();
         match self.bucket.put(&path, content.into(), options).await {
             Ok(_) | Err(StorageError::Exists) => Ok(()),
             Err(e) => Err(e),
@@ -205,19 +372,7 @@ impl Storage for ObjectStorage {
 
     async fn meta(&self, key: &ObjectKey) -> Result<ObjectMeta, StorageError> {
         let head = self.bucket.head(&object_path(key)).await?;
-        Ok(ObjectMeta {
-            key: *key,
-            size: head.size,
-            content_type: head
-                .content_type
-                .as_deref()
-                .and_then(ContentType::parse)
-                .unwrap_or_else(ContentType::octet_stream),
-            filename: head
-                .metadata
-                .get(FILENAME)
-                .and_then(|name| Filename::sanitise(name)),
-        })
+        Ok(meta_of(key, &head))
     }
 
     async fn exists(&self, key: &ObjectKey) -> Result<bool, StorageError> {
@@ -291,6 +446,93 @@ impl Storage for ObjectStorage {
 
     fn can_sign(&self) -> bool {
         self.bucket.can_sign()
+    }
+
+    /// Staging, then a copy (D73): the stream goes up to
+    /// `incoming/<seconds>-<random>` while it is hashed, then is copied
+    /// create-only to its address and the staging object deleted. The
+    /// type is fixed from the first 512 bytes before the first request
+    /// (D75).
+    async fn put_stream(
+        &self,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<ObjectKey, StorageError> {
+        let limit = max_bytes.min(self.max_object_bytes);
+        let (head, rest) = peek(body, SNIFF_BYTES, limit).await?;
+        let options = self.put_options(&head, about, limit);
+        let hasher = Arc::new(Mutex::new(Hasher::new(self.hash_key.as_ref())));
+        let staging = staging_path()?;
+        let stream = rejoin(head, rest, Some(hasher.clone()));
+        // A failed put leaves nothing at the staging path: the bucket
+        // removes its temporary file or aborts its upload.
+        self.bucket
+            .put(&staging, Body::Stream(stream), options)
+            .await?;
+        let staged = Staged {
+            bucket: self.bucket.clone(),
+            path: Some(staging.clone()),
+        };
+        let key = hasher
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .finish();
+        let promoted = self.promote(&staging, &key).await;
+        let deleted = staged.delete().await;
+        promoted?;
+        // The object is published. A staging object the delete missed is
+        // the sweep's (`storage-reconcile`).
+        let _ = deleted;
+        Ok(key)
+    }
+
+    /// Straight to `objects/<key>`, create-only: the caller named the
+    /// address, so nothing is staged. A no-op when the address is taken,
+    /// before a byte is read.
+    async fn put_stream_at(
+        &self,
+        key: &ObjectKey,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<(), StorageError> {
+        let path = object_path(key);
+        match self.bucket.head(&path).await {
+            Ok(_) => return Ok(()),
+            Err(StorageError::NotFound) => {}
+            Err(e) => return Err(e),
+        }
+        let limit = max_bytes.min(self.max_object_bytes);
+        let (head, rest) = peek(body, SNIFF_BYTES, limit).await?;
+        let options = self.put_options(&head, about, limit).create_only();
+        match self
+            .bucket
+            .put(&path, Body::Stream(rejoin(head, rest, None)), options)
+            .await
+        {
+            Ok(_) | Err(StorageError::Exists) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// One `get`: the head and the body in one request on a cloud.
+    async fn open(
+        &self,
+        key: &ObjectKey,
+        range: Option<ByteRange>,
+    ) -> Result<Opened, StorageError> {
+        let got = self.bucket.get(&object_path(key), range).await?;
+        Ok(Opened {
+            meta: meta_of(key, &got.head),
+            range: got.range,
+            body: got.body,
+        })
+    }
+
+    fn streams(&self) -> bool {
+        true
     }
 
     async fn signing_origin(&self) -> Result<Option<String>, StorageError> {

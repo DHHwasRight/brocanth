@@ -532,6 +532,42 @@ pub trait Bucket: Send + Sync + 'static {
     /// [`StorageError::InvalidPath`], [`StorageError::Backend`].
     async fn list(&self, prefix: &str) -> Result<Vec<Listed>, StorageError>;
 
+    /// Copies the object at `from` to `to`, inside the bucket: the bytes,
+    /// the media type, the disposition and the metadata. With
+    /// `create_only`, fails with [`StorageError::Exists`] when `to` is
+    /// taken, and changes nothing there.
+    ///
+    /// For [`ObjectStorage`](crate::ObjectStorage), which publishes a staged
+    /// upload with it (`docs/object-storage.md` D73, D74), and for code that
+    /// owns a prefix. `Storage` has no copy: under content addressing a
+    /// copy is the same address (D88).
+    ///
+    /// The default reads `from` and puts it at `to` as a stream, through
+    /// this process. [`FsBucket`](crate::FsBucket) links the file, and a
+    /// cloud bucket copies on the server.
+    ///
+    /// # Errors
+    /// [`StorageError::NotFound`] when nothing is at `from`,
+    /// [`StorageError::Exists`], [`StorageError::Backend`].
+    async fn copy(
+        &self,
+        from: &ObjectPath,
+        to: &ObjectPath,
+        create_only: bool,
+    ) -> Result<(), StorageError> {
+        let object = self.get(from, None).await?;
+        let options = PutOptions {
+            content_type: object.head.content_type,
+            content_disposition: object.head.content_disposition,
+            metadata: object.head.metadata,
+            max_bytes: None,
+            create_only,
+        };
+        self.put(to, Body::Stream(object.body), options)
+            .await
+            .map(drop)
+    }
+
     /// A URL that allows `method` on `path` for `ttl`, with no other
     /// credential. `None` when this backend cannot sign: a disk cannot.
     ///
@@ -594,6 +630,15 @@ impl<T: Bucket + ?Sized> Bucket for std::sync::Arc<T> {
 
     async fn list(&self, prefix: &str) -> Result<Vec<Listed>, StorageError> {
         (**self).list(prefix).await
+    }
+
+    async fn copy(
+        &self,
+        from: &ObjectPath,
+        to: &ObjectPath,
+        create_only: bool,
+    ) -> Result<(), StorageError> {
+        (**self).copy(from, to, create_only).await
     }
 
     async fn signed_url(

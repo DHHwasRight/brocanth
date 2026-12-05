@@ -67,8 +67,8 @@ use futures_util::StreamExt as _;
 use object_store::path::Path as OsPath;
 use object_store::signer::{SignedUrlOptions, Signer};
 use object_store::{
-    Attribute, AttributeValue, Attributes, GetOptions, GetRange, ObjectStore, ObjectStoreExt as _,
-    PutMode, PutMultipartOptions, PutPayload, WriteMultipart,
+    Attribute, AttributeValue, Attributes, CopyMode, CopyOptions, GetOptions, GetRange,
+    ObjectStore, ObjectStoreExt as _, PutMode, PutMultipartOptions, PutPayload, WriteMultipart,
 };
 
 use crate::bucket::{
@@ -77,6 +77,8 @@ use crate::bucket::{
 };
 use crate::error::StorageError;
 
+#[cfg(all(test, feature = "s3"))]
+mod aborts;
 #[cfg(any(feature = "s3", feature = "azure"))]
 mod clock;
 #[cfg(feature = "azure")]
@@ -86,9 +88,60 @@ mod sts;
 #[cfg(any(feature = "s3", feature = "azure"))]
 mod text;
 
-/// A body smaller than this goes up in one request, create-only when asked.
-/// A larger stream goes up in parts.
-const SINGLE_PUT_BYTES: usize = 8 * 1024 * 1024;
+/// The size of one part of an upload: 5 MiB, the S3 and GCS minimum
+/// (`docs/object-storage.md` D77).
+const PART_BYTES: usize = 5 * 1024 * 1024;
+
+/// A body of at most this goes up in one request, create-only when asked.
+/// A larger stream goes up in parts. Equal to the part size, so a put
+/// holds one part's worth before it knows which way it goes (D77).
+const SINGLE_PUT_BYTES: usize = PART_BYTES;
+
+/// How many parts of one upload may be in flight while the next one fills.
+/// One part filling and two in flight: about 15 MiB per put (D77).
+const PARTS_IN_FLIGHT: usize = 2;
+
+/// A multipart upload that aborts when it drops before `finish` (D78).
+///
+/// hyper drops a handler's future when the client leaves, and nothing in
+/// `object_store` aborts on drop: the parts would stay, billed, until a
+/// lifecycle rule takes them. The abort is spawned on the current runtime.
+struct Upload(Option<WriteMultipart>);
+
+impl Upload {
+    fn writer(&mut self) -> &mut WriteMultipart {
+        self.0
+            .as_mut()
+            .expect("an upload is used only before it ends")
+    }
+
+    async fn abort(mut self) {
+        if let Some(writer) = self.0.take() {
+            let _ = writer.abort().await;
+        }
+    }
+
+    async fn finish(mut self) -> Result<object_store::PutResult, object_store::Error> {
+        // `finish` aborts on its own when a part or the completion fails.
+        self.0
+            .take()
+            .expect("an upload is finished once")
+            .finish()
+            .await
+    }
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        if let Some(writer) = self.0.take() {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    let _ = writer.abort().await;
+                });
+            }
+        }
+    }
+}
 
 /// The longest a signed URL may live: seven days, the limit of both S3 and
 /// GCS.
@@ -919,29 +972,34 @@ impl Bucket for CloudBucket {
             )
             .await
             .map_err(|e| self.error("start an upload", Some(&full), e))?;
-        let mut writer = WriteMultipart::new(upload);
-        writer.put(Bytes::from(first));
-        writer.put(spill);
+        let mut upload = Upload(Some(WriteMultipart::new_with_chunk_size(
+            upload, PART_BYTES,
+        )));
+        upload.writer().put(Bytes::from(first));
+        upload.writer().put(spill);
         loop {
             let chunk = match next(&mut stream).await {
                 None => break,
                 Some(Ok(chunk)) => chunk,
                 Some(Err(e)) => {
-                    let _ = writer.abort().await;
+                    upload.abort().await;
                     return Err(e);
                 }
             };
             size += chunk.len() as u64;
             if let Some(e) = over(size) {
-                let _ = writer.abort().await;
+                upload.abort().await;
                 return Err(e);
             }
-            if let Err(e) = writer.wait_for_capacity(4).await {
+            // The backpressure: the stream is not read while two parts
+            // are in flight.
+            if let Err(e) = upload.writer().wait_for_capacity(PARTS_IN_FLIGHT).await {
+                upload.abort().await;
                 return Err(self.error("upload a part", Some(&full), e));
             }
-            writer.put(chunk);
+            upload.writer().put(chunk);
         }
-        writer
+        upload
             .finish()
             .await
             .map_err(|e| self.error("finish an upload", Some(&full), e))?;
@@ -1047,6 +1105,44 @@ impl Bucket for CloudBucket {
             }
         }
         Ok(out)
+    }
+
+    /// A copy on the server: no byte passes through this process. GCS and
+    /// Azure copy create-only atomically (`x-goog-if-generation-match: 0`,
+    /// `If-None-Match: *`). S3 has no create-only copy without a setting
+    /// whose AWS form drops the attributes, so there create-only is a
+    /// `head`, then a copy that replaces (D74, D90): two copies that race
+    /// both land, and for `ObjectStorage` both hold the same bytes.
+    async fn copy(
+        &self,
+        from: &ObjectPath,
+        to: &ObjectPath,
+        create_only: bool,
+    ) -> Result<(), StorageError> {
+        let (src, dst) = (self.full(from), self.full(to));
+        let atomic = create_only && self.service != "s3";
+        if create_only && !atomic {
+            match self.head(to).await {
+                Ok(_) => return Err(StorageError::Exists),
+                Err(StorageError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let options = CopyOptions {
+            mode: if atomic {
+                CopyMode::Create
+            } else {
+                CopyMode::Overwrite
+            },
+            ..Default::default()
+        };
+        self.store
+            .copy_opts(&src, &dst, options)
+            .await
+            .map_err(|e| match self.error("copy", Some(&dst), e) {
+                StorageError::Backend(text) => StorageError::Backend(scrub(&text, Some(&src))),
+                other => other,
+            })
     }
 
     async fn signed_url(

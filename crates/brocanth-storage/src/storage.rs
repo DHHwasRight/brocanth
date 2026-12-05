@@ -31,13 +31,20 @@
 //! function is behind the `variants` feature, which is why this paragraph
 //! does not link to it.
 //!
+//! # Streams
+//!
+//! [`Storage::put_stream`], [`Storage::put_stream_at`] and [`Storage::open`]
+//! move an object as a [`ByteStream`], with the rules of `put` and `get`:
+//! the sniffed type, the first upload's metadata, dedupe. Each has a default
+//! that buffers, so every backend and every test double keeps compiling. A
+//! backend that streams overrides them and answers `true` from
+//! [`Storage::streams`]. A wrapper forwards all four, or it buffers in
+//! silence (`docs/object-storage.md` §13, D71, D72). The buffered methods
+//! stay, for small objects. A range read is [`Storage::get_range`], or
+//! `open` with a range.
+//!
 //! # What this trait does not do, and why
 //!
-//! * **No streaming.** Bodies are `&[u8]` and `Vec<u8>`. The HTTP half reads
-//!   a whole upload under its own limit before it calls the store, so a
-//!   streaming method here would stream nothing today. Code that moves large
-//!   files uses [`Bucket`](crate::bucket::Bucket), which streams both ways.
-//!   A range read is here ([`Storage::get_range`]).
 //! * **No listing.** An enumeration endpoint over a content-addressed store is
 //!   an enumeration endpoint over everything anybody uploaded. The application
 //!   lists its own records; this crate does not know which rows exist.
@@ -50,11 +57,54 @@ use async_trait::async_trait;
 
 use std::time::Duration;
 
-use crate::bucket::ByteRange;
+use crate::bucket::{next, once, ByteRange, ByteStream};
 use crate::error::StorageError;
 use crate::key::ObjectKey;
 use crate::meta::{ObjectInfo, ObjectMeta};
 use crate::spec::VariantSpec;
+
+/// What [`Storage::open`] answers: the object's metadata, the bytes the
+/// body covers, and the body.
+pub struct Opened {
+    /// The object. Its size is the whole object's, whatever the range.
+    pub meta: ObjectMeta,
+    /// The bytes the body covers, as `start..end`: the whole object, or the
+    /// range asked for, cut at the end.
+    pub range: std::ops::Range<u64>,
+    /// The chunks.
+    pub body: ByteStream,
+}
+
+impl std::fmt::Debug for Opened {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Opened")
+            .field("meta", &self.meta)
+            .field("range", &self.range)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reads a whole stream into memory, at most `max_bytes` of it. The chunk
+/// that passes the limit stops the read with [`StorageError::TooLarge`],
+/// and the rest of the stream is never read.
+///
+/// # Errors
+/// [`StorageError::TooLarge`], or what the stream failed with.
+pub async fn collect(mut body: ByteStream, max_bytes: u64) -> Result<Vec<u8>, StorageError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = next(&mut body).await {
+        let chunk = chunk?;
+        let size = out.len() as u64 + chunk.len() as u64;
+        if size > max_bytes {
+            return Err(StorageError::TooLarge {
+                size,
+                limit: max_bytes,
+            });
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
 
 /// Everything the rest of the system needs from storage.
 ///
@@ -248,6 +298,81 @@ pub trait Storage: Send + Sync + 'static {
     async fn signing_origin(&self) -> Result<Option<String>, StorageError> {
         Ok(None)
     }
+
+    /// Stores a stream at the address its bytes hash to, as
+    /// [`Storage::put`] stores bytes: the sniffed type, dedupe, the first
+    /// upload's metadata. At most `max_bytes`, and at most the backend's
+    /// own limit: past the smaller one, [`StorageError::TooLarge`], and
+    /// nothing is stored.
+    ///
+    /// The type is sniffed from the first 512 bytes (D75).
+    ///
+    /// The default reads the whole stream into memory, then calls `put`. A
+    /// backend that streams overrides it ([`Storage::streams`]).
+    ///
+    /// # Errors
+    /// [`StorageError::TooLarge`], what the stream failed with, or
+    /// [`StorageError::Backend`].
+    async fn put_stream(
+        &self,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<ObjectKey, StorageError> {
+        let bytes = collect(body, max_bytes).await?;
+        self.put(&bytes, about).await
+    }
+
+    /// Stores a stream at an address the caller chose, as
+    /// [`Storage::put_at`]: a no-op when something is stored there. The
+    /// limit is as for [`Storage::put_stream`].
+    ///
+    /// # Errors
+    /// As [`Storage::put_stream`].
+    async fn put_stream_at(
+        &self,
+        key: &ObjectKey,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<(), StorageError> {
+        let bytes = collect(body, max_bytes).await?;
+        self.put_at(key, &bytes, about).await
+    }
+
+    /// Opens an object, or the part of it `range` covers, as a stream.
+    ///
+    /// The default reads the whole object (or the range) into memory and
+    /// answers it as one chunk. A backend that streams overrides it and
+    /// reads one chunk at a time.
+    ///
+    /// # Errors
+    /// [`StorageError::NotFound`] when nothing is stored there,
+    /// [`StorageError::InvalidRange`] when the range starts at or after the
+    /// end.
+    async fn open(
+        &self,
+        key: &ObjectKey,
+        range: Option<ByteRange>,
+    ) -> Result<Opened, StorageError> {
+        let meta = self.meta(key).await?;
+        let (range, bytes) = match range {
+            Some(r) => (r.within(meta.size)?, self.get_range(key, r).await?),
+            None => (0..meta.size, self.get(key).await?),
+        };
+        Ok(Opened {
+            meta,
+            range,
+            body: once(bytes.into()),
+        })
+    }
+
+    /// Whether [`Storage::put_stream`], [`Storage::put_stream_at`] and
+    /// [`Storage::open`] hold a bounded amount in memory, whatever the size
+    /// of the object. `false`, the default, means they buffer it whole.
+    fn streams(&self) -> bool {
+        false
+    }
 }
 
 #[async_trait]
@@ -316,5 +441,36 @@ impl<T: Storage + ?Sized> Storage for std::sync::Arc<T> {
 
     async fn signing_origin(&self) -> Result<Option<String>, StorageError> {
         (**self).signing_origin().await
+    }
+
+    async fn put_stream(
+        &self,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<ObjectKey, StorageError> {
+        (**self).put_stream(body, about, max_bytes).await
+    }
+
+    async fn put_stream_at(
+        &self,
+        key: &ObjectKey,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<(), StorageError> {
+        (**self).put_stream_at(key, body, about, max_bytes).await
+    }
+
+    async fn open(
+        &self,
+        key: &ObjectKey,
+        range: Option<ByteRange>,
+    ) -> Result<Opened, StorageError> {
+        (**self).open(key, range).await
+    }
+
+    fn streams(&self) -> bool {
+        (**self).streams()
     }
 }

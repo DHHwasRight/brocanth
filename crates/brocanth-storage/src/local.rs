@@ -41,6 +41,14 @@
 //! as protected as the directory it sits in, and the default umask on a shared
 //! host leaves uploads world-readable.
 //!
+//! # Streams
+//!
+//! [`Storage::put_stream`] writes each chunk to `tmp/` while it hashes it,
+//! then renames the file onto its address, as `put` does. A put that fails
+//! or whose future is dropped removes its temporary file.
+//! [`Storage::open`] reads 64 KiB at a time (`docs/object-storage.md`
+//! D73, D77, D78).
+//!
 //! # Blocking
 //!
 //! These are `std::fs` calls, with an `fsync` on every write. The `_blocking`
@@ -57,17 +65,23 @@
 //! is.
 
 use std::fs;
-use std::io::Write;
+use std::future::Future;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use async_trait::async_trait;
+use bytes::Bytes;
+use futures_core::Stream;
 
+use crate::bucket::{next, ByteRange, ByteStream};
 use crate::error::StorageError;
-use crate::key::{HashKey, ObjectKey};
-use crate::meta::{ContentType, Filename, ObjectInfo, ObjectMeta};
+use crate::key::{HashKey, Hasher, ObjectKey};
+use crate::meta::{ContentType, Filename, ObjectInfo, ObjectMeta, SNIFF_BYTES};
 use crate::spec::VariantSpec;
-use crate::storage::Storage;
+use crate::storage::{Opened, Storage};
 
 const OBJECTS: &str = "objects";
 const VARIANTS: &str = "variants";
@@ -321,6 +335,95 @@ impl LocalDisk {
         self.variant_dir(key).join(spec.to_string())
     }
 
+    /// [`Storage::put_stream`] (`key` is `None`) and
+    /// [`Storage::put_stream_at`]: the chunks go to `tmp/` on the blocking
+    /// pool while they are hashed, then the file is renamed onto its
+    /// address, sidecar after, as `put` does. A put that fails or is
+    /// dropped leaves no file in `tmp/` ([`TempFile`]).
+    async fn put_streaming(
+        &self,
+        key: Option<ObjectKey>,
+        mut body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<ObjectKey, StorageError> {
+        if let Some(key) = key {
+            // A no-op when something is there, before a byte is read.
+            if self.exists(&key).await? {
+                return Ok(key);
+            }
+        }
+        let tmp = TempFile::under(&self.root)?;
+        let path = tmp.path().to_path_buf();
+        let mut file = offload(move || {
+            let file = fs::File::create(&path)
+                .map_err(|e| StorageError::io("create a temporary file", e))?;
+            restrict_file(&file)?;
+            Ok(file)
+        })
+        .await?;
+        let mut hasher = key.is_none().then(|| Hasher::new(self.hash_key.as_ref()));
+        let mut head = Vec::new();
+        let mut size = 0u64;
+        while let Some(chunk) = next(&mut body).await {
+            let chunk = chunk?;
+            size += chunk.len() as u64;
+            if size > max_bytes {
+                return Err(StorageError::TooLarge {
+                    size,
+                    limit: max_bytes,
+                });
+            }
+            if head.len() < SNIFF_BYTES {
+                let take = (SNIFF_BYTES - head.len()).min(chunk.len());
+                head.extend_from_slice(&chunk[..take]);
+            }
+            if let Some(hasher) = hasher.as_mut() {
+                hasher.update(&chunk);
+            }
+            file = offload(move || {
+                file.write_all(&chunk)
+                    .map_err(|e| StorageError::io("write a temporary file", e))?;
+                Ok(file)
+            })
+            .await?;
+        }
+        let key = match (key, hasher) {
+            (Some(key), _) => key,
+            (None, Some(hasher)) => hasher.finish(),
+            (None, None) => unreachable!("a hasher exists when no key was given"),
+        };
+        let content_type = ContentType::resolve(&head, about.declared_type.as_ref());
+        let side = sidecar(&content_type, about.filename.as_ref());
+        let this = self.clone();
+        let from = tmp.path().to_path_buf();
+        offload(move || {
+            // The sync before the rename, as `write_atomic` does.
+            file.sync_all()
+                .map_err(|e| StorageError::io("flush a temporary file", e))?;
+            drop(file);
+            let dest = this.object_path(&key);
+            let meta = this.meta_path(&key);
+            // Already there: the first upload keeps its metadata, as `put`.
+            if dest.exists() {
+                if !meta.exists() {
+                    this.write_atomic(&meta, side.as_bytes())?;
+                }
+                return Ok(());
+            }
+            if let Some(parent) = dest.parent() {
+                fs::create_dir_all(parent)
+                    .map_err(|e| StorageError::io("create an object directory", e))?;
+                restrict(parent)?;
+            }
+            fs::rename(&from, &dest).map_err(|e| StorageError::io("publish an object", e))?;
+            this.write_atomic(&meta, side.as_bytes())
+        })
+        .await?;
+        drop(tmp);
+        Ok(key)
+    }
+
     fn write_atomic(&self, dest: &Path, content: &[u8]) -> Result<(), StorageError> {
         if let Some(parent) = dest.parent() {
             fs::create_dir_all(parent)
@@ -403,6 +506,57 @@ impl Storage for LocalDisk {
         let (this, key, content) = (self.clone(), *key, Arc::<[u8]>::from(content));
         offload(move || this.put_variant_blocking(&key, spec, &content)).await
     }
+
+    async fn put_stream(
+        &self,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<ObjectKey, StorageError> {
+        self.put_streaming(None, body, about, max_bytes).await
+    }
+
+    async fn put_stream_at(
+        &self,
+        key: &ObjectKey,
+        body: ByteStream,
+        about: &ObjectInfo,
+        max_bytes: u64,
+    ) -> Result<(), StorageError> {
+        self.put_streaming(Some(*key), body, about, max_bytes)
+            .await
+            .map(drop)
+    }
+
+    /// The file, opened and read in chunks of 64 KiB (D77).
+    async fn open(
+        &self,
+        key: &ObjectKey,
+        range: Option<ByteRange>,
+    ) -> Result<Opened, StorageError> {
+        let (this, key) = (self.clone(), *key);
+        offload(move || {
+            let meta = this.meta_blocking(&key)?;
+            let range = match range {
+                Some(r) => r.within(meta.size)?,
+                None => 0..meta.size,
+            };
+            let mut file = fs::File::open(this.object_path(&key))
+                .map_err(|e| StorageError::io("read an object", e))?;
+            file.seek(SeekFrom::Start(range.start))
+                .map_err(|e| StorageError::io("read an object", e))?;
+            Ok(Opened {
+                meta,
+                body: file_chunks(file, range.end - range.start),
+                range,
+            })
+        })
+        .await
+    }
+
+    fn streams(&self) -> bool {
+        true
+    }
 }
 
 /// Runs blocking work on Tokio's blocking pool inside a Tokio runtime, and
@@ -464,6 +618,109 @@ fn parse_sidecar(text: &str) -> (ContentType, Option<Filename>) {
         content_type.unwrap_or_else(ContentType::octet_stream),
         filename,
     )
+}
+
+/// How much a disk read holds at once: 64 KiB (`docs/object-storage.md`
+/// D77).
+pub(crate) const CHUNK_BYTES: usize = 64 * 1024;
+
+/// A temporary file under `tmp/`, removed when this drops. A put whose
+/// future is dropped (the client left) or that fails leaves no file
+/// behind (D78). After the rename that publishes it, the removal finds
+/// nothing and does nothing.
+pub(crate) struct TempFile(PathBuf);
+
+impl TempFile {
+    /// A fresh name under `<root>/tmp`. Nothing is created yet.
+    pub(crate) fn under(root: &Path) -> Result<Self, StorageError> {
+        Ok(Self(root.join(TMP).join(temp_name()?)))
+    }
+
+    /// Where it is.
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// `len` bytes of `file`, from where it stands, as a stream of chunks of
+/// at most [`CHUNK_BYTES`], each read on the blocking pool. One chunk is
+/// read at a time, when the consumer asks for it.
+pub(crate) fn file_chunks(file: fs::File, len: u64) -> ByteStream {
+    type Reading = Pin<Box<dyn Future<Output = Result<(fs::File, Vec<u8>), StorageError>> + Send>>;
+
+    struct FileChunks {
+        file: Option<fs::File>,
+        left: u64,
+        reading: Option<Reading>,
+    }
+
+    impl Stream for FileChunks {
+        type Item = Result<Bytes, StorageError>;
+
+        fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            let this = &mut *self;
+            loop {
+                if let Some(reading) = this.reading.as_mut() {
+                    let Poll::Ready(read) = reading.as_mut().poll(cx) else {
+                        return Poll::Pending;
+                    };
+                    this.reading = None;
+                    return Poll::Ready(Some(match read {
+                        Ok((_, buf)) if buf.is_empty() => {
+                            this.left = 0;
+                            Err(StorageError::backend(
+                                "read an object: it ended before its size\n\
+                                 help: something outside this store changed the file; \
+                                 store it again",
+                            ))
+                        }
+                        Ok((file, buf)) => {
+                            this.left -= buf.len() as u64;
+                            this.file = Some(file);
+                            Ok(Bytes::from(buf))
+                        }
+                        Err(e) => {
+                            this.left = 0;
+                            Err(e)
+                        }
+                    }));
+                }
+                if this.left == 0 {
+                    return Poll::Ready(None);
+                }
+                let Some(mut file) = this.file.take() else {
+                    return Poll::Ready(None);
+                };
+                let want = this.left.min(CHUNK_BYTES as u64) as usize;
+                this.reading = Some(Box::pin(offload(move || {
+                    let mut buf = vec![0u8; want];
+                    let mut filled = 0;
+                    while filled < want {
+                        match file.read(&mut buf[filled..]) {
+                            Ok(0) => break,
+                            Ok(n) => filled += n,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                            Err(e) => return Err(StorageError::io("read an object", e)),
+                        }
+                    }
+                    buf.truncate(filled);
+                    Ok((file, buf))
+                })));
+            }
+        }
+    }
+
+    Box::pin(FileChunks {
+        file: Some(file),
+        left: len,
+        reading: None,
+    })
 }
 
 pub(crate) fn temp_name() -> Result<String, StorageError> {

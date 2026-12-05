@@ -255,6 +255,7 @@ fn an_indexed_store_keeps_the_storage_contract() {
             create_only: true,
             verifies: false,
             disposition: false,
+            copies: true,
         };
         let objects = ObjectStorage::new(Arc::new(FsBucket::open(dir.path()).unwrap()))
             .with_max_object_bytes(4096);
@@ -627,6 +628,7 @@ fn the_reconcile_lists_an_s3_bucket_by_shard() {
                 create_only: true,
                 verifies: true,
                 disposition: true,
+                copies: true,
             },
         )
         .await;
@@ -662,6 +664,7 @@ fn the_reconcile_lists_an_azure_container_by_shard() {
                 create_only: true,
                 verifies: false,
                 disposition: true,
+                copies: true,
             },
         )
         .await;

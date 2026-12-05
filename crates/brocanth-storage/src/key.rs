@@ -231,6 +231,44 @@ impl ObjectKey {
     }
 }
 
+/// The address of bytes that arrive in pieces: [`ObjectKey::of`], or
+/// [`ObjectKey::keyed`] under a key, fed one chunk at a time. A streamed
+/// put computes its address with it, and holds no more than the chunk.
+#[derive(Clone)]
+pub(crate) enum Hasher {
+    Plain(Sha256),
+    Keyed(Hmac<Sha256>),
+}
+
+impl Hasher {
+    /// A plain SHA-256, or an HMAC-SHA256 under `key`.
+    pub(crate) fn new(key: Option<&HashKey>) -> Self {
+        match key {
+            Some(key) => Self::Keyed(
+                <Hmac<Sha256> as KeyInit>::new_from_slice(&key.0)
+                    .expect("HMAC accepts a key of any length"),
+            ),
+            None => Self::Plain(Sha256::new()),
+        }
+    }
+
+    /// Feeds the next chunk.
+    pub(crate) fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Plain(h) => h.update(bytes),
+            Self::Keyed(mac) => mac.update(bytes),
+        }
+    }
+
+    /// The address of every chunk fed so far.
+    pub(crate) fn finish(self) -> ObjectKey {
+        match self {
+            Self::Plain(h) => ObjectKey(h.finalize().into()),
+            Self::Keyed(mac) => ObjectKey(mac.finalize().into_bytes().into()),
+        }
+    }
+}
+
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 fn hex_digit(c: u8) -> Option<u8> {

@@ -92,6 +92,12 @@ pub struct Can<'a> {
     /// `head`. S3 does, and real GCS; the emulator drops it from an
     /// XML-API put, and a disk keeps none.
     pub disposition: bool,
+    /// A copy keeps the media type and the metadata. Every backend does,
+    /// real GCS included (the XML API copies them unless told not to);
+    /// the GCS emulator drops them, so its run says `false`, and the
+    /// suite checks only the bytes of a copy there, and of a streamed put,
+    /// which is published by a copy (D73).
+    pub copies: bool,
 }
 
 /// The query of a URL as decoded pairs.
@@ -308,6 +314,16 @@ pub async fn storage(store: Arc<dyn Storage>, can: Can<'_>) {
             }
             other => panic!("expected TooLarge, got {other:?}"),
         }
+        // A stream stops at the store's own limit when the caller's is
+        // higher.
+        let pieces = vec![big[..100].to_vec(), big[100..].to_vec()];
+        match store
+            .put_stream(stream_of(pieces, false), &ObjectInfo::new(), u64::MAX)
+            .await
+        {
+            Err(StorageError::TooLarge { limit: l, .. }) => assert_eq!(l, limit),
+            other => panic!("expected TooLarge from a stream, got {other:?}"),
+        }
     }
 
     // Signed URLs carry the download rule (D29): a non-image as an
@@ -421,19 +437,301 @@ fn path(base: &str, rest: &str) -> ObjectPath {
     ObjectPath::parse(&format!("{base}/{rest}")).expect("a test path")
 }
 
-fn chunks(parts: Vec<Vec<u8>>) -> Body {
-    struct Chunks(std::vec::IntoIter<Vec<u8>>);
+/// The text a [`failing`] stream fails with.
+const STREAM_FAULT: &str = "the client sent a broken chunk";
+
+/// A stream of `parts`, then, with `fail`, an error.
+fn stream_of(parts: Vec<Vec<u8>>, fail: bool) -> ByteStream {
+    struct Chunks(std::vec::IntoIter<Vec<u8>>, bool);
     impl futures_core::Stream for Chunks {
         type Item = Result<Bytes, StorageError>;
         fn poll_next(
             mut self: std::pin::Pin<&mut Self>,
             _: &mut std::task::Context<'_>,
         ) -> std::task::Poll<Option<Self::Item>> {
-            std::task::Poll::Ready(self.0.next().map(|c| Ok(Bytes::from(c))))
+            std::task::Poll::Ready(match self.0.next() {
+                Some(c) => Some(Ok(Bytes::from(c))),
+                None if self.1 => {
+                    self.1 = false;
+                    Some(Err(StorageError::backend(STREAM_FAULT)))
+                }
+                None => None,
+            })
         }
     }
-    let stream: ByteStream = Box::pin(Chunks(parts.into_iter()));
-    Body::Stream(stream)
+    Box::pin(Chunks(parts.into_iter(), fail))
+}
+
+fn chunks(parts: Vec<Vec<u8>>) -> Body {
+    Body::Stream(stream_of(parts, false))
+}
+
+/// `bytes` cut in pieces of odd sizes that cycle: no piece lines up with a
+/// part, a sniff window or a disk chunk.
+fn odd_pieces(bytes: &[u8]) -> Vec<Vec<u8>> {
+    const SIZES: [usize; 6] = [3, 65_537, 1, 1_000_003, 509, 131_071];
+    let mut out = Vec::new();
+    let mut at = 0;
+    for size in SIZES.iter().cycle() {
+        if at >= bytes.len() {
+            break;
+        }
+        let end = (at + size).min(bytes.len());
+        out.push(bytes[at..end].to_vec());
+        at = end;
+    }
+    out
+}
+
+/// Reads a whole stream.
+async fn drain(mut body: ByteStream) -> Result<Vec<u8>, StorageError> {
+    let mut out = Vec::new();
+    while let Some(chunk) = crate::bucket::next(&mut body).await {
+        out.extend_from_slice(&chunk?);
+    }
+    Ok(out)
+}
+
+/// Nothing is left under the staging prefix of the bucket below an
+/// `ObjectStorage`.
+async fn no_staging(below: Option<&Arc<dyn Bucket>>) {
+    if let Some(b) = below {
+        let left = b.list(crate::objects::STAGING_PREFIX).await.expect("list");
+        assert!(left.is_empty(), "staging objects stayed: {left:?}");
+    }
+}
+
+/// The streaming half of the `Storage` contract (`docs/object-storage.md`
+/// §13.8). `store` takes objects of `big` megabytes when `can.big`; the
+/// caller's limits here are the streams' own. `below` is the bucket under
+/// an `ObjectStorage`, to check the staging prefix and the stored
+/// disposition.
+pub async fn storage_streams(
+    store: Arc<dyn Storage>,
+    below: Option<Arc<dyn Bucket>>,
+    can: Can<'_>,
+) {
+    const NO_LIMIT: u64 = u64::MAX;
+
+    // A stream in odd pieces gets the address `put` gives the same bytes:
+    // 20 MiB, so a cloud puts it in parts, where the backend can.
+    let size = if can.big {
+        20 * 1024 * 1024
+    } else {
+        300 * 1024
+    };
+    let mut bytes = unique_png("a large stream");
+    let mut n: u32 = 0;
+    while bytes.len() < size {
+        n = n.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        bytes.extend_from_slice(&n.to_le_bytes());
+    }
+    bytes.truncate(size);
+    let about = ObjectInfo::new().with_filename("first.png");
+    let key = store
+        .put_stream(stream_of(odd_pieces(&bytes), false), &about, NO_LIMIT)
+        .await
+        .expect("put_stream");
+    let meta = store.meta(&key).await.expect("meta");
+    assert_eq!(meta.size, size as u64);
+    if can.copies {
+        assert_eq!(meta.content_type.as_str(), "image/png");
+    }
+    let opened = store.open(&key, None).await.expect("open");
+    assert_eq!(opened.range, 0..size as u64);
+    if can.copies {
+        assert_eq!(opened.meta, meta);
+    }
+    assert_eq!(opened.meta.size, meta.size);
+    assert!(
+        drain(opened.body).await.expect("read") == bytes,
+        "the bytes come back"
+    );
+    no_staging(below.as_ref()).await;
+
+    // The same bytes again: the same address, and the first filename.
+    let again = store
+        .put_stream(
+            stream_of(odd_pieces(&bytes), false),
+            &ObjectInfo::new().with_filename("second.png"),
+            NO_LIMIT,
+        )
+        .await
+        .expect("a second put_stream");
+    assert_eq!(again, key);
+    if can.copies {
+        assert_eq!(
+            store.meta(&key).await.unwrap().filename.unwrap().as_str(),
+            "first.png"
+        );
+    }
+    // And `put` of them finds the same address.
+    assert_eq!(store.put(&bytes, &ObjectInfo::new()).await.unwrap(), key);
+    no_staging(below.as_ref()).await;
+    store.delete(&key).await.unwrap();
+    drop(bytes);
+
+    // Open with ranges.
+    let small = format!("0123456789 {}", ObjectKey::random().unwrap()).into_bytes();
+    let k = store
+        .put_stream(
+            stream_of(vec![small.clone()], false),
+            &ObjectInfo::new(),
+            4096,
+        )
+        .await
+        .expect("put a small stream");
+    let r = |s, e| ByteRange::new(s, e).unwrap();
+    let opened = store.open(&k, Some(r(3, 9))).await.expect("bounded");
+    assert_eq!(opened.range, 3..9);
+    assert_eq!(opened.meta.size, small.len() as u64);
+    assert_eq!(drain(opened.body).await.unwrap(), b"345678");
+    let opened = store
+        .open(&k, Some(ByteRange::from(5)))
+        .await
+        .expect("open");
+    assert_eq!(opened.range, 5..small.len() as u64);
+    assert_eq!(drain(opened.body).await.unwrap(), &small[5..]);
+    let opened = store.open(&k, Some(r(8, 5000))).await.expect("cut");
+    assert_eq!(drain(opened.body).await.unwrap(), &small[8..]);
+    assert!(matches!(
+        store
+            .open(&k, Some(ByteRange::from(small.len() as u64)))
+            .await,
+        Err(StorageError::InvalidRange)
+    ));
+    let missing = ObjectKey::random().unwrap();
+    assert!(matches!(
+        store.open(&missing, None).await,
+        Err(StorageError::NotFound)
+    ));
+    store.delete(&k).await.unwrap();
+
+    // The type from a stream whose first chunk is three bytes; a declared
+    // type is believed only when the bytes say nothing.
+    let png = unique_png("sniffed");
+    let k = store
+        .put_stream(
+            stream_of(vec![png[..3].to_vec(), png[3..].to_vec()], false),
+            &ObjectInfo::new().with_declared_type("text/html"),
+            4096,
+        )
+        .await
+        .expect("put a png stream");
+    if can.copies {
+        assert_eq!(
+            store.meta(&k).await.unwrap().content_type.as_str(),
+            "image/png"
+        );
+    }
+    // A caller's address takes no copy, so every backend shows the sniff.
+    let at = ObjectKey::random().unwrap();
+    store
+        .put_stream_at(
+            &at,
+            stream_of(vec![png[..3].to_vec(), png[3..].to_vec()], false),
+            &ObjectInfo::new().with_declared_type("text/html"),
+            4096,
+        )
+        .await
+        .expect("put a png stream at an address");
+    assert_eq!(
+        store.meta(&at).await.unwrap().content_type.as_str(),
+        "image/png"
+    );
+    store.delete(&at).await.unwrap();
+    let html = format!("<html>{}</html>", ObjectKey::random().unwrap()).into_bytes();
+    let h = store
+        .put_stream(
+            stream_of(vec![html[..3].to_vec(), html[3..].to_vec()], false),
+            &ObjectInfo::new()
+                .with_filename("page.html")
+                .with_declared_type("text/html"),
+            4096,
+        )
+        .await
+        .expect("put an html stream");
+    let ct = store.meta(&h).await.unwrap().content_type;
+    assert!(!ct.is_safe_to_inline(), "{ct} must not be served inline");
+    if let (true, Some(b)) = (can.disposition, below.as_ref()) {
+        let head = b.head(&crate::objects::object_path(&h)).await.unwrap();
+        assert_eq!(
+            head.content_disposition.as_deref(),
+            Some("attachment; filename=\"page.html\""),
+            "D31 on a streamed put"
+        );
+        let head = b.head(&crate::objects::object_path(&k)).await.unwrap();
+        assert_eq!(head.content_disposition, None);
+    }
+    store.delete(&k).await.unwrap();
+    store.delete(&h).await.unwrap();
+
+    // Past the caller's limit: TooLarge, and nothing stored or staged.
+    let random = ObjectKey::random().unwrap();
+    let over = vec![vec![b'x'; 600], vec![b'y'; 600], vec![b'z'; 600]];
+    match store
+        .put_stream(stream_of(over.clone(), false), &ObjectInfo::new(), 1000)
+        .await
+    {
+        Err(StorageError::TooLarge { limit, size }) => {
+            assert_eq!(limit, 1000);
+            assert!(size > 1000);
+        }
+        other => panic!("expected TooLarge, got {other:?}"),
+    }
+    assert!(matches!(
+        store
+            .put_stream_at(&random, stream_of(over, false), &ObjectInfo::new(), 1000)
+            .await,
+        Err(StorageError::TooLarge { limit: 1000, .. })
+    ));
+    assert!(!store.exists(&random).await.unwrap());
+    no_staging(below.as_ref()).await;
+
+    // A stream that fails half way: its error comes back, and nothing is
+    // stored or staged.
+    let half = vec![vec![b'a'; 700], vec![b'b'; 700]];
+    for result in [
+        store
+            .put_stream(stream_of(half.clone(), true), &ObjectInfo::new(), NO_LIMIT)
+            .await
+            .map(drop),
+        store
+            .put_stream_at(&random, stream_of(half, true), &ObjectInfo::new(), NO_LIMIT)
+            .await,
+    ] {
+        match result {
+            Err(StorageError::Backend(why)) => assert!(why.contains(STREAM_FAULT), "{why}"),
+            other => panic!("expected the stream's error, got {other:?}"),
+        }
+    }
+    assert!(!store.exists(&random).await.unwrap());
+    no_staging(below.as_ref()).await;
+
+    // put_stream_at a caller's address; a second one there is a no-op.
+    store
+        .put_stream_at(
+            &random,
+            stream_of(vec![b"at a ".to_vec(), b"random address".to_vec()], false),
+            &ObjectInfo::new().with_filename("one.bin"),
+            4096,
+        )
+        .await
+        .expect("put_stream_at");
+    store
+        .put_stream_at(
+            &random,
+            stream_of(vec![b"other bytes".to_vec()], false),
+            &ObjectInfo::new().with_filename("two.bin"),
+            4096,
+        )
+        .await
+        .expect("a second put_stream_at");
+    assert_eq!(store.get(&random).await.unwrap(), b"at a random address");
+    let meta = store.meta(&random).await.unwrap();
+    assert_eq!(meta.filename.unwrap().as_str(), "one.bin");
+    store.delete(&random).await.unwrap();
+    no_staging(below.as_ref()).await;
 }
 
 /// The `Bucket` contract, under `base`, a prefix no other run uses.
@@ -745,6 +1043,68 @@ pub async fn bucket(b: Arc<dyn Bucket>, base: &str, can: Can<'_>) {
     } else if !can.signs {
         assert_eq!(stored, None, "a disk keeps no disposition");
     }
+
+    // Copy: the bytes, the type, the metadata, and the disposition where the
+    // backend keeps one (D74).
+    let from = path(base, "copy/from");
+    b.put(
+        &from,
+        b"copied bytes".as_slice().into(),
+        PutOptions::new()
+            .with_content_type("application/x-copied")
+            .with_content_disposition("attachment; filename=\"c.bin\"")
+            .with_metadata("filename", "ünï c.bin"),
+    )
+    .await
+    .expect("put a copy source");
+    let to = path(base, "copy/to");
+    b.copy(&from, &to, true).await.expect("copy to a free path");
+    let head = b.head(&to).await.expect("head of a copy");
+    assert_eq!(head.size, 12);
+    if can.copies {
+        assert_eq!(head.content_type.as_deref(), Some("application/x-copied"));
+        assert_eq!(
+            head.metadata.get("filename").map(String::as_str),
+            Some("ünï c.bin")
+        );
+    }
+    if can.disposition {
+        assert_eq!(
+            head.content_disposition.as_deref(),
+            Some("attachment; filename=\"c.bin\"")
+        );
+    }
+    assert_eq!(
+        b.get(&to, None).await.unwrap().bytes().await.unwrap(),
+        b"copied bytes"
+    );
+    assert_eq!(b.head(&from).await.unwrap().size, 12, "the source stays");
+    let other = path(base, "copy/other");
+    b.put(&other, b"other".as_slice().into(), PutOptions::new())
+        .await
+        .expect("put another source");
+    if can.create_only {
+        assert!(matches!(
+            b.copy(&other, &to, true).await,
+            Err(StorageError::Exists)
+        ));
+        assert_eq!(
+            b.get(&to, None).await.unwrap().bytes().await.unwrap(),
+            b"copied bytes"
+        );
+    }
+    b.copy(&other, &to, false)
+        .await
+        .expect("copy that replaces");
+    assert_eq!(
+        b.get(&to, None).await.unwrap().bytes().await.unwrap(),
+        b"other"
+    );
+    assert!(matches!(
+        b.copy(&path(base, "copy/missing"), &path(base, "copy/x"), true)
+            .await,
+        Err(StorageError::NotFound)
+    ));
 
     // Clean the run's prefix.
     for listed in b.list(&format!("{base}/")).await.unwrap() {

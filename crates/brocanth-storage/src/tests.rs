@@ -1834,10 +1834,12 @@ mod formats {
 /// The S3 bucket must exist (CI creates it with `curl --aws-sigv4`); the GCS
 /// and Azure runs create their own on the emulator. Every run works under a prefix of
 /// its own, so parallel runs share a bucket and clean only what they wrote.
+mod streams;
+
 mod conformance {
     use std::sync::Arc;
 
-    use crate::conformance::{bucket, storage, Can};
+    use crate::conformance::{bucket, storage, storage_streams, Can};
     use crate::rt::block_on;
     use crate::{FsBucket, LocalDisk, ObjectStorage, Storage};
 
@@ -1855,6 +1857,7 @@ mod conformance {
                 create_only: true,
                 verifies: false,
                 disposition: false,
+                copies: true,
             },
         ));
     }
@@ -1875,6 +1878,7 @@ mod conformance {
                 create_only: true,
                 verifies: false,
                 disposition: false,
+                copies: true,
             },
         ));
     }
@@ -1894,6 +1898,7 @@ mod conformance {
                 create_only: true,
                 verifies: false,
                 disposition: false,
+                copies: true,
             },
         ));
     }
@@ -1965,6 +1970,93 @@ mod conformance {
         assert_eq!(block_on(objects.get_variant(&key2, spec)).unwrap(), None);
     }
 
+    /// What a disk store can do with a stream: everything, and 20 MiB.
+    fn streaming() -> Can<'static> {
+        Can {
+            limit: None,
+            signs: false,
+            fetch: None,
+            big: true,
+            create_only: true,
+            verifies: false,
+            disposition: false,
+            copies: true,
+        }
+    }
+
+    fn tmp_is_empty(root: &std::path::Path) {
+        let left: Vec<_> = std::fs::read_dir(root.join("tmp")).unwrap().collect();
+        assert!(left.is_empty(), "files stayed in tmp/: {left:?}");
+    }
+
+    #[test]
+    fn local_disk_keeps_the_streaming_contract() {
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn Storage> = Arc::new(LocalDisk::open(dir.path()).unwrap());
+        assert!(store.streams());
+        block_on(storage_streams(store, None, streaming()));
+        tmp_is_empty(dir.path());
+    }
+
+    #[test]
+    fn object_storage_on_a_disk_keeps_the_streaming_contract() {
+        let dir = tempfile::tempdir().unwrap();
+        let bucket: Arc<dyn crate::Bucket> = Arc::new(FsBucket::open(dir.path()).unwrap());
+        let store: Arc<dyn Storage> = Arc::new(ObjectStorage::new(bucket.clone()));
+        assert!(store.streams());
+        block_on(storage_streams(store, Some(bucket), streaming()));
+        tmp_is_empty(dir.path());
+    }
+
+    /// The same, with an address key: the hash of a stream is the HMAC
+    /// `put` computes.
+    #[test]
+    fn a_keyed_store_streams_to_the_keyed_address() {
+        use crate::{HashKey, ObjectInfo};
+        let dir = tempfile::tempdir().unwrap();
+        let hash = HashKey::from_secret(b"stream key");
+        let disk = LocalDisk::open(dir.path().join("disk"))
+            .unwrap()
+            .with_hash_key(hash.clone());
+        let objects = ObjectStorage::new(Arc::new(
+            FsBucket::open(dir.path().join("objects")).unwrap(),
+        ))
+        .with_hash_key(hash);
+        let bytes = b"\x89PNG\r\n\x1a\nkeyed".repeat(10_000);
+        for store in [&disk as &dyn Storage, &objects] {
+            let parts: Vec<Vec<u8>> = bytes.chunks(4097).map(<[u8]>::to_vec).collect();
+            let key =
+                block_on(store.put_stream(super::streams::of(parts), &ObjectInfo::new(), u64::MAX))
+                    .unwrap();
+            assert_eq!(key, disk.address_of(&bytes));
+            assert_ne!(key, crate::ObjectKey::of(&bytes));
+        }
+    }
+
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn pg_storage_keeps_the_streaming_contract_buffered() {
+        let Some(url) = std::env::var("BROCANTH_TEST_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty())
+        else {
+            super::cloud::skip("Postgres", "BROCANTH_TEST_DATABASE_URL");
+            return;
+        };
+        super::cloud::reactor().block_on(async move {
+            let store = crate::PgStorage::connect(&url).await.expect("connecting");
+            store.migrate().await.expect("creating the tables");
+            // D76: buffered, under its cap; it says so.
+            assert!(!store.streams());
+            let store: Arc<dyn Storage> = Arc::new(store);
+            assert!(!store.streams());
+            let deferred = crate::Deferred::new();
+            deferred.set(store.clone());
+            assert!(!deferred.streams());
+            storage_streams(store, None, streaming()).await;
+        });
+    }
+
     #[cfg(feature = "postgres")]
     #[test]
     fn pg_storage_keeps_the_storage_contract() {
@@ -1992,6 +2084,7 @@ mod conformance {
                     create_only: true,
                     verifies: false,
                     disposition: false,
+                    copies: true,
                 },
             )
             .await;
@@ -2222,6 +2315,7 @@ mod s3 {
                     create_only: true,
                     verifies: true,
                     disposition: true,
+                    copies: true,
                 },
             )
             .await;
@@ -2245,12 +2339,91 @@ mod s3 {
                     create_only: true,
                     verifies: true,
                     disposition: true,
+                    copies: true,
                 },
             )
             .await;
             // Everything the store wrote is under its prefix, and the suite
             // deleted it all.
             assert!(b.list("").await.unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn s3_keeps_the_streaming_contract_under_a_prefix() {
+        with_target(async |t| {
+            let b: Arc<dyn Bucket> =
+                Arc::new(CloudBucket::s3(&config(&t, Some(run_prefix()))).expect("a client"));
+            crate::conformance::storage_streams(
+                Arc::new(ObjectStorage::new(b.clone())),
+                Some(b.clone()),
+                Can {
+                    limit: None,
+                    signs: true,
+                    fetch: None,
+                    big: true,
+                    create_only: true,
+                    verifies: true,
+                    disposition: true,
+                    copies: true,
+                },
+            )
+            .await;
+            assert!(b.list("").await.unwrap().is_empty());
+        });
+    }
+
+    /// The phase 1 spike of `docs/object-storage.md` §13 (question 2,
+    /// D90): does MinIO refuse a `CopyObject` with `If-None-Match: *` onto
+    /// a taken key? `object_store` sends the header when
+    /// `copy_if_not_exists` names it, and expects a 412.
+    ///
+    /// It does not: MinIO takes the copy and replaces the object. So the
+    /// setting cannot be the create-only copy on S3, and `CloudBucket`
+    /// keeps a `head`, then a copy. If a later MinIO starts to refuse,
+    /// this test fails, and D90 is worth a second look.
+    #[test]
+    fn minio_ignores_if_none_match_on_a_copy() {
+        use object_store::aws::{AmazonS3Builder, S3CopyIfNotExists};
+        use object_store::path::Path;
+        use object_store::{CopyMode, CopyOptions, ObjectStore, ObjectStoreExt as _};
+        with_target(async |t| {
+            let (key, secret) = t.user.clone().expect("key:secret");
+            let s3 = AmazonS3Builder::new()
+                .with_bucket_name(&t.bucket)
+                .with_region("us-east-1")
+                .with_endpoint(&t.endpoint)
+                .with_allow_http(true)
+                .with_access_key_id(key)
+                .with_secret_access_key(secret)
+                .with_copy_if_not_exists(S3CopyIfNotExists::Header(
+                    "If-None-Match".into(),
+                    "*".into(),
+                ))
+                .build()
+                .unwrap();
+            let base = run_prefix();
+            let (from, taken, free) = (
+                Path::from(format!("{base}/from")),
+                Path::from(format!("{base}/taken")),
+                Path::from(format!("{base}/free")),
+            );
+            s3.put(&from, b"from".to_vec().into()).await.unwrap();
+            s3.put(&taken, b"taken".to_vec().into()).await.unwrap();
+            let create = || CopyOptions {
+                mode: CopyMode::Create,
+                ..Default::default()
+            };
+            let taken_over = s3.copy_opts(&from, &taken, create()).await;
+            assert!(taken_over.is_ok(), "MinIO refused it now: {taken_over:?}");
+            let now = s3.get(&taken).await.unwrap().bytes().await.unwrap();
+            assert_eq!(&now[..], b"from", "the copy replaced the object");
+            s3.copy_opts(&from, &free, create())
+                .await
+                .expect("a create-only copy to a free key");
+            for p in [from, taken, free] {
+                s3.delete(&p).await.unwrap();
+            }
         });
     }
 
@@ -2338,6 +2511,7 @@ mod s3 {
                     create_only: true,
                     verifies: true,
                     disposition: true,
+                    copies: true,
                 },
             )
             .await;
@@ -2400,6 +2574,7 @@ mod s3 {
                     create_only: true,
                     verifies: true,
                     disposition: true,
+                    copies: true,
                 },
             )
             .await;
@@ -2560,6 +2735,7 @@ mod gcs {
                     create_only: false,
                     verifies: false,
                     disposition: false,
+                    copies: false,
                 },
             )
             .await;
@@ -2587,6 +2763,34 @@ mod gcs {
                     create_only: true,
                     verifies: false,
                     disposition: false,
+                    copies: false,
+                },
+            )
+            .await;
+            assert!(b.list("").await.unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn gcs_keeps_the_streaming_contract_under_a_prefix() {
+        with_target(async |t| {
+            let b: Arc<dyn Bucket> = Arc::new(
+                CloudBucket::gcs(&config(&t, Some(run_prefix()), None)).expect("a client"),
+            );
+            crate::conformance::storage_streams(
+                Arc::new(ObjectStorage::new(b.clone())),
+                Some(b.clone()),
+                Can {
+                    limit: None,
+                    signs: false,
+                    fetch: None,
+                    // No XML multipart upload on the emulator: the streams
+                    // stay under one part. S3 and Azure put 20 MiB.
+                    big: false,
+                    create_only: false,
+                    verifies: false,
+                    disposition: false,
+                    copies: false,
                 },
             )
             .await;
@@ -2744,6 +2948,7 @@ pub(crate) mod azure {
                     create_only: true,
                     verifies: true,
                     disposition: true,
+                    copies: true,
                 },
             )
             .await;
@@ -2768,10 +2973,79 @@ pub(crate) mod azure {
                     create_only: true,
                     verifies: true,
                     disposition: true,
+                    copies: true,
                 },
             )
             .await;
             assert!(b.list("").await.unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn azure_keeps_the_streaming_contract_under_a_prefix() {
+        with_target(async |t| {
+            let b: Arc<dyn Bucket> =
+                Arc::new(CloudBucket::azure(&config(&t, Some(run_prefix()))).expect("a client"));
+            let store = Arc::new(ObjectStorage::new(b.clone()));
+            crate::conformance::storage_streams(
+                store,
+                Some(b.clone()),
+                Can {
+                    limit: None,
+                    signs: true,
+                    fetch: None,
+                    big: true,
+                    create_only: true,
+                    verifies: true,
+                    disposition: true,
+                    copies: true,
+                },
+            )
+            .await;
+            assert!(b.list("").await.unwrap().is_empty());
+        });
+    }
+
+    /// The phase 1 spike of `docs/object-storage.md` §13 (D74): `object_store`
+    /// does not wait for `x-ms-copy-status`. Azurite answers a copy inside
+    /// one account as done: the status is `success` at once, and the copy
+    /// is whole when the call returns.
+    #[test]
+    fn an_azure_copy_is_done_when_it_returns() {
+        with_target(async |t| {
+            let base = run_prefix();
+            let b = CloudBucket::azure(&config(&t, Some(base))).expect("a client");
+            let from = crate::ObjectPath::parse("spike/from").unwrap();
+            let to = crate::ObjectPath::parse("spike/to").unwrap();
+            let bytes = vec![5u8; 6 * 1024 * 1024];
+            b.put(&from, bytes.clone().into(), crate::PutOptions::new())
+                .await
+                .unwrap();
+            b.copy(&from, &to, true).await.expect("copy");
+            let url = b
+                .signed_url(
+                    crate::SignedMethod::Get,
+                    &to,
+                    std::time::Duration::from_secs(60),
+                    &crate::SignedGet::none(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            let r = reqwest::Client::new().head(&url).send().await.unwrap();
+            assert_eq!(r.status().as_u16(), 200);
+            assert_eq!(
+                r.headers()
+                    .get("x-ms-copy-status")
+                    .and_then(|v| v.to_str().ok()),
+                Some("success")
+            );
+            assert_eq!(
+                b.get(&to, None).await.unwrap().bytes().await.unwrap(),
+                bytes
+            );
+            b.delete(&from).await.unwrap();
+            b.delete(&to).await.unwrap();
         });
     }
 
