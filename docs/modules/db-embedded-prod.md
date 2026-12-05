@@ -233,7 +233,9 @@ Each value goes on the `postgres` command line (`-c name=value`) at each
 start, so a removed setting is back on the default at the next start, and
 `ALTER SYSTEM` cannot override it. The start refuses an entry that is not
 `name = value`, a value with a quote inside, and a setting brocanth sets
-itself (`listen_addresses`, `port`, `logging_collector`, …). Postgres
+itself (`listen_addresses`, `port`, `logging_collector`, `lc_messages`,
+…): the server logs in English on every locale, so a start can read its
+log (docs/embedded-postgres-production.md §12). Postgres
 refuses an unknown name or a bad value: the start fails, and
 `data/start.log` says why. The flag takes the entries joined by commas.
 

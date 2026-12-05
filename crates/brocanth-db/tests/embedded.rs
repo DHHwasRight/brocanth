@@ -45,6 +45,14 @@ fn the_pool_opens_on_the_url_and_a_restart_keeps_the_rows() {
         let db = Db::connect(&DbConfig::new(server.url()))
             .await
             .expect("the pool connects");
+        // The start log stays in English on every locale: the port retry
+        // reads it (docs/embedded-postgres-production.md §12).
+        let (messages,): (String,) =
+            brocanth_db::sqlx::query_as("SELECT current_setting('lc_messages')")
+                .fetch_one(db.pool())
+                .await
+                .expect("lc_messages");
+        assert_eq!(messages, "C");
         let mut tx = db.pool().begin().await.expect("a transaction");
         brocanth_db::sqlx::query("CREATE TABLE IF NOT EXISTS kept (n int)")
             .execute(&mut *tx)

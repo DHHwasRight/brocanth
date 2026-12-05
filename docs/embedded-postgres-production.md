@@ -377,7 +377,8 @@ pool is the role's only user, and it reads the same setting.
 not `name = value` with a lower-case name, a value with a quote, a line
 break or a NUL, a typed setting in `server_settings`, and a setting
 brocanth sets itself (`listen_addresses`, `port`,
-`unix_socket_directories`, `logging_collector` and the file paths).
+`unix_socket_directories`, `logging_collector`, `lc_messages` and the file
+paths).
 Postgres checks the rest: an unknown name or a bad value fails the start,
 and `data/start.log` says why. **Reason:** `pg_ctl` starts the server
 through a shell, so the start quotes each value, and a quote cannot be
@@ -428,9 +429,19 @@ port, and the second start fails. (2026-12-05)
 - **A fixed port never changes.** A port set in the config fails the start
   when it is taken, with the `help:` line. **Reason:** a client or a
   firewall rule may depend on that port; a silent change breaks it.
-- **English only.** Postgres writes these lines in English unless
-  `lc_messages` names another language. With a translated log the start
-  fails as before, with its `help:` line.
+- **English on every locale.** Each start passes `-c lc_messages=C`, so
+  Postgres writes these lines in English whatever locale `initdb` wrote
+  into `postgresql.conf` and whatever the environment says. (2026-12-05)
+  **Reason:** a translated `Address already in use` does not match, and the
+  start then fails at once instead of picking again.
+- **A user `lc_messages` is refused.** `server_settings` may not name
+  `lc_messages`: the start refuses it with a `help:` line. **Reason:** the
+  only other choice applies the user's value after `C` and breaks the
+  match without a word. The refusal costs little: a client still runs
+  `SET lc_messages` in its own session for translated errors, and the
+  server log in English is what an operator searches anyway.
+  `the_pool_opens_on_the_url_and_a_restart_keeps_the_rows` checks that the
+  server runs with `lc_messages = C`.
 - **Test:** `a_picked_port_another_process_holds_is_picked_again` in
   `embedded.rs` holds two ports, the first on both addresses and the second
   on `::1` only, and feeds them to the picker. The start lands on a third

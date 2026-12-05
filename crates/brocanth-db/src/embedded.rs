@@ -174,6 +174,12 @@ pub struct ServerSettings {
     pub other: Vec<String>,
 }
 
+/// The language of the server's messages, set at each start. The start
+/// reads `data/start.log` to tell a taken port from another failure
+/// ([`port_taken`]), and Postgres translates those lines under any other
+/// value. A user `lc_messages` is refused, not applied after it.
+const MESSAGES_LOCALE: &str = "C";
+
 /// Settings brocanth sets itself: a free-form entry may not name them.
 const OWNED_SETTINGS: &[&str] = &[
     "listen_addresses",
@@ -270,6 +276,14 @@ fn free_form_setting(entry: &str) -> Result<(String, String), EmbeddedError> {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '.');
     if !fine {
         return Err(malformed());
+    }
+    if name == "lc_messages" {
+        return Err(EmbeddedError::Config {
+            message: "the server setting `lc_messages` is one brocanth sets".to_string(),
+            help: "remove it from `server_settings`: the server logs in English (`C`), so the \
+                   start can read its log; a client may still run `SET lc_messages` in a session"
+                .to_string(),
+        });
     }
     if OWNED_SETTINGS.contains(&name) {
         return Err(EmbeddedError::Config {
@@ -727,6 +741,11 @@ async fn join_or_start(
     for (name, value) in config.server.options()? {
         settings.configuration.insert(name, shell_value(&value));
     }
+    // Untranslated log lines, whatever locale initdb wrote into
+    // postgresql.conf: `port_taken` reads them.
+    settings
+        .configuration
+        .insert("lc_messages".to_string(), MESSAGES_LOCALE.to_string());
     // On the command line, so no edit of postgresql.conf opens the server
     // to the network. Empty: no TCP port at all, the socket only.
     let listen = if socket.is_some() { "" } else { "localhost" };
@@ -874,8 +893,9 @@ async fn start_server(
 }
 
 /// Whether a start log says that another process holds `port`: a bind that
-/// failed, or the socket's lock file. Postgres writes these lines in
-/// English unless `lc_messages` names another language.
+/// failed, or the socket's lock file. The start sets `lc_messages` to
+/// [`MESSAGES_LOCALE`], so Postgres writes these lines in English on every
+/// locale.
 fn port_taken(log: &str, port: u16) -> bool {
     let lock = format!(".s.PGSQL.{port}.lock");
     log.lines()
@@ -2557,6 +2577,7 @@ mod tests {
             ("Bad-Name = 1", "name = value"),
             ("listen_addresses = '*'", "brocanth sets"),
             ("logging_collector = on", "brocanth sets"),
+            ("lc_messages = 'de_DE.UTF-8'", "SET lc_messages"),
             (
                 "shared_buffers = 1GB",
                 "`shared_buffers` under [db_embedded]",
