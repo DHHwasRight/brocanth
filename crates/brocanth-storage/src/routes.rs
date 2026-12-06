@@ -476,12 +476,22 @@ impl FileRoutes {
         if let Some(lossless) = config
             .variants
             .iter()
-            .find(|spec| spec.quality().is_some() && spec.format() != Some(VariantFormat::Jpeg))
+            .find(|spec| spec.quality().is_some() && !spec.format().is_some_and(|f| f.is_lossy()))
         {
             return Err(PluginError::new(format!(
-                "[storage_routes] the variant {lossless:?} has a quality, and only jpeg reads one: png and webp are lossless here\n\
-                 help: name `jpeg` as its format, or drop its quality"
+                "[storage_routes] the variant {lossless:?} has a quality, and only jpeg and avif read one: png and webp are lossless here\n\
+                 help: name `jpeg` (or `avif`) as its format, or drop its quality"
             )));
+        }
+        let avif = Some(VariantFormat::Avif);
+        if !crate::AVIF_ENCODER
+            && (config.formats.contains(&VariantFormat::Avif)
+                || config.variants.iter().any(|spec| spec.format() == avif))
+        {
+            return Err(PluginError::new(
+                "[storage_routes] a format or a variant is `avif`, and this build has no AVIF encoder\n\
+                 help: add the module with `brocanth add image-avif`, or drop `avif` from `formats` and the presets",
+            ));
         }
         if !config.formats.is_empty() && !config.thumbnails {
             return Err(PluginError::new(
@@ -1508,6 +1518,117 @@ pub fn srcset(path: &str, key: &ObjectKey, token: &FileToken, sizes: &[VariantSp
         .map(|size| format!("{} {}w", thumb_url(path, key, token, *size), size.width()))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The link to a variant of a preset: [`thumb_url`], then `&r=` with the
+/// render revision (`docs/image-variants.md` D110, D131).
+///
+/// The route ignores the value of `r`; it only makes a new URL after a
+/// render change, so a browser that kept the old pixels asks again. Give
+/// it a token from [`FileTokens::issue_windowed`], so two page views in one
+/// window write the same URL and the browser's cache hits (D123).
+pub fn preset_url(path: &str, key: &ObjectKey, token: &FileToken, spec: VariantSpec) -> String {
+    format!(
+        "{}&r={}",
+        thumb_url(path, key, token, spec),
+        crate::spec::RENDER_REVISION
+    )
+}
+
+/// What a `<picture>` needs: one `<source>` per format but the last, and
+/// the `<img>` in the last (`docs/image-variants.md` §3.3).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Picture {
+    /// The `<source>` elements, best format first.
+    pub sources: Vec<Source>,
+    /// The `<img>`, in the preset's last format: the fallback every
+    /// browser reads.
+    pub img: Img,
+}
+
+/// One `<source type=… srcset=…>`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// `image/avif`, `image/webp`, …: the browser skips a type it cannot
+    /// read, so the URL never needs `Vary: Accept` (D112).
+    pub media_type: &'static str,
+    /// One link per width, each with its `w` descriptor.
+    pub srcset: String,
+}
+
+/// The `<img>` of a [`Picture`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Img {
+    /// The widest rung that is at most twice the first: what a browser
+    /// with no `srcset` shows.
+    pub src: String,
+    /// One link per width, each with its `w` descriptor.
+    pub srcset: String,
+    /// The laid-out width, for a crop preset only: a fit or a scale does
+    /// not know the source's aspect.
+    pub width: Option<u32>,
+    /// The laid-out height, for a crop preset only.
+    pub height: Option<u32>,
+}
+
+impl Img {
+    /// `width` and `height` as attribute pairs, none for a fit or a
+    /// scale: a template spreads them onto the `<img>`.
+    pub fn dimensions(&self) -> Vec<(&'static str, u32)> {
+        match (self.width, self.height) {
+            (Some(width), Some(height)) => vec![("width", width), ("height", height)],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// The `<picture>` of `key` in `preset`: a `<source>` per format but the
+/// last, each with a `srcset` of every width, and an `<img>` in the last
+/// format. Every link is a [`preset_url`] with `token`.
+///
+/// The routes serve these links when [`RoutesConfig::variants`] holds the
+/// preset's specs ([`Presets::specs`](crate::Presets::specs)).
+pub fn picture(path: &str, key: &ObjectKey, token: &FileToken, preset: &crate::Preset) -> Picture {
+    let set = |format: VariantFormat| {
+        preset
+            .widths()
+            .iter()
+            .map(|w| {
+                let url = preset_url(path, key, token, preset.spec(*w, format));
+                format!("{url} {w}w")
+            })
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let (last, best) = preset
+        .formats()
+        .split_last()
+        .expect("a preset has a format");
+    let first = preset.widths()[0];
+    let src_width = preset
+        .widths()
+        .iter()
+        .copied()
+        .filter(|w| *w <= first.saturating_mul(2))
+        .max()
+        .unwrap_or(first);
+    let base = preset.base();
+    let laid_out = matches!(base.mode(), crate::spec::VariantMode::Crop(_));
+    Picture {
+        sources: best
+            .iter()
+            .map(|format| Source {
+                media_type: format.media_type(),
+                srcset: set(*format),
+            })
+            .collect(),
+        img: Img {
+            src: preset_url(path, key, token, preset.spec(src_width, *last)),
+            srcset: set(*last),
+            width: laid_out.then(|| base.width()),
+            height: laid_out.then(|| base.height()),
+        },
+    }
 }
 
 /// The listed variants, as a request names them:

@@ -31,9 +31,9 @@ image = { version = "0.25", default-features = false, features = [
 tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }
 
 [dev-dependencies]
-# This crate with the codecs on, so `cargo test -p brocanth-image` runs the
-# render and renderer tests.
-brocanth-image = { path = ".", features = ["codecs"] }
+# This crate with the codecs and the AVIF encoder on, so `cargo test -p
+# brocanth-image` runs the render, renderer and AVIF tests.
+brocanth-image = { path = ".", features = ["codecs", "avif"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 
@@ -41,6 +41,13 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 default = []
 # The pixels: `render`, `Renderer`. Off, the crate is the spec alone.
 codecs = ["dep:image", "dep:tokio"]
+# The AVIF encoder: `image`'s `avif` feature, `ravif` over `rav1e`, pure
+# Rust. Not `nasm` (assembly through a C toolchain) and not `rayon`
+# (`image/rayon`, a thread pool): `image`'s `avif` takes `ravif` with no
+# default features. A large crate and a slow encoder, so it is opt-in: the
+# `image-avif` module asks for it, and an AVIF render weighs 2 permits
+# (`docs/image-variants.md` D113, D136).
+avif = ["codecs", "image/avif"]
 
 [lints.rust]
 missing_docs = "warn"

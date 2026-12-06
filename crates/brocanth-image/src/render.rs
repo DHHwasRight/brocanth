@@ -63,6 +63,16 @@ pub const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 /// The quality a derived JPEG is encoded at when the spec names none.
 const JPEG_QUALITY: u8 = 82;
 
+/// The quality a derived AVIF is encoded at when the spec names none
+/// (`docs/image-variants.md` D114): 82 is too high for AVIF.
+pub const AVIF_QUALITY: u8 = 60;
+
+/// The AVIF encoder's speed by default: 8, of 1 (slow, small) to 10 (fast).
+/// `[image] avif_speed` sets it ([`RenderLimits::avif_speed`]).
+///
+/// [`RenderLimits::avif_speed`]: crate::renderer::RenderLimits::avif_speed
+pub const DEFAULT_AVIF_SPEED: u8 = 8;
+
 /// The largest colour profile a variant carries. A real one is a few
 /// kilobytes, a large LUT profile under one megabyte; a larger one is
 /// dropped, so a source cannot make every variant of it heavy.
@@ -116,6 +126,25 @@ pub fn render_capped(
     max_pixels: u64,
     max_output: u64,
 ) -> Result<Rendered, ImageError> {
+    render_tuned(source, spec, max_pixels, max_output, DEFAULT_AVIF_SPEED)
+}
+
+/// [`render_capped`], with the AVIF encoder's speed, 1 (slow, small) to 10
+/// (fast). The renderer passes [`RenderLimits::avif_speed`]. A speed
+/// changes the bytes, not the pixels a browser shows, so it is not in the
+/// cache name.
+///
+/// [`RenderLimits::avif_speed`]: crate::renderer::RenderLimits::avif_speed
+///
+/// # Errors
+/// See [`render`].
+pub fn render_tuned(
+    source: &[u8],
+    spec: VariantSpec,
+    max_pixels: u64,
+    max_output: u64,
+    avif_speed: u8,
+) -> Result<Rendered, ImageError> {
     let max_pixels = max_pixels.min(MAX_SOURCE_PIXELS);
     if !crate::is_source(source) {
         return Err(ImageError::NotAnImage);
@@ -164,7 +193,7 @@ pub fn render_capped(
     image.apply_orientation(orientation);
 
     let resized = resize(&image, spec);
-    encode(&resized, spec, icc, max_output)
+    encode(&resized, spec, icc, max_output, avif_speed)
 }
 
 fn resize(image: &DynamicImage, spec: VariantSpec) -> DynamicImage {
@@ -220,10 +249,12 @@ fn scale_dim(source: u32, target: u32, other: u32) -> u32 {
 /// PNG for one with alpha when it names none.
 ///
 /// JPEG drops the alpha channel and takes the spec's quality (82 by
-/// default). PNG and WebP are lossless, so they take no quality; WebP is
-/// written from 8-bit RGB or RGBA, the two layouts its encoder takes.
+/// default). AVIF takes the spec's quality (60 by default) and keeps the
+/// alpha channel. PNG and WebP are lossless, so they take no quality; WebP
+/// and AVIF are written from 8-bit RGB or RGBA.
 ///
-/// The ICC profile of the source goes with the pixels (D116). Nothing
+/// The ICC profile of the source goes with the pixels of a JPEG, PNG or
+/// WebP (D116). Nothing
 /// else does: no EXIF (it holds the GPS position and the camera serial),
 /// no XMP, no comment. The encoders write none of it unless asked, and
 /// this asks for none.
@@ -235,6 +266,7 @@ fn encode(
     spec: VariantSpec,
     icc: Option<Vec<u8>>,
     max_output: u64,
+    avif_speed: u8,
 ) -> Result<Rendered, ImageError> {
     let format = spec.format().unwrap_or(if image.color().has_alpha() {
         VariantFormat::Png
@@ -264,6 +296,7 @@ fn encode(
             with_icc(&mut encoder, icc);
             layout.write_with_encoder(encoder)
         }
+        VariantFormat::Avif => encode_avif(image, spec, &mut out, avif_speed),
     };
     if out.over {
         return Err(ImageError::VariantTooLarge { limit: max_output });
@@ -273,6 +306,45 @@ fn encode(
         bytes: out.bytes,
         format,
     })
+}
+
+/// AVIF through `ravif`, from 8-bit RGB or RGBA. No colour profile: the
+/// encoder has no setter for one (D116). Single-threaded: no `rayon`.
+#[cfg(feature = "avif")]
+fn encode_avif(
+    image: &DynamicImage,
+    spec: VariantSpec,
+    out: &mut Capped,
+    speed: u8,
+) -> image::ImageResult<()> {
+    let quality = spec.quality().map_or(AVIF_QUALITY, |q| q.get());
+    let encoder =
+        image::codecs::avif::AvifEncoder::new_with_speed_quality(out, speed.clamp(1, 10), quality);
+    let layout = if image.color().has_alpha() {
+        DynamicImage::ImageRgba8(image.to_rgba8())
+    } else {
+        DynamicImage::ImageRgb8(image.to_rgb8())
+    };
+    layout.write_with_encoder(encoder)
+}
+
+/// No AVIF encoder in this build: a route or a preset refuses `avif` at
+/// start, so this answers only a caller that renders by hand.
+#[cfg(not(feature = "avif"))]
+fn encode_avif(
+    _image: &DynamicImage,
+    _spec: VariantSpec,
+    _out: &mut Capped,
+    _speed: u8,
+) -> image::ImageResult<()> {
+    Err(image::ImageError::Unsupported(
+        image::error::UnsupportedError::from_format_and_kind(
+            image::error::ImageFormatHint::Name("avif".to_string()),
+            image::error::UnsupportedErrorKind::Format(image::error::ImageFormatHint::Name(
+                "avif: this build has no AVIF encoder; help: add the image-avif module".to_string(),
+            )),
+        ),
+    ))
 }
 
 /// Gives the encoder the source's colour profile. Each of the three takes

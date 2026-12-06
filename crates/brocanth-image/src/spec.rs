@@ -77,7 +77,7 @@ pub const RENDER_REVISION: u32 = 2;
 
 /// The quality of a lossy encoding, 1 to 100: `&q=` on the routes.
 ///
-/// Only JPEG reads it; PNG and WebP are lossless here, and a route refuses
+/// JPEG and AVIF read it; PNG and WebP are lossless here, and a route refuses
 /// a listed variant that pairs a quality with them
 /// (`brocanth_storage::routes::FileRoutes::new`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -172,31 +172,47 @@ pub struct VariantSpec {
 
 /// An encoding a variant may be converted to: `&fmt=` on the file routes.
 ///
-/// Three, because those are the encoders `image` ships with the four
-/// decoders this crate already links: no codec is added for them. WebP is
-/// lossless in `image`, so it suits a logo or a screenshot; a photograph
-/// is smaller as JPEG.
+/// JPEG, PNG and WebP come with the four decoders `codecs` links: no codec
+/// is added for them. WebP is lossless in `image`, so it suits a logo or a
+/// screenshot; a photograph is smaller as JPEG, and smaller again as AVIF.
+///
+/// AVIF is always a value, so a config that names it parses in every
+/// build; only a build with the `avif` feature encodes it
+/// ([`AVIF_ENCODER`](crate::AVIF_ENCODER)). A preset or a route that lists
+/// it in a build without the encoder fails at start, with a `help:` line
+/// (`docs/image-variants.md` D141).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum VariantFormat {
-    /// `jpeg`, at quality 82. Transparency is lost.
+    /// `jpeg`, at quality 82 unless the spec names one. Transparency is
+    /// lost.
     Jpeg,
     /// `png`, lossless.
     Png,
     /// `webp`, lossless.
     WebP,
+    /// `avif`, lossy, at quality 60 unless the spec names one. Encoded by
+    /// `rav1e` (pure Rust) behind the `avif` feature. Keeps transparency;
+    /// drops the colour profile (D116).
+    Avif,
 }
 
 impl VariantFormat {
     /// Every format, in the order a reader lists them.
-    pub const ALL: [VariantFormat; 3] =
-        [VariantFormat::WebP, VariantFormat::Jpeg, VariantFormat::Png];
+    pub const ALL: [VariantFormat; 4] = [
+        VariantFormat::Avif,
+        VariantFormat::WebP,
+        VariantFormat::Jpeg,
+        VariantFormat::Png,
+    ];
 
-    /// `jpeg`, `png` or `webp`: the `fmt` value and the cache suffix.
+    /// `jpeg`, `png`, `webp` or `avif`: the `fmt` value and the cache
+    /// suffix.
     pub fn as_str(self) -> &'static str {
         match self {
             VariantFormat::Jpeg => "jpeg",
             VariantFormat::Png => "png",
             VariantFormat::WebP => "webp",
+            VariantFormat::Avif => "avif",
         }
     }
 
@@ -206,11 +222,18 @@ impl VariantFormat {
             VariantFormat::Jpeg => "image/jpeg",
             VariantFormat::Png => "image/png",
             VariantFormat::WebP => "image/webp",
+            VariantFormat::Avif => "image/avif",
         }
     }
 
-    /// Parses `jpeg`, `png` or `webp`, in lower case. `jpg` is refused:
-    /// one spelling per format keeps one cache entry per format.
+    /// Whether the encoder reads a quality: JPEG and AVIF. PNG and WebP
+    /// are lossless here, so a quality on them is refused (D114).
+    pub fn is_lossy(self) -> bool {
+        matches!(self, VariantFormat::Jpeg | VariantFormat::Avif)
+    }
+
+    /// Parses `jpeg`, `png`, `webp` or `avif`, in lower case. `jpg` is
+    /// refused: one spelling per format keeps one cache entry per format.
     ///
     /// # Errors
     /// [`ImageError::InvalidSpec`] for anything else.
@@ -218,7 +241,9 @@ impl VariantFormat {
         Self::ALL
             .into_iter()
             .find(|f| f.as_str() == text)
-            .ok_or(ImageError::InvalidSpec("a format is jpeg, png or webp"))
+            .ok_or(ImageError::InvalidSpec(
+                "a format is avif, jpeg, png or webp",
+            ))
     }
 }
 

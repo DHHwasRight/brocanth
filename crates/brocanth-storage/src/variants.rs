@@ -91,8 +91,10 @@ use crate::spec::VariantSpec;
 use crate::storage::Storage;
 use crate::{MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS};
 
+pub use brocanth_image::render::{AVIF_QUALITY, DEFAULT_AVIF_SPEED};
 pub use brocanth_image::renderer::{
-    RenderLimits, DEFAULT_RENDER_DEADLINE, DEFAULT_RENDER_WAIT, MAX_CONCURRENT_RENDERS, RETRY_AFTER,
+    RenderLimits, DEFAULT_AVIF_WEIGHT, DEFAULT_RENDER_DEADLINE, DEFAULT_RENDER_WAIT,
+    MAX_CONCURRENT_RENDERS, RETRY_AFTER,
 };
 pub use brocanth_image::MAX_VARIANT_BYTES;
 
@@ -101,7 +103,8 @@ pub use brocanth_image::MAX_VARIANT_BYTES;
 pub struct Variant {
     /// The encoded image.
     pub bytes: Vec<u8>,
-    /// `image/jpeg`, `image/png` or `image/webp`. Always inline-safe.
+    /// `image/jpeg`, `image/png`, `image/webp` or `image/avif`. Always
+    /// inline-safe.
     pub content_type: ContentType,
 }
 

@@ -98,7 +98,8 @@ A hyphenated key (`parent-child`) is part of the module before the dash.
 | [`storage-routes`](storage-routes.md) | POST /files and GET /files/{address}?token=: uploads your guard allows, downloads behind a file token | Middleware | storage |
 | [`storage-thumbnails`](storage-thumbnails.md) | ?thumb=WxH on the file routes, in listed sizes, rendered once each; links four image decoders | Middleware | storage |
 | [`storage-index`](storage-index.md) | a row per stored file in Postgres: a Files tab per store, and a reconcile command | Enhancer | storage |
-| [`image`](image.md) | thumbnails converted on request (&fmt=webp), a pixel cap against decompression bombs, a srcset helper | Renderer |  |
+| [`image`](image.md) | named presets, a <picture> helper with stable links, render limits, thumbnails converted on request (&fmt=webp), a pixel cap | Renderer |  |
+| [`image-avif`](image-avif.md) | AVIF variants for the presets and &fmt=avif; links the rav1e encoder (pure Rust, large, slow) | Renderer | image |
 | [`input`](input.md) | a form or a JSON body, read into a struct, with every fault at once | Enhancer, Renderer |  |
 | [`client`](client.md) | a subcommand that calls this application's own API, built from its routes | Enhancer |  |
 | [`middleware`](middleware.md) | proxy headers, method override, canonical host, content types, CORS | Middleware |  |

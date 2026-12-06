@@ -6,7 +6,7 @@
 //! project too with `BROCANTH_BUILD=1`.
 
 use brocanth_scaffold::testing;
-use brocanth_storage::scaffold::{FileStorage, Image, StorageRoutes, StorageThumbnails};
+use brocanth_storage::scaffold::{FileStorage, Image, ImageAvif, StorageRoutes, StorageThumbnails};
 
 type Files = Vec<(String, String)>;
 
@@ -17,8 +17,13 @@ fn shape(name: &str, picks: &[&'static str]) {
 /// [`shape`], with `edit` applied to the files before the golden and the
 /// build: what a developer changes after `create`, such as a setting.
 fn shape_with(name: &str, picks: &[&'static str], edit: fn(&mut Files)) {
-    let modules: [&dyn brocanth_scaffold::Module; 4] =
-        [&FileStorage, &StorageRoutes, &StorageThumbnails, &Image];
+    let modules: [&dyn brocanth_scaffold::Module; 5] = [
+        &FileStorage,
+        &StorageRoutes,
+        &StorageThumbnails,
+        &Image,
+        &ImageAvif,
+    ];
     let mut files = brocanth_cli::testing::generate("my-photos", picks, &modules)
         .unwrap_or_else(|e| panic!("{e}"));
     edit(&mut files);
@@ -63,8 +68,31 @@ fn the_routes_sit_around_the_csrf_check() {
     );
 }
 
-/// With `image`: `formats` and `max_pixels` under `[storage_routes]`, and
-/// the link helpers in `src/plugins/image/mod.rs`.
+/// With `image-avif` and `rsx`: `avif_speed` under `[image]`, `avif` first
+/// in the sample presets, and `src/components/picture.rsx`
+/// (`docs/image-variants.md` phase 4).
+#[test]
+fn image_avif_encodes_the_presets_and_rsx_renders_a_picture() {
+    shape(
+        "image-avif",
+        &[
+            "config",
+            "middleware",
+            "middleware-csrf",
+            "rsx",
+            "storage",
+            "storage-fs",
+            "storage-routes",
+            "storage-thumbnails",
+            "image",
+            "image-avif",
+        ],
+    );
+}
+
+/// With `image`: `[image]` (the presets and the render limits),
+/// `formats` and `max_pixels` under `[storage_routes]`, and the link
+/// helpers in `src/plugins/image/mod.rs`.
 #[test]
 fn image_lists_the_formats_and_caps_the_pixels() {
     shape(
@@ -227,8 +255,13 @@ fn named_stores_take_their_settings_from_flags() {
 /// code is checked by rustfmt here; it needs a database to run.
 #[test]
 fn a_named_postgres_store_is_written_in_shape() {
-    let modules: [&dyn brocanth_scaffold::Module; 4] =
-        [&FileStorage, &StorageRoutes, &StorageThumbnails, &Image];
+    let modules: [&dyn brocanth_scaffold::Module; 5] = [
+        &FileStorage,
+        &StorageRoutes,
+        &StorageThumbnails,
+        &Image,
+        &ImageAvif,
+    ];
     let picks = ["db", "storage", "storage-fs", "storage-db@archive"];
     let files = brocanth_cli::testing::generate("my-photos", &picks, &modules)
         .unwrap_or_else(|e| panic!("{e}"));
@@ -279,8 +312,13 @@ fn a_moved_path_keeps_no_locale_segment_with_no_other_edit() {
         "storage-fs",
         "storage-routes",
     ];
-    let modules: [&dyn brocanth_scaffold::Module; 4] =
-        [&FileStorage, &StorageRoutes, &StorageThumbnails, &Image];
+    let modules: [&dyn brocanth_scaffold::Module; 5] = [
+        &FileStorage,
+        &StorageRoutes,
+        &StorageThumbnails,
+        &Image,
+        &ImageAvif,
+    ];
     let files = brocanth_cli::testing::generate("my-photos", &picks, &modules)
         .unwrap_or_else(|e| panic!("{e}"));
     let file = |path: &str| -> String {

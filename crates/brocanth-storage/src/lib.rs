@@ -188,6 +188,11 @@ pub use variants::{
 /// numbers are enforceable by a caller in a build with no codec in it.
 pub use brocanth_image::{MAX_SOURCE_DIM, MAX_SOURCE_PIXELS};
 
+/// Named presets, the only variants a client may ask for
+/// (`docs/image-variants.md` D109): `brocanth_image::preset`.
+pub use brocanth_image::preset;
+pub use brocanth_image::{Preset, Presets, AVIF_ENCODER};
+
 /// The largest *source* a thumbnail is rendered from: sixty-four
 /// mebibytes.
 ///

@@ -21,6 +21,7 @@ brocanth-image = { git = "https://github.com/DHHwasRight/brocanth", branch = "ma
 | Feature | Default | Adds |
 |---|---|---|
 | `codecs` | off | `render` and `Renderer`, with the png, jpeg, gif and webp codecs (`image`) and Tokio's blocking pool |
+| `avif` | off | the AVIF encoder (`ravif` over `rav1e`, pure Rust): 46 more crates, about 3 MB of binary; an AVIF render takes two permits |
 
 With no feature, the crate parses a spec and links no codec and no async
 runtime.
@@ -33,6 +34,17 @@ let jpeg = card
     .with_format(Some(VariantFormat::Jpeg))
     .with_quality(Some(Quality::new(70).unwrap()));
 assert_eq!(jpeg.cache_name(), "r2_600x400_q70.jpeg");
+```
+
+Presets are the only variants a client may ask for: a base size, a ladder
+of widths, the formats and a quality, checked at start.
+
+```rust
+use brocanth_image::{Preset, Presets};
+
+let card = Preset::parse("card", "300x200", &[300, 600], &["webp", "jpeg"], Some(70)).unwrap();
+let presets = Presets::new(vec![card]).unwrap();
+assert_eq!(presets.per_object(), 4);
 ```
 
 ## Decisions

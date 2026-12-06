@@ -181,6 +181,9 @@ default = ["runtime"]
 # module alone.
 runtime = ["dep:tokio"]
 variants = ["runtime", "brocanth-image/codecs"]
+# The AVIF encoder, for `&fmt=avif` and presets that list `avif`: the
+# `image-avif` module (`docs/image-variants.md` D113, D125).
+avif = ["variants", "brocanth-image/avif"]
 
 # The upload and download routes, as request hooks. See `crate::routes`.
 # `tokio/sync` for the upload slots, `tokio/time` for how long an upload

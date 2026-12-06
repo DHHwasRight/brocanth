@@ -35,6 +35,7 @@ publish = false
 #   impersonate             no impersonation; support sees a customer's page only by asking for a screenshot
 #   brocanth-policy         no rule algebra; authorisation is whatever each handler remembered to check
 #   brocanth-rls            no row-level security; a query that forgets its WHERE shows every tenant's rows
+#   image-avif              no AVIF: a preset lists webp, jpeg or png, and the AVIF encoder is not linked
 #   brocanth-input          no entrance; `handle_post` reads `ctx.body` and parses it by hand
 #   brocanth-client         no client; calling this application means writing the URL and the JSON by hand
 #   security-headers        no security headers; a browser sniffs types, frames the pages and runs any inline script
@@ -1548,6 +1549,11 @@ macro_rules! register {
             "src/modules/storage_routes.rs",
             crate::modules::storage_routes::MODULE.hooks.off(),
         );
+        let builder = builder.plugin(
+            <crate::plugins::image::Images as brocanth::plugin_api::Plugin>::new(
+                crate::plugins::image_settings(&layers)?,
+            ),
+        );
         builder
     }};
 }
@@ -1566,7 +1572,8 @@ pub(crate) use register;
 type WithMiddlewareCsrf = After<brocanth_middleware::Csrf, Base>;
 type WithStorage = After<crate::plugins::storage::Files, WithMiddlewareCsrf>;
 type WithStorageRoutes = After<crate::plugins::storage_routes::StorageRoutes, WithStorage>;
-pub type Installed = WithStorageRoutes;
+type WithImage = After<crate::plugins::image::Images, WithStorageRoutes>;
+pub type Installed = WithImage;
 
 type HookedCsrf = Both<<brocanth_middleware::Csrf as HookSource>::Families, NoHooks>;
 type HookedStorageRoutes =
@@ -1820,6 +1827,36 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "image.max_renders",
+        help: "Renders at once; each may hold 256 MiB while it decodes.",
+        flag: true,
+        file: "src/modules/image.rs",
+        flags: crate::modules::image::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
+        path: "image.render_wait",
+        help: "Seconds a render waits for its turn before the request gets 503.",
+        flag: true,
+        file: "src/modules/image.rs",
+        flags: crate::modules::image::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
+        path: "image.deadline",
+        help: "Seconds a request waits for its variant in all.",
+        flag: true,
+        file: "src/modules/image.rs",
+        flags: crate::modules::image::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
         path: "server.shutdown_grace_secs",
         help: "Seconds a stop waits for open requests, then for the plugins.",
         flag: true,
@@ -1964,6 +2001,9 @@ fn renames() -> Vec<(&'static str, Flag)> {
     for (key, flag) in crate::modules::storage_routes::MODULE.rename {
         renames.push((key.path(), *flag));
     }
+    for (key, flag) in crate::modules::image::MODULE.rename {
+        renames.push((key.path(), *flag));
+    }
     renames
 }
 
@@ -1982,6 +2022,9 @@ fn code() -> Vec<(&'static str, &'static str, &'static str)> {
     }
     for (key, value) in crate::modules::storage_routes::MODULE.set {
         code.push((key.path(), *value, "src/modules/storage_routes.rs"));
+    }
+    for (key, value) in crate::modules::image::MODULE.set {
+        code.push((key.path(), *value, "src/modules/image.rs"));
     }
     code
 }
@@ -2176,6 +2219,7 @@ fn defaults() -> Vec<(&'static str, String)> {
     let csrf = brocanth_middleware::CsrfConfig::default();
     let storage = crate::plugins::storage::Settings::default();
     let storage_routes = crate::plugins::storage_routes::Settings::default();
+    let image = crate::plugins::image::Settings::default();
     let server = crate::plugins::ServerSettings::default();
     vec![
         ("csrf.cookie", format!("{:?}", csrf.cookie)),
@@ -2214,6 +2258,9 @@ fn defaults() -> Vec<(&'static str, String)> {
             "storage_routes.max_pixels",
             format!("{:?}", storage_routes.max_pixels),
         ),
+        ("image.max_renders", format!("{:?}", image.max_renders)),
+        ("image.render_wait", format!("{:?}", image.render_wait)),
+        ("image.deadline", format!("{:?}", image.deadline)),
         (
             "server.shutdown_grace_secs",
             format!("{:?}", server.shutdown_grace_secs),
@@ -2240,6 +2287,11 @@ pub fn storage_routes_settings(
     layers: &Layers,
 ) -> Result<crate::plugins::storage_routes::Settings, String> {
     layers.section("storage_routes").map_err(|e| e.to_string())
+}
+
+/// `[image]`, from every settings layer.
+pub fn image_settings(layers: &Layers) -> Result<crate::plugins::image::Settings, String> {
+    layers.section("image").map_err(|e| e.to_string())
 }
 
 /// Every settings layer on its own, lowest first, then the merged values.
@@ -2378,7 +2430,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: d2aedb5b1ca097de
+// brocanth-digest: 84e5f4bb7e94d712
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -2691,16 +2743,50 @@ pub mod storage_thumbnails {
 
 /// The shape of src/modules/image.rs.
 pub mod image {
+    pub use super::{Flag, Flags};
+
+    /// A setting of `[image]` that has a flag. A secret has two pointer flags
+    /// and no variant here: it cannot be renamed or set in code.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Key {
+        MaxRenders,
+        RenderWait,
+        Deadline,
+    }
+
+    impl Key {
+        /// The setting, as `config/<env>.toml` and the flag spell it.
+        pub const fn path(self) -> &'static str {
+            match self {
+                Key::MaxRenders => "image.max_renders",
+                Key::RenderWait => "image.render_wait",
+                Key::Deadline => "image.deadline",
+            }
+        }
+    }
+
     /// What src/modules/image.rs holds.
-    pub struct Module {}
+    pub struct Module {
+        /// Whether the settings of this module have flags.
+        pub flags: Flags,
+        /// Flags under another name, or no flag.
+        pub rename: &'static [(Key, Flag)],
+        /// Values in code, as a flag spells them: over the default, under the
+        /// config file, the environment and the flags.
+        pub set: &'static [(Key, &'static str)],
+    }
 
     impl Module {
         /// The value of each field the file does not name.
-        pub const DEFAULT: Self = Self {};
+        pub const DEFAULT: Self = Self {
+            flags: Flags::Project,
+            rename: &[],
+            set: &[],
+        };
     }
 }
 
-// brocanth-digest: 558d258d4f4212de
+// brocanth-digest: 80cceb354ff073f5
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -2953,19 +3039,40 @@ use crate::plugins::shape::storage_thumbnails::Module;
 #[allow(clippy::needless_update)]
 pub const MODULE: Module = Module { ..Module::DEFAULT };
 ===== src/modules/image.rs =====
-//! `image`: thumbnails converted on request (&fmt=webp), a pixel cap against
-//! decompression bombs, a srcset helper.
+//! `image`: named presets, a <picture> helper with stable links, render limits,
+//! thumbnails converted on request (&fmt=webp), a pixel cap.
 //!
 //! Written once by `brocanth`. This file is yours: no command rewrites it.
 //! A change here takes effect on the next `cargo build`.
 //!
-//! Nothing to choose yet. When a later version of the module adds a
-//! choice, this file takes its default.
+//! A value that differs per deployment is a setting, not a choice: [image] in
+//! the config file, an environment variable, or a flag.
 
-use crate::plugins::shape::image::Module;
+// `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
+#[allow(unused_imports)]
+use crate::plugins::shape::image::{Flag, Flags, Key, Module};
 
+// Every field is written out so you can read the choices. The last line
+// gives a default to a field that a later version of the module adds.
 #[allow(clippy::needless_update)]
-pub const MODULE: Module = Module { ..Module::DEFAULT };
+pub const MODULE: Module = Module {
+    // The command-line flags of [image]: on, beside a config file too.
+    // `Flags::Off` turns them off; the variables still work.
+    flags: Flags::Project,
+
+    // Another name for a flag, or no flag. The variable and the config key
+    // keep the declared name. Examples:
+    //   (Key::MaxRenders, Flag::As("max-renders")),
+    //   (Key::MaxRenders, Flag::Hidden),
+    rename: &[],
+
+    // A value in code, spelled as a flag spells it: over the default,
+    // under the config file, the environment and the flags. Example:
+    //   (Key::MaxRenders, "value"),
+    set: &[],
+
+    ..Module::DEFAULT
+};
 ===== config/development.toml =====
 # The configuration of this environment.
 #
@@ -3055,32 +3162,224 @@ formats = ["webp", "jpeg"]
 # Read from the image header before anything is decoded, so a small file that
 # declares 40000x40000 costs a few bytes of reading. At most 50000000.
 max_pixels = 24000000
+
+[image]
+# Renders at once; each may hold 256 MiB while it decodes.
+# An AVIF render takes 2 of them. On a machine with two cores, set 2: four
+# renders at once take both cores from the requests.
+max_renders = 4
+# Seconds a render waits for its turn before the request gets 503.
+# The 503 carries Retry-After: 5. The page's other images still load.
+render_wait = 10
+# Seconds a request waits for its variant in all.
+# Past it the request gets 503, and the render goes on and caches its variant.
+deadline = 20
+
+# A preset is the only way a page asks for a size: `picture(ctx, &key, "card")`.
+# The routes serve each width in each format, and nothing else. These tables
+# replace the default set, so list every preset the pages use.
+[image.presets.card]
+# The base size: WxH crops to the middle, WxHt to the top, WxHf fits, Wx0 scales.
+size = "300x200"
+# The widths a browser picks from, smallest first.
+widths = [300, 600]
+# Best first; the last is the <img> fallback. webp and png are lossless.
+formats = ["jpeg"]
+# The quality of the lossy formats, 1 to 100.
+quality = 70
+
+[image.presets.avatar]
+size = "96x96t"
+widths = [96, 192]
+formats = ["webp", "jpeg"]
+
+[image.presets.hero]
+size = "1600x0"
+widths = [640, 1024, 1600]
+formats = ["jpeg"]
+quality = 60
 ===== src/plugins/image/mod.rs =====
-//! Links to stored images, in a size and a format the file routes allow.
+//! Images, as this application renders and links them: the presets and
+//! the render limits of `[image]`, and the link helpers.
 //!
 //! Written once by `brocanth create`. This file is yours.
+//!
+//! A page shows a stored image in a preset, as a `<picture>` with one
+//! `<source>` per format and an `<img>` in the last:
+//!
+//! ```ignore
+//! let cover = crate::plugins::image::picture(ctx, &post.cover, "card")?;
+//! // <Pic pic={&cover} alt={&post.title} sizes="(max-width: 600px) 100vw, 300px" />
+//! ```
+//!
+//! `src` and `srcset` link one size of `thumb_sizes` in one format:
 //!
 //! ```ignore
 //! let src = crate::plugins::image::src(ctx, &key, "300x200", Some("webp"))?;
 //! let set = crate::plugins::image::srcset(ctx, &key, &["150x150t", "600x600f"], Some("webp"))?;
-//! // <img src="{src}" srcset="{set}" sizes="(max-width: 600px) 150px, 600px" alt="…">
 //! ```
 //!
 //! Each link carries a file token, so mint it after your policy allowed
-//! the read. A size must be in `thumb_sizes` and a format in `formats`
-//! under `[storage_routes]`: the routes answer any other with a 400 before
-//! they read the file, so nobody can make the server render a size no page
-//! uses. A source past `max_pixels` is a 413, read from its header before a
-//! pixel is decoded.
+//! the read. `picture` mints a token that is the same for one file for
+//! half of `[storage] token_ttl`, so two page views write the same URLs and
+//! the browser's cache hits. The routes serve a size, a format and a
+//! quality only when a preset makes it, or when `thumb_sizes` and
+//! `formats` under `[storage_routes]` list it: any other is a 400 before
+//! the file is read, so nobody can make the server render a size no page
+//! uses. A source past `max_pixels` is a 413, read from its header before
+//! a pixel is decoded.
 
-use brocanth_storage::routes;
-use brocanth_storage::{ObjectKey, VariantFormat, VariantSpec};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
+use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
+use brocanth_storage::routes::{self, Picture};
+use brocanth_storage::variants::{RenderLimits, Renderer};
+use brocanth_storage::{ObjectKey, Preset, Presets, VariantFormat, VariantSpec};
 
 use crate::pages::Ctx;
 use crate::plugins::storage::FileStore;
 
 /// Where the file routes answer: `path` in `src/modules/storage_routes.rs`.
 const PATH: &str = crate::modules::storage_routes::MODULE.path;
+
+/// One preset, `[image.presets.<name>]`: the only variants a page may ask
+/// for, a size per width and format.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PresetSettings {
+    /// The base size: `300x200` crops to the middle, `96x96t` to the top,
+    /// `600x400f` fits, `1600x0` scales to the width.
+    pub size: String,
+    /// The widths a browser picks from, smallest first.
+    pub widths: Vec<u32>,
+    /// The formats, best first; the last is the `<img>` fallback.
+    pub formats: Vec<String>,
+    /// The quality of the lossy formats (jpeg), 1 to 100.
+    pub quality: Option<u8>,
+}
+
+/// What this plugin is built from: `[image]`.
+///
+/// It derives `Deserialize` because this application reads it from
+/// `[image]` in a TOML file. Drop the config plugin and the derive goes
+/// with it: `Plugin::Config` carries no bounds the core imposes.
+///
+/// The presets are records: the config file and `Default` below hold them,
+/// and no flag does. The file's `[image.presets.*]` tables replace the
+/// default set, so the file lists every preset the pages use.
+#[derive(Debug, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// Renders at once; each may hold 256 MiB while it decodes.
+    pub max_renders: u32,
+    /// Seconds a render waits for its turn before the request gets 503.
+    pub render_wait: u64,
+    /// Seconds a request waits for its variant in all.
+    pub deadline: u64,
+    /// The presets, by name.
+    pub presets: BTreeMap<String, PresetSettings>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            max_renders: 4,
+            render_wait: 10,
+            deadline: 20,
+            presets: BTreeMap::from([
+                (
+                    "card".to_string(),
+                    preset("300x200", &[300, 600], &["jpeg"], Some(70)),
+                ),
+                (
+                    "avatar".to_string(),
+                    preset("96x96t", &[96, 192], &["webp", "jpeg"], None),
+                ),
+                (
+                    "hero".to_string(),
+                    preset("1600x0", &[640, 1024, 1600], &["jpeg"], Some(60)),
+                ),
+            ]),
+        }
+    }
+}
+
+/// One sample preset.
+fn preset(size: &str, widths: &[u32], formats: &[&str], quality: Option<u8>) -> PresetSettings {
+    PresetSettings {
+        size: size.to_string(),
+        widths: widths.to_vec(),
+        formats: formats.iter().map(|f| f.to_string()).collect(),
+        quality,
+    }
+}
+
+/// What this plugin puts on the context: the presets, for `picture`.
+pub struct ImagePresets(pub Arc<Presets>);
+
+impl ContextItem for ImagePresets {}
+
+pub struct Images {
+    settings: Settings,
+    /// Built at `configure`, because a preset can be wrong and
+    /// `Plugin::new` cannot fail.
+    presets: Option<Arc<Presets>>,
+}
+
+impl Plugin for Images {
+    type Config = Settings;
+    type Provides = ProvidesContext<ImagePresets>;
+    const NAME: &'static str = "image";
+
+    fn new(config: Settings) -> Self {
+        Self {
+            settings: config,
+            presets: None,
+        }
+    }
+
+    fn configure(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        let presets = self
+            .settings
+            .presets
+            .iter()
+            .map(|(name, p)| {
+                let formats: Vec<&str> = p.formats.iter().map(String::as_str).collect();
+                Preset::parse(name, &p.size, &p.widths, &formats, p.quality)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(Presets::new)
+            .map_err(PluginError::new)?;
+        if self.settings.max_renders == 0 {
+            return Err(PluginError::new(
+                "[image] max_renders is 0, so no image ever renders\n\
+                 help: set `max_renders` under [image] to 1 or more, such as 4",
+            ));
+        }
+        let renderer = Renderer::new(RenderLimits {
+            max_renders: self.settings.max_renders,
+            render_wait: Duration::from_secs(self.settings.render_wait),
+            deadline: Duration::from_secs(self.settings.deadline),
+            ..RenderLimits::default()
+        });
+        // On the services too: the file routes of `storage-routes` serve
+        // the presets' variants and render through this renderer.
+        let presets = Arc::new(presets);
+        lc.services_mut().insert(Arc::clone(&presets));
+        lc.services_mut().insert(renderer);
+        self.presets = Some(presets);
+        Ok(())
+    }
+
+    fn provide(&self, cx: &mut ContextBuilder) {
+        if let Some(presets) = &self.presets {
+            cx.insert(ImagePresets(Arc::clone(presets)));
+        }
+    }
+}
 
 /// One size and format, as `routes` spells them, or why not.
 fn spec(size: &str, format: Option<&str>) -> Result<VariantSpec, String> {
@@ -3094,6 +3393,38 @@ fn spec(size: &str, format: Option<&str>) -> Result<VariantSpec, String> {
 fn files(ctx: &Ctx) -> Result<&FileStore, String> {
     ctx.provided::<FileStore, _>()
         .ok_or_else(|| "this Ctx has no file store: it was built by hand".to_string())
+}
+
+fn presets(ctx: &Ctx) -> Result<&Presets, String> {
+    ctx.provided::<ImagePresets, _>()
+        .map(|presets| presets.0.as_ref())
+        .ok_or_else(|| "this Ctx has no image presets: it was built by hand".to_string())
+}
+
+/// A `<picture>` of the stored image `key` in the preset `preset`: render
+/// it with `src/components/picture.rsx`, or read its fields.
+#[allow(dead_code)]
+pub fn picture(ctx: &Ctx, key: &ObjectKey, preset: &str) -> Result<Picture, String> {
+    picture_with(files(ctx)?, presets(ctx)?, key, preset)
+}
+
+/// [`picture`], from the file store and the presets themselves.
+fn picture_with(
+    files: &FileStore,
+    presets: &Presets,
+    key: &ObjectKey,
+    preset: &str,
+) -> Result<Picture, String> {
+    let found = presets.get(preset).ok_or_else(|| {
+        format!(
+            "no preset is named `{preset}`\nhelp: use one of {}, or add [image.presets.{preset}] to the config",
+            presets.names().join(", ")
+        )
+    })?;
+    // The same token for one file for half its life: the same URLs on
+    // each page view, so the browser's cache hits.
+    let token = files.tokens.issue_windowed(key, files.tokens.ttl() / 2);
+    Ok(routes::picture(PATH, key, &token, found))
 }
 
 /// The link to one thumbnail of `key`: `<img src>`.
@@ -3162,6 +3493,40 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_picture_of_a_preset_is_served_with_the_same_links_on_each_view() {
+        let app = crate::app::build().expect("the application builds");
+        let cx = app.core.context();
+        let files: &FileStore = cx.extract();
+        let presets: &ImagePresets = cx.extract();
+        let key = files
+            .store
+            .put(&PNG, &brocanth_storage::ObjectInfo::new())
+            .await
+            .expect("stored");
+        // One token per file for half its life: a second view writes the
+        // same links, unless the window turned between the two calls.
+        let ttl = files.tokens.ttl();
+        let window = || files.tokens.issue_windowed(&key, ttl / 2).expires_at;
+        let before = window();
+        let first = picture_with(files, &presets.0, &key, "avatar").expect("a preset");
+        let again = picture_with(files, &presets.0, &key, "avatar").expect("a preset");
+        if window() == before {
+            assert_eq!(first, again);
+        }
+        let img = crate::app::handle(&app, get(&first.img.src)).await;
+        assert_eq!(img.status, 200);
+        assert_eq!(img.header("content-type"), Some("image/jpeg"));
+        for source in &first.sources {
+            let (url, _) = source.srcset.split_once(' ').expect("a width");
+            let answer = crate::app::handle(&app, get(url)).await;
+            assert_eq!(answer.status, 200);
+            assert_eq!(answer.header("content-type"), Some(source.media_type));
+        }
+        let unknown = picture_with(files, &presets.0, &key, "nowhere").unwrap_err();
+        assert!(unknown.contains("help:"), "{unknown}");
+    }
+
+    #[tokio::test]
     async fn a_format_or_a_size_off_the_lists_is_refused_before_the_file_is_read() {
         let app = crate::app::build().expect("the application builds");
         let cx = app.core.context();
@@ -3180,9 +3545,24 @@ mod tests {
         // `png` is not in `formats` by default.
         let png = crate::app::handle(&app, get(&link("150x150t", Some("png")))).await;
         assert_eq!(png.status, 400);
-        // A size outside `thumb_sizes` is refused before anything renders.
+        // A size outside `thumb_sizes` and the presets is refused before
+        // anything renders.
         let odd = crate::app::handle(&app, get(&link("151x150", Some("webp")))).await;
         assert_eq!(odd.status, 400);
+    }
+
+    #[test]
+    fn the_default_presets_are_valid() {
+        let presets = Settings::default()
+            .presets
+            .iter()
+            .map(|(name, p)| {
+                let formats: Vec<&str> = p.formats.iter().map(String::as_str).collect();
+                Preset::parse(name, &p.size, &p.widths, &formats, p.quality)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(Presets::new);
+        assert!(presets.is_ok(), "{presets:?}");
     }
 
     #[test]
@@ -3480,7 +3860,8 @@ mod tests {
 //! `&token=` added, or `201` with the address. `GET /files/{address}` serves
 //! the file to a request whose `?token=` opens it.
 //! Add `&thumb=300x200` for a thumbnail, in a size `thumb_sizes` lists, and
-//! `&fmt=webp` to convert it to a format `formats` lists.
+//! `&fmt=webp` to convert it to a format `formats` lists. Each width and
+//! format of a preset under `[image.presets]` is served too.
 //! The path and `public` are in `src/modules/storage_routes.rs`.
 //!
 //! A plain form works with no script. The CSRF check reads no multipart
@@ -3525,7 +3906,8 @@ use brocanth::plugin_hooks::{HookRegistrar, HookSource, OnAsyncRequest, Request,
 use brocanth::plugin_order::{Order, Phase};
 use brocanth_middleware::CsrfConfig;
 use brocanth_storage::routes::{FileRoutes, GuardFuture, RoutesConfig, UploadGuard};
-use brocanth_storage::{FileTokens, Storage, VariantFormat, VariantSpec};
+use brocanth_storage::variants::Renderer;
+use brocanth_storage::{FileTokens, Presets, Storage, VariantFormat, VariantSpec};
 
 /// Whether this request may store a file.
 ///
@@ -3639,6 +4021,14 @@ impl Plugin for StorageRoutes {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
+        // The presets and the renderer of `[image]`, from the image plugin.
+        let Some(presets) = lc.services().get::<Arc<Presets>>().cloned() else {
+            return Err(PluginError::new(
+                "[storage_routes] no image presets are registered\n\
+                 help: register the image plugin (`crate::plugins::image::Images`) in src/app.rs",
+            ));
+        };
+        let renderer = lc.services().get::<Renderer>().cloned().unwrap_or_default();
         let formats = self
             .settings
             .formats
@@ -3646,7 +4036,7 @@ impl Plugin for StorageRoutes {
             .map(|format| {
                 VariantFormat::parse(format).map_err(|e| {
                     PluginError::new(format!(
-                        "[storage_routes] formats `{format}`: {e}\nhelp: list webp, jpeg or png"
+                        "[storage_routes] formats `{format}`: {e}\nhelp: list webp, jpeg, png or avif"
                     ))
                 })
             })
@@ -3662,6 +4052,8 @@ impl Plugin for StorageRoutes {
             thumbnails: true,
             thumb_sizes,
             formats,
+            variants: presets.specs(),
+            renderer,
             max_pixels: self.settings.max_pixels,
             dedupe: self.settings.dedupe,
             csrf_field: csrf.field.clone(),
@@ -3756,9 +4148,9 @@ request.
 - `storage-fs`  the object store is a directory on this machine's disk; the default
 - `storage-routes`  POST /files and GET /files/{address}?token=: uploads your guard allows, downloads behind a file token
 - `storage-thumbnails`  ?thumb=WxH on the file routes, in listed sizes, rendered once each; links four image decoders
-- `image`  thumbnails converted on request (&fmt=webp), a pixel cap against decompression bombs, a srcset helper
+- `image`  named presets, a <picture> helper with stable links, render limits, thumbnails converted on request (&fmt=webp), a pixel cap
 
-**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `sessions`, `db`, `db-embedded`, `db-embedded-prod`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `policy`, `rls`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `input`, `client`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `commands`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `debug`, `debug-toolbar`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
+**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `sessions`, `db`, `db-embedded`, `db-embedded-prod`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `policy`, `rls`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `image-avif`, `storage-index`, `input`, `client`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `commands`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `debug`, `debug-toolbar`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
 
 That is the framework's central rule: a capability nobody asked for is
 not compiled and not linked. If you need one, add it to `Cargo.toml`
@@ -3855,13 +4247,16 @@ upload streams, and a token after the file is a 403. `max_bytes` under
 
 ## Images
 
-Link a stored image through `crate::plugins::image`: `src(ctx, &key,
-size, format)` for one `<img src>`, `srcset(ctx, &key, sizes, format)`
-for `<img srcset>`. Call them after your policy allowed the read: each
-link carries a file token. A size must be in `thumb_sizes` and a format
-in `formats` under `[storage_routes]`, or the link answers 400; add the
-size there, never an open-ended width parameter. Use `webp` for a logo
-or a screenshot and `jpeg` for a photograph: WebP here is lossless.
+Show a stored image with `crate::plugins::image::picture(ctx, &key,
+"card")`, which names a preset under `[image.presets]`, and render it
+with the `Pic` component (`src/components/picture.rsx`). Call it after
+your policy allowed the read: each link carries a file token. A new size
+is a new preset or a new width in one, never an open-ended width
+parameter: the routes answer 400 to a size no preset makes. `src` and
+`srcset` link one size of `thumb_sizes` in one format of `formats`
+under `[storage_routes]`. Use `webp` for a logo or a screenshot and
+`jpeg` (or `avif`) for a photograph: WebP here is lossless. Link a
+variant for a user photo, never the original: a variant carries no EXIF.
 
 ## Decisions that belong to the person
 
@@ -3891,7 +4286,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: c6c3db5a2f9deb99 -->
+<!-- brocanth-digest: 2892762517baef91 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -3978,11 +4373,11 @@ version = "0.1.0"
 revision = 1
 kind = ["renderer"]
 files = ["src/modules/image.rs", "src/plugins/image/"]
-config = []
+config = ["image"]
 crates = []
 adapted_to = ["storage-fs"]
 
-# brocanth-digest: 515a5c89f35941d1
+# brocanth-digest: 39244db4c6f05c5e
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -3997,7 +4392,7 @@ generator = "0.1.0"
 "src/app.rs" = { hash = "b6eb60cb76b03336", by = ["brocanth"] }
 "src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
 "src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
-"src/modules/image.rs" = { hash = "ce4be96e0ada86c4", by = ["image"] }
+"src/modules/image.rs" = { hash = "d044873776c79578", by = ["image"] }
 "src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
 "src/modules/middleware_csrf.rs" = { hash = "e89ae437d15b5e60", by = ["middleware-csrf"] }
 "src/modules/storage.rs" = { hash = "ec89d791f7c2d7e5", by = ["storage"] }
@@ -4008,10 +4403,10 @@ generator = "0.1.0"
 "src/pages/index.rs" = { hash = "ef83a3dd8f8de09d", by = ["brocanth"] }
 "src/pages/mod.rs" = { hash = "5ccaf3f54f5674b5", by = ["brocanth"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
-"src/plugins/image/mod.rs" = { hash = "27846224cbdce5c6", by = ["image"] }
+"src/plugins/image/mod.rs" = { hash = "a08d033916b94930", by = ["config", "image"] }
 "src/plugins/storage/mod.rs" = { hash = "2967d7a525657ac6", by = ["config", "storage"] }
-"src/plugins/storage_routes/mod.rs" = { hash = "7f4e4eba19c02136", by = ["config", "storage-routes", "storage-thumbnails", "image"] }
+"src/plugins/storage_routes/mod.rs" = { hash = "8a11249a3ec8477f", by = ["config", "storage-routes", "storage-thumbnails", "image"] }
 
 [pending]
 
-# brocanth-digest: 68163827a5c6a09e
+# brocanth-digest: d8dbf64c163773bc

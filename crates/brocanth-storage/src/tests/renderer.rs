@@ -121,6 +121,7 @@ async fn a_wait_past_render_wait_is_busy() {
         max_renders: 1,
         render_wait: Duration::from_millis(100),
         deadline: Duration::from_secs(5),
+        ..RenderLimits::default()
     });
     // Hold the one permit for longer than the wait.
     let holder = {
@@ -161,6 +162,7 @@ async fn a_deadline_frees_the_request_and_the_variant_is_cached_after() {
         max_renders: 1,
         render_wait: Duration::from_secs(5),
         deadline: Duration::from_millis(100),
+        ..RenderLimits::default()
     });
     let holder = {
         let renderer = renderer.clone();

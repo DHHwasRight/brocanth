@@ -2346,3 +2346,152 @@ fn a_render_past_its_deadline_is_a_503_with_retry_after_and_is_cached_after() {
     let served = get(&rig, &url);
     assert_eq!(served.status(), 200, "{}", served.text());
 }
+
+/// Phase 4 (`docs/image-variants.md` D109, D110, D123): the specs of a
+/// preset fill `variants`; every link of a `<picture>` is served, `&r=` is
+/// ignored, and a size off the presets is a 400 before a byte is read.
+#[test]
+fn a_preset_fills_the_allowed_set_and_its_picture_is_served() {
+    let formats: &[&str] = if brocanth_storage::AVIF_ENCODER {
+        &["avif", "webp", "jpeg"]
+    } else {
+        &["webp", "jpeg"]
+    };
+    let card =
+        brocanth_storage::Preset::parse("card", "30x20", &[30, 60], formats, Some(70)).unwrap();
+    let presets = brocanth_storage::Presets::new(vec![card.clone()]).unwrap();
+    let config = RoutesConfig {
+        thumb_sizes: vec!["150x150t".parse().unwrap()],
+        variants: presets.specs(),
+        ..RoutesConfig::default()
+    };
+    let rig = rig(config, true);
+    let key = block_on(rig.store.put(&png(300, 200), &ObjectInfo::new())).unwrap();
+    let tokens = tokens();
+    let token = tokens.issue_windowed(&key, tokens.ttl() / 2);
+    let picture = brocanth_storage::routes::picture("/files", &key, &token, &card);
+
+    // One <source> per format but the last; the <img> is in the last.
+    assert_eq!(picture.sources.len(), formats.len() - 1);
+    assert_eq!(
+        picture.sources[0].media_type,
+        format!("image/{}", formats[0])
+    );
+    assert_eq!(
+        (picture.img.width, picture.img.height),
+        (Some(30), Some(20))
+    );
+    assert_eq!(
+        picture.img.dimensions(),
+        vec![("width", 30), ("height", 20)]
+    );
+    // The widest rung at most twice the first.
+    assert!(
+        picture.img.src.contains("&thumb=60x40&fmt=jpeg&q=70&r=2"),
+        "{}",
+        picture.img.src
+    );
+    assert!(
+        picture
+            .img
+            .srcset
+            .ends_with("&thumb=60x40&fmt=jpeg&q=70&r=2 60w"),
+        "{}",
+        picture.img.srcset
+    );
+    // A lossless source carries no quality.
+    let webp = picture
+        .sources
+        .iter()
+        .find(|s| s.media_type == "image/webp")
+        .unwrap();
+    assert!(
+        webp.srcset.contains("&thumb=30x20&fmt=webp&r=2 30w, "),
+        "{}",
+        webp.srcset
+    );
+
+    // Every link the picture holds is served, in its type.
+    let mut links: Vec<(String, String)> = Vec::new();
+    for source in &picture.sources {
+        for item in source.srcset.split(", ") {
+            let url = item.rsplit_once(' ').unwrap().0;
+            links.push((url.to_string(), source.media_type.to_string()));
+        }
+    }
+    links.push((picture.img.src.clone(), "image/jpeg".to_string()));
+    for (url, media_type) in &links {
+        let answer = get(&rig, url);
+        assert_eq!(answer.status(), 200, "{url}: {}", answer.text());
+        assert_eq!(
+            answer.header("content-type"),
+            Some(media_type.as_str()),
+            "{url}"
+        );
+    }
+    // `r` is read by nobody: another value gets the same variant.
+    let other_r = picture.img.src.replace("&r=2", "&r=1");
+    let answer = get(&rig, &other_r);
+    assert_eq!(answer.status(), 200);
+    assert_eq!(answer.body(), get(&rig, &picture.img.src).body());
+
+    // Off the presets: 400 before a byte is read.
+    let url = rig.routes.url(&key);
+    for refused in [
+        "&thumb=45x30&fmt=jpeg&q=70&r=2",
+        "&thumb=60x40&fmt=jpeg&q=71&r=2",
+        "&thumb=60x40&fmt=png&r=2",
+    ] {
+        let answer = get(&rig, &format!("{url}{refused}"));
+        assert_eq!(answer.status(), 400, "{refused}");
+        assert!(answer.text().contains("help:"), "{refused}");
+    }
+}
+
+/// A scale preset gives no laid-out size: the source's aspect is unknown.
+#[test]
+fn a_scale_preset_gives_no_width_or_height() {
+    let hero =
+        brocanth_storage::Preset::parse("hero", "1600x0", &[640, 1024, 1600], &["jpeg"], None)
+            .unwrap();
+    let key = ObjectKey::parse(&"ab".repeat(32)).unwrap();
+    let token = tokens().issue(&key);
+    let picture = brocanth_storage::routes::picture("/files", &key, &token, &hero);
+    assert!(picture.sources.is_empty());
+    assert_eq!((picture.img.width, picture.img.height), (None, None));
+    assert!(picture.img.dimensions().is_empty());
+    // 1024 is the widest rung at most twice 640.
+    assert!(
+        picture.img.src.ends_with("&thumb=1024x0&fmt=jpeg&r=2"),
+        "{}",
+        picture.img.src
+    );
+}
+
+/// An AVIF variant with a quality is listed; without the encoder it stops
+/// the start with a help line.
+#[test]
+fn an_avif_variant_starts_only_with_the_encoder() {
+    let avif = "30x20"
+        .parse::<VariantSpec>()
+        .unwrap()
+        .with_format(Some(VariantFormat::Avif))
+        .with_quality(Some(brocanth_storage::Quality::new(60).unwrap()));
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn Storage> = Arc::new(LocalDisk::open(dir.path()).unwrap());
+    let started = FileRoutes::new(
+        store,
+        tokens(),
+        RoutesConfig {
+            variants: vec![avif],
+            ..RoutesConfig::default()
+        },
+        |_: &http::Request<Vec<u8>>, _: &brocanth::plugin_hooks::RequestState| false,
+    );
+    match (started, brocanth_storage::AVIF_ENCODER) {
+        (Ok(_), true) => {}
+        (Err(error), false) => assert!(error.to_string().contains("image-avif"), "{error}"),
+        (Ok(_), false) => panic!("avif started with no encoder"),
+        (Err(error), true) => panic!("{error}"),
+    }
+}

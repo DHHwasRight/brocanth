@@ -222,7 +222,32 @@ impl FileTokens {
     /// worth writing is "move the clock past it" and a trait would be three
     /// types to express one integer.
     pub fn issue_at(&self, key: &ObjectKey, now: UnixTime) -> FileToken {
-        let expires_at = now.saturating_add(self.ttl);
+        self.mint(key, now.saturating_add(self.ttl))
+    }
+
+    /// Mints a token whose expiry is floored to a multiple of `window`
+    /// seconds, so every call for one object within one window answers the
+    /// same string (`docs/image-variants.md` D123). A page that links an
+    /// image with it writes the same URL on each view, and the browser's
+    /// cache hits.
+    ///
+    /// The token lives between `ttl - window` and `ttl` seconds: never
+    /// longer than [`FileTokens::issue`]'s. The image helpers pass
+    /// `ttl / 2`, so it lives between half the TTL and the TTL. `window` is
+    /// held to 1 to `ttl`. The token's format does not change, so
+    /// [`FileTokens::verify`] reads it as any other.
+    pub fn issue_windowed(&self, key: &ObjectKey, window: i64) -> FileToken {
+        self.issue_windowed_at(key, window, now())
+    }
+
+    /// [`FileTokens::issue_windowed`] as if the time were `now`.
+    pub fn issue_windowed_at(&self, key: &ObjectKey, window: i64, now: UnixTime) -> FileToken {
+        let window = window.clamp(1, self.ttl.max(1));
+        let end = now.saturating_add(self.ttl);
+        self.mint(key, end - end.rem_euclid(window))
+    }
+
+    fn mint(&self, key: &ObjectKey, expires_at: UnixTime) -> FileToken {
         let payload = payload(key, expires_at);
         let mac = self.mac(&payload);
         FileToken {

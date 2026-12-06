@@ -169,9 +169,12 @@ pub const ALL: &[&dyn Module] = &[
     // project's guard, a download route behind a file token, thumbnails.
     &brocanth_storage::scaffold::StorageRoutes,
     &brocanth_storage::scaffold::StorageThumbnails,
-    // Thumbnails in another format, a lower pixel cap and a srcset helper.
-    // No dependency of its own: the encoders come with the decoders.
+    // Presets, a <picture> helper, the render limits, thumbnails in another
+    // format and a lower pixel cap. No dependency of its own: the encoders
+    // come with the decoders.
     &brocanth_storage::scaffold::Image,
+    // AVIF variants, off until asked for: links the `rav1e` encoder.
+    &brocanth_storage::scaffold::ImageAvif,
     // A row per stored file in Postgres, off until asked for: the Files tab
     // of each store and the reconcile command (`docs/object-storage.md`
     // §10).

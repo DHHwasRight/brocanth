@@ -1052,6 +1052,40 @@ mod tokens {
         FileTokens::new(FileTokenKey::from_secret(b"deployment secret"))
     }
 
+    /// D123: one string per object in a window, a new one in the next, a
+    /// life between half the TTL and the TTL, and `verify` unchanged.
+    #[test]
+    fn a_windowed_token_is_one_string_per_window_and_lives_at_most_the_ttl() {
+        let tokens = tokens().with_ttl(120);
+        let key = ObjectKey::of(b"photo");
+        let window = tokens.ttl() / 2;
+        // 1_700_000_040 + 120 is a multiple of 60, so a window starts here.
+        let start = 1_700_000_040;
+        let first = tokens.issue_windowed_at(&key, window, start);
+        for now in start..start + window {
+            let again = tokens.issue_windowed_at(&key, window, now);
+            assert_eq!(again.as_str(), first.as_str(), "at {now}");
+            let life = again.expires_at - now;
+            assert!(
+                life > tokens.ttl() / 2 && life <= tokens.ttl(),
+                "life {life} at {now}"
+            );
+            assert_eq!(tokens.verify_at(again.as_str(), now).unwrap(), key);
+        }
+        let next = tokens.issue_windowed_at(&key, window, start + window);
+        assert_ne!(next.as_str(), first.as_str());
+        // Another object, another string.
+        let other = tokens.issue_windowed_at(&ObjectKey::of(b"other"), window, start);
+        assert_ne!(other.as_str(), first.as_str());
+        // An old token, minted per call, still verifies.
+        let plain = tokens.issue_at(&key, start);
+        assert_eq!(tokens.verify_at(plain.as_str(), start + 1).unwrap(), key);
+        // A window past the TTL is held to it: never a token that outlives it.
+        let wide = tokens.issue_windowed_at(&key, 10_000, start + 7);
+        assert!(wide.expires_at - (start + 7) <= tokens.ttl());
+        assert!(wide.expires_at > start + 7);
+    }
+
     #[test]
     fn a_token_opens_the_object_it_was_minted_for() {
         let tokens = tokens();

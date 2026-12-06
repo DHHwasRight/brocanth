@@ -1,8 +1,8 @@
 # `image`
 
-thumbnails converted on request (&fmt=webp), a pixel cap against decompression bombs, a srcset helper.
+named presets, a <picture> helper with stable links, render limits, thumbnails converted on request (&fmt=webp), a pixel cap.
 
-The wizard calls it: *Images: thumbnails in WebP or JPEG, a srcset helper*.
+The wizard calls it: *Images: presets, a <picture> helper, thumbnails in WebP or JPEG*.
 
 | | |
 |---|---|
@@ -13,7 +13,7 @@ The wizard calls it: *Images: thumbnails in WebP or JPEG, a srcset helper*.
 | Part of | nothing |
 | Conflicts | [`static`](static.md): this module needs a running server |
 | Outside the runtime | no |
-| Crates | none of its own: `brocanth-storage` (feature `variants`) comes with [`storage-thumbnails`](storage-thumbnails.md) |
+| Crates | none of its own: `brocanth-storage` (feature `variants`, over `brocanth-image`) comes with [`storage-thumbnails`](storage-thumbnails.md) |
 
 <!-- generated: capabilities -->
 ## Capabilities
@@ -28,13 +28,13 @@ An option is set at build time in `src/modules/image.rs`. A setting is read at r
 | Provides | none |
 | Requires | none |
 | Uses | `ObjectStore` (an object store): the test that stores a PNG runs on `storage-fs` only: Postgres, S3 and GCS are services the tests do not have |
-| Adapts to | none |
-| Contributes | `AgentsSection` `image`: how a page links an image in a size and a format |
+| Adapts to | [`rsx`](rsx.md): `src/components/picture.rsx` renders a `<picture>` of a preset; [`image-avif`](image-avif.md): `avif_speed` under [image], and `avif` first in the sample presets |
+| Contributes | `AgentsSection` `image`: how a page shows an image in a preset, a size and a format |
 | Collects | none |
 | Exports | none |
 | Hooks | none |
 | Options (build time) | none |
-| Settings (run time) | none |
+| Settings (run time) | `[image]`: `max_renders`, `render_wait`, `deadline` |
 <!-- end generated: capabilities -->
 
 ## What it does
@@ -42,7 +42,24 @@ An option is set at build time in `src/modules/image.rs`. A setting is read at r
 [`storage-thumbnails`](storage-thumbnails.md) already resizes and crops a
 stored image behind `?thumb=`, in the sizes `thumb_sizes` lists, renders
 each size once and caches it, and reads the image header before it
-decodes. This module adds three things on top:
+decodes. This module adds these things on top:
+
+- **Named presets.** `[image.presets.<name>]` holds a base size, a ladder
+  of widths, the formats (best first) and a quality. The file routes serve
+  each width in each format of each preset, and nothing else: a size no
+  preset makes is a `400` before the file is read. Three samples come
+  with the module: `card` (`300x200`, 300 and 600 wide), `avatar`
+  (`96x96t`) and `hero` (`1600x0`, three widths).
+- **A `<picture>` helper.** `picture(ctx, &key, "card")` answers a
+  `Picture`: one `<source>` per format but the last, each with a `srcset`
+  of every width, and an `<img>` in the last format. With `rsx`,
+  `src/components/picture.rsx` renders it: `<Pic pic={&cover} alt="…"
+  sizes="…" />`. Each link carries `&r=` (the render revision) and a file
+  token that is the same for one file for half of `[storage] token_ttl`,
+  so a second page view writes the same URLs and the browser's cache hits.
+- **Render limits.** `max_renders`, `render_wait` and `deadline` under
+  `[image]` bound the renders of the process: a request that waits past
+  `render_wait` gets a `503` with `Retry-After`.
 
 - **Format conversion.** `&fmt=webp` (or `jpeg`, `png`) beside `&thumb=`
   converts the thumbnail. Only a format `formats` lists is served; any
@@ -73,8 +90,16 @@ decodes. This module adds three things on top:
 - **WebP is lossless.** The pure-Rust WebP encoder in `image` writes
   lossless WebP only. That suits a logo or a screenshot. A photograph is
   smaller as JPEG, so `jpeg` is in the default list too. AVIF needs an
-  encoder (`ravif`/`rav1e`) that is large and slow to build; it is not
-  offered.
+  encoder (`ravif`/`rav1e`) that is large and slow to build, so it is the
+  opt-in child module [`image-avif`](image-avif.md).
+- **Presets are records, not flags.** The scalar keys of `[image]` have a
+  flag (`--image.max_renders=2`). A preset has a name only the project
+  knows, so it lives in the config file and in the plugin's `Default`
+  (`docs/image-variants.md` D143). The file's presets replace the default
+  set.
+- **Stable links.** A windowed token lives between half the TTL and the
+  TTL, never longer than a plain one, and gives the same string for a whole
+  window (`docs/image-variants.md` D123).
 - **The URL names the format, not `Accept`.** One URL is one image, so a
   CDN caches it without `Vary: Accept`, and a page decides with
   `<picture>` or `srcset` which format to ask for.
@@ -86,9 +111,12 @@ decodes. This module adds three things on top:
 
 Files:
 
-- `src/plugins/image/mod.rs`: `src` and `srcset`, and tests that store a
-  PNG, ask for a WebP thumbnail through the application, and check that a
-  format or a size outside the lists is a `400`.
+- `src/plugins/image/mod.rs`: the plugin over `[image]` (it builds the
+  presets and the renderer, which the file routes read), `picture`, `src`
+  and `srcset`, and tests that store a PNG, ask for a WebP thumbnail and a
+  preset's `<picture>` through the application, and check that a format
+  or a size outside the lists is a `400`.
+- `src/components/picture.rsx`, with `rsx`: the `Pic` component.
 - `src/modules/image.rs`: no options.
 
 In `storage-routes`, which adapts to it: the `formats` and `max_pixels`
@@ -100,6 +128,17 @@ Slots:
 - AGENTS.md: `## Images`
 
 ## Settings
+
+Under `[image]`, written by this module:
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `max_renders` | `4` | Renders at once; each may hold 256 MiB while it decodes. An AVIF render takes 2. |
+| `render_wait` | `10` | Seconds a render waits for its turn before the request gets `503`. |
+| `deadline` | `20` | Seconds a request waits for its variant in all; the render goes on and caches. |
+| `presets.<name>` | `card`, `avatar`, `hero` | `size`, `widths`, `formats`, `quality`: a table per preset, in the file only. |
+
+With [`image-avif`](image-avif.md), `avif_speed` too.
 
 Under `[storage_routes]`, written by [`storage-routes`](storage-routes.md)
 when this module is chosen:

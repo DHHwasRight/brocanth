@@ -1391,26 +1391,29 @@ impl Module for StorageThumbnails {
     fn contribute(&self, _project: &Project, _s: &mut Scaffold) {}
 }
 
-/// Images: `image`. Format conversion for the thumbnails, a lower pixel
-/// cap, and a `srcset` helper.
+/// Images: `image`. Named presets, the render limits, format conversion
+/// for the thumbnails, a lower pixel cap, and the `<picture>` and `srcset`
+/// helpers (`docs/image-variants.md` phase 4).
 ///
 /// The rendering is the crate's: `storage-thumbnails` already links the
 /// `image` crate's decoders, and the three encoders this module offers come
-/// with them. So the module adds no dependency. It turns on two settings of
-/// `storage-routes` (`formats`, `max_pixels`), which adapts to it, and
-/// writes `src/plugins/image/mod.rs`, the helper a page calls to link a
-/// thumbnail.
+/// with them. So the module adds no dependency. It writes
+/// `src/plugins/image/mod.rs`: a plugin over `[image]` (the presets and the
+/// renderer's limits), which the file routes read, and the helpers a page
+/// calls. It turns on two settings of `storage-routes` (`formats`,
+/// `max_pixels`), which adapts to it. With `rsx`, it writes
+/// `src/components/picture.rsx`.
 pub struct Image;
 
 impl Module for Image {
     fn manifest(&self) -> Manifest {
         Manifest::new(
             "image",
-            "thumbnails converted on request (&fmt=webp), a pixel cap against decompression bombs, a srcset helper",
+            "named presets, a <picture> helper with stable links, render limits, thumbnails converted on request (&fmt=webp), a pixel cap",
         )
         .category(Category::Renderer)
         .contributes::<AgentsSection>(
-            Contribution::new("image", "how a page links an image in a size and a format"),
+            Contribution::new("image", "how a page shows an image in a preset, a size and a format"),
             true,
         )
         .needs(
@@ -1421,7 +1424,15 @@ impl Module for Image {
         .uses::<ObjectStore>(
             "the test that stores a PNG runs on `storage-fs` only: Postgres, S3 and GCS are services the tests do not have",
         )
-        .asked_in("data", "Images: thumbnails in WebP or JPEG, a srcset helper")
+        .adapts_to(
+            "rsx",
+            "`src/components/picture.rsx` renders a `<picture>` of a preset",
+        )
+        .adapts_to(
+            "image-avif",
+            "`avif_speed` under [image], and `avif` first in the sample presets",
+        )
+        .asked_in("data", "Images: presets, a <picture> helper, thumbnails in WebP or JPEG")
         .absent(
             "image",
             "no format conversion; a thumbnail is JPEG or PNG, and a page writes its own srcset",
@@ -1435,20 +1446,208 @@ impl Module for Image {
             None | Some("storage-fs") => IMAGE_CONVERT_TEST,
             Some(_) => "",
         };
+        let avif = project.has("image-avif");
+        let (derive, note) = settings_derive(project, "image");
+        let preset_derive = if derive.contains("serde") {
+            "#[derive(Debug, Clone, serde::Deserialize)]\n#[serde(deny_unknown_fields)]"
+        } else {
+            "#[derive(Debug, Clone)]"
+        };
+        let pick = |on: &'static str, off: &'static str| if avif { on } else { off };
         let stores = named::stores(project, None);
         s.file(
             "src/plugins/image/mod.rs",
             named::image_rs(
                 IMAGE_RS
                     .replace("@PATH@", &module_ref("storage-routes", "path"))
-                    .replace("@CONVERT@", convert),
+                    .replace("@CONVERT@", convert)
+                    .replace("@DERIVE@", &derive)
+                    .replace("@NOTE@", &note)
+                    .replace("@PRESET_DERIVE@", preset_derive)
+                    .replace("@AVIF_WORD@", pick(", avif", ""))
+                    .replace("@AVIF_FIELD@", pick(IMAGE_AVIF_FIELD, ""))
+                    .replace("@AVIF_DEFAULT@", pick("            avif_speed: 8,\n", ""))
+                    .replace("@AVIF_CHECK@", pick(IMAGE_AVIF_CHECK, ""))
+                    .replace(
+                        "@AVIF_LIMIT@",
+                        pick("            avif_speed: self.settings.avif_speed,\n", ""),
+                    )
+                    .replace("@CARD_FORMATS@", pick("\"avif\", \"jpeg\"", "\"jpeg\""))
+                    .replace("@HERO_FORMATS@", pick("\"avif\", \"jpeg\"", "\"jpeg\"")),
                 &stores,
             ),
         );
         s.at(Slot::PluginsMod).line("pub mod image;");
+        configurable(s, project, "image", "Images", image_settings(avif));
+        // With a file layer only: the presets have no flag, so without a
+        // file they are the plugin's `Default`.
+        if derive.contains("serde") {
+            s.at(Slot::ConfigSections).block(image_presets_toml(avif));
+        }
+        if project.has("rsx") {
+            s.file("src/components/picture.rsx", PICTURE_RSX.to_string());
+            s.at(Slot::PagesRenderers)
+                .block(PICTURE_COMPONENTS.to_string());
+        }
         s.at(Slot::AgentsSections).block(IMAGE_AGENTS.to_string());
     }
 }
+
+/// `image-avif`: AVIF variants, through `rav1e` (pure Rust), opt-in.
+///
+/// It writes no file. It turns on the `avif` feature of `brocanth-storage`,
+/// which links the encoder; `image` then writes `avif_speed` and puts
+/// `avif` first in the sample presets. A feature and not an option: the
+/// encoder is a large crate, so only a project that asks for it links it
+/// (`docs/image-variants.md` D113, D125).
+pub struct ImageAvif;
+
+impl Module for ImageAvif {
+    fn manifest(&self) -> Manifest {
+        Manifest::new(
+            "image-avif",
+            "AVIF variants for the presets and &fmt=avif; links the rav1e encoder (pure Rust, large, slow)",
+        )
+        .category(Category::Renderer)
+        .part_of_but_off("image")
+        .because("it encodes the presets the parent declares")
+        .asked_in("data", "")
+        .needs(
+            "image",
+            "the presets and `formats` of `image` are what name `avif`; without them nothing asks for it",
+        )
+        .krate(Dep::brocanth("brocanth-storage").feature("avif"))
+        .absent(
+            "image-avif",
+            "no AVIF: a preset lists webp, jpeg or png, and the AVIF encoder is not linked",
+        )
+    }
+
+    fn contribute(&self, _project: &Project, _s: &mut Scaffold) {}
+}
+
+/// `[image]`: the renderer's limits (`docs/image-variants.md` D118, D135),
+/// and with `image-avif` the encoder's speed. The presets are records, so
+/// they have no declaration: [`image_presets_toml`] writes them.
+fn image_settings(avif: bool) -> Vec<Setting> {
+    let mut out = vec![
+        Setting::integer(
+            "max_renders",
+            4,
+            "Renders at once; each may hold 256 MiB while it decodes.",
+        )
+        .note(
+            "An AVIF render takes 2 of them. On a machine with two cores, set 2: four\n\
+             renders at once take both cores from the requests.",
+        ),
+        Setting::integer(
+            "render_wait",
+            10,
+            "Seconds a render waits for its turn before the request gets 503.",
+        )
+        .note("The 503 carries Retry-After: 5. The page's other images still load."),
+        Setting::integer(
+            "deadline",
+            20,
+            "Seconds a request waits for its variant in all.",
+        )
+        .note("Past it the request gets 503, and the render goes on and caches its variant."),
+    ];
+    if avif {
+        out.push(
+            Setting::integer(
+                "avif_speed",
+                8,
+                "AVIF encoder speed, from 1 (slow, small) to 10 (fast, larger).",
+            )
+            .note("Each step down costs more CPU per render for a few per cent fewer bytes."),
+        );
+    }
+    out
+}
+
+/// The sample presets under `[image.presets.*]`, as the plugin's
+/// `Default` holds them.
+fn image_presets_toml(avif: bool) -> String {
+    let photo = if avif {
+        "[\"avif\", \"jpeg\"]"
+    } else {
+        "[\"jpeg\"]"
+    };
+    format!(
+        "\n\
+         # A preset is the only way a page asks for a size: `picture(ctx, &key, \"card\")`.\n\
+         # The routes serve each width in each format, and nothing else. These tables\n\
+         # replace the default set, so list every preset the pages use.\n\
+         [image.presets.card]\n\
+         # The base size: WxH crops to the middle, WxHt to the top, WxHf fits, Wx0 scales.\n\
+         size = \"300x200\"\n\
+         # The widths a browser picks from, smallest first.\n\
+         widths = [300, 600]\n\
+         # Best first; the last is the <img> fallback. webp and png are lossless.\n\
+         formats = {photo}\n\
+         # The quality of the lossy formats, 1 to 100.\n\
+         quality = 70\n\
+         \n\
+         [image.presets.avatar]\n\
+         size = \"96x96t\"\n\
+         widths = [96, 192]\n\
+         formats = [\"webp\", \"jpeg\"]\n\
+         \n\
+         [image.presets.hero]\n\
+         size = \"1600x0\"\n\
+         widths = [640, 1024, 1600]\n\
+         formats = {photo}\n\
+         quality = 60\n"
+    )
+}
+
+const IMAGE_AVIF_FIELD: &str =
+    "    /// AVIF encoder speed, from 1 (slow, small) to 10 (fast, larger).
+    pub avif_speed: u8,
+";
+
+const IMAGE_AVIF_CHECK: &str = r#"        if !(1..=10).contains(&self.settings.avif_speed) {
+            return Err(PluginError::new(format!(
+                "[image] avif_speed is {}, outside 1 to 10\n\
+                 help: set `avif_speed` under [image] from 1 (slow, small) to 10 (fast), such as 8",
+                self.settings.avif_speed
+            )));
+        }
+"#;
+
+/// The `<picture>` component, for a project with `rsx`.
+const PICTURE_RSX: &str = r#"// A <picture> of a preset: one <source> per format, best first, and an
+// <img> in the last format, which every browser reads. The browser picks
+// the format from `type` and the width from `srcset` and `sizes`.
+//
+//     let cover = crate::plugins::image::picture(ctx, &post.cover, "card")?;
+//     <Pic pic={&cover} alt={&post.title} sizes="(max-width: 600px) 100vw, 300px" />
+//
+// `width` and `height` are there for a crop preset only, so the page does
+// not jump when the image arrives.
+
+use brocanth_storage::routes::Picture;
+
+pub fn Pic(pic: &Picture, alt: &str, sizes: &str) -> Element {
+    <picture>
+        for source in &pic.sources {
+            <source type={source.media_type} srcset={&source.srcset} sizes={sizes}>
+        }
+        <img src={&pic.img.src} srcset={&pic.img.srcset} sizes={sizes} alt={alt}
+            loading="lazy" decoding="async" { ...pic.img.dimensions() }>
+    </picture>
+}
+"#;
+
+/// Where `src/components/` compiles, beside the views.
+const PICTURE_COMPONENTS: &str =
+    "/// Components a page renders inside its own markup, from `src/components/`.
+/// `picture.rsx` is `components::picture::Pic`.
+pub mod components {
+    rsx::load_dir!(\"src/components\");
+}
+";
 
 /// The test that stores a PNG and asks for it in WebP. Left out when the
 /// store is not the disk: a generated project's tests have no service.
@@ -1486,44 +1685,233 @@ const IMAGE_CONVERT_TEST: &str = r#"    /// A PNG of one red pixel.
         assert_eq!(webp.header("content-type"), Some("image/webp"));
     }
 
+    #[tokio::test]
+    async fn a_picture_of_a_preset_is_served_with_the_same_links_on_each_view() {
+        let app = crate::app::build().expect("the application builds");
+        let cx = app.core.context();
+        let files: &FileStore = cx.extract();
+        let presets: &ImagePresets = cx.extract();
+        let key = files
+            .store
+            .put(&PNG, &brocanth_storage::ObjectInfo::new())
+            .await
+            .expect("stored");
+        // One token per file for half its life: a second view writes the
+        // same links, unless the window turned between the two calls.
+        let ttl = files.tokens.ttl();
+        let window = || files.tokens.issue_windowed(&key, ttl / 2).expires_at;
+        let before = window();
+        let first = picture_with(files, &presets.0, &key, "avatar").expect("a preset");
+        let again = picture_with(files, &presets.0, &key, "avatar").expect("a preset");
+        if window() == before {
+            assert_eq!(first, again);
+        }
+        let img = crate::app::handle(&app, get(&first.img.src)).await;
+        assert_eq!(img.status, 200);
+        assert_eq!(img.header("content-type"), Some("image/jpeg"));
+        for source in &first.sources {
+            let (url, _) = source.srcset.split_once(' ').expect("a width");
+            let answer = crate::app::handle(&app, get(url)).await;
+            assert_eq!(answer.status, 200);
+            assert_eq!(answer.header("content-type"), Some(source.media_type));
+        }
+        let unknown = picture_with(files, &presets.0, &key, "nowhere").unwrap_err();
+        assert!(unknown.contains("help:"), "{unknown}");
+    }
+
 "#;
 
 const IMAGE_AGENTS: &str = "\n\
     ## Images\n\
     \n\
-    Link a stored image through `crate::plugins::image`: `src(ctx, &key,\n\
-    size, format)` for one `<img src>`, `srcset(ctx, &key, sizes, format)`\n\
-    for `<img srcset>`. Call them after your policy allowed the read: each\n\
-    link carries a file token. A size must be in `thumb_sizes` and a format\n\
-    in `formats` under `[storage_routes]`, or the link answers 400; add the\n\
-    size there, never an open-ended width parameter. Use `webp` for a logo\n\
-    or a screenshot and `jpeg` for a photograph: WebP here is lossless.\n";
+    Show a stored image with `crate::plugins::image::picture(ctx, &key,\n\
+    \"card\")`, which names a preset under `[image.presets]`, and render it\n\
+    with the `Pic` component (`src/components/picture.rsx`). Call it after\n\
+    your policy allowed the read: each link carries a file token. A new size\n\
+    is a new preset or a new width in one, never an open-ended width\n\
+    parameter: the routes answer 400 to a size no preset makes. `src` and\n\
+    `srcset` link one size of `thumb_sizes` in one format of `formats`\n\
+    under `[storage_routes]`. Use `webp` for a logo or a screenshot and\n\
+    `jpeg` (or `avif`) for a photograph: WebP here is lossless. Link a\n\
+    variant for a user photo, never the original: a variant carries no EXIF.\n";
 
-const IMAGE_RS: &str = r##"//! Links to stored images, in a size and a format the file routes allow.
+const IMAGE_RS: &str = r##"//! Images, as this application renders and links them: the presets and
+//! the render limits of `[image]`, and the link helpers.
 //!
 //! Written once by `brocanth create`. This file is yours.
+//!
+//! A page shows a stored image in a preset, as a `<picture>` with one
+//! `<source>` per format and an `<img>` in the last:
+//!
+//! ```ignore
+//! let cover = crate::plugins::image::picture(ctx, &post.cover, "card")?;
+//! // <Pic pic={&cover} alt={&post.title} sizes="(max-width: 600px) 100vw, 300px" />
+//! ```
+//!
+//! `src` and `srcset` link one size of `thumb_sizes` in one format:
 //!
 //! ```ignore
 //! let src = crate::plugins::image::src(ctx, &key, "300x200", Some("webp"))?;
 //! let set = crate::plugins::image::srcset(ctx, &key, &["150x150t", "600x600f"], Some("webp"))?;
-//! // <img src="{src}" srcset="{set}" sizes="(max-width: 600px) 150px, 600px" alt="…">
 //! ```
 //!
 //! Each link carries a file token, so mint it after your policy allowed
-//! the read. A size must be in `thumb_sizes` and a format in `formats`
-//! under `[storage_routes]`: the routes answer any other with a 400 before
-//! they read the file, so nobody can make the server render a size no page
-//! uses. A source past `max_pixels` is a 413, read from its header before a
-//! pixel is decoded.
+//! the read. `picture` mints a token that is the same for one file for
+//! half of `[storage] token_ttl`, so two page views write the same URLs and
+//! the browser's cache hits. The routes serve a size, a format and a
+//! quality only when a preset makes it, or when `thumb_sizes` and
+//! `formats` under `[storage_routes]` list it: any other is a 400 before
+//! the file is read, so nobody can make the server render a size no page
+//! uses. A source past `max_pixels` is a 413, read from its header before
+//! a pixel is decoded.
 
-use brocanth_storage::routes;
-use brocanth_storage::{ObjectKey, VariantFormat, VariantSpec};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
+use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
+use brocanth_storage::routes::{self, Picture};
+use brocanth_storage::variants::{RenderLimits, Renderer};
+use brocanth_storage::{ObjectKey, Preset, Presets, VariantFormat, VariantSpec};
 
 use crate::pages::Ctx;
 use crate::plugins::storage::FileStore;
 
 /// Where the file routes answer: `path` in `src/modules/storage_routes.rs`.
 const PATH: &str = @PATH@;
+
+/// One preset, `[image.presets.<name>]`: the only variants a page may ask
+/// for, a size per width and format.
+@PRESET_DERIVE@
+pub struct PresetSettings {
+    /// The base size: `300x200` crops to the middle, `96x96t` to the top,
+    /// `600x400f` fits, `1600x0` scales to the width.
+    pub size: String,
+    /// The widths a browser picks from, smallest first.
+    pub widths: Vec<u32>,
+    /// The formats, best first; the last is the `<img>` fallback.
+    pub formats: Vec<String>,
+    /// The quality of the lossy formats (jpeg@AVIF_WORD@), 1 to 100.
+    pub quality: Option<u8>,
+}
+
+/// What this plugin is built from: `[image]`.
+///
+/// @NOTE@
+///
+/// The presets are records: the config file and `Default` below hold them,
+/// and no flag does. The file's `[image.presets.*]` tables replace the
+/// default set, so the file lists every preset the pages use.
+@DERIVE@
+pub struct Settings {
+    /// Renders at once; each may hold 256 MiB while it decodes.
+    pub max_renders: u32,
+    /// Seconds a render waits for its turn before the request gets 503.
+    pub render_wait: u64,
+    /// Seconds a request waits for its variant in all.
+    pub deadline: u64,
+@AVIF_FIELD@    /// The presets, by name.
+    pub presets: BTreeMap<String, PresetSettings>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            max_renders: 4,
+            render_wait: 10,
+            deadline: 20,
+@AVIF_DEFAULT@            presets: BTreeMap::from([
+                (
+                    "card".to_string(),
+                    preset("300x200", &[300, 600], &[@CARD_FORMATS@], Some(70)),
+                ),
+                (
+                    "avatar".to_string(),
+                    preset("96x96t", &[96, 192], &["webp", "jpeg"], None),
+                ),
+                (
+                    "hero".to_string(),
+                    preset("1600x0", &[640, 1024, 1600], &[@HERO_FORMATS@], Some(60)),
+                ),
+            ]),
+        }
+    }
+}
+
+/// One sample preset.
+fn preset(size: &str, widths: &[u32], formats: &[&str], quality: Option<u8>) -> PresetSettings {
+    PresetSettings {
+        size: size.to_string(),
+        widths: widths.to_vec(),
+        formats: formats.iter().map(|f| f.to_string()).collect(),
+        quality,
+    }
+}
+
+/// What this plugin puts on the context: the presets, for `picture`.
+pub struct ImagePresets(pub Arc<Presets>);
+
+impl ContextItem for ImagePresets {}
+
+pub struct Images {
+    settings: Settings,
+    /// Built at `configure`, because a preset can be wrong and
+    /// `Plugin::new` cannot fail.
+    presets: Option<Arc<Presets>>,
+}
+
+impl Plugin for Images {
+    type Config = Settings;
+    type Provides = ProvidesContext<ImagePresets>;
+    const NAME: &'static str = "image";
+
+    fn new(config: Settings) -> Self {
+        Self {
+            settings: config,
+            presets: None,
+        }
+    }
+
+    fn configure(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        let presets = self
+            .settings
+            .presets
+            .iter()
+            .map(|(name, p)| {
+                let formats: Vec<&str> = p.formats.iter().map(String::as_str).collect();
+                Preset::parse(name, &p.size, &p.widths, &formats, p.quality)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(Presets::new)
+            .map_err(PluginError::new)?;
+        if self.settings.max_renders == 0 {
+            return Err(PluginError::new(
+                "[image] max_renders is 0, so no image ever renders\n\
+                 help: set `max_renders` under [image] to 1 or more, such as 4",
+            ));
+        }
+@AVIF_CHECK@        let renderer = Renderer::new(RenderLimits {
+            max_renders: self.settings.max_renders,
+            render_wait: Duration::from_secs(self.settings.render_wait),
+            deadline: Duration::from_secs(self.settings.deadline),
+@AVIF_LIMIT@            ..RenderLimits::default()
+        });
+        // On the services too: the file routes of `storage-routes` serve
+        // the presets' variants and render through this renderer.
+        let presets = Arc::new(presets);
+        lc.services_mut().insert(Arc::clone(&presets));
+        lc.services_mut().insert(renderer);
+        self.presets = Some(presets);
+        Ok(())
+    }
+
+    fn provide(&self, cx: &mut ContextBuilder) {
+        if let Some(presets) = &self.presets {
+            cx.insert(ImagePresets(Arc::clone(presets)));
+        }
+    }
+}
 
 /// One size and format, as `routes` spells them, or why not.
 fn spec(size: &str, format: Option<&str>) -> Result<VariantSpec, String> {
@@ -1537,6 +1925,38 @@ fn spec(size: &str, format: Option<&str>) -> Result<VariantSpec, String> {
 fn files(ctx: &Ctx) -> Result<&FileStore, String> {
     ctx.provided::<FileStore, _>()
         .ok_or_else(|| "this Ctx has no file store: it was built by hand".to_string())
+}
+
+fn presets(ctx: &Ctx) -> Result<&Presets, String> {
+    ctx.provided::<ImagePresets, _>()
+        .map(|presets| presets.0.as_ref())
+        .ok_or_else(|| "this Ctx has no image presets: it was built by hand".to_string())
+}
+
+/// A `<picture>` of the stored image `key` in the preset `preset`: render
+/// it with `src/components/picture.rsx`, or read its fields.
+#[allow(dead_code)]
+pub fn picture(ctx: &Ctx, key: &ObjectKey, preset: &str) -> Result<Picture, String> {
+    picture_with(files(ctx)?, presets(ctx)?, key, preset)
+}
+
+/// [`picture`], from the file store and the presets themselves.
+fn picture_with(
+    files: &FileStore,
+    presets: &Presets,
+    key: &ObjectKey,
+    preset: &str,
+) -> Result<Picture, String> {
+    let found = presets.get(preset).ok_or_else(|| {
+        format!(
+            "no preset is named `{preset}`\nhelp: use one of {}, or add [image.presets.{preset}] to the config",
+            presets.names().join(", ")
+        )
+    })?;
+    // The same token for one file for half its life: the same URLs on
+    // each page view, so the browser's cache hits.
+    let token = files.tokens.issue_windowed(key, files.tokens.ttl() / 2);
+    Ok(routes::picture(PATH, key, &token, found))
 }
 
 /// The link to one thumbnail of `key`: `<img src>`.
@@ -1589,9 +2009,24 @@ mod tests {
         // `png` is not in `formats` by default.
         let png = crate::app::handle(&app, get(&link("150x150t", Some("png")))).await;
         assert_eq!(png.status, 400);
-        // A size outside `thumb_sizes` is refused before anything renders.
+        // A size outside `thumb_sizes` and the presets is refused before
+        // anything renders.
         let odd = crate::app::handle(&app, get(&link("151x150", Some("webp")))).await;
         assert_eq!(odd.status, 400);
+    }
+
+    #[test]
+    fn the_default_presets_are_valid() {
+        let presets = Settings::default()
+            .presets
+            .iter()
+            .map(|(name, p)| {
+                let formats: Vec<&str> = p.formats.iter().map(String::as_str).collect();
+                Preset::parse(name, &p.size, &p.widths, &formats, p.quality)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .and_then(Presets::new);
+        assert!(presets.is_ok(), "{presets:?}");
     }
 
     #[test]
@@ -1787,7 +2222,7 @@ fn routes_rs(project: &Project, thumbnails: bool, image: bool, cloud: bool) -> S
         .replace(
             "@THUMB_DOC@",
             match (thumbnails, image) {
-                (_, true) => "\n//! Add `&thumb=300x200` for a thumbnail, in a size `thumb_sizes` lists, and\n//! `&fmt=webp` to convert it to a format `formats` lists.",
+                (_, true) => "\n//! Add `&thumb=300x200` for a thumbnail, in a size `thumb_sizes` lists, and\n//! `&fmt=webp` to convert it to a format `formats` lists. Each width and\n//! format of a preset under `[image.presets]` is served too.",
                 (true, false) => "\n//! Add `&thumb=300x200` for a thumbnail, in a size `thumb_sizes` lists.",
                 (false, false) => "",
             },
@@ -1795,7 +2230,7 @@ fn routes_rs(project: &Project, thumbnails: bool, image: bool, cloud: bool) -> S
         .replace(
             "@SPEC_USE@",
             if image {
-                ", VariantFormat, VariantSpec"
+                ", Presets, VariantFormat, VariantSpec"
             } else {
                 pick("", ", VariantSpec")
             },
@@ -1815,7 +2250,7 @@ fn routes_rs(project: &Project, thumbnails: bool, image: bool, cloud: bool) -> S
         .replace(
             "@THUMBNAILS@",
             if image {
-                "thumbnails: true,\n            thumb_sizes,\n            formats,\n            max_pixels: self.settings.max_pixels,"
+                "thumbnails: true,\n            thumb_sizes,\n            formats,\n            variants: presets.specs(),\n            renderer,\n            max_pixels: self.settings.max_pixels,"
             } else {
                 pick(
                     "thumbnails: false,",
@@ -1826,6 +2261,12 @@ fn routes_rs(project: &Project, thumbnails: bool, image: bool, cloud: bool) -> S
 
         .replace("@PATH@", &module_ref("storage-routes", "path"))
         .replace("@PUBLIC@", &module_ref("storage-routes", "public"))
+        // The renderer of `[image]`, and the items in rustfmt's order.
+        .replace(
+            "use brocanth_storage::{FileTokens, Storage, Presets, VariantFormat, VariantSpec};",
+            "use brocanth_storage::variants::Renderer;\n\
+             use brocanth_storage::{FileTokens, Presets, Storage, VariantFormat, VariantSpec};",
+        )
 }
 
 const REDIRECT_DOC: &str = "
@@ -1897,14 +2338,22 @@ const IMAGE_DEFAULT: &str = "            formats: vec![\"webp\".to_string(), \"j
             max_pixels: 24_000_000,
 ";
 
-const IMAGE_PARSE: &str = r#"        let formats = self
+const IMAGE_PARSE: &str = r#"        // The presets and the renderer of `[image]`, from the image plugin.
+        let Some(presets) = lc.services().get::<Arc<Presets>>().cloned() else {
+            return Err(PluginError::new(
+                "[storage_routes] no image presets are registered\n\
+                 help: register the image plugin (`crate::plugins::image::Images`) in src/app.rs",
+            ));
+        };
+        let renderer = lc.services().get::<Renderer>().cloned().unwrap_or_default();
+        let formats = self
             .settings
             .formats
             .iter()
             .map(|format| {
                 VariantFormat::parse(format).map_err(|e| {
                     PluginError::new(format!(
-                        "[storage_routes] formats `{format}`: {e}\nhelp: list webp, jpeg or png"
+                        "[storage_routes] formats `{format}`: {e}\nhelp: list webp, jpeg, png or avif"
                     ))
                 })
             })

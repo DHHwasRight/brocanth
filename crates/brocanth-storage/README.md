@@ -21,7 +21,8 @@ brocanth-storage = { git = "https://github.com/DHHwasRight/brocanth", branch = "
 
 | Feature | Default | Adds |
 |---|---|---|
-| `variants` | off | `derive_variant` and `render`, with the png, jpeg, gif and webp decoders (`image`) |
+| `variants` | off | `derive_variant` and `render`, with the png, jpeg, gif and webp decoders (`image`, through `brocanth-image`) |
+| `avif` | off | AVIF variants: the `rav1e` encoder (pure Rust), through `brocanth-image/avif`; implies `variants` |
 | `routes` | off | `routes::FileRoutes`: `POST /files` and `GET /files/{address}?token=` as request hooks (`brocanth`, `brocanth-input`) |
 | `postgres` | off | `PgStorage`, objects in `bytea` columns (`sqlx`, `tokio`) |
 | `scaffold` | off | the `storage` and `storage-routes` modules for `brocanth create`; only the CLI turns it on |

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
-use crate::render::{render_capped, Rendered};
+use crate::render::{render_tuned, Rendered, DEFAULT_AVIF_SPEED};
 use crate::spec::VariantSpec;
 use crate::{ImageError, MAX_VARIANT_BYTES};
 
@@ -58,7 +58,17 @@ pub struct RenderLimits {
     /// stopped, so this frees the request, not the CPU; the permits bound
     /// the CPU. 20 seconds.
     pub deadline: Duration,
+    /// The permits an AVIF render takes: 2 (`docs/image-variants.md`
+    /// D118). An AVIF encode costs several times a JPEG one, so with 4
+    /// permits at most two run at once. Held to `max_renders`.
+    pub avif_weight: u32,
+    /// The AVIF encoder's speed, 1 (slow, small) to 10 (fast): 8.
+    /// `[image] avif_speed`.
+    pub avif_speed: u8,
 }
+
+/// The permits an AVIF render takes by default.
+pub const DEFAULT_AVIF_WEIGHT: u32 = 2;
 
 impl Default for RenderLimits {
     fn default() -> Self {
@@ -66,6 +76,8 @@ impl Default for RenderLimits {
             max_renders: MAX_CONCURRENT_RENDERS as u32,
             render_wait: DEFAULT_RENDER_WAIT,
             deadline: DEFAULT_RENDER_DEADLINE,
+            avif_weight: DEFAULT_AVIF_WEIGHT,
+            avif_speed: DEFAULT_AVIF_SPEED,
         }
     }
 }
@@ -150,10 +162,13 @@ impl Renderer {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
-    /// The permits a render of `spec` takes. Every format today takes one;
-    /// the weight is there for an encoder that costs more (AVIF, phase 4).
-    pub fn weight(&self, _spec: VariantSpec) -> u32 {
-        1
+    /// The permits a render of `spec` takes: [`RenderLimits::avif_weight`]
+    /// for AVIF, one for any other format.
+    pub fn weight(&self, spec: VariantSpec) -> u32 {
+        match spec.format() {
+            Some(crate::VariantFormat::Avif) => self.inner.limits.avif_weight.max(1),
+            _ => 1,
+        }
     }
 
     /// The error of a source that failed to decode within the negative
@@ -235,9 +250,10 @@ impl Renderer {
         S: AsRef<[u8]> + Send + 'static,
     {
         self.inner.started.fetch_add(1, Ordering::Relaxed);
+        let speed = self.inner.limits.avif_speed;
         let rendered = offload(move || {
             let _permit = permit;
-            render_capped(source.as_ref(), spec, max_pixels, max_output)
+            render_tuned(source.as_ref(), spec, max_pixels, max_output, speed)
         })
         .await;
         if let Err(ImageError::Codec(reason)) = &rendered {

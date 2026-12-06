@@ -1585,6 +1585,36 @@ pub fn src_in(
     let token = named.tokens.issue(key);
     Ok(routes::thumb_url(path, key, &token, spec(size, format)?))
 }
+
+/// A `<picture>` of `key` in the named store `store`, in the preset
+/// `preset`, at the path that store's routes answer at.
+#[allow(dead_code)]
+pub fn picture_in(
+    ctx: &Ctx,
+    store: &str,
+    key: &ObjectKey,
+    preset: &str,
+) -> Result<Picture, String> {
+    let stores = ctx
+        .provided::<NamedStores, _>()
+        .ok_or_else(|| "this Ctx has no named stores: it was built by hand".to_string())?;
+    let named = stores
+        .get(store)
+        .ok_or_else(|| format!("no store is named `{store}`"))?;
+    let path = named
+        .path
+        .get()
+        .ok_or_else(|| format!("the store `{store}` has no routes"))?;
+    let presets = presets(ctx)?;
+    let found = presets.get(preset).ok_or_else(|| {
+        format!(
+            "no preset is named `{preset}`\nhelp: use one of {}",
+            presets.names().join(", ")
+        )
+    })?;
+    let token = named.tokens.issue_windowed(key, named.tokens.ttl() / 2);
+    Ok(routes::picture(path, key, &token, found))
+}
 "#;
 
 const IMAGE_SRC_IN_TEST: &str = r#"    #[tokio::test]

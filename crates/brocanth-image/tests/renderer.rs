@@ -69,6 +69,7 @@ async fn a_wait_past_render_wait_is_busy() {
         max_renders: 1,
         render_wait: Duration::from_millis(100),
         deadline: Duration::from_secs(5),
+        ..RenderLimits::default()
     });
     let holder = {
         let renderer = renderer.clone();
@@ -126,5 +127,64 @@ fn futures_block_on<F: std::future::Future>(future: F) -> F::Output {
             return out;
         }
         std::thread::yield_now();
+    }
+}
+
+/// The AVIF rows of §10: the output sniffs as AVIF, a lower quality is
+/// smaller, and a render weighs two permits.
+mod avif {
+    use super::*;
+    use brocanth_image::{Quality, AVIF_ENCODER};
+
+    fn avif(text: &str, quality: Option<u8>) -> VariantSpec {
+        spec(text)
+            .with_format(Some(VariantFormat::Avif))
+            .with_quality(quality.map(|q| Quality::new(q).unwrap()))
+    }
+
+    #[test]
+    fn an_avif_variant_is_avif_and_a_lower_quality_is_smaller() {
+        if !AVIF_ENCODER {
+            let refused = render(&png(64, 48), avif("32x0", None));
+            assert!(matches!(refused, Err(ImageError::Codec(_))), "{refused:?}");
+            return;
+        }
+        let source = png(96, 64);
+        let low = render(&source, avif("64x0", Some(30))).unwrap();
+        let high = render(&source, avif("64x0", Some(95))).unwrap();
+        assert_eq!(low.format, VariantFormat::Avif);
+        assert_eq!(&low.bytes[4..12], b"ftypavif");
+        assert!(
+            low.bytes.len() < high.bytes.len(),
+            "{} {}",
+            low.bytes.len(),
+            high.bytes.len()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_avif_render_takes_two_of_four_permits() {
+        let renderer = Renderer::new(RenderLimits {
+            max_renders: 4,
+            render_wait: Duration::from_millis(100),
+            ..RenderLimits::default()
+        });
+        let avif = avif("10x10", None);
+        let jpeg = spec("10x10").with_format(Some(VariantFormat::Jpeg));
+        assert_eq!(renderer.weight(avif), 2);
+        assert_eq!(renderer.weight(jpeg), 1);
+        let first = renderer.permit(avif).await.unwrap();
+        let _second = renderer.permit(avif).await.unwrap();
+        assert!(matches!(
+            renderer.permit(avif).await,
+            Err(ImageError::Busy { .. })
+        ));
+        drop(first);
+        let _jpeg = renderer.permit(jpeg).await.unwrap();
+        let _another = renderer.permit(jpeg).await.unwrap();
+        assert!(matches!(
+            renderer.permit(jpeg).await,
+            Err(ImageError::Busy { .. })
+        ));
     }
 }
