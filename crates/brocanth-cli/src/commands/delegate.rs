@@ -37,7 +37,7 @@ pub const MARKER: &str = "brocanth.toml";
 /// eject` never (the project's `admin eject` calls this tool). A test in
 /// `main.rs` compares this list with the parser's, so they cannot drift.
 pub const BUILT_IN: &[&str] = &[
-    "create", "new", "add", "remove", "check", "admin", "explain",
+    "create", "new", "add", "remove", "upgrade", "check", "admin", "explain",
 ];
 
 pub fn run(ui: &Ui, dir: Option<&Path>, args: Vec<OsString>) -> Outcome {

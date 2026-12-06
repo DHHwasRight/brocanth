@@ -117,6 +117,14 @@ enum Command {
     /// src/flags.rs, ejected admin screens and migrations, so a later `add`
     /// finds them again.
     Remove(commands::remove::RemoveArgs),
+    /// Say what changed since the brocanth that wrote this project
+    ///
+    /// It generates the project again with the modules in brocanth.toml and
+    /// compares, file by file, with brocanth.lock as the record of what the
+    /// generator wrote. The report says what an upgrade writes (unedited and
+    /// owned files, missing config keys and dependencies) and what you do by
+    /// hand. It writes nothing. `--json` for agents, `--check` for CI.
+    Upgrade(commands::upgrade::UpgradeArgs),
     /// Find what is wrong with the modules, the configuration and the source
     ///
     /// The module checks run here: a module the chosen ones recommend and
@@ -244,6 +252,11 @@ fn main() -> ExitCode {
             &ui,
             dir,
             commands::remove::RemoveArgs::from_arg_matches(m).unwrap_or_else(|e| e.exit()),
+        ),
+        Some(("upgrade", m)) => commands::upgrade::run(
+            &ui,
+            dir,
+            commands::upgrade::UpgradeArgs::from_arg_matches(m).unwrap_or_else(|e| e.exit()),
         ),
         Some(("check", m)) => commands::check::run(
             &ui,

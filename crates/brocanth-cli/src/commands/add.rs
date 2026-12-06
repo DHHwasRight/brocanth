@@ -674,7 +674,7 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
 // -- a project from before src/modules/ -------------------------------------
 
 /// The admin's own file.
-const ADMIN_FILE: &str = "src/plugins/admin/mod.rs";
+pub(crate) const ADMIN_FILE: &str = "src/plugins/admin/mod.rs";
 
 /// The admin's data source, as the backoffice wire serves it.
 const SOURCE_SEAM: &str = "pub(crate) fn source(";
@@ -697,7 +697,7 @@ const PANELS_CALL: &str = "crate::plugins::admin_panels(config, &mut late)";
 /// generator wrote before: before the tabs took late cells, and, before
 /// `plugins::admin_panels`, with no tab and with the analytics tab without
 /// a guard.
-fn old_admin(text: &str) -> Vec<String> {
+pub(crate) fn old_admin(text: &str) -> Vec<String> {
     use brocanth_admin::scaffold::{
         before_late, before_wire, LEGACY_ANALYTICS_PANEL, PANELS_BEFORE_LATE,
     };
@@ -781,6 +781,9 @@ pub(crate) struct Record {
     pub(crate) enabled: Vec<&'static str>,
     /// `[named_bindings]`.
     pub(crate) named: Vec<crate::resolve::NamedBinding>,
+    /// The backend a record from before the `ObjectStore` Kind lacked, now
+    /// in `enabled`. `brocanth upgrade` reports it.
+    pub(crate) upgraded: Option<&'static str>,
 }
 
 pub(crate) fn read_record(text: &str) -> Result<Record, Vec<Diagnostic>> {
@@ -842,7 +845,7 @@ pub(crate) fn read_record(text: &str) -> Result<Record, Vec<Diagnostic>> {
     }
 
     // A project from before the `ObjectStore` Kind keeps its backend.
-    crate::resolve::upgrade_record(&mut enabled);
+    let upgraded = crate::resolve::upgrade_record(&mut enabled);
 
     let title = doc
         .get("project")
@@ -868,6 +871,7 @@ pub(crate) fn read_record(text: &str) -> Result<Record, Vec<Diagnostic>> {
         title,
         enabled,
         named,
+        upgraded,
     })
 }
 
@@ -931,7 +935,11 @@ pub(crate) fn local_checkout(manifest: &DocumentMut) -> Option<String> {
 /// Key by key rather than table by table: the item is moved across with the
 /// decoration it was generated with, so a dependency keeps the trailing
 /// comment saying why it is there.
-fn merge_manifest(path: &str, current: &str, generated: &str) -> Result<String, Vec<Diagnostic>> {
+pub(crate) fn merge_manifest(
+    path: &str,
+    current: &str,
+    generated: &str,
+) -> Result<String, Vec<Diagnostic>> {
     let mut doc: DocumentMut = current.parse().map_err(|e| toml_error(path, &e))?;
     let want: DocumentMut = generated.parse().map_err(|e| toml_error(path, &e))?;
 

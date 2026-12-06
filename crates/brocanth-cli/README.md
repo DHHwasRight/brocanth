@@ -183,6 +183,29 @@ write it; commit it. `add` and `remove` read it to decide "unedited": a
 file that still holds the recorded text is rewritten, whichever brocanth
 wrote it. See `docs/module-versions.md`.
 
+### `brocanth upgrade`
+
+Says what changed since the brocanth that wrote the project, and writes
+nothing. It generates the project again with the modules in
+`brocanth.toml` and compares each file, with `brocanth.lock` as the
+record of what the generator wrote.
+
+Each row has a class. `auto`: a file nobody edited, an owned file, a new
+file, or a key, dependency or feature a shared file lacks. `manual`: an
+edit of yours that brocanth also changed, a file with no record, or a
+migration, with the diff and a `help:` line. `yours` and `kept`: a file
+you changed or deleted that brocanth did not change. A project from
+before `brocanth.lock` starts at revision 0, and a file that differs from
+what this brocanth writes reads as edited.
+
+- `--json` prints the same report, one object per row (`module`, `from`,
+  `to`, `class`, `path` or `step`, `what`, `help`, `diff`).
+- `--check` exits 1 while a revision is behind, or an auto, manual or
+  pending row is left: for CI.
+
+It warns when `Cargo.lock` builds another brocanth commit than the CLI
+writes for: run `cargo update -p brocanth`.
+
 ### Migrations: a command of the project, not of `brocanth`
 
 `brocanth` has no `migrate` command. The `model` module (SeaORM) writes

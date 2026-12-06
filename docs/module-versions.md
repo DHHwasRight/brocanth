@@ -1,11 +1,12 @@
 # Module versions and `brocanth upgrade`
 
 Status: **accepted** (2026-12-06): the owner took every recommendation in
-section 10. Written against `main` at `ddf45a7a`. **Phases 1 and 2 are
-built** (section 11): the revisions, `brocanth.lock`, and one "unedited"
-test for `add` and `remove`. The decisions number MV1
-to MV22, and MV23 on are the changes the build made. Section 10 holds the
-questions for the owner, each with a recommendation first.
+section 10. Written against `main` at `ddf45a7a`. **Phases 1 to 3 are
+built** (section 11): the revisions, `brocanth.lock`, one "unedited"
+test for `add` and `remove`, and the `brocanth upgrade` report. The
+decisions number MV1 to MV22, and MV23 on are the changes the build
+made. Section 10 holds the questions for the owner, each with a
+recommendation first.
 
 A generated project records which modules it has and which revision of
 each module wrote it. After the developer moves to a newer brocanth,
@@ -302,7 +303,8 @@ brocanth upgrade [MODULE]...    report; write nothing (the default)
 ```
 
 `MODULE` narrows the run to some modules. The core goes with any run that
-touches a file it shares.
+touches a file it shares. **Not built** (MV28): the command runs on the
+whole project. `--merge` is phase 6.
 
 ### 6.2 What it does
 
@@ -342,6 +344,12 @@ touches a file it shares.
 Nothing is written when any `--apply` write would fail on a read-only
 file or a parse error: the command checks everything first, as `add`
 does.
+
+As built (phase 3): the two shared-file `manual` rows of the table above
+are not computed (MV29), and `migrations/` is never written (MV32). The
+report's real text and JSON are
+`crates/brocanth-cli/tests/golden/upgrade.txt` and `upgrade.json`; the
+example below shows the classes phases 5 and 6 add.
 
 ### 6.3 Example output
 
@@ -515,6 +523,11 @@ upgrade missed a change, or a change needs a declared step.
 | MV25 | `by` is a difference, as the record's `files` is: `brocanth` when a project with no module writes the file, then each module whose absence changes or removes it. `brocanth` alone when no single absence changes it. | The generator does not track which module wrote which line of a file it assembles from slots. Generating without each module is what `files` already does; the two share one pass. | Slot owners per file: `create.rs` does not record which slots fill which file. |
 | MV26 | A `--<module>.<option>=VALUE` choice is not in the hash: the row holds the generator's text without it. | MV5. A choice is the developer's: `remove` keeps a module file that holds one, so a re-add finds it. A hash of the chosen text would make `remove` delete it. | Hash the text as written: the choice would read as unedited and be lost. |
 | MV27 | A file is unedited when it matches its row **or** equals what the installed generator writes for the recorded modules, row or not. §7.1 said the second test applies only to a file with no row. | That text can be written again, so rewriting or deleting a file that holds it loses nothing. A row that does not match then never refuses a file the generator could reproduce: a developer who applied a change by hand to the exact new text, or a row a command left at the old base. Migrations kept by an earlier `remove` are still never rewritten. | Lock row only, when a row exists: refuses files that hold the generator's own text. |
+| MV28 | `brocanth upgrade [MODULE]...` is not built: the command runs on the whole project. | The owned files (`src/main.rs`, `src/modules/mod.rs`, `AGENTS.md`) come from one generation of every module. Writing them for all modules and the theirs files of a few leaves owned files that name code nobody wrote. | Filter the rows by module: a project that does not build. |
+| MV29 | A shared file reports only what `--apply` adds: dependencies, features, keys, sections, `[[bin]]`. A changed default and a dependency spec that differs are not computed. | Without the old generator's text, a value that differs from the new default cannot be told from a value the developer chose. A computed row would flag every `url` and every pinned `rev`. A changed default is a declared step (`Step::DefaultChanged`, phase 5). | Compare each value with the new default: noise on every project. |
+| MV30 | `--check` exits 1 while a revision is behind, or an `auto`, `manual` or `pending` row is left. `yours` and `kept` rows do not count. | CI asks "does this project hold what this brocanth writes, with nothing left to do". A pending step is work nobody marked done. | Fail only on a revision behind: a project at the right revision with files that differ (before the fingerprint test of phase 5) would pass. |
+| MV31 | The report shows `yours` and `kept` rows only in a module, or the core, that is behind. A manual row's diff is a line diff (longest common subsequence) of the file on disk against the new text. | A `yours` row is true for as long as the edit lives, so it would print on every run of a current project. Without a base there is no "brocanth's change" to show, and the head-and-tail diff of `owned::diff` prints the whole file when the edit sits at one end. | Every `yours` row on every run. `owned::diff`, whose output `add` and `remove` keep. |
+| MV32 | `brocanth upgrade` never writes into `migrations/`: a generated migration that differs, or that the project lacks, is a `manual` row with `help: migrate make <name>`. `migrations/mod.rs` has no row. | MV14. A migration may already have run against a database; a rewritten one would diverge from it. | Write a missing migration: the `migrate` tool owns the names and `migrations/mod.rs`. |
 
 ## 10. Questions for the owner
 
@@ -557,7 +570,7 @@ upgrade missed a change, or a change needs a declared step.
 |---|---|---|---|
 | 1 | **Built.** The record. `Manifest::revision`, `[project] revision`, `brocanth.lock` written by `create`, `add` and `remove` (`[files]`, `generator` from a `build.rs`). `Project` reads both. `check/module-version` compares revisions. Bless every golden once. | Goldens hold the lock and the revisions; `add` then `remove` round-trips the lock (`remove::tests::add_then_remove_round_trips_the_lock`); `cargo nextest run -p brocanth-cli`; clippy. | 6-8 |
 | 2 | **Built.** One "unedited" test (`lock::unedited`, MV27). `add` and `remove` read the lock first and fall back to the installed generator for a file with no row. | A test changes a template between two runs: the file written by the old text is unedited for `add` and `remove` (`remove::tests::a_file_an_older_template_wrote_is_unedited_for_add_and_remove`). The `docs/modules.md` §7 hole is closed in its text. | 4-6 |
-| 3 | The report. `commands/upgrade.rs`: generation, the classes of §6.2, declared steps (empty for now), `Cargo.lock` commit check, text and `--json`, `--check`. Adoption of a project with no lock. | Unit tests per class; the report golden for the `ddf45a7a` `db` fixture; no file written. | 8-10 |
+| 3 | **Built.** The report. `commands/upgrade.rs`: generation, the classes of §6.2, declared steps (empty for now), `Cargo.lock` commit check, text and `--json`, `--check`. Adoption of a project with no lock. | Unit tests per class (`upgrade::tests::each_class_is_found_and_nothing_is_written`); the report golden for the `ddf45a7a` `db` fixture (`tests/golden/upgrade.txt`, `upgrade.json`); no file written. | 8-10 |
 | 4 | `--apply`. Writes the auto rows through `add`'s writers (owned, theirs, shared), updates the lock, bumps settled modules, `[pending]` and `--done`. MV18 refusal in `add` and `remove`. Record upgrades move in (MV19). | The three fixtures of §8 upgrade to a fresh generation, byte for byte; the edit, delete and refusal tests; the full CLI test suite. | 8-10 |
 | 5 | Steps. `Upgrade` and `Step` in `brocanth-scaffold`; `check_module` checks the `to` chain. Port today's notes: `storage-index` (rls), `storage-routes` (`server_max_body`, D102). Generated "Upgrading" sections (MV22). The fingerprint test and `testing::revisions` for module crates. | An unbumped output change fails the fingerprint test; each ported step shows with its `when` module and hides without it; `docs_check` passes. | 6-8 |
 | 6 | `--merge`. Base search in git, proof by hash, `git merge-file`, conflict reporting. | Tests in a temporary git repository: a clean merge, a conflict, no git, a commit whose text does not match the hash. | 5-7 |

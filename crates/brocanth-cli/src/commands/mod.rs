@@ -13,6 +13,7 @@ pub mod delegate;
 pub mod explain;
 pub mod project;
 pub mod remove;
+pub mod upgrade;
 
 /// What every command returns.
 pub type Outcome = Result<std::process::ExitCode, Vec<crate::ui::Diagnostic>>;
