@@ -27,6 +27,10 @@ struct Page {
     handlers: Vec<Found>,
     /// The route this file is, as a document writes it: `/users/{id}`.
     template: String,
+    /// The page takes a locale segment: its helper is `path(locale, ..)`.
+    /// Only with the `localized` word, and only when the file does not opt
+    /// out.
+    localized: bool,
 }
 
 /// One handler, read off its signature.
@@ -77,6 +81,9 @@ pub struct Words {
     /// route matched, and `panicked`, which sends a panic to
     /// `crate::pages::caught_panic`.
     pub errors: bool,
+    /// Give each page's helper a locale argument, read each page's
+    /// `LOCALIZED` const, and emit `LOCALIZED_TEMPLATES`.
+    pub localized: bool,
 }
 
 pub fn expand(root: &Path, manifest: &Path, words: Words) -> TokenStream2 {
@@ -84,10 +91,11 @@ pub fn expand(root: &Path, manifest: &Path, words: Words) -> TokenStream2 {
         describe,
         mounts,
         errors,
+        localized,
     } = words;
     let absolute = manifest.join(root);
     let mut pages = Vec::new();
-    if let Err(message) = collect(&absolute, &absolute, &mut pages) {
+    if let Err(message) = collect(&absolute, &absolute, localized, &mut pages) {
         return error(&message);
     }
     if pages.is_empty() {
@@ -234,12 +242,20 @@ pub fn expand(root: &Path, manifest: &Path, words: Words) -> TokenStream2 {
 
     let handlers = handler_table(&pages);
 
+    let localized_templates = if localized {
+        localized_templates(&pages)
+    } else {
+        TokenStream2::new()
+    };
+
     quote! {
         #mods
 
         #(#watched)*
 
         #helpers
+
+        #localized_templates
 
         #described
 
@@ -302,6 +318,24 @@ fn handler_table(pages: &[Page]) -> TokenStream2 {
         pub fn handlers() -> &'static [(Verb, &'static str, &'static str)] {
             &[#(#rows),*]
         }
+    }
+}
+
+/// Every localized route, for the i18n plugin's start-up check (U7 in
+/// `docs/i18n-urls.md`): a prefix of `[i18n] unprefixed` that covers one of
+/// them would take its locale away.
+fn localized_templates(pages: &[Page]) -> TokenStream2 {
+    let templates = pages
+        .iter()
+        .filter(|page| page.localized)
+        .map(|page| &page.template);
+    quote! {
+        /// Every route of `src/pages` that takes a locale segment, read off
+        /// the pages while this crate was compiled. Hand it to the i18n
+        /// plugin, which refuses to start when `[i18n] unprefixed` covers
+        /// one of them.
+        #[allow(dead_code)]
+        pub const LOCALIZED_TEMPLATES: &[&str] = &[#(#templates),*];
     }
 }
 
@@ -465,7 +499,7 @@ impl Node {
     }
 }
 
-fn collect(root: &Path, dir: &Path, out: &mut Vec<Page>) -> Result<(), String> {
+fn collect(root: &Path, dir: &Path, localized: bool, out: &mut Vec<Page>) -> Result<(), String> {
     let entries = std::fs::read_dir(dir).map_err(|e| {
         format!(
             "cannot read `{}`: {e}\n\
@@ -480,7 +514,7 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<Page>) -> Result<(), String> {
 
     for path in paths {
         if path.is_dir() {
-            collect(root, &path, out)?;
+            collect(root, &path, localized, out)?;
             continue;
         }
         if path.extension().is_none_or(|e| e != "rs") {
@@ -491,12 +525,12 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<Page>) -> Result<(), String> {
         if path.file_name().is_some_and(|n| n == "mod.rs") {
             continue;
         }
-        out.push(page(root, &path)?);
+        out.push(page(root, &path, localized)?);
     }
     Ok(())
 }
 
-fn page(root: &Path, path: &Path) -> Result<Page, String> {
+fn page(root: &Path, path: &Path, localized: bool) -> Result<Page, String> {
     let relative = path.strip_prefix(root).unwrap_or(path);
     let route_file = relative
         .components()
@@ -527,21 +561,24 @@ fn page(root: &Path, path: &Path) -> Result<Page, String> {
             )
         })?;
 
+    let file = parse(path, &route_file)?;
+    let localized = localized && is_localized(&file, &route_file, &template)?;
     Ok(Page {
-        handlers: handlers(path, &route_file)?,
+        handlers: handlers(&file, &route_file)?,
         route_file,
         source: path.to_path_buf(),
         module,
         template,
+        localized,
     })
 }
 
-/// The verbs a page answers, by parsing it.
+/// A page's source, parsed.
 ///
 /// Parsed rather than scanned for `pub fn handle`: that text appears in a doc
 /// comment in the file the scaffold writes, and a route table that depends on
 /// where a comment is would be a route table nobody could trust.
-fn handlers(path: &Path, route_file: &str) -> Result<Vec<Found>, String> {
+fn parse(path: &Path, route_file: &str) -> Result<syn::File, String> {
     let source = std::fs::read_to_string(path).map_err(|e| {
         format!(
             "cannot read `{}`: {e}\n\
@@ -549,10 +586,72 @@ fn handlers(path: &Path, route_file: &str) -> Result<Vec<Found>, String> {
             path.display()
         )
     })?;
-    let file = syn::parse_file(&source).map_err(|e| {
+    syn::parse_file(&source).map_err(|e| {
         format!("`{route_file}` is not valid Rust: {e}\nhelp: fix the syntax, then build again")
-    })?;
+    })
+}
 
+/// Whether a page takes a locale segment, under the `localized` word.
+///
+/// Yes by default. The page says no in its own file, next to the handler
+/// it changes: `pub const LOCALIZED: bool = false;` (U2 in
+/// `docs/i18n-urls.md`). The value must be a `bool` literal, because this
+/// macro reads it and cannot run code.
+///
+/// A route whose last segment has a `.` (`/robots.txt`) is a file, and the
+/// i18n hook never gives a file a segment, so it says no without the const
+/// (U20). A file that says yes is an error: its helper would build a URL
+/// the hook does not treat as localized.
+fn is_localized(file: &syn::File, route_file: &str, template: &str) -> Result<bool, String> {
+    const FIX: &str = "help: write `pub const LOCALIZED: bool = false;` to keep this page \
+                       out of the locale segment, or delete the const";
+    let mut said = None;
+    for item in &file.items {
+        let syn::Item::Const(constant) = item else {
+            continue;
+        };
+        if constant.ident != "LOCALIZED" {
+            continue;
+        }
+        if !matches!(constant.vis, syn::Visibility::Public(_)) {
+            return Err(format!(
+                "`{route_file}` has a private `const LOCALIZED`, and `pages!` reads \
+                 only a `pub` one\n{FIX}"
+            ));
+        }
+        let is_bool = matches!(&*constant.ty, syn::Type::Path(ty)
+            if ty.qself.is_none() && ty.path.is_ident("bool"));
+        let value = match &*constant.expr {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Bool(value),
+                ..
+            }) if is_bool => value.value,
+            _ => {
+                return Err(format!(
+                    "`{route_file}`: `LOCALIZED` must be a `bool` literal, because \
+                     `pages!` reads it while the crate compiles and cannot run code\n{FIX}"
+                ))
+            }
+        };
+        said = Some(value);
+    }
+    let is_file = template
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| last.contains('.'));
+    match (is_file, said) {
+        (true, Some(true)) => Err(format!(
+            "`{route_file}` says `LOCALIZED = true`, but `{template}` is a file, \
+             and the i18n hook never gives a file a locale segment\n\
+             help: delete the const: the page keeps `path()` with no locale"
+        )),
+        (true, _) => Ok(false),
+        (false, said) => Ok(said.unwrap_or(true)),
+    }
+}
+
+/// The verbs a page answers, by parsing it.
+fn handlers(file: &syn::File, route_file: &str) -> Result<Vec<Found>, String> {
     let mut found = Vec::new();
     for item in &file.items {
         let syn::Item::Fn(function) = item else {
@@ -676,7 +775,7 @@ fn helpers(root: &Path, pages: &[Page]) -> Result<TokenStream2, String> {
             )
         })?;
         let verbs: Vec<Verb> = page.handlers.iter().map(|found| found.verb).collect();
-        routes.push(helper.with_verbs(verbs));
+        routes.push(helper.with_verbs(verbs).localized(page.localized));
     }
 
     let source = generate_helpers(&routes).map_err(|e| {
@@ -732,6 +831,120 @@ mod tests {
         let out = expand(Path::new("src/pages"), &root, Words::default()).to_string();
         let _ = std::fs::remove_dir_all(&root);
         out
+    }
+
+    fn localized_table(files: &[(&str, &str)]) -> String {
+        let root = tree(files);
+        let words = Words {
+            localized: true,
+            ..Words::default()
+        };
+        let out = expand(Path::new("src/pages"), &root, words).to_string();
+        let _ = std::fs::remove_dir_all(&root);
+        out
+    }
+
+    #[test]
+    fn without_the_word_a_helper_takes_no_locale_and_the_const_is_not_read() {
+        // A project without per-language URLs must expand as before, even
+        // with a file that carries the const.
+        let out = table(&[
+            ("about.rs", GET),
+            (
+                "healthz.rs",
+                &format!("pub const LOCALIZED: i32 = 1;\n{GET}"),
+            ),
+        ]);
+        assert!(!out.contains("compile_error !"), "{out}");
+        assert!(!out.contains("LocaleSegment"), "{out}");
+        assert!(!out.contains("LOCALIZED_TEMPLATES"), "{out}");
+    }
+
+    #[test]
+    fn with_the_word_a_page_takes_the_locale_by_default() {
+        let out = localized_table(&[("about.rs", GET), ("users/[id].rs", GET)]);
+        assert!(
+            out.contains(
+                "pub fn path (locale : impl :: brocanth :: routing :: LocaleSegment , id : impl"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("pub fn bare (id : impl"), "{out}");
+        assert!(
+            out.contains(
+                r#"pub const LOCALIZED_TEMPLATES : & [& str] = & ["/about" , "/users/{id}"]"#
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_page_opts_out_in_its_own_file() {
+        let out = localized_table(&[
+            ("about.rs", GET),
+            (
+                "healthz.rs",
+                &format!("pub const LOCALIZED: bool = false;\n{GET}"),
+            ),
+        ]);
+        assert!(
+            out.contains(r#"pub const LOCALIZED_TEMPLATES : & [& str] = & ["/about"]"#),
+            "{out}"
+        );
+        let healthz = out.find("pub mod healthz {").expect("the helper module");
+        let helper = &out[healthz..];
+        assert!(helper.contains("pub fn path () ->"), "{helper}");
+    }
+
+    #[test]
+    fn a_page_may_say_yes_out_loud() {
+        let out = localized_table(&[(
+            "about.rs",
+            &format!("pub const LOCALIZED: bool = true;\n{GET}"),
+        )]);
+        assert!(out.contains(r#"& ["/about"]"#), "{out}");
+    }
+
+    #[test]
+    fn a_const_that_is_not_a_bool_literal_is_an_error_with_help() {
+        for body in [
+            "pub const LOCALIZED: bool = !true;",
+            "pub const LOCALIZED: i32 = 0;",
+            "pub const LOCALIZED: bool = OTHER;",
+        ] {
+            let out = localized_table(&[("about.rs", &format!("{body}\n{GET}"))]);
+            assert!(out.contains("compile_error !"), "{body}: {out}");
+            assert!(out.contains("must be a `bool` literal"), "{body}: {out}");
+            assert!(
+                out.contains("\\nhelp: write `pub const LOCALIZED: bool = false;`"),
+                "{out}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_private_const_is_an_error_rather_than_ignored() {
+        let out = localized_table(&[(
+            "about.rs",
+            &format!("const LOCALIZED: bool = false;\n{GET}"),
+        )]);
+        assert!(out.contains("compile_error !"), "{out}");
+        assert!(out.contains("private `const LOCALIZED`"), "{out}");
+    }
+
+    #[test]
+    fn a_file_route_keeps_no_segment() {
+        let out = localized_table(&[("index.rs", GET), ("robots.txt.rs", GET)]);
+        assert!(
+            out.contains(r#"pub const LOCALIZED_TEMPLATES : & [& str] = & ["/"]"#),
+            "{out}"
+        );
+        let out = localized_table(&[(
+            "robots.txt.rs",
+            &format!("pub const LOCALIZED: bool = true;\n{GET}"),
+        )]);
+        assert!(out.contains("compile_error !"), "{out}");
+        assert!(out.contains("is a file"), "{out}");
     }
 
     #[test]

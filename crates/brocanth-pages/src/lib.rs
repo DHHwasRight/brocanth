@@ -100,6 +100,21 @@ use naming::{ident, to_module_name};
 /// Two things it will not do. `mod.rs` is skipped, because it is this table
 /// rather than a page; and a page with no handler at all is an error, not an
 /// empty row.
+///
+/// # `localized`
+///
+/// `pages!("src/pages", localized)` is for a project with per-language
+/// URLs (`docs/i18n-urls.md`). Each page's helper takes the locale first:
+/// `routes::about::path(locale)` is `/fr/about`, and `routes::about::bare()`
+/// is `/about`. A link that forgets the locale does not compile. The
+/// locale is any `brocanth::routing::LocaleSegment`, which the project
+/// implements for its `Locale`.
+///
+/// A page opts out in its own file with `pub const LOCALIZED: bool =
+/// false;`; its helper keeps `path(..)`. A page whose last segment has a
+/// `.` (`robots.txt.rs`) keeps no segment either, as the i18n hook never
+/// gives one to a file. The word also emits `LOCALIZED_TEMPLATES`, every
+/// localized route, for the i18n plugin's start-up check.
 #[proc_macro]
 pub fn pages(input: TokenStream) -> TokenStream {
     let raw = input.to_string();
@@ -122,14 +137,17 @@ pub fn pages(input: TokenStream) -> TokenStream {
             "describe" => words.describe = true,
             "mounts" => words.mounts = true,
             "errors" => words.errors = true,
+            "localized" => words.localized = true,
             other => {
                 return error(&format!(
                     "`{other}` is not a word this macro knows. After the path \
                      it takes `describe`, which emits what every route takes \
                      and gives, `mounts`, which lets the table hold routes \
-                     a module contributed, and `errors`, which renders \
-                     `not-found.rsx` and `error.rsx` for a failure\n\
-                     help: write `pages!(\"src/pages\", describe, mounts, errors)` \
+                     a module contributed, `errors`, which renders \
+                     `not-found.rsx` and `error.rsx` for a failure, and \
+                     `localized`, which gives each page's helper a locale \
+                     argument\n\
+                     help: write `pages!(\"src/pages\", describe, mounts, errors, localized)` \
                      with the words you need"
                 ))
             }

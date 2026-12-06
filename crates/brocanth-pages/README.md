@@ -54,13 +54,22 @@ POST, and so on for `head`, `put`, `patch`, `delete`, `options`. A
 `pub fn handle_<x>` that is not a verb is a compile error, and so is a page
 with no handler.
 
-Two words after the path turn on more output:
+Words after the path turn on more output:
 
 - `describe`: a `described()` table of what each route takes and gives,
   for `brocanth-openapi` and `brocanth-client`. It names `brocanth_input` and
   `zod`.
 - `mounts`: `router()` also calls `crate::pages::mounted(&mut routes)`, so
   routes from a module or from a `routes!` file go into the same table.
+- `errors`: a failure renders the nearest `not-found.rsx` or `error.rsx`.
+- `localized`: per-language URLs (`docs/i18n-urls.md`). Each helper takes
+  the locale first: `routes::about::path(locale)` is `/fr/about`, and
+  `routes::about::bare()` is `/about`. A link that forgets the locale does
+  not compile. The locale is a `brocanth::routing::LocaleSegment`, which
+  the project implements for its `Locale`. A page opts out in its own file
+  with `pub const LOCALIZED: bool = false;` and keeps `path()`; so does a
+  file route such as `robots.txt.rs`. The word also emits
+  `LOCALIZED_TEMPLATES`, for `NegotiatorConfig::with_localized`.
 
 `pages!` and `html!` name these items of the project, which a generated
 `src/pages/mod.rs` defines: `Handler`, `page`, `page_with_body` (for a
