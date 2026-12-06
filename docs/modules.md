@@ -948,6 +948,10 @@ The version does not say what changed. Between two commits with one
 workspace version, a template can change and the number does not. The
 digest and the byte-for-byte comparison still catch that file by file.
 
+A proposal closes this gap: a revision per module, a record of what the
+generator wrote (`brocanth.lock`), and `brocanth upgrade`. See
+`docs/module-versions.md`.
+
 ---
 
 ## 8. What to do, in order

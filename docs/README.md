@@ -23,6 +23,7 @@ map.
 | [modules.md](modules.md) | Where a crate attaches to a generated project: `Slot`s, the `scaffold` feature, the CLI registry. |
 | [module-authoring.md](module-authoring.md) | How to write a module from zero: the contract, a walkthrough, every hook. |
 | [module-flags.md](module-flags.md) | Declared settings: the config key, the flag, the environment variable, renames in `src/modules/`. |
+| [module-versions.md](module-versions.md) | Proposed: a revision per module, `brocanth.lock`, and `brocanth upgrade`, which shows and applies what changed after a brocanth bump. |
 
 ## Runtime
 
