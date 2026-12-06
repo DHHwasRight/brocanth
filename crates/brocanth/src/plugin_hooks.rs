@@ -293,6 +293,45 @@ impl std::fmt::Debug for RequestState {
     }
 }
 
+/// The request URI as the client sent it, before a hook rewrote it.
+///
+/// A hook that changes the URI (the `i18n` hook takes `/fr` off
+/// `/fr/about`) records the original here with [`ClientUri::record`]. A
+/// hook that must key on what the client asked for (the route cache, the
+/// analytics count) reads it with [`ClientUri::of`]. Absent when nothing
+/// rewrote the URI. A general type, so the reader needs no dependency on
+/// the crate that rewrote, and a later rewrite (a base path, a host
+/// mapping) records the same value.
+///
+/// ```
+/// use brocanth::plugin_hooks::{ClientUri, RequestState};
+///
+/// let mut request = http::Request::builder().uri("/fr/about").body(Vec::new()).unwrap();
+/// let mut state = RequestState::new();
+/// ClientUri::record(&mut state, request.uri());
+/// *request.uri_mut() = "/about".parse().unwrap();
+/// assert_eq!(ClientUri::of(&request, &state).path(), "/fr/about");
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientUri(pub http::Uri);
+
+impl ClientUri {
+    /// Records `uri` as the client's, unless an earlier hook recorded one:
+    /// the first rewrite holds the URI the client sent.
+    pub fn record(state: &mut RequestState, uri: &http::Uri) {
+        if state.get::<ClientUri>().is_none() {
+            state.insert(ClientUri(uri.clone()));
+        }
+    }
+
+    /// The URI the client sent: the recorded one, else the request's own.
+    pub fn of<'a>(request: &'a Request, state: &'a RequestState) -> &'a http::Uri {
+        state
+            .get::<ClientUri>()
+            .map_or_else(|| request.uri(), |client| &client.0)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The error a handler can fail with
 // ---------------------------------------------------------------------------
@@ -1676,6 +1715,23 @@ fn bare_500() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_rewrite_records_the_client_uri_and_a_later_one_keeps_it() {
+        let mut request: Request = http::Request::builder()
+            .uri("/fr/docs/intro?page=2")
+            .body(Vec::new())
+            .unwrap();
+        let mut state = RequestState::new();
+        assert_eq!(ClientUri::of(&request, &state), "/fr/docs/intro?page=2");
+        ClientUri::record(&mut state, request.uri());
+        *request.uri_mut() = "/docs/intro?page=2".parse().unwrap();
+        // A second rewrite (a base path) records nothing new.
+        ClientUri::record(&mut state, request.uri());
+        *request.uri_mut() = "/intro?page=2".parse().unwrap();
+        assert_eq!(ClientUri::of(&request, &state), "/fr/docs/intro?page=2");
+        assert_eq!(request.uri(), "/intro?page=2");
+    }
 
     #[test]
     fn the_family_record_unions() {

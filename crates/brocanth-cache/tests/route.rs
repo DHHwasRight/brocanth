@@ -525,3 +525,81 @@ async fn the_cache_stores_the_identity_body_and_a_hit_is_tagged_and_compressed()
     assert_eq!(revalidated.body().buffered(), Some(&b""[..]));
     assert_eq!(handler.runs(), 1, "every hit came from the cache");
 }
+
+// ---------------------------------------------------------------------------
+// Behind the i18n hook, with a locale segment in the path
+// ---------------------------------------------------------------------------
+
+/// Two locales, as a project's catalogs would name them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lang {
+    En,
+    Fr,
+}
+
+impl brocanth_i18n::Locales for Lang {
+    const ALL: &'static [Self] = &[Lang::En, Lang::Fr];
+    const DEFAULT: Self = Lang::En;
+    fn tag(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Fr => "fr",
+        }
+    }
+    fn parent(self) -> Option<Self> {
+        None
+    }
+}
+
+fn header_values(response: &Response, name: &str) -> Vec<String> {
+    response
+        .headers()
+        .get_all(name)
+        .iter()
+        .map(|v| v.to_str().unwrap().to_ascii_lowercase())
+        .collect()
+}
+
+/// The `i18n` hook takes `/fr` off `/fr/about` before the lookup runs, so
+/// the page's route is `/about` for both locales. The key is the path the
+/// client sent, so the French page is never served for the English URL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_locales_of_one_page_are_two_entries() {
+    use brocanth_i18n::{I18nHook, NegotiatorConfig};
+
+    let map = Arc::new(Map::default());
+    let app = AppBuilder::new()
+        .plugin_hooking(I18nHook::<Lang>::new(
+            NegotiatorConfig::default().with_paths(true),
+        ))
+        .plugin_hooking(RouteCache::new(
+            RouteCacheConfig::new(map.clone()).rule(RouteRule::path("/about", MINUTE)),
+        ))
+        .build()
+        .expect("an application");
+    let handler = Handler::default();
+
+    let en = serve(&app, get("/en/about"), &handler, || page("hello")).await;
+    assert_eq!(status(&en), Some("miss"));
+    stored(&map, 1).await;
+    let fr = serve(&app, get("/fr/about"), &handler, || page("bonjour")).await;
+    assert_eq!(
+        fr.body().buffered(),
+        Some(&b"bonjour"[..]),
+        "one entry for two URLs"
+    );
+    assert_eq!(status(&fr), Some("miss"));
+    stored(&map, 2).await;
+
+    for (uri, body, lang) in [("/fr/about", "bonjour", "fr"), ("/en/about", "hello", "en")] {
+        let hit = serve(&app, get(uri), &handler, || page("wrong")).await;
+        assert_eq!(status(&hit), Some("hit"), "{uri}");
+        assert_eq!(hit.body().buffered(), Some(body.as_bytes()), "{uri}");
+        assert_eq!(hit.headers()["content-language"], lang, "{uri}");
+        // The URL alone chose the locale: a shared cache needs no `Vary`.
+        assert!(header_values(&hit, "vary").is_empty(), "{uri}");
+    }
+    assert_eq!(handler.runs(), 2);
+    // The route tag is the page's: one invalidation drops every locale.
+    assert_eq!(map.tags(), ["route:/about", "route:/about"]);
+}

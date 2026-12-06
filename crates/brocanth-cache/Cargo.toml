@@ -113,6 +113,10 @@ brocanth-test.workspace = true
 # compression, and checks the order of the three on the way out.
 brocanth-middleware = { workspace = true, features = ["compression"] }
 flate2 = "1"
+# `tests/route.rs` puts the route cache behind the `i18n` hook, which takes
+# the locale segment off the path: two locales of one page must be two
+# entries. `plugin` alone: no CLDR data.
+brocanth-i18n = { workspace = true, features = ["plugin"] }
 # The contract as a suite. `tests/conformance.rs` runs it on `MemoryCache`
 # always and on `PgCache` when a database is set. A dev-dependency cycle,
 # which cargo allows: the suite links this crate's library, not its tests.

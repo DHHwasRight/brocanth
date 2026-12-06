@@ -69,12 +69,16 @@ A response is stored only when every one of these is true:
 | buffered body | a stream has no body to store |
 | no `Set-Cookie` | a cookie is for one client |
 | `Cache-Control` has no `no-store` or `private` | the handler's opt-out |
-| `Vary` names only the host and the rule's `vary` headers | `Vary: Cookie` (CSRF) or `*` differs between requests that share a key |
+| `Vary`, as the handler wrote it, names only the host and the rule's `vary` headers | `Vary: Cookie` or `*` differs between requests that share a key. The store runs first on the way out, so a `Vary` or a cookie that a later hook adds (i18n, CSRF) is not seen |
 | fits under `max_value_bytes` | the cap is an error elsewhere, a skip here |
 
 * **Key:** `GET`, path, query (unless `ignore_query()`; only the named
   parameters with `query_params([..])`), the host, and each `vary` header's
-  value, escaped so one part cannot impersonate another. A key over 1024
+  value, escaped so one part cannot impersonate another. The path, query
+  and host are the ones the client sent (`brocanth::plugin_hooks::ClientUri`):
+  the `i18n` hook takes `/fr` off `/fr/about`, and `/fr/about` and
+  `/en/about` are two entries all the same. A rule matches, and
+  `route:{path}` tags, the route (`/about`). A key over 1024
   bytes is not cached. Each distinct query string is an entry: name the
   parameters a page reads, so a random one cannot fill the cache.
 * **Tags:** the rule's tags, `route:{path}` (`route::path_tag`), and any

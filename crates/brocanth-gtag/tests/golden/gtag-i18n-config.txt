@@ -2819,8 +2819,9 @@ pub mod i18n {
     /// The hooks of `i18n` that a file may turn off. A hook the module
     /// cannot work without has no field.
     pub struct Hooks {
-        /// `i18n.content-language`: send Content-Language and Vary, and keep a
-        /// locale the query chose in the cookie.
+        /// `i18n.content-language`: send Content-Language and Vary (none under a
+        /// locale segment), keep a locale the query chose in the cookie, and put a
+        /// redirect to a bare path under the locale.
         pub content_language: bool,
     }
 
@@ -2953,7 +2954,7 @@ pub mod gtag {
     }
 }
 
-// brocanth-digest: 97bb0bcad0c1990a
+// brocanth-digest: 91bf2aa69bdda6f0
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -3091,7 +3092,9 @@ pub const MODULE: Module = Module {
 //! the config file, an environment variable, or a flag.
 //!
 //! No field turns this hook off, because the module needs it:
-//! - `i18n.negotiate`: choose the request's locale before the page runs.
+//! - `i18n.negotiate`: choose the request's locale before the page runs; with
+//!   `i18n-routing`, take the locale segment off the path and keep the
+//!   client's URI (`ClientUri`) for the route cache.
 
 // `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
 #[allow(unused_imports)]
@@ -3117,8 +3120,9 @@ pub const MODULE: Module = Module {
     set: &[],
 
     hooks: Hooks {
-        // `i18n.content-language`: send Content-Language and Vary, and keep a
-        // locale the query chose in the cookie.
+        // `i18n.content-language`: send Content-Language and Vary (none under a
+        // locale segment), keep a locale the query chose in the cookie, and put
+        // a redirect to a bare path under the locale.
         content_language: true,
         ..Hooks::DEFAULT
     },

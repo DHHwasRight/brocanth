@@ -22,8 +22,8 @@
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
 use brocanth::plugin_hooks::{
-    BodyShape, Both, Flow, HookRegistrar, HookSource, OnRequest, OnResponse, Request, RequestHook,
-    RequestState, ResponseHead, ResponseHook,
+    BodyShape, Both, ClientUri, Flow, HookRegistrar, HookSource, OnRequest, OnResponse, Request,
+    RequestHook, RequestState, ResponseHead, ResponseHook,
 };
 use brocanth::plugin_order::{Order, Phase};
 use http::header::{
@@ -213,6 +213,10 @@ impl<L: Locales> Negotiate<L> {
                 target.push('?');
                 target.push_str(query);
             }
+            // A hook that keys on what the client asked for (the route
+            // cache) reads the URI before the rewrite: `/fr/about` and
+            // `/en/about` are two pages, though one route answers both.
+            ClientUri::record(state, request.uri());
             *request.uri_mut() = target.parse().map_err(|_| {
                 PluginError::new(format!(
                     "i18n: `{target}`, the path without its locale, is not a URI\n\
@@ -356,10 +360,18 @@ impl<L: Locales> ResponseHook for Stamp<L> {
         }
         // The answer depends on these headers, so a shared cache must key on
         // them. Appended, never inserted, so a handler's own `Vary` stays.
-        // The query string needs no `Vary`: it is part of the URL already.
-        vary(head, "accept-language");
-        if self.vary_cookie {
-            vary(head, "cookie");
+        // The query string needs no `Vary`: it is part of the URL already,
+        // and so is a locale segment: a page under `/fr/` is French
+        // whatever the cookie and the browser say, so it can be cached by
+        // its URL. The route cache keys on the URL the client sent
+        // (`ClientUri`, recorded by the `negotiate` hook), so `/fr/about`
+        // and `/en/about` are two entries. Another hook that reads a
+        // cookie (sessions, CSRF) adds its own `Vary`.
+        if negotiated.source != Source::Path {
+            vary(head, "accept-language");
+            if self.vary_cookie {
+                vary(head, "cookie");
+            }
         }
         let chosen = match negotiated.source {
             Source::Query => true,

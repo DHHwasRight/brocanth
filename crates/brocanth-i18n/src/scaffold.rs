@@ -73,12 +73,14 @@ impl Module for I18n {
         )
         .hook(
             "negotiate",
-            "choose the request's locale before the page runs",
+            "choose the request's locale before the page runs; with `i18n-routing`, take the \
+             locale segment off the path and keep the client's URI (`ClientUri`) for the route cache",
             Hook::required().phase(brocanth_scaffold::Phase::Identify),
         )
         .hook(
             "content-language",
-            "send Content-Language and Vary, and keep a locale the query chose in the cookie",
+            "send Content-Language and Vary (none under a locale segment), keep a locale the query \
+             chose in the cookie, and put a redirect to a bare path under the locale",
             Hook::on().phase(brocanth_scaffold::Phase::Identify),
         )
         .absent(

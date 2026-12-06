@@ -42,10 +42,11 @@
 //!   to store;
 //! * the response sets no cookie;
 //! * the response's `Cache-Control` does not say `no-store` or `private`;
-//! * the response's `Vary` names only headers that are in the key: the host
-//!   and the rule's [`vary`](RouteRule::vary) headers. `Vary: *` and, for
-//!   example, `Vary: Cookie` (the CSRF middleware sends it) are never stored:
-//!   the key cannot tell those requests apart;
+//! * the response's `Vary`, as the handler wrote it (see [Order](#order)),
+//!   names only headers that are in the key: the host and the rule's
+//!   [`vary`](RouteRule::vary) headers. `Vary: *` and, for example,
+//!   `Vary: Cookie` are never stored: the key cannot tell those requests
+//!   apart;
 //! * the stored form fits under [`Cache::max_value_bytes`].
 //!
 //! A handler opts one response out with `Cache-Control: private`, and adds
@@ -60,6 +61,13 @@
 //! each header the rule [varies](RouteRule::vary) on. Every part is escaped,
 //! so a header value cannot impersonate another part. A key over
 //! [`MAX_KEY_BYTES`] is not cached.
+//!
+//! The path, the query and the host are the ones the client sent: the
+//! [`ClientUri`] a hook recorded when it rewrote the URI. The `i18n` hook
+//! takes `/fr` off `/fr/about` before the lookup, so `/fr/about` and
+//! `/en/about` reach the same route; they are two entries all the same. A
+//! rule still matches the route (`/about`), and the `route:` tag is the
+//! route's, so one invalidation drops every locale of a page.
 //!
 //! The host is in the key, so an application that serves several hosts
 //! (tenant subdomains, one domain per locale) never serves one host's page
@@ -80,6 +88,11 @@
 //! in `Identify`, compression and `ETag` in `Encode`), and no plugin names
 //! another. On a hit those hooks run again over the stored body, so the
 //! store must hold the handler's own bytes.
+//!
+//! The same order means the store judges the head the handler wrote: a
+//! header a hook in a later phase adds on the way out (the `i18n` hook's
+//! `Vary`, a cookie from `Guard` or `Identify`) is not there yet, and the
+//! store does not refuse the response for it.
 //!
 //! # What it does about failure
 //!
@@ -109,8 +122,8 @@ use brocanth::plugin_api::{Plugin, PluginError};
 use brocanth::plugin_body::Body;
 use brocanth::plugin_context::NoContext;
 use brocanth::plugin_hooks::{
-    AsyncRequestHook, BodyShape, Both, Flow, HookRegistrar, HookSource, OnAsyncRequest, OnResponse,
-    Request, RequestState, Response, ResponseHead, ResponseHook,
+    AsyncRequestHook, BodyShape, Both, ClientUri, Flow, HookRegistrar, HookSource, OnAsyncRequest,
+    OnResponse, Request, RequestState, Response, ResponseHead, ResponseHook,
 };
 use brocanth::plugin_order::{Order, Phase};
 use brocanth::plugin_routes::BoxFuture;
@@ -452,10 +465,15 @@ impl Inner {
 }
 
 /// The key text for a request under a rule, before it becomes a [`Key`].
-fn key_text(rule: &RouteRule, request: &Request) -> String {
+///
+/// The path, the query and the host are the ones the client sent
+/// ([`ClientUri`]): a hook that rewrote the URI (the `i18n` hook takes
+/// `/fr` off `/fr/about`) must not make two URLs share one entry.
+fn key_text(rule: &RouteRule, request: &Request, state: &RequestState) -> String {
+    let client = ClientUri::of(request, state);
     let mut out = String::from("GET ");
-    escape_into(&mut out, request.uri().path().as_bytes());
-    if let Some(query) = request.uri().query() {
+    escape_into(&mut out, client.path().as_bytes());
+    if let Some(query) = client.query() {
         match &rule.query {
             Query::All => {
                 out.push('?');
@@ -479,7 +497,7 @@ fn key_text(rule: &RouteRule, request: &Request) -> String {
     }
     // The host, always: one host's page must not answer for another.
     out.push_str(" | host=");
-    if let Some(host) = request_host(request) {
+    if let Some(host) = request_host(request, client) {
         escape_into(&mut out, host.to_ascii_lowercase().as_bytes());
     }
     for name in &rule.vary {
@@ -496,10 +514,10 @@ fn key_text(rule: &RouteRule, request: &Request) -> String {
     out
 }
 
-/// The host the request names: the URI's authority (HTTP/2), else `Host`.
-fn request_host(request: &Request) -> Option<&str> {
-    request
-        .uri()
+/// The host the request names: the client URI's authority (HTTP/2), else
+/// `Host`.
+fn request_host<'a>(request: &'a Request, client: &'a http::Uri) -> Option<&'a str> {
+    client
         .authority()
         .map(http::uri::Authority::as_str)
         .or_else(|| {
@@ -546,7 +564,7 @@ impl AsyncRequestHook for Lookup {
             if !rule.authenticated && inner.is_authenticated(request.headers()) {
                 return Ok(Flow::Continue);
             }
-            let text = key_text(rule, request);
+            let text = key_text(rule, request, state);
             if text.len() > MAX_KEY_BYTES {
                 return Ok(Flow::Continue);
             }
@@ -799,6 +817,26 @@ mod tests {
         builder.body(Vec::new()).unwrap()
     }
 
+    /// The key of a request no hook rewrote.
+    fn key(rule: &RouteRule, request: &Request) -> String {
+        key_text(rule, request, &RequestState::new())
+    }
+
+    #[test]
+    fn the_key_is_the_uri_the_client_sent_not_the_rewritten_one() {
+        let rule = RouteRule::prefix("/", Duration::from_secs(1));
+        let mut state = RequestState::new();
+        let mut fr = request("https://a.example/fr/about?page=2", &[]);
+        ClientUri::record(&mut state, fr.uri());
+        // As the `i18n` hook rewrites it: no segment, and no authority.
+        *fr.uri_mut() = "/about?page=2".parse().unwrap();
+        assert_eq!(
+            key_text(&rule, &fr, &state),
+            "GET /fr/about?page=2 | host=a.example"
+        );
+        assert_eq!(key(&rule, &fr), "GET /about?page=2 | host=");
+    }
+
     fn head(status: u16, headers: &[(&str, &str)]) -> ResponseHead {
         let mut builder = http::Response::builder().status(status);
         for (n, v) in headers {
@@ -885,8 +923,8 @@ mod tests {
     fn a_header_value_cannot_impersonate_another_part_of_the_key() {
         let rule = RouteRule::path("/", Duration::from_secs(1))
             .vary([HeaderName::from_static("a"), HeaderName::from_static("b")]);
-        let one = key_text(&rule, &request("/", &[("a", "x | b=y"), ("b", "")]));
-        let two = key_text(&rule, &request("/", &[("a", "x"), ("b", "y | b=")]));
+        let one = key(&rule, &request("/", &[("a", "x | b=y"), ("b", "")]));
+        let two = key(&rule, &request("/", &[("a", "x"), ("b", "y | b=")]));
         assert_ne!(one, two);
         assert!(one.contains("%7C"), "{one}");
     }
@@ -896,29 +934,29 @@ mod tests {
         let keep = RouteRule::path("/", Duration::from_secs(1));
         let drop = keep.clone().ignore_query();
         let r = request("/?page=2", &[]);
-        assert_eq!(key_text(&keep, &r), "GET /?page=2 | host=");
-        assert_eq!(key_text(&drop, &r), "GET / | host=");
+        assert_eq!(key(&keep, &r), "GET /?page=2 | host=");
+        assert_eq!(key(&drop, &r), "GET / | host=");
     }
 
     #[test]
     fn only_the_named_query_params_are_in_the_key() {
         let rule = RouteRule::path("/", Duration::from_secs(1)).query_params(["page"]);
         assert_eq!(
-            key_text(&rule, &request("/?utm=1&page=2&x=9", &[])),
+            key(&rule, &request("/?utm=1&page=2&x=9", &[])),
             "GET /?page=2 | host="
         );
-        assert_eq!(key_text(&rule, &request("/?x=9", &[])), "GET / | host=");
+        assert_eq!(key(&rule, &request("/?x=9", &[])), "GET / | host=");
     }
 
     #[test]
     fn the_host_is_in_the_key() {
         let rule = RouteRule::path("/", Duration::from_secs(1));
-        let a = key_text(&rule, &request("/", &[("host", "a.example")]));
-        let b = key_text(&rule, &request("/", &[("host", "B.example")]));
+        let a = key(&rule, &request("/", &[("host", "a.example")]));
+        let b = key(&rule, &request("/", &[("host", "B.example")]));
         assert_eq!(a, "GET / | host=a.example");
         assert_eq!(b, "GET / | host=b.example");
         // A host cannot borrow part of the path: the separator is escaped.
-        let c = key_text(&rule, &request("/x", &[("host", "a.example | host=")]));
+        let c = key(&rule, &request("/x", &[("host", "a.example | host=")]));
         assert!(c.contains("%7C"), "{c}");
     }
 

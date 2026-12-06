@@ -9,7 +9,9 @@ mod i18n {
 use brocanth::plugin_api::Plugin;
 use brocanth::plugin_app::{App, AppBuilder};
 use brocanth::plugin_context::{After, Base, Context, Has};
-use brocanth::plugin_hooks::{Both, HookSource, NoHooks, Request, RequestState, Response};
+use brocanth::plugin_hooks::{
+    Both, ClientUri, HookSource, NoHooks, Request, RequestState, Response,
+};
 use brocanth_i18n::{
     Asked, Current, I18n, I18nHook, Locales, Negotiated, Negotiator, NegotiatorConfig, PathLocale,
     Source,
@@ -384,6 +386,57 @@ fn a_redirect_varies_on_what_chose_the_locale() {
         "{vary:?}"
     );
     assert!(vary.iter().any(|v| v.contains("cookie")), "{vary:?}");
+}
+
+#[test]
+fn a_page_under_a_locale_does_not_vary_on_the_cookie_or_the_browser() {
+    // The URL alone chose the locale, so a shared cache keys on the URL.
+    let app = routed();
+    let r = run_routed(
+        &app,
+        get(
+            "/fr/about",
+            &[("cookie", "locale=en"), ("accept-language", "en")],
+        ),
+    );
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()["content-language"], "fr");
+    assert!(r.headers().get("vary").is_none(), "{:?}", r.headers());
+    // A handler's own `Vary` stays.
+    let mut request = get("/fr/about", &[]);
+    let mut state = RequestState::new();
+    let r = app.run(&mut request, &mut state, |_, _| {
+        Ok(http::Response::builder()
+            .header("vary", "Cookie")
+            .body(Vec::new().into())
+            .expect("a response"))
+    });
+    assert_eq!(r.headers()["vary"], "Cookie");
+    // A page with no segment (a kept prefix, a POST) still varies.
+    let mut post = get("/about", &[("cookie", "locale=fr")]);
+    *post.method_mut() = http::Method::POST;
+    let r = run_routed(&app, post);
+    let vary: Vec<_> = r.headers().get_all("vary").iter().collect();
+    assert_eq!(vary, ["accept-language", "cookie"]);
+}
+
+#[test]
+fn the_hook_keeps_the_uri_the_client_sent_for_a_cache() {
+    let app = routed();
+    let mut request = get("/fr/about?page=2", &[]);
+    let mut state = RequestState::new();
+    app.run(&mut request, &mut state, |request, state| {
+        assert_eq!(request.uri(), "/about?page=2");
+        assert_eq!(ClientUri::of(request, state), "/fr/about?page=2");
+        Ok(http::Response::new(Vec::new().into()))
+    });
+    // Nothing rewrote a path with no segment, so nothing is recorded.
+    let mut request = get("/api/posts", &[]);
+    let mut state = RequestState::new();
+    app.run(&mut request, &mut state, |_, state| {
+        assert!(state.get::<ClientUri>().is_none());
+        Ok(http::Response::new(Vec::new().into()))
+    });
 }
 
 #[test]
