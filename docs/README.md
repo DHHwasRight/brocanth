@@ -37,6 +37,7 @@ map.
 | [observability.md](observability.md) | Logs, probes, metrics and traces in `brocanth-observe`. |
 | [analytics.md](analytics.md) | `brocanth-analytics`: page views counted on the server, the daily visitor hash, and the privacy reasoning with its limits. |
 | [i18n.md](i18n.md) | Message catalogs checked at build time, locales, CLDR plurals. |
+| [i18n-urls.md](i18n-urls.md) | Per-language URLs, version 2 (proposed): typed localized links, cacheable pages, `lang`, decisions U1 to U17. |
 | [static-export.md](static-export.md) | `brocanth-static`: the pages compiled to files for a static host. |
 | [robots.md](robots.md) | `brocanth-robots`: the robots.txt module, its settings and the sitemap follow-up. |
 | [gtag.md](gtag.md) | Google Analytics 4 after consent: what the module guarantees, what it cannot, and the sources. |
