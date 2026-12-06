@@ -109,6 +109,13 @@ pub struct NegotiatorConfig {
     /// prefix of `unprefixed` that covers one of them.
     #[cfg_attr(feature = "config", serde(skip))]
     pub localized: Vec<&'static str>,
+    /// The page routes that opted out of the segment, as `pages!(..,
+    /// localized)` and `routes! { localized; .. }` emit them
+    /// (`UNLOCALIZED_TEMPLATES`). With `paths`, a path that matches one
+    /// exactly keeps no segment: no redirect, and `href` leaves it alone.
+    /// Set from code, never from a file.
+    #[cfg_attr(feature = "config", serde(skip))]
+    pub unlocalized: Vec<&'static str>,
 }
 
 impl Default for NegotiatorConfig {
@@ -122,6 +129,7 @@ impl Default for NegotiatorConfig {
             paths: false,
             unprefixed: vec!["/api".to_string()],
             localized: Vec::new(),
+            unlocalized: Vec::new(),
         }
     }
 }
@@ -174,6 +182,25 @@ impl NegotiatorConfig {
         for template in templates {
             if !self.localized.contains(template) {
                 self.localized.push(template);
+            }
+        }
+        self
+    }
+
+    /// Adds the page routes that keep no segment: the
+    /// `UNLOCALIZED_TEMPLATES` that `pages!(.., localized)` or `routes! {
+    /// localized; .. }` emitted, from `pub const LOCALIZED: bool = false;`
+    /// and `unlocalized { .. }`. The lists add up.
+    ///
+    /// A path that matches one of them exactly (`{id}` is one segment,
+    /// `{*rest}` the rest) is not redirected, and
+    /// [`PathLocale::href`] leaves it alone: the hook gives the page the
+    /// one URL its helper writes (U24 in `docs/i18n-urls.md`).
+    #[must_use]
+    pub fn with_unlocalized(mut self, templates: &'static [&'static str]) -> Self {
+        for template in templates {
+            if !self.unlocalized.contains(template) {
+                self.unlocalized.push(template);
             }
         }
         self
@@ -244,6 +271,52 @@ impl NegotiatorConfig {
             }
         }
         Ok(())
+    }
+}
+
+/// How well `template` matches `path`, or `None` when it does not: one
+/// rank per segment, a literal 2, `{name}` 1, `{*rest}` 0. A higher rank
+/// (compared segment by segment) is the route the router picks, as it
+/// orders static over dynamic over catch-all.
+fn rank(template: &str, path: &str) -> Option<Vec<u8>> {
+    let mut wanted = path.split('/').filter(|s| !s.is_empty());
+    let mut out = Vec::new();
+    for segment in template.split('/').filter(|s| !s.is_empty()) {
+        if segment.starts_with("{*") {
+            out.push(0);
+            return Some(out);
+        }
+        let given = wanted.next()?;
+        if segment.starts_with('{') {
+            out.push(1);
+        } else if segment == given {
+            out.push(2);
+        } else {
+            return None;
+        }
+    }
+    wanted.next().is_none().then_some(out)
+}
+
+/// The routes a path is checked against, to tell an opted-out page from a
+/// localized one: [`NegotiatorConfig::localized`] and
+/// [`NegotiatorConfig::unlocalized`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Routes {
+    localized: Arc<[&'static str]>,
+    unlocalized: Arc<[&'static str]>,
+}
+
+impl Routes {
+    /// Whether `path` is an opted-out page: the route that answers it, the
+    /// best match of both lists, is in `unlocalized`.
+    fn keeps_no_segment(&self, path: &str) -> bool {
+        let best = |list: &[&str]| list.iter().filter_map(|t| rank(t, path)).max();
+        match (best(&self.unlocalized), best(&self.localized)) {
+            (None, _) => false,
+            (Some(_), None) => true,
+            (Some(kept), Some(localized)) => kept > localized,
+        }
     }
 }
 
@@ -395,6 +468,8 @@ pub struct Negotiator<L> {
     offered: Arc<[L]>,
     /// `config.unprefixed`, shared with every [`PathLocale`] this hands out.
     unprefixed: Arc<[String]>,
+    /// The localized and the opted-out routes, shared the same way.
+    routes: Routes,
     /// The locale a request that asks for nothing offered gets.
     default: L,
 }
@@ -405,6 +480,7 @@ impl<L: Copy> Clone for Negotiator<L> {
             config: Arc::clone(&self.config),
             offered: Arc::clone(&self.offered),
             unprefixed: Arc::clone(&self.unprefixed),
+            routes: self.routes.clone(),
             default: self.default,
         }
     }
@@ -445,6 +521,10 @@ impl<L: Locales> Negotiator<L> {
             .unwrap_or(fallback);
         Self {
             unprefixed: config.unprefixed.clone().into(),
+            routes: Routes {
+                localized: config.localized.clone().into(),
+                unlocalized: config.unlocalized.clone().into(),
+            },
             config: Arc::new(config),
             offered: offered.into(),
             default,
@@ -588,10 +668,11 @@ impl<L: Locales> Negotiator<L> {
     }
 
     /// Whether a GET to a path with no locale segment is sent to the
-    /// negotiated one. Not a file (a last segment with a `.`), and not
-    /// under a prefix of [`NegotiatorConfig::unprefixed`].
+    /// negotiated one. Not a file (a last segment with a `.`), not under a
+    /// prefix of [`NegotiatorConfig::unprefixed`], and not a page that
+    /// opted out ([`NegotiatorConfig::unlocalized`]).
     pub fn redirects(&self, path: &str) -> bool {
-        !keeps_no_segment(&self.unprefixed, path)
+        !keeps_no_segment(&self.unprefixed, &self.routes, path)
     }
 
     /// Every URL a page at `path` answers at with no redirect: one per
@@ -615,25 +696,27 @@ impl<L: Locales> Negotiator<L> {
             tag: locale.tag(),
             offered: self.offered.iter().map(|l| l.tag()).collect(),
             unprefixed: Arc::clone(&self.unprefixed),
+            routes: self.routes.clone(),
         }
     }
 }
 
 /// Whether `path` keeps no locale segment: a file (a last segment with a
-/// `.`) or a path under a prefix of `unprefixed`.
-fn keeps_no_segment(unprefixed: &[String], path: &str) -> bool {
+/// `.`), a path under a prefix of `unprefixed`, or a page that opted out.
+fn keeps_no_segment(unprefixed: &[String], routes: &Routes, path: &str) -> bool {
     let file = path
         .rsplit('/')
         .next()
         .is_some_and(|last| last.contains('.'));
-    file || unprefixed.iter().any(|prefix| {
-        let prefix = prefix.trim_end_matches('/');
-        prefix.is_empty()
-            || path == prefix
-            || path
-                .strip_prefix(prefix)
-                .is_some_and(|rest| rest.starts_with('/'))
-    })
+    file || routes.keeps_no_segment(path)
+        || unprefixed.iter().any(|prefix| {
+            let prefix = prefix.trim_end_matches('/');
+            prefix.is_empty()
+                || path == prefix
+                || path
+                    .strip_prefix(prefix)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        })
 }
 
 /// The locale a path named, for a page: `/fr/about` answers with `fr`, and
@@ -663,6 +746,8 @@ pub struct PathLocale {
     offered: Arc<[&'static str]>,
     /// The prefixes that keep no segment: [`NegotiatorConfig::unprefixed`].
     unprefixed: Arc<[String]>,
+    /// The localized and the opted-out page routes, from the hook.
+    routes: Routes,
 }
 
 impl PathLocale {
@@ -673,6 +758,7 @@ impl PathLocale {
             tag,
             offered: offered.into(),
             unprefixed: Arc::new([]),
+            routes: Routes::default(),
         }
     }
 
@@ -740,7 +826,7 @@ impl PathLocale {
         if self.offered.iter().any(|tag| same_tag(tag, first)) {
             return None;
         }
-        if keeps_no_segment(&self.unprefixed, &rooted) {
+        if keeps_no_segment(&self.unprefixed, &self.routes, &rooted) {
             return None;
         }
         Some(format!("{}{rest}", prefixed(self.tag, &rooted)))

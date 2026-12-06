@@ -390,6 +390,14 @@ pub fn expand(input: TokenStream2) -> TokenStream2 {
             .map(|row| row.template.as_str())
             .collect();
         let templates = templates.into_iter();
+        // A file keeps no segment by the hook's own rule, so it needs no row.
+        let kept: std::collections::BTreeSet<&str> = state
+            .rows
+            .iter()
+            .filter(|row| !row.localized && !is_file(&row.template))
+            .map(|row| row.template.as_str())
+            .collect();
+        let kept = kept.into_iter();
         quote! {
             /// Every route of this table that takes a locale segment,
             /// relative to the prefix `mount` is given. Hand it to the i18n
@@ -397,6 +405,12 @@ pub fn expand(input: TokenStream2) -> TokenStream2 {
             /// covers one of them.
             #[allow(dead_code)]
             pub const LOCALIZED_TEMPLATES: &[&str] = &[#(#templates),*];
+
+            /// Every route inside `unlocalized { .. }`, relative to the
+            /// same prefix. Hand it to the i18n plugin, so the hook gives
+            /// each the one URL its helper writes, with no redirect.
+            #[allow(dead_code)]
+            pub const UNLOCALIZED_TEMPLATES: &[&str] = &[#(#kept),*];
         }
     } else {
         TokenStream2::new()

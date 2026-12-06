@@ -59,6 +59,8 @@ fn an_opted_out_page_and_a_file_keep_their_one_path() {
 #[test]
 fn the_localized_templates_name_every_page_that_takes_a_segment() {
     assert_eq!(pages::LOCALIZED_TEMPLATES, ["/about", "/", "/users/{id}"]);
+    // The file route needs no row: the hook keeps files out on its own.
+    assert_eq!(pages::UNLOCALIZED_TEMPLATES, ["/healthz"]);
 }
 
 #[test]

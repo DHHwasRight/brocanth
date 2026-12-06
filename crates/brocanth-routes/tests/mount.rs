@@ -478,6 +478,7 @@ fn an_unlocalized_route_keeps_one_path() {
         localized::LOCALIZED_TEMPLATES,
         &["/", "/about", "/posts/{id}"]
     );
+    assert_eq!(localized::UNLOCALIZED_TEMPLATES, &["/healthz"]);
 }
 
 #[test]

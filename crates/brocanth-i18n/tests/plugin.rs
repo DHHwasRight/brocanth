@@ -804,6 +804,48 @@ fn a_kept_prefix_inside_a_parameter_covers_that_page() {
 }
 
 #[test]
+fn a_page_that_opted_out_keeps_its_one_url_with_no_redirect() {
+    // As `pages!("src/pages", localized)` emits them: `healthz.rs` and
+    // `users/me.rs` say `LOCALIZED = false`, `users/[id].rs` does not.
+    let app = routed_with(
+        NegotiatorConfig::default()
+            .with_localized(&["/", "/about", "/users/{id}", "/docs/{*rest}"])
+            .with_unlocalized(&["/healthz", "/users/me", "/status/{code}"]),
+    );
+    for kept in ["/healthz", "/users/me", "/status/503", "/healthz/"] {
+        let r = run_routed(&app, get(kept, &[]));
+        assert_eq!(r.status(), 200, "{kept} was redirected");
+    }
+    // The localized routes beside them still redirect, the more specific
+    // route winning as it does in the router.
+    for localized in ["/about", "/users/7", "/healthz/more", "/docs/a/b"] {
+        let r = run_routed(&app, get(localized, &[]));
+        assert_eq!(r.status(), 307, "{localized} was not redirected");
+    }
+    // `href` gives the opted-out page its one URL too.
+    let mut request = get("/fr/about", &[]);
+    let mut state = RequestState::new();
+    app.run(&mut request, &mut state, |_request, state| {
+        let fr = state.get::<PathLocale>().expect("a path locale");
+        assert_eq!(fr.href("/healthz"), "/healthz");
+        assert_eq!(fr.href("/users/me"), "/users/me");
+        assert_eq!(fr.href("/users/7"), "/fr/users/7");
+        Ok(http::Response::new(Vec::new().into()))
+    });
+}
+
+#[test]
+fn a_specific_localized_page_wins_over_an_opted_out_pattern() {
+    let app = routed_with(
+        NegotiatorConfig::default()
+            .with_localized(&["/users/me"])
+            .with_unlocalized(&["/users/{id}"]),
+    );
+    assert_eq!(run_routed(&app, get("/users/me", &[])).status(), 307);
+    assert_eq!(run_routed(&app, get("/users/7", &[])).status(), 200);
+}
+
+#[test]
 fn localized_routes_without_paths_stop_the_start() {
     let refused = start_error(NegotiatorConfig::default().with_localized(&["/about"]))
         .expect("helpers with a segment nothing answers");

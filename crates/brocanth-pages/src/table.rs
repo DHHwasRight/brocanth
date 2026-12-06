@@ -347,6 +347,11 @@ fn localized_templates(pages: &[Page]) -> TokenStream2 {
         .iter()
         .filter(|page| page.localized)
         .map(|page| &page.template);
+    // A file keeps no segment by the hook's own rule, so it needs no row.
+    let kept = pages
+        .iter()
+        .filter(|page| !page.localized && !is_file(&page.template))
+        .map(|page| &page.template);
     quote! {
         /// Every route of `src/pages` that takes a locale segment, read off
         /// the pages while this crate was compiled. Hand it to the i18n
@@ -354,6 +359,12 @@ fn localized_templates(pages: &[Page]) -> TokenStream2 {
         /// one of them.
         #[allow(dead_code)]
         pub const LOCALIZED_TEMPLATES: &[&str] = &[#(#templates),*];
+
+        /// Every page that opted out with `pub const LOCALIZED: bool =
+        /// false;`. Hand it to the i18n plugin, so the hook gives each the
+        /// one URL its helper writes, with no redirect.
+        #[allow(dead_code)]
+        pub const UNLOCALIZED_TEMPLATES: &[&str] = &[#(#kept),*];
     }
 }
 
@@ -658,11 +669,7 @@ fn is_localized(file: &syn::File, route_file: &str, template: &str) -> Result<bo
         };
         said = Some(value);
     }
-    let is_file = template
-        .rsplit('/')
-        .next()
-        .is_some_and(|last| last.contains('.'));
-    match (is_file, said) {
+    match (is_file(template), said) {
         (true, Some(true)) => Err(format!(
             "`{route_file}` says `LOCALIZED = true`, but `{template}` is a file, \
              and the i18n hook never gives a file a locale segment\n\
@@ -671,6 +678,15 @@ fn is_localized(file: &syn::File, route_file: &str, template: &str) -> Result<bo
         (true, _) => Ok(false),
         (false, said) => Ok(said.unwrap_or(true)),
     }
+}
+
+/// Whether a route is a file: its last segment has a `.`, the i18n hook's
+/// rule (U20 in `docs/i18n-urls.md`).
+fn is_file(template: &str) -> bool {
+    template
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| last.contains('.'))
 }
 
 /// The verbs a page answers, by parsing it.
@@ -912,6 +928,11 @@ mod tests {
         ]);
         assert!(
             out.contains(r#"pub const LOCALIZED_TEMPLATES : & [& str] = & ["/about"]"#),
+            "{out}"
+        );
+        // The hook learns the opt-out, so it does not redirect the page.
+        assert!(
+            out.contains(r#"pub const UNLOCALIZED_TEMPLATES : & [& str] = & ["/healthz"]"#),
             "{out}"
         );
         // Named once, so a binary crate does not call it never used.
