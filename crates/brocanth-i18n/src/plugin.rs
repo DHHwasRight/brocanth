@@ -19,8 +19,6 @@
 //! registers [`I18nHook`]: it runs the hook pipeline, and a hook in another
 //! crate (the `gtag` banner) needs the locale before the page is rendered.
 
-use std::marker::PhantomData;
-
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
 use brocanth::plugin_hooks::{
@@ -173,7 +171,7 @@ impl<L: Locales> HookSource for I18nHook<L> {
             Stamp::<L> {
                 vary_cookie: config.cookie.is_some(),
                 remember,
-                _locales: PhantomData,
+                negotiator: self.negotiator.clone(),
             },
         );
         Ok(())
@@ -300,7 +298,36 @@ struct Stamp<L> {
     vary_cookie: bool,
     /// The cookie a `?locale=` choice is written to, when `remember` is on.
     remember: Option<String>,
-    _locales: PhantomData<fn() -> L>,
+    /// For the `Location` rewrite: which paths keep no segment.
+    negotiator: Negotiator<L>,
+}
+
+impl<L: Locales> Stamp<L> {
+    /// A redirect to a bare path of this site, with `paths` on, goes to the
+    /// prefixed path at once: `/users/7` on a French request is
+    /// `/fr/users/7`, the URL the locale redirect would send the browser
+    /// to one round trip later. An absolute URL, a path that keeps no
+    /// segment (a kept prefix, a file) and a path with a segment already
+    /// stay as they are, by the rule of [`PathLocale::href`](crate::PathLocale::href).
+    fn localize_location(&self, head: &mut ResponseHead, locale: L) {
+        if !self.negotiator.config().paths || !head.status.is_redirection() {
+            return;
+        }
+        let Some(location) = head.headers.get(LOCATION).and_then(|v| v.to_str().ok()) else {
+            return;
+        };
+        // A relative reference (`edit`) resolves against the request's own
+        // path, which has the segment already.
+        if !location.starts_with('/') {
+            return;
+        }
+        let Some(target) = self.negotiator.path_locale(locale).localize(location) else {
+            return;
+        };
+        if let Ok(value) = HeaderValue::from_str(&target) {
+            head.headers.insert(LOCATION, value);
+        }
+    }
 }
 
 impl<L: Locales> ResponseHook for Stamp<L> {
@@ -311,9 +338,10 @@ impl<L: Locales> ResponseHook for Stamp<L> {
         _body: BodyShape<'_>,
         state: &mut RequestState,
     ) -> Result<(), PluginError> {
-        let Some(negotiated) = state.get::<Negotiated<L>>() else {
+        let Some(negotiated) = state.get::<Negotiated<L>>().copied() else {
             return Ok(());
         };
+        self.localize_location(head, negotiated.locale);
         // A handler that set its own language knows better: an English
         // legal notice served on a French page stays English.
         if !head.headers.contains_key(CONTENT_LANGUAGE) {

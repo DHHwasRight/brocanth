@@ -538,6 +538,85 @@ fn href_keeps_the_query_and_takes_a_relative_path_from_the_root() {
     assert_eq!(fr.alternates("/").len(), 3, "every locale, then x-default");
 }
 
+/// Runs one request whose handler answers `status` with `location`.
+fn redirected(
+    app: &App<Hooked, Hooks>,
+    mut request: Request,
+    status: u16,
+    location: &str,
+) -> String {
+    let mut state = RequestState::new();
+    let response = app.run(&mut request, &mut state, |_, _| {
+        Ok(http::Response::builder()
+            .status(status)
+            .header("location", location)
+            .body(Vec::new().into())
+            .expect("a response"))
+    });
+    response.headers()["location"]
+        .to_str()
+        .expect("ascii")
+        .to_string()
+}
+
+#[test]
+fn a_handlers_redirect_to_a_bare_path_keeps_the_locale_with_no_extra_hop() {
+    let app = routed_with(NegotiatorConfig::default().keep_unprefixed("/admin"));
+    let post =
+        |uri: &str, headers: &[(&str, &str)]| with_method(get(uri, headers), http::Method::POST);
+    // A form posted under a segment: the 303 lands in the same locale.
+    assert_eq!(
+        redirected(&app, post("/fr/users", &[]), 303, "/users/7"),
+        "/fr/users/7"
+    );
+    assert_eq!(
+        redirected(&app, post("/fr/users", &[]), 303, "/?saved=1"),
+        "/fr?saved=1"
+    );
+    // A form posted to the bare path: the locale the redirect would pick.
+    let r = redirected(
+        &app,
+        post("/users", &[("cookie", "locale=fr")]),
+        302,
+        "/users/7#top",
+    );
+    assert_eq!(r, "/fr/users/7#top");
+    let r = redirected(
+        &app,
+        get("/en/account", &[]),
+        307,
+        "/account/signin?next=%2Fen%2Fx",
+    );
+    assert_eq!(r, "/en/account/signin?next=%2Fen%2Fx");
+    // What keeps no segment stays as it is.
+    for kept in [
+        "/admin/users",
+        "/api/posts",
+        "/files/report.pdf",
+        "/en/about",
+        "https://example.com/about",
+        "//example.com/about",
+        "edit",
+    ] {
+        assert_eq!(
+            redirected(&app, post("/fr/users", &[]), 303, kept),
+            kept,
+            "{kept}"
+        );
+    }
+    // Only a redirect: a `201 Created` names a resource, not a page.
+    assert_eq!(
+        redirected(&app, post("/fr/users", &[]), 201, "/users/7"),
+        "/users/7"
+    );
+    // Without `paths`, a bare path is the page.
+    let app = hooked();
+    assert_eq!(
+        redirected(&app, post("/users", &[]), 303, "/users/7"),
+        "/users/7"
+    );
+}
+
 #[test]
 fn href_leaves_alone_a_path_that_keeps_no_segment() {
     // The admin's path, kept as a generated project keeps it, beside the
