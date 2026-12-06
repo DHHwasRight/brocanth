@@ -67,6 +67,10 @@ brocanth-config.workspace = true
 # `tests/collector.rs`: a beacon is a cross-site POST with no token, so the
 # collector must answer it before the CSRF hook refuses it.
 brocanth-middleware.workspace = true
+# `tests/collect.rs`: the `i18n` hook takes the locale segment off the path
+# before the page runs; the count keeps the URL the visitor saw. `plugin`
+# alone: no CLDR data.
+brocanth-i18n = { workspace = true, features = ["plugin"] }
 # `tests/scaffold.rs`: the module, generated into a project by the CLI's
 # own generator. A cycle through dev-dependencies, which cargo allows.
 brocanth-scaffold = { workspace = true, features = ["testing"] }

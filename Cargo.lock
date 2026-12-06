@@ -774,6 +774,7 @@ dependencies = [
  "brocanth-cli",
  "brocanth-config",
  "brocanth-db",
+ "brocanth-i18n",
  "brocanth-middleware",
  "brocanth-scaffold",
  "brocanth-test",

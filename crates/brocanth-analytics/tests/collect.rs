@@ -20,8 +20,8 @@ const FIREFOX: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 
 const SAFARI: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
 const ADDRESS: &str = "203.0.113.7";
 
-fn answer(content_type: &'static str, body: &'static [u8]) -> Handler<Base> {
-    Box::new(move |_cx: &mut RouteCx<'_, Base>| {
+fn answer<E>(content_type: &'static str, body: &'static [u8]) -> Handler<E> {
+    Box::new(move |_cx: &mut RouteCx<'_, E>| {
         Ok(http::Response::builder()
             .header("content-type", content_type)
             .body(Body::from(body.to_vec()))
@@ -351,4 +351,84 @@ fn rows_past_the_retention_are_deleted() {
     flush(&rig.recorder).unwrap();
     let paths: Vec<String> = rig.store.views().into_iter().map(|v| v.path).collect();
     assert_eq!(paths, ["/pricing"]);
+}
+
+/// Two locales, as a project's catalogs would name them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Lang {
+    En,
+    Fr,
+}
+
+impl brocanth_i18n::Locales for Lang {
+    const ALL: &'static [Self] = &[Lang::En, Lang::Fr];
+    const DEFAULT: Self = Lang::En;
+    fn tag(self) -> &'static str {
+        match self {
+            Lang::En => "en",
+            Lang::Fr => "fr",
+        }
+    }
+    fn parent(self) -> Option<Self> {
+        None
+    }
+}
+
+/// The `i18n` hook takes `/fr` off `/fr/pricing` before the page runs. The
+/// count is of the URL the visitor saw, as a beacon from a static site
+/// counts `location.pathname`: one row per locale. An exclusion names the
+/// route, so `/admin` keeps every locale out.
+#[test]
+fn a_page_under_a_locale_counts_the_url_the_visitor_saw() {
+    use brocanth::plugin_api::Plugin;
+    use brocanth_i18n::{I18nHook, NegotiatorConfig};
+
+    let store = Arc::new(MemoryStore::new());
+    let (_now, clock) = clock();
+    let analytics = Analytics::with_clock(config().exclude_path("/account"), store.clone(), clock);
+    let recorder = analytics.recorder();
+    // Analytics first, so the tie-break alone would not put it after the
+    // i18n hook: the count reads the client's URI whatever the order.
+    let app = AppBuilder::new()
+        .plugin_hooking(analytics)
+        .plugin_hooking(I18nHook::<Lang>::new(
+            NegotiatorConfig::default()
+                .with_paths(true)
+                .keep_unprefixed("/admin"),
+        ))
+        .build()
+        .expect("an application");
+    let mut table = Router::builder();
+    let html = "text/html";
+    table
+        .route("/pricing", Verb::Get, answer(html, b"<h1>Pricing</h1>"))
+        .unwrap();
+    table
+        .route("/account", Verb::Get, answer(html, b"<h1>Account</h1>"))
+        .unwrap();
+    table
+        .route("/admin/users", Verb::Get, answer(html, b"<h1>Users</h1>"))
+        .unwrap();
+    let client = TestClient::serving(app, table.build().unwrap());
+
+    client
+        .send(visit("/fr/pricing?utm_source=news", FIREFOX))
+        .assert_ok();
+    client.send(visit("/en/pricing", SAFARI)).assert_ok();
+    client.send(visit("/fr/account", FIREFOX)).assert_ok();
+    client.send(visit("/admin/users", FIREFOX)).assert_ok();
+    assert_eq!(flush(&recorder), Ok(2));
+    let mut seen: Vec<(String, String)> = store
+        .views()
+        .into_iter()
+        .map(|v| (v.path, v.query))
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            ("/en/pricing".to_string(), String::new()),
+            ("/fr/pricing".to_string(), "utm_source=news".to_string()),
+        ]
+    );
 }

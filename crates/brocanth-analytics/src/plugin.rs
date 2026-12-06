@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime};
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_context::{ContextBuilder, ProvidesContext};
 use brocanth::plugin_hooks::{
-    HookRegistrar, HookSource, OnRequest, Request, RequestHook, RequestState, Response,
+    ClientUri, HookRegistrar, HookSource, OnRequest, Request, RequestHook, RequestState, Response,
 };
 use brocanth::plugin_order::{Order, Phase};
 use brocanth::plugin_shutdown::ShutdownCx;
@@ -332,11 +332,20 @@ impl Count {
         if purpose.to_ascii_lowercase().contains("prefetch") {
             return None;
         }
+        // The URL the visitor saw, not the route that answered: the `i18n`
+        // hook takes `/fr` off `/fr/pricing` before the page runs, and
+        // `/fr/pricing` and `/en/pricing` are two pages to count, as a
+        // beacon counts `location.pathname`. An exclusion names the route,
+        // so it keeps every locale of it out.
+        let client = ClientUri::of(request, state);
+        if self.config.excludes(&clean_path(request.uri().path())) {
+            return None;
+        }
         let host = request
             .headers()
             .get(http::header::HOST)
             .and_then(|v| v.to_str().ok())
-            .or_else(|| request.uri().authority().map(|a| a.as_str()));
+            .or_else(|| client.authority().map(|a| a.as_str()));
         visit(
             &self.config,
             &self.recorder,
@@ -344,8 +353,8 @@ impl Count {
             state,
             Page {
                 site: self.recorder.site(),
-                path: request.uri().path(),
-                query: request.uri().query().unwrap_or(""),
+                path: client.path(),
+                query: client.query().unwrap_or(""),
                 referer: header(request, "referer"),
                 host,
             },

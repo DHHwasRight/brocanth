@@ -40,6 +40,17 @@ A request is a page view when all of these hold:
 The content-type rule already leaves out assets, JSON and redirects, so the
 module needs no list of asset paths.
 
+**The URL the visitor saw.** The stored path and query are the ones the
+client sent (`brocanth::plugin_hooks::ClientUri`), not the route that
+answered. With `i18n-routing`, the `i18n` hook takes `/fr` off
+`/fr/pricing` before the page runs; the count keeps `/fr/pricing`, so
+each locale of a page is its own row, as a beacon's `location.pathname`
+is. An `exclude` entry names the route (`/admin`, `/account`) and keeps
+every locale of it out. The hook needs no order against `i18n`:
+`after_dispatch` runs after every `before_dispatch`, so it always sees
+the rewritten request and the recorded client URI (2026-12-06,
+docs/i18n-urls.md U18).
+
 **dp-swap partials count.** A navigation through dp-swap is a GET with
 `DP-Partial` that replaces a full page load. Each navigation is one request,
 either full or partial, so counting both counts each navigation once.
