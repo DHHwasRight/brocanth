@@ -946,7 +946,7 @@ impl FileRoutes {
         if !config.thumbnails {
             return Err(refuse(404, "this application serves no thumbnail"));
         }
-        let bad = |e: StorageError| refuse(400, &e.to_string());
+        let bad = |e: brocanth_image::ImageError| refuse(400, &e.to_string());
         let size = VariantSpec::parse(size).map_err(bad)?;
         let format = format.map(VariantFormat::parse).transpose().map_err(bad)?;
         let quality = quality.map(Quality::parse).transpose().map_err(bad)?;

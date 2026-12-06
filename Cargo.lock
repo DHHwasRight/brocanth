@@ -1196,6 +1196,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "brocanth-image"
+version = "0.1.0"
+dependencies = [
+ "brocanth-image",
+ "image",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "brocanth-input"
 version = "0.1.0"
 dependencies = [
@@ -1685,6 +1695,7 @@ dependencies = [
  "brocanth-admin",
  "brocanth-cli",
  "brocanth-db",
+ "brocanth-image",
  "brocanth-input",
  "brocanth-middleware",
  "brocanth-policy",

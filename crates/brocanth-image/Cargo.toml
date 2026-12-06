@@ -1,0 +1,46 @@
+[package]
+name = "brocanth-image"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Image variants for brocanth: a size specification with no codec, and behind a feature the render and the renderer (permits, single flight, deadline)."
+readme = "README.md"
+
+[dependencies]
+thiserror = "2"
+
+# The image codecs, and the reason they are optional is §8.2: a feature that
+# is off must mean the code is absent. `image` pulls png, jpeg, gif and webp
+# decoders, a wide parsing surface, and a project that only parses a size
+# (the CLI, a store with no thumbnails) must not link a PNG decoder. Default
+# features are off for the same reason: four formats, not twelve, and no
+# rayon, because a library must not start a thread pool.
+image = { version = "0.25", default-features = false, features = [
+    "png",
+    "jpeg",
+    "gif",
+    "webp",
+], optional = true }
+
+# The renderer runs a render on Tokio's blocking pool (`rt`), holds its
+# permits and its flights (`sync`), and bounds its wait and its deadline
+# (`time`) (`docs/image-variants.md` D118). No reactor and no thread of
+# its own: the application's runtime does the work. Outside a runtime a
+# render runs in place.
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }
+
+[dev-dependencies]
+# This crate with the codecs on, so `cargo test -p brocanth-image` runs the
+# render and renderer tests.
+brocanth-image = { path = ".", features = ["codecs"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[features]
+default = []
+# The pixels: `render`, `Renderer`. Off, the crate is the spec alone.
+codecs = ["dep:image", "dep:tokio"]
+
+[lints.rust]
+missing_docs = "warn"

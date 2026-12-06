@@ -154,3 +154,22 @@ impl StorageError {
         }
     }
 }
+
+/// A spec, a render or the renderer failed: the same variant, and the same
+/// message, as before the render moved to `brocanth-image` (D139). A
+/// render that stopped with no outcome is a failure of this process, so it
+/// is a [`StorageError::Backend`].
+impl From<brocanth_image::ImageError> for StorageError {
+    fn from(e: brocanth_image::ImageError) -> Self {
+        use brocanth_image::ImageError as E;
+        match e {
+            E::InvalidSpec(reason) => Self::InvalidSpec(reason),
+            E::NotAnImage => Self::NotAnImage,
+            E::ImageTooLarge { width, height } => Self::ImageTooLarge { width, height },
+            E::Codec(reason) => Self::Image(reason),
+            E::Busy { retry_after } => Self::Busy { retry_after },
+            E::VariantTooLarge { limit } => Self::VariantTooLarge { limit },
+            other => Self::Backend(other.to_string()),
+        }
+    }
+}

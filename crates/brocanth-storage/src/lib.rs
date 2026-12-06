@@ -64,7 +64,8 @@
 //!
 //! # Features
 //!
-//! `variants` pulls in `image` and nothing else does. With it off, a size
+//! `variants` pulls in `image`, through `brocanth-image/codecs`, and nothing
+//! else does. With it off, a size
 //! specification still parses ([`VariantSpec`]) and a cached variant is still
 //! served ([`Storage::get_variant`]); only the resizing is gone. §8.2 asks
 //! that a feature which is off means the code is absent, and four image
@@ -181,21 +182,11 @@ pub use variants::{
     Renderer, Variant, MAX_VARIANT_BYTES,
 };
 
-/// The largest width or height a *source* image may declare before this crate
-/// refuses to decode it.
-///
-/// Checked against the image header, not against the decoded result. Lives
-/// here rather than in the `variants` module so the number is documented, and
-/// enforceable by a caller, in a build with no image codecs in it.
-pub const MAX_SOURCE_DIM: u32 = 20_000;
-
-/// The largest pixel count a *source* image may declare: fifty megapixels.
-///
-/// A fifty kilobyte PNG can declare 40 000 by 40 000, which decodes to 6.4
-/// gigabytes. The declaration is refused from the header, before the decoder
-/// is reached. Above fifty megapixels, serving a thumbnail is not the job the
-/// application thought it was doing.
-pub const MAX_SOURCE_PIXELS: u64 = 50_000_000;
+/// The largest width or height a *source* image may declare before it is
+/// refused, and the largest pixel count: `brocanth_image`'s, checked
+/// against the image header, before a pixel is decoded. Here too, so the
+/// numbers are enforceable by a caller in a build with no codec in it.
+pub use brocanth_image::{MAX_SOURCE_DIM, MAX_SOURCE_PIXELS};
 
 /// The largest *source* a thumbnail is rendered from: sixty-four
 /// mebibytes.

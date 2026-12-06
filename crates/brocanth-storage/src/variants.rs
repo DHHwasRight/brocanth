@@ -1,5 +1,10 @@
-//! Deriving an image variant, which is the only part of this crate that needs
-//! a codec.
+//! Deriving an image variant of a stored object: read from the cache, or
+//! rendered by `brocanth-image` and cached in the object's store.
+//!
+//! The pixels and the renderer live in `brocanth-image`, which knows no
+//! store (`docs/image-variants.md` D108); this module reads the source,
+//! caches the result, and re-exports what callers name at the paths they
+//! always had.
 //!
 //! Behind the `variants` feature, and §8.2 is the reason rather than taste:
 //! "a feature that is off must mean the code is absent". `image` brings PNG,
@@ -18,10 +23,10 @@
 //! 1. The media type is sniffed from the magic bytes. A non-image never
 //!    reaches a decoder.
 //! 2. The *header* is read for the declared dimensions and they are checked
-//!    against [`MAX_SOURCE_DIM`] and
+//!    against [`MAX_SOURCE_DIM`](crate::MAX_SOURCE_DIM) and
 //!    [`MAX_SOURCE_PIXELS`]. This is a header
 //!    parse; nothing is decoded.
-//! 3. Only then is the image decoded, and `image`'s own [`Limits`] are set as
+//! 3. Only then is the image decoded, and `image`'s own `Limits` are set as
 //!    well, so a file that lies in its header is stopped by the decoder's
 //!    allocator budget instead.
 //!
@@ -42,8 +47,8 @@
 //! # Off the reactor, a few at a time, for a bounded time
 //!
 //! A decode of a large source and its resize take tens or hundreds of
-//! milliseconds of CPU and up to [`MAX_DECODE_ALLOC`] bytes. The renderer
-//! runs [`render`] on Tokio's blocking pool, so a request thread never waits
+//! milliseconds of CPU and up to [`MAX_DECODE_ALLOC`](brocanth_image::render::MAX_DECODE_ALLOC) bytes. The renderer
+//! runs the render on Tokio's blocking pool, so a request thread never waits
 //! on it, under weighted permits ([`RenderLimits::max_renders`], 4): a
 //! burst of cold thumbnails waits its turn instead of taking every blocking
 //! thread and gigabytes of memory. A turn that does not come within
@@ -77,44 +82,19 @@
 //! [`RENDER_REVISION`](crate::spec::RENDER_REVISION), which the stores
 //! and the ETag carry in the cache name (D117).
 
-use image::imageops::FilterType;
-use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Limits};
-use std::collections::HashMap;
-use std::io::Cursor;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
-
-use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
+use std::sync::Arc;
 
 use crate::error::StorageError;
 use crate::key::ObjectKey;
 use crate::meta::ContentType;
-use crate::spec::{CropAnchor, VariantFormat, VariantMode, VariantSpec};
+use crate::spec::VariantSpec;
 use crate::storage::Storage;
-use crate::{MAX_SOURCE_BYTES, MAX_SOURCE_DIM, MAX_SOURCE_PIXELS};
+use crate::{MAX_SOURCE_BYTES, MAX_SOURCE_PIXELS};
 
-/// How many bytes the decoder may allocate: 256 MiB.
-const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
-
-/// How many renders run at once, in this process, by default: the
-/// permits of [`RenderLimits::default`]. Each may hold up to
-/// [`MAX_DECODE_ALLOC`] bytes, so this also bounds the memory renders take.
-pub const MAX_CONCURRENT_RENDERS: usize = 4;
-
-/// The quality a derived JPEG is encoded at when the spec names none.
-const JPEG_QUALITY: u8 = 82;
-
-/// The largest encoded variant: 8 MiB (`docs/image-variants.md` D119).
-/// Past it the render fails with [`StorageError::VariantTooLarge`] and
-/// nothing is cached, so a 4096 x 4096 PNG of noise cannot fill a store.
-pub const MAX_VARIANT_BYTES: u64 = 8 * 1024 * 1024;
-
-/// The largest colour profile a variant carries. A real one is a few
-/// kilobytes, a large LUT profile under one megabyte; a larger one is
-/// dropped, so a source cannot make every variant of it heavy.
-const MAX_ICC_BYTES: usize = 1024 * 1024;
+pub use brocanth_image::renderer::{
+    RenderLimits, DEFAULT_RENDER_DEADLINE, DEFAULT_RENDER_WAIT, MAX_CONCURRENT_RENDERS, RETRY_AFTER,
+};
+pub use brocanth_image::MAX_VARIANT_BYTES;
 
 /// A derived image and what to serve it as.
 #[derive(Clone, Debug)]
@@ -123,6 +103,16 @@ pub struct Variant {
     pub bytes: Vec<u8>,
     /// `image/jpeg`, `image/png` or `image/webp`. Always inline-safe.
     pub content_type: ContentType,
+}
+
+impl From<brocanth_image::Rendered> for Variant {
+    fn from(rendered: brocanth_image::Rendered) -> Self {
+        Self {
+            content_type: ContentType::parse(rendered.format.media_type())
+                .expect("a literal media type"),
+            bytes: rendered.bytes,
+        }
+    }
 }
 
 /// Reads a variant from the cache, or renders it and caches it.
@@ -227,264 +217,18 @@ pub(crate) fn render_capped(
     max_pixels: u64,
     max_output: u64,
 ) -> Result<Variant, StorageError> {
-    let max_pixels = max_pixels.min(MAX_SOURCE_PIXELS);
-    let declared = ContentType::sniff(source).ok_or(StorageError::NotAnImage)?;
-    if !declared.is_image() {
-        return Err(StorageError::NotAnImage);
-    }
-    let failed = |e: image::ImageError| StorageError::Image(e.to_string());
-
-    // Step one: the header only. Making the decoder parses the header and
-    // stops; it does not decode a pixel, so a bomb is refused for the price
-    // of reading a few dozen bytes.
-    let mut decoder = ImageReader::new(Cursor::new(source))
-        .with_guessed_format()
-        .map_err(|e| StorageError::Image(e.to_string()))?
-        .into_decoder()
-        .map_err(failed)?;
-    let (width, height) = decoder.dimensions();
-    if width > MAX_SOURCE_DIM
-        || height > MAX_SOURCE_DIM
-        || u64::from(width) * u64::from(height) > max_pixels
-    {
-        return Err(StorageError::ImageTooLarge { width, height });
-    }
-
-    // Step two: the decoder's own budget, because a header can lie and a
-    // truncated stream can claim to be small. `ImageReader::decode` checks
-    // the buffer against the budget the same way.
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_SOURCE_DIM);
-    limits.max_image_height = Some(MAX_SOURCE_DIM);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC);
-    decoder.set_limits(limits.clone()).map_err(failed)?;
-    limits.reserve(decoder.total_bytes()).map_err(failed)?;
-
-    // The orientation and the colour profile, from the metadata, before the
-    // pixels. A broken EXIF block is no orientation, and a broken profile
-    // is no profile: neither is a reason to refuse the image.
-    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
-    let icc = decoder
-        .icc_profile()
-        .ok()
-        .flatten()
-        .filter(|icc| !icc.is_empty() && icc.len() <= MAX_ICC_BYTES);
-
-    // Step three: decode (the first frame of an animation), then turn the
-    // pixels upright, which may swap the width and the height (D115).
-    let mut image = DynamicImage::from_decoder(decoder).map_err(failed)?;
-    image.apply_orientation(orientation);
-
-    let resized = resize(&image, spec);
-    encode(&resized, spec, icc, max_output)
+    Ok(brocanth_image::render_capped(source, spec, max_pixels, max_output)?.into())
 }
 
-fn resize(image: &DynamicImage, spec: VariantSpec) -> DynamicImage {
-    // Lanczos3 because a thumbnail is computed once and looked at many times,
-    // so the extra milliseconds buy quality on every later request.
-    const FILTER: FilterType = FilterType::Lanczos3;
-    let (sw, sh) = (image.width().max(1), image.height().max(1));
-    match spec.mode() {
-        VariantMode::Fit => image.resize(spec.width(), spec.height(), FILTER),
-        VariantMode::Scale => {
-            let (w, h) = if spec.width() == 0 {
-                let w = scale_dim(sw, spec.height(), sh);
-                (w, spec.height())
-            } else {
-                let h = scale_dim(sh, spec.width(), sw);
-                (spec.width(), h)
-            };
-            image.resize_exact(w, h, FILTER)
-        }
-        VariantMode::Crop(anchor) => {
-            let (tw, th) = (spec.width(), spec.height());
-            // Cover the target box on both axes, then take the window the
-            // anchor asks for. `resize_to_fill` is exactly this with a centred
-            // window, so the centre case defers to it.
-            if anchor == CropAnchor::Centre {
-                return image.resize_to_fill(tw, th, FILTER);
-            }
-            let scale = f64::from(tw) / f64::from(sw);
-            let scale = scale.max(f64::from(th) / f64::from(sh));
-            let cw = ((f64::from(sw) * scale).ceil() as u32).max(tw);
-            let ch = ((f64::from(sh) * scale).ceil() as u32).max(th);
-            let covered = image.resize_exact(cw, ch, FILTER);
-            let x = (cw.saturating_sub(tw)) / 2;
-            let y = match anchor {
-                CropAnchor::Top => 0,
-                CropAnchor::Bottom => ch.saturating_sub(th),
-                CropAnchor::Centre => (ch.saturating_sub(th)) / 2,
-            };
-            covered.crop_imm(x, y, tw, th)
-        }
-    }
-}
-
-/// `source * target / other`, rounded, and never zero: a one pixel wide image
-/// is still an image, a zero pixel wide one is a decoder error.
-fn scale_dim(source: u32, target: u32, other: u32) -> u32 {
-    let other = u64::from(other.max(1));
-    let value = (u64::from(source) * u64::from(target) + other / 2) / other;
-    (value.max(1).min(u64::from(MAX_SOURCE_DIM))) as u32
-}
-
-/// Encodes in the format the spec names, or JPEG for an opaque image and
-/// PNG for one with alpha when it names none.
+/// The renders of a process, with what a store adds: read the source,
+/// cache the variant (`docs/image-variants.md` D118, D137).
 ///
-/// JPEG drops the alpha channel and takes the spec's quality (82 by
-/// default). PNG and WebP are lossless, so they take no quality; WebP is
-/// written from 8-bit RGB or RGBA, the two layouts its encoder takes.
-///
-/// The ICC profile of the source goes with the pixels (D116). Nothing
-/// else does: no EXIF (it holds the GPS position and the camera serial),
-/// no XMP, no comment. The encoders write none of it unless asked, and
-/// this asks for none.
-///
-/// The bytes go to a writer that stops at `max_output`, so a variant past
-/// the cap costs no more memory than the cap.
-fn encode(
-    image: &DynamicImage,
-    spec: VariantSpec,
-    icc: Option<Vec<u8>>,
-    max_output: u64,
-) -> Result<Variant, StorageError> {
-    let format = spec.format().unwrap_or(if image.color().has_alpha() {
-        VariantFormat::Png
-    } else {
-        VariantFormat::Jpeg
-    });
-    let mut out = Capped::new(max_output);
-    let result = match format {
-        VariantFormat::Jpeg => {
-            let quality = spec.quality().map_or(JPEG_QUALITY, |q| q.get());
-            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality);
-            with_icc(&mut encoder, icc);
-            DynamicImage::ImageRgb8(image.to_rgb8()).write_with_encoder(encoder)
-        }
-        VariantFormat::Png => {
-            let mut encoder = image::codecs::png::PngEncoder::new(&mut out);
-            with_icc(&mut encoder, icc);
-            image.write_with_encoder(encoder)
-        }
-        VariantFormat::WebP => {
-            let layout = if image.color().has_alpha() {
-                DynamicImage::ImageRgba8(image.to_rgba8())
-            } else {
-                DynamicImage::ImageRgb8(image.to_rgb8())
-            };
-            let mut encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut out);
-            with_icc(&mut encoder, icc);
-            layout.write_with_encoder(encoder)
-        }
-    };
-    if out.over {
-        return Err(StorageError::VariantTooLarge { limit: max_output });
-    }
-    result.map_err(|e| StorageError::Image(e.to_string()))?;
-    Ok(Variant {
-        bytes: out.bytes,
-        content_type: ContentType::parse(format.media_type()).expect("a literal media type"),
-    })
-}
-
-/// Gives the encoder the source's colour profile. Each of the three takes
-/// one, so the `Err` arm is for a later encoder that does not.
-fn with_icc(encoder: &mut impl ImageEncoder, icc: Option<Vec<u8>>) {
-    if let Some(icc) = icc {
-        let _ = encoder.set_icc_profile(icc);
-    }
-}
-
-/// A `Vec` that refuses to grow past a cap: the write that would cross it
-/// fails, and `over` says why.
-struct Capped {
-    bytes: Vec<u8>,
-    cap: u64,
-    over: bool,
-}
-
-impl Capped {
-    fn new(cap: u64) -> Self {
-        Self {
-            bytes: Vec::new(),
-            cap,
-            over: false,
-        }
-    }
-}
-
-impl std::io::Write for Capped {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if self.bytes.len() as u64 + buf.len() as u64 > self.cap {
-            self.over = true;
-            return Err(std::io::Error::other("the variant is past the output cap"));
-        }
-        self.bytes.extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------------
-// The renderer (`docs/image-variants.md` D118)
-// ---------------------------------------------------------------------------
-
-/// How long a request waits for a render permit by default: 10 seconds.
-pub const DEFAULT_RENDER_WAIT: Duration = Duration::from_secs(10);
-
-/// How long a request waits for its variant in all by default: 20 seconds.
-pub const DEFAULT_RENDER_DEADLINE: Duration = Duration::from_secs(20);
-
-/// What a busy answer tells the client to wait: `Retry-After: 5`.
-pub const RETRY_AFTER: Duration = Duration::from_secs(5);
-
-/// How long a source that failed to decode is not tried again: 10 minutes.
-const NEGATIVE_TTL: Duration = Duration::from_secs(600);
-
-/// The most sources the negative cache holds. Past it, the expired ones
-/// go; when none has expired, all go.
-const NEGATIVE_ENTRIES: usize = 1024;
-
-/// What bounds the renders of one process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct RenderLimits {
-    /// The permits: a JPEG, PNG or WebP render takes one. Each render may
-    /// hold up to 256 MiB of decode budget, so this bounds the memory too.
-    /// [`MAX_CONCURRENT_RENDERS`] (4) by default; 0 is taken as 1.
-    pub max_renders: u32,
-    /// How long a render waits for its permits before the request gets a
-    /// busy answer (a 503 with `Retry-After` on the routes). 10 seconds.
-    pub render_wait: Duration,
-    /// How long a request waits for its variant in all. Past it, the
-    /// request gets a busy answer and the render goes on in the
-    /// background, then caches. A CPU task on the blocking pool cannot be
-    /// stopped, so this frees the request, not the CPU; the permits bound
-    /// the CPU. 20 seconds.
-    pub deadline: Duration,
-}
-
-impl Default for RenderLimits {
-    fn default() -> Self {
-        Self {
-            max_renders: MAX_CONCURRENT_RENDERS as u32,
-            render_wait: DEFAULT_RENDER_WAIT,
-            deadline: DEFAULT_RENDER_DEADLINE,
-        }
-    }
-}
-
-/// The renders of a process: weighted permits, a bounded wait, one render
-/// per variant in flight, a short memory of sources that failed to
-/// decode, and a deadline (`docs/image-variants.md` D118).
-///
-/// Shared by clone: every clone holds the same permits.
-/// [`Renderer::shared`] is the process-wide one with the default limits;
-/// the file routes take it unless [`RoutesConfig::renderer`] names
-/// another. Give every set of routes of one process the same renderer, or
-/// each brings its own permits.
+/// A handle on a [`brocanth_image::Renderer`]: every clone, and the image
+/// renderer it came from ([`Renderer::image`], `From`), holds the same
+/// permits (D139). [`Renderer::shared`] is the process-wide one with the
+/// default limits; the file routes take it unless
+/// [`RoutesConfig::renderer`] names another. Give every set of routes of
+/// one process the same renderer, or each brings its own permits.
 ///
 /// [`RoutesConfig::renderer`]: crate::routes::RoutesConfig::renderer
 ///
@@ -493,70 +237,37 @@ impl Default for RenderLimits {
 /// not stop it: it ends, caches its variant, and wakes every request that
 /// waits for the same variant. Outside a runtime there is no task and no
 /// clock: a render runs in place, under the permits, with no deadline.
-#[derive(Clone)]
-pub struct Renderer {
-    inner: Arc<Shared>,
-}
-
-struct Shared {
-    limits: RenderLimits,
-    permits: Arc<Semaphore>,
-    /// The renders in flight, by object and spec. A request for one of
-    /// them waits for its outcome instead of rendering again.
-    flights: Mutex<HashMap<(ObjectKey, VariantSpec), Flight>>,
-    /// The sources that failed to decode, with when and why.
-    failed: Mutex<HashMap<ObjectKey, (Instant, String)>>,
-    /// How many renders started, for the tests.
-    started: AtomicU64,
-}
-
-type Outcome = Result<Variant, StorageError>;
-
-/// A render in flight: its outcome, once it is there.
-type Flight = watch::Receiver<Option<Outcome>>;
+#[derive(Clone, Default)]
+pub struct Renderer(brocanth_image::Renderer);
 
 impl Renderer {
     /// A renderer with its own permits.
     pub fn new(limits: RenderLimits) -> Self {
-        let limits = RenderLimits {
-            max_renders: limits.max_renders.max(1),
-            ..limits
-        };
-        Self {
-            inner: Arc::new(Shared {
-                limits,
-                permits: Arc::new(Semaphore::new(limits.max_renders as usize)),
-                flights: Mutex::default(),
-                failed: Mutex::default(),
-                started: AtomicU64::new(0),
-            }),
-        }
+        Self(brocanth_image::Renderer::new(limits))
     }
 
     /// The process-wide renderer, with the default limits. Every call
-    /// answers a clone of the same one.
+    /// answers a clone of the same one: the same as
+    /// [`brocanth_image::Renderer::shared`].
     pub fn shared() -> Self {
-        static SHARED: OnceLock<Renderer> = OnceLock::new();
-        SHARED
-            .get_or_init(|| Renderer::new(RenderLimits::default()))
-            .clone()
+        Self(brocanth_image::Renderer::shared())
     }
 
     /// The limits this renderer holds to.
     pub fn limits(&self) -> RenderLimits {
-        self.inner.limits
+        self.0.limits()
     }
 
     /// How many renders this renderer started. A render that waited for
     /// another's outcome is not one.
     pub fn renders_started(&self) -> u64 {
-        self.inner.started.load(Ordering::Relaxed)
+        self.0.renders_started()
     }
 
-    /// The permits a render of `spec` takes. Every format today takes one;
-    /// the weight is there for an encoder that costs more (AVIF, phase 4).
-    fn weight(&self, _spec: VariantSpec) -> u32 {
-        1
+    /// The image renderer under this handle, with the same permits: for a
+    /// render with no store, such as an asset image.
+    pub fn image(&self) -> &brocanth_image::Renderer {
+        &self.0
     }
 
     /// The variant from the cache, or rendered once for every request that
@@ -572,40 +283,14 @@ impl Renderer {
         if let Some(variant) = cached(store.as_ref(), &key, spec).await? {
             return Ok(variant);
         }
-        self.failed_before(&key)?;
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return self
-                .render_and_cache(store.as_ref(), key, spec, max_pixels, max_output)
-                .await;
-        };
-        let outcome = {
-            let mut flights = lock(&self.inner.flights);
-            match flights.get(&(key, spec)) {
-                Some(waiting) => waiting.clone(),
-                None => {
-                    let (done, outcome) = watch::channel(None);
-                    flights.insert((key, spec), outcome.clone());
-                    let this = self.clone();
-                    runtime.spawn(async move {
-                        let result = this
-                            .render_and_cache(store.as_ref(), key, spec, max_pixels, max_output)
-                            .await;
-                        // The outcome first, then the entry out of the
-                        // map: a request that comes between the two finds
-                        // the outcome ready.
-                        let _ = done.send(Some(result));
-                        lock(&this.inner.flights).remove(&(key, spec));
-                    });
-                    outcome
-                }
-            }
-        };
-        match tokio::time::timeout(self.inner.limits.deadline, settled(outcome)).await {
-            Ok(result) => result,
-            Err(_) => Err(StorageError::Busy {
-                retry_after: RETRY_AFTER,
-            }),
-        }
+        self.0.failed_before(key.as_bytes())?;
+        let this = self.clone();
+        self.0
+            .flight(*key.as_bytes(), spec, async move {
+                this.render_and_cache(store.as_ref(), key, spec, max_pixels, max_output)
+                    .await
+            })
+            .await
     }
 
     /// [`Renderer::derive`] over a borrowed store: the permits, their wait
@@ -622,7 +307,7 @@ impl Renderer {
         if let Some(variant) = cached(store, &key, spec).await? {
             return Ok(variant);
         }
-        self.failed_before(&key)?;
+        self.0.failed_before(key.as_bytes())?;
         self.render_and_cache(store, key, spec, max_pixels, max_output)
             .await
     }
@@ -648,54 +333,30 @@ impl Renderer {
         }
         // The permits before the read: a burst of requests that wait holds
         // no source bytes.
-        let permit = self.permit(self.weight(spec)).await?;
+        let permit = self.0.permit(spec).await?;
         let source = store.get(&key).await?;
-        self.inner.started.fetch_add(1, Ordering::Relaxed);
-        let rendered = crate::local::offload(move || {
-            let _permit = permit;
-            render_capped(&source, spec, max_pixels, max_output)
-        })
-        .await;
-        let variant = match rendered {
-            Ok(variant) => variant,
-            Err(StorageError::Image(reason)) => {
-                self.remember_failure(key, &reason);
-                return Err(StorageError::Image(reason));
-            }
-            Err(e) => return Err(e),
-        };
+        let variant: Variant = self
+            .0
+            .render_under(
+                permit,
+                *key.as_bytes(),
+                source,
+                spec,
+                max_pixels,
+                max_output,
+            )
+            .await?
+            .into();
         // A variant that the store failed to keep is still the variant:
         // serve it, and the next request renders again (D118, §6).
         let _ = store.put_variant(&key, spec, &variant.bytes).await;
         Ok(variant)
     }
 
-    /// `weight` permits, within the render wait. Outside a runtime there
-    /// is no clock, so it waits for as long as it takes.
-    async fn permit(&self, weight: u32) -> Result<OwnedSemaphorePermit, StorageError> {
-        let weight = weight.min(self.inner.limits.max_renders);
-        let permits = Arc::clone(&self.inner.permits);
-        let closed = |_| StorageError::backend("the render permits are closed");
-        if let Ok(permit) = Arc::clone(&permits).try_acquire_many_owned(weight) {
-            return Ok(permit);
-        }
-        let turn = permits.acquire_many_owned(weight);
-        if tokio::runtime::Handle::try_current().is_ok() {
-            match tokio::time::timeout(self.inner.limits.render_wait, turn).await {
-                Ok(permit) => permit.map_err(closed),
-                Err(_) => Err(StorageError::Busy {
-                    retry_after: RETRY_AFTER,
-                }),
-            }
-        } else {
-            turn.await.map_err(closed)
-        }
-    }
-
     /// Whether `other` is this renderer: the same permits.
     #[cfg(test)]
     pub(crate) fn is(&self, other: &Renderer) -> bool {
-        Arc::ptr_eq(&self.inner, &other.inner)
+        self.0.same(&other.0)
     }
 
     /// Runs `work` on the blocking pool under `weight` permits, as a render
@@ -706,62 +367,20 @@ impl Renderer {
         weight: u32,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<T, StorageError> {
-        let permit = self.permit(weight).await?;
-        crate::local::offload(move || {
-            let _permit = permit;
-            Ok(work())
-        })
-        .await
-    }
-
-    /// The error of a source that failed to decode within the negative
-    /// TTL: the same answer, and no read and no decode.
-    fn failed_before(&self, key: &ObjectKey) -> Result<(), StorageError> {
-        let failed = lock(&self.inner.failed);
-        match failed.get(key) {
-            Some((at, reason)) if at.elapsed() < NEGATIVE_TTL => {
-                Err(StorageError::Image(reason.clone()))
-            }
-            _ => Ok(()),
-        }
-    }
-
-    fn remember_failure(&self, key: ObjectKey, reason: &str) {
-        let mut failed = lock(&self.inner.failed);
-        if failed.len() >= NEGATIVE_ENTRIES {
-            failed.retain(|_, (at, _)| at.elapsed() < NEGATIVE_TTL);
-            if failed.len() >= NEGATIVE_ENTRIES {
-                failed.clear();
-            }
-        }
-        failed.insert(key, (Instant::now(), reason.to_string()));
+        Ok(self.0.run_weighted(weight, work).await?)
     }
 }
 
-impl Default for Renderer {
-    /// [`Renderer::shared`].
-    fn default() -> Self {
-        Self::shared()
+impl From<brocanth_image::Renderer> for Renderer {
+    /// A handle with the same permits.
+    fn from(renderer: brocanth_image::Renderer) -> Self {
+        Self(renderer)
     }
 }
 
 impl std::fmt::Debug for Renderer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Renderer")
-            .field("limits", &self.inner.limits)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The outcome of a flight, once it is there.
-async fn settled(mut outcome: Flight) -> Outcome {
-    match outcome.wait_for(Option::is_some).await {
-        Ok(done) => done.clone().expect("waited for an outcome"),
-        // The task ended without an outcome: a panic in the render.
-        Err(_) => Err(StorageError::backend(
-            "a render stopped before its end\n\
-             help: this is a panic in the image code or a runtime shutting down; see the log above",
-        )),
+        self.0.fmt(f)
     }
 }
 
@@ -780,10 +399,4 @@ async fn cached(
             content_type,
         }
     }))
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

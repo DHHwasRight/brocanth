@@ -53,18 +53,14 @@ object_store = { version = "0.14.2", default-features = false, optional = true }
 # `s3`, `gcs` or `azure`: the disk code polls a stream by hand.
 futures-util = { version = "0.3", default-features = false, features = ["std"], optional = true }
 
-# The image codecs, and the reason they are optional is §8.2: a feature that is
-# off must mean the code is absent. `image` pulls png, jpeg, gif and webp
-# decoders — hundreds of kilobytes and a wide parsing surface — and an
-# application that stores PDFs must not link a PNG decoder. Default features
-# are off for the same reason: we take four formats, not twelve, and no rayon,
-# because a storage plugin must not start a thread pool.
-image = { version = "0.25", default-features = false, features = [
-    "png",
-    "jpeg",
-    "gif",
-    "webp",
-], optional = true }
+# The size specification, always: a route parses `?thumb=` and a store
+# names a cached variant with no codec in the tree. The pixels (`image`,
+# four decoders pointed at bytes a stranger uploaded) and the renderer come
+# with `brocanth-image/codecs`, behind `variants` only (§8.2: a feature that
+# is off means the code is absent). `docs/image-variants.md` D108 is why
+# they live in a crate of their own: an asset image needs pixels and no
+# store.
+brocanth-image = { workspace = true }
 
 # The Postgres backend, optional for the same reason the codecs are. A SQL
 # driver, a connection pool, a TLS stack and a reactor is the largest tree in
@@ -86,9 +82,9 @@ sqlx = { version = "0.9", default-features = false, features = [
 # there too. A reactor thread that waits on a disk or a decoder stops every
 # other request it holds. Only `rt`: no reactor, no timer, no thread of its
 # own; the application's runtime does the work. Outside a runtime the calls
-# run in place, so the tests in `src/rt.rs` need none. `variants` adds `sync`
-# for the permits and the flights of the renderer, and `time` for its wait
-# and its deadline (`docs/image-variants.md` D118). Optional, behind the
+# run in place, so the tests in `src/rt.rs` need none. The renderer's
+# permits, flights and clocks are `brocanth-image`'s (`docs/image-variants.md`
+# D118). Optional, behind the
 # default `runtime` feature, so that the CLI, which links this crate for its
 # scaffold module alone, links no Tokio (`brocanth-cli/tests/lean.rs`).
 tokio = { version = "1", default-features = false, features = ["rt"], optional = true }
@@ -141,6 +137,10 @@ serde_json = { version = "1", optional = true }
 # dev-dependency cannot be optional, and one declared here would be compiled by
 # every `cargo test` in a tree that asked for no database.
 tempfile = "3"
+# The tests build their PNG, JPEG and GIF fixtures with the encoders the
+# render links; with the render in `brocanth-image`, they name `image`
+# here. The same version and features, so the lock holds one copy.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 # This crate with the routes and the image codecs on, so `cargo test -p
 # brocanth-storage` runs the route tests and the thumbnail tests. The route
 # tests drive the hooks with the same kind of thirty-line executor, so no
@@ -180,7 +180,7 @@ default = ["runtime"]
 # `default-features = false`, because it links this crate for the scaffold
 # module alone.
 runtime = ["dep:tokio"]
-variants = ["runtime", "dep:image", "tokio/sync", "tokio/time"]
+variants = ["runtime", "brocanth-image/codecs"]
 
 # The upload and download routes, as request hooks. See `crate::routes`.
 # `tokio/sync` for the upload slots, `tokio/time` for how long an upload

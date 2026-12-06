@@ -1,7 +1,7 @@
 # brocanth
 
 A server framework for HTML-first applications in Rust. Cargo workspace of
-54 crates under `crates/, two examples under `examples/`.
+55 crates under `crates/, two examples under `examples/`.
 
 ## Read first
 

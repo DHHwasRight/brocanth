@@ -1,0 +1,130 @@
+//! The renderer with no store: a source in memory, as an asset image is
+//! (`docs/image-variants.md` D107, D108). The store rows of §10 run in
+//! `brocanth-storage`, which renders through this same renderer.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use brocanth_image::{
+    is_source, render, ImageError, RenderLimits, Renderer, VariantFormat, VariantSpec,
+    MAX_SOURCE_PIXELS,
+};
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        image::Rgb([(x % 256) as u8, (y % 256) as u8, 7])
+    });
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgb8(image)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+fn spec(text: &str) -> VariantSpec {
+    text.parse().unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn twenty_requests_for_one_asset_variant_render_it_once() {
+    let renderer = Renderer::new(RenderLimits::default());
+    let source: Arc<[u8]> = png(640, 480).into();
+    let id = [7u8; 32];
+    let thumb = spec("120x80").with_format(Some(VariantFormat::WebP));
+    let requests: Vec<_> = (0..20)
+        .map(|_| {
+            let (renderer, source) = (renderer.clone(), Arc::clone(&source));
+            tokio::spawn(async move { renderer.render(id, source, thumb, MAX_SOURCE_PIXELS).await })
+        })
+        .collect();
+    let mut bodies = Vec::new();
+    for request in requests {
+        let rendered = request.await.unwrap().unwrap();
+        assert_eq!(rendered.format, VariantFormat::WebP);
+        bodies.push(rendered.bytes);
+    }
+    assert_eq!(renderer.renders_started(), 1);
+    assert!(bodies.windows(2).all(|w| w[0] == w[1]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_source_that_fails_to_decode_is_not_tried_again() {
+    let renderer = Renderer::new(RenderLimits::default());
+    let broken: &'static [u8] = b"\x89PNG\r\n\x1a\nnot a chunk stream at all";
+    let id = [9u8; 32];
+    let first = renderer
+        .render(id, broken, spec("50x50"), MAX_SOURCE_PIXELS)
+        .await;
+    assert!(matches!(first, Err(ImageError::Codec(_))), "{first:?}");
+    let again = renderer
+        .render(id, broken, spec("20x0"), MAX_SOURCE_PIXELS)
+        .await;
+    assert!(matches!(again, Err(ImageError::Codec(_))), "{again:?}");
+    assert_eq!(renderer.renders_started(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wait_past_render_wait_is_busy() {
+    let renderer = Renderer::new(RenderLimits {
+        max_renders: 1,
+        render_wait: Duration::from_millis(100),
+        deadline: Duration::from_secs(5),
+    });
+    let holder = {
+        let renderer = renderer.clone();
+        tokio::spawn(async move {
+            renderer
+                .run_weighted(1, || std::thread::sleep(Duration::from_millis(500)))
+                .await
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let result = renderer
+        .render([1; 32], png(40, 40), spec("20x20"), MAX_SOURCE_PIXELS)
+        .await;
+    assert_eq!(
+        result,
+        Err(ImageError::Busy {
+            retry_after: Duration::from_secs(5)
+        })
+    );
+    holder.await.unwrap().unwrap();
+}
+
+#[test]
+fn outside_a_runtime_a_render_runs_in_place() {
+    let renderer = Renderer::new(RenderLimits::default());
+    let future = renderer.render([3; 32], png(60, 40), spec("30x0"), MAX_SOURCE_PIXELS);
+    // No runtime: a minimal poll loop, as a job or a command has.
+    let rendered = futures_block_on(future).unwrap();
+    assert_eq!(rendered.format, VariantFormat::Jpeg);
+    assert_eq!(renderer.renders_started(), 1);
+}
+
+#[test]
+fn only_png_jpeg_gif_and_webp_are_sources() {
+    assert!(is_source(&png(2, 2)));
+    assert!(is_source(b"\xff\xd8\xff\xe0rest"));
+    assert!(is_source(b"GIF89a"));
+    assert!(is_source(b"RIFF\0\0\0\0WEBPVP8L"));
+    assert!(!is_source(b"\0\0\0\x1cftypavif\0\0\0\0"));
+    assert!(!is_source(b"%PDF-1.7"));
+    assert_eq!(
+        render(b"%PDF-1.7", spec("10x10")),
+        Err(ImageError::NotAnImage)
+    );
+}
+
+/// Polls `future` to its end on this thread, with a waker that does
+/// nothing: enough for a future that never waits on I/O.
+fn futures_block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, Waker};
+    let mut future = std::pin::pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(out) = future.as_mut().poll(&mut cx) {
+            return out;
+        }
+        std::thread::yield_now();
+    }
+}
