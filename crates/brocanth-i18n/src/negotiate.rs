@@ -97,7 +97,18 @@ pub struct NegotiatorConfig {
     /// mounts one. A generated project adds the routes of other modules,
     /// the admin's among them, with
     /// [`keep_unprefixed`](Self::keep_unprefixed), after this list is read.
+    ///
+    /// For routes that are not pages. A page keeps no segment by saying so
+    /// in its own file (`pub const LOCALIZED: bool = false;`): a prefix
+    /// here that covers a localized page stops the start
+    /// ([`with_localized`](Self::with_localized)).
     pub unprefixed: Vec<String>,
+    /// The routes that take a locale segment, as `pages!(.., localized)`
+    /// and `routes! { localized; .. }` emit them (`LOCALIZED_TEMPLATES`).
+    /// Set from code, never from a file: [`check`](Self::check) refuses a
+    /// prefix of `unprefixed` that covers one of them.
+    #[cfg_attr(feature = "config", serde(skip))]
+    pub localized: Vec<&'static str>,
 }
 
 impl Default for NegotiatorConfig {
@@ -110,6 +121,7 @@ impl Default for NegotiatorConfig {
             remember: true,
             paths: false,
             unprefixed: vec!["/api".to_string()],
+            localized: Vec::new(),
         }
     }
 }
@@ -138,9 +150,42 @@ impl NegotiatorConfig {
         self
     }
 
+    /// Adds the routes that take a locale segment: the
+    /// `LOCALIZED_TEMPLATES` that `pages!(.., localized)` or `routes! {
+    /// localized; .. }` emitted. Call it once per table; the lists add up.
+    ///
+    /// [`check`](Self::check) then refuses to start when a prefix of
+    /// [`unprefixed`](Self::unprefixed) covers one of them, since the page
+    /// would lose its segment while its helper still writes one (U7 in
+    /// `docs/i18n-urls.md`).
+    ///
+    /// ```
+    /// use brocanth_i18n::NegotiatorConfig;
+    ///
+    /// let config = NegotiatorConfig::default()
+    ///     .with_paths(true)
+    ///     .with_localized(&["/", "/api/docs"]);
+    /// let refused = config.check().unwrap_err();
+    /// assert!(refused.contains("`/api/docs`"));
+    /// assert!(refused.contains("help: add `pub const LOCALIZED: bool = false;`"));
+    /// ```
+    #[must_use]
+    pub fn with_localized(mut self, templates: &'static [&'static str]) -> Self {
+        for template in templates {
+            if !self.localized.contains(template) {
+                self.localized.push(template);
+            }
+        }
+        self
+    }
+
     /// Refuses a name that cannot appear in a query string or a `Cookie`
     /// header. Called by the plugins at start-up, so a typo stops the
     /// application rather than silently never matching.
+    ///
+    /// Also refuses a contradiction between the routes and the settings:
+    /// a prefix of `unprefixed` that covers a localized route, and
+    /// localized routes with `paths` off.
     ///
     /// # Errors
     ///
@@ -170,8 +215,58 @@ impl NegotiatorConfig {
                 ));
             }
         }
+        if let Some(template) = self.localized.first() {
+            if !self.paths {
+                return Err(format!(
+                    "[i18n] paths is off, but {} routes take a locale segment (`{template}` \
+                     among them): their helpers write `/{{locale}}{template}`, which \
+                     nothing would answer\n\
+                     help: set `paths = true` under [i18n], or drop the `localized` word \
+                     from `pages!` and `routes!`",
+                    self.localized.len()
+                ));
+            }
+        }
+        for prefix in &self.unprefixed {
+            if let Some(template) = self
+                .localized
+                .iter()
+                .find(|template| covers(prefix, template))
+            {
+                return Err(format!(
+                    "[i18n] unprefixed names {prefix:?}, which covers the localized route \
+                     `{template}`: the route would lose its locale segment while its \
+                     helper still writes one\n\
+                     help: add `pub const LOCALIZED: bool = false;` to that page's file \
+                     under `src/pages` (in `routes!`, move it into `unlocalized {{ .. }}`), \
+                     or take {prefix:?} out of `unprefixed`"
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+/// Whether a prefix of `unprefixed` takes the segment away from some URL of
+/// `template`, by the rule [`Negotiator::redirects`] applies to a path.
+///
+/// Segment by segment: a literal must be equal, `{name}` matches any one
+/// segment, and `{*rest}` matches whatever is left. So `/users/7` covers
+/// `/users/{id}` (one of its URLs), and `/user` covers nothing under
+/// `/users`.
+fn covers(prefix: &str, template: &str) -> bool {
+    let prefix = prefix.trim_end_matches('/');
+    let mut route = template.split('/').filter(|s| !s.is_empty());
+    for wanted in prefix.split('/').filter(|s| !s.is_empty()) {
+        match route.next() {
+            None => return false,
+            Some(segment) if segment.starts_with("{*") => return true,
+            Some(segment) if segment.starts_with('{') => {}
+            Some(segment) if segment == wanted => {}
+            Some(_) => return false,
+        }
+    }
+    true
 }
 
 /// What one request says about its language.

@@ -725,6 +725,94 @@ fn a_kept_prefix_with_a_slash_and_the_default_are_accepted() {
     assert!(built.is_err(), "a prefix with no `/` was accepted");
 }
 
+/// The templates `pages!("src/pages", localized)` emits as
+/// `LOCALIZED_TEMPLATES`, for a tree with a page under `/api`.
+const LOCALIZED_TEMPLATES: &[&str] = &["/", "/about", "/api/docs/{*rest}"];
+
+fn start_error(config: NegotiatorConfig) -> Option<String> {
+    match AppBuilder::new()
+        .plugin_hooking(I18nHook::<Locale>::new(config))
+        .build()
+    {
+        Ok(_) => None,
+        Err(error) => Some(error.to_string()),
+    }
+}
+
+#[test]
+fn a_kept_prefix_that_covers_a_localized_page_stops_the_start_with_help() {
+    // The default `unprefixed` is `/api`, and a localized page lives there.
+    let refused = start_error(
+        NegotiatorConfig::default()
+            .with_paths(true)
+            .with_localized(LOCALIZED_TEMPLATES),
+    )
+    .expect("the contradiction was accepted");
+    assert!(refused.contains(r#"unprefixed names "/api""#), "{refused}");
+    assert!(refused.contains("`/api/docs/{*rest}`"), "{refused}");
+    assert!(
+        refused.contains("\nhelp: add `pub const LOCALIZED: bool = false;`"),
+        "{refused}"
+    );
+
+    // A prefix from code, as a module mount adds it, counts the same.
+    let refused = start_error(
+        NegotiatorConfig {
+            unprefixed: Vec::new(),
+            ..NegotiatorConfig::default()
+        }
+        .with_paths(true)
+        .with_localized(LOCALIZED_TEMPLATES)
+        .keep_unprefixed("/about"),
+    )
+    .expect("a mount over a page was accepted");
+    assert!(refused.contains("`/about`"), "{refused}");
+}
+
+#[test]
+fn a_kept_prefix_beside_the_localized_pages_starts() {
+    let config = NegotiatorConfig {
+        unprefixed: vec!["/api".into(), "/abo".into(), "/about-us".into()],
+        ..NegotiatorConfig::default()
+    }
+    .with_paths(true)
+    .with_localized(&["/", "/about", "/apis"])
+    .with_localized(&["/about"]);
+    assert_eq!(config.localized, ["/", "/about", "/apis"], "no duplicate");
+    assert_eq!(start_error(config), None);
+}
+
+#[test]
+fn a_kept_prefix_inside_a_parameter_covers_that_page() {
+    // `/users/7` keeps no segment, and `/users/{id}` answers it.
+    let config = NegotiatorConfig {
+        unprefixed: vec!["/users/7".into()],
+        ..NegotiatorConfig::default()
+    }
+    .with_paths(true)
+    .with_localized(&["/users/{id}"]);
+    let refused = config.check().expect_err("a covered page");
+    assert!(refused.contains("`/users/{id}`"), "{refused}");
+    // `/` keeps every path out of the segment.
+    let config = NegotiatorConfig {
+        unprefixed: vec!["/".into()],
+        ..NegotiatorConfig::default()
+    }
+    .with_paths(true)
+    .with_localized(&["/"]);
+    assert!(config.check().is_err());
+}
+
+#[test]
+fn localized_routes_without_paths_stop_the_start() {
+    let refused = start_error(NegotiatorConfig::default().with_localized(&["/about"]))
+        .expect("helpers with a segment nothing answers");
+    assert!(refused.contains("paths is off"), "{refused}");
+    assert!(refused.contains("\nhelp: set `paths = true`"), "{refused}");
+    // Without the word, nothing changes: no list, no check.
+    assert_eq!(start_error(NegotiatorConfig::default()), None);
+}
+
 #[test]
 fn a_kept_prefix_from_code_survives_a_setting_that_names_none() {
     // As a generated project registers it: the file's list, then the routes
