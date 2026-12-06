@@ -23,3 +23,9 @@ syn = { version = "2", default-features = false, features = ["full", "parsing", 
 # functions, so both halves of the router answer "what is this route's URL"
 # the same way. A second spelling of either would drift on the first change.
 brocanth = { path = "../brocanth", version = "0.1.0" }
+
+# trybuild compiles the cases under tests/ui and compares the compiler's own
+# output with a recorded snapshot: the one way to assert that a link which
+# forgets its locale does not compile, and what the error says.
+[dev-dependencies]
+trybuild = "1"

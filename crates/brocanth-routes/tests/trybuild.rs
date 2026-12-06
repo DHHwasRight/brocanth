@@ -1,0 +1,12 @@
+//! What does not compile, asserted against the compiler's own output.
+//!
+//! A localized helper takes the locale first (U3 in `docs/i18n-urls.md`),
+//! so a link that forgets it is `error[E0061]` at the call, not a 307 in
+//! production. `pages!(.., localized)` emits its helpers with the same core
+//! generator, so this case covers both macros.
+
+#[test]
+fn a_link_that_forgets_the_locale_does_not_compile() {
+    let t = trybuild::TestCases::new();
+    t.compile_fail("tests/ui/forgot_locale.rs");
+}

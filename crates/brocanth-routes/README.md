@@ -51,6 +51,14 @@ and PUT `/posts/{id}`) and `ctrl::destroy` (DELETE `/posts/{id}`).
 Options on a resource: `only: [..]`, `except: [..]`, `param: slug`,
 `shallow: true`. On any route or group: `as: name`, the helper module name.
 
+Per-language URLs (`docs/i18n-urls.md`): `localized;` as the first line
+gives every helper a locale argument, `routes::about::path(locale)` for
+`/fr/about`, with `bare()` for `/about`. A link that forgets the locale
+does not compile. Routes inside `unlocalized { .. }` keep one URL and a
+`path()` with no locale; so does a file route such as `/robots.txt`. The
+table also emits `LOCALIZED_TEMPLATES`, relative to the mount prefix, for
+`NegotiatorConfig::with_localized`.
+
 ## Examples
 
 ### A table, mounted and dispatched
@@ -193,7 +201,9 @@ cargo test -p brocanth-routes
 
 No environment variable is needed. `tests/mount.rs` builds real tables with
 the macro and checks dispatch, `Allow` sets, prefixes, helpers and conflicts.
-The README examples run as doctests of this crate.
+`tests/trybuild.rs` checks that a localized link with no locale does not
+compile, against the compiler's own message. The README examples run as
+doctests of this crate.
 
 To test an application that uses `routes!`, use `brocanth-test`:
 `TestClient::serving(app, router)` sends a request by path, so the match, the

@@ -16,7 +16,7 @@ use proc_macro2::{Ident, Span, TokenStream as TokenStream2};
 use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
 
-use crate::parse::{Action, BlockKind, Group, Item, Resource, Route, Routes};
+use crate::parse::{Action, BlockKind, Group, Item, Resource, Route, Routes, Unlocalized};
 
 /// One registration: one path, one verb, one handler.
 struct Emit {
@@ -29,6 +29,8 @@ struct Emit {
     helper: Vec<String>,
     /// The line that asked for it, for every message about it.
     span: Span,
+    /// The helper takes a locale: `path(locale, ..)`.
+    localized: bool,
 }
 
 /// Where the walk currently is.
@@ -41,6 +43,11 @@ struct Walk {
     /// Set by `shallow: true` on an ancestor: where a nested resource hangs
     /// its member routes instead of under the parent.
     shallow: Option<Anchor>,
+    /// The routes here take a locale segment: the table said `localized;`
+    /// and no `unlocalized { .. }` encloses them.
+    localized: bool,
+    /// The table said `localized;`, so `unlocalized { .. }` means something.
+    table_localized: bool,
 }
 
 /// The position a shallow nesting falls back to.
@@ -72,6 +79,7 @@ impl State {
                 Item::Route(route) => self.route(route, walk),
                 Item::Group(group) => self.group(group, walk),
                 Item::Resource(resource) => self.resource(resource, walk),
+                Item::Unlocalized(block) => self.unlocalized(block, walk),
                 Item::Block(block) => self.complain(
                     block.span,
                     format!(
@@ -103,12 +111,32 @@ impl State {
             quote!(#handler)
         };
         self.rows.push(Emit {
+            localized: walk.localized && !is_file(&template),
             template,
             verb: route.verb,
             handler,
             helper,
             span: route.path_span,
         });
+    }
+
+    /// `unlocalized { .. }`: the same position, with no locale segment.
+    fn unlocalized(&mut self, block: &Unlocalized, walk: &Walk) {
+        if !walk.table_localized {
+            self.complain(
+                block.span,
+                "`unlocalized` only means something in a table that starts with \
+                 `localized;`, where every other route takes a locale segment",
+            );
+            return;
+        }
+        self.items(
+            &block.items,
+            &Walk {
+                localized: false,
+                ..walk.clone()
+            },
+        );
     }
 
     fn group(&mut self, group: &Group, walk: &Walk) {
@@ -130,7 +158,7 @@ impl State {
             &Walk {
                 prefix,
                 helper,
-                shallow: walk.shallow.clone(),
+                ..walk.clone()
             },
         );
     }
@@ -200,6 +228,7 @@ impl State {
                     handler: handler.clone(),
                     helper: helper.clone(),
                     span: resource.span,
+                    localized: walk.localized && !is_file(&template),
                 });
             }
         }
@@ -237,11 +266,13 @@ impl State {
                             prefix: member.clone(),
                             helper: member_helper.clone(),
                             shallow: None,
+                            ..walk.clone()
                         },
                         BlockKind::Collection => Walk {
                             prefix: base.clone(),
                             helper: base_helper.clone(),
                             shallow: None,
+                            ..walk.clone()
                         },
                     };
                     self.items(&block.items, &walk);
@@ -252,6 +283,7 @@ impl State {
                         prefix: nested_prefix.clone(),
                         helper: nested_helper.clone(),
                         shallow: anchor.clone(),
+                        ..walk.clone()
                     },
                 ),
             }
@@ -333,7 +365,14 @@ pub fn expand(input: TokenStream2) -> TokenStream2 {
     };
 
     let mut state = State::default();
-    state.items(&routes.items, &Walk::default());
+    state.items(
+        &routes.items,
+        &Walk {
+            localized: routes.localized,
+            table_localized: routes.localized,
+            ..Walk::default()
+        },
+    );
     if let Some(error) = state.errors {
         return error.to_compile_error();
     }
@@ -341,6 +380,26 @@ pub fn expand(input: TokenStream2) -> TokenStream2 {
     let helpers = match check(&state.rows) {
         Ok(helpers) => helpers,
         Err(error) => return error.to_compile_error(),
+    };
+
+    let localized_templates = if routes.localized {
+        let templates: std::collections::BTreeSet<&str> = state
+            .rows
+            .iter()
+            .filter(|row| row.localized)
+            .map(|row| row.template.as_str())
+            .collect();
+        let templates = templates.into_iter();
+        quote! {
+            /// Every route of this table that takes a locale segment,
+            /// relative to the prefix `mount` is given. Hand it to the i18n
+            /// plugin, which refuses to start when `[i18n] unprefixed`
+            /// covers one of them.
+            #[allow(dead_code)]
+            pub const LOCALIZED_TEMPLATES: &[&str] = &[#(#templates),*];
+        }
+    } else {
+        TokenStream2::new()
     };
 
     let rows = state.rows.iter().map(|row| {
@@ -382,6 +441,8 @@ pub fn expand(input: TokenStream2) -> TokenStream2 {
     quote! {
         #helpers
 
+        #localized_templates
+
         /// Add every declared route to `routes`, under `prefix`.
         ///
         /// Generated by `brocanth_routes::routes!`. `Handler` and `page` come
@@ -410,7 +471,10 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
     let mut parsed: BTreeMap<String, RouteTemplate> = BTreeMap::new();
     // Routes that share a path share one helper, because a helper answers
     // "what is this URL" and the verb does not change the answer.
-    let mut grouped: BTreeMap<Vec<String>, (String, Vec<Verb>)> = BTreeMap::new();
+    let mut grouped: BTreeMap<Vec<String>, (String, Vec<Verb>, bool)> = BTreeMap::new();
+    // One path has one answer to "does it take a locale": the i18n hook
+    // decides by the path, whatever the verb.
+    let mut localized_by_path: BTreeMap<&str, bool> = BTreeMap::new();
 
     // The complaints are collected in one scope, so every one of them is
     // reported rather than only the first.
@@ -456,9 +520,24 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
         }
 
         for row in rows {
+            let said = *localized_by_path
+                .entry(row.template.as_str())
+                .or_insert(row.localized);
+            if said != row.localized {
+                complain(
+                    row.span,
+                    format!(
+                        "`{}` takes a locale segment for one verb and not for \
+                         another; a path has one URL per locale or one URL\n\
+                         help: put every verb of `{}` inside `unlocalized {{ .. }}`, \
+                         or none",
+                        row.template, row.template
+                    ),
+                );
+            }
             let entry = grouped
                 .entry(row.helper.clone())
-                .or_insert_with(|| (row.template.clone(), Vec::new()));
+                .or_insert_with(|| (row.template.clone(), Vec::new(), row.localized));
             if entry.0 != row.template {
                 let module = if row.helper.is_empty() {
                     "root".to_owned()
@@ -483,11 +562,15 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
     }
 
     let mut helpers = Vec::with_capacity(grouped.len());
-    for (module, (template, verbs)) in grouped {
+    for (module, (template, verbs, localized)) in grouped {
         let Some(template) = parsed.get(&template) else {
             continue;
         };
-        helpers.push(RouteHelper::new(module, template.clone()).with_verbs(verbs));
+        helpers.push(
+            RouteHelper::new(module, template.clone())
+                .with_verbs(verbs)
+                .localized(localized),
+        );
     }
 
     let source = generate_helpers(&helpers)
@@ -656,6 +739,16 @@ fn join(prefix: &str, path: &str) -> String {
         out.push('/');
     }
     out
+}
+
+/// Whether a route is a file (`/robots.txt`): its last segment has a `.`.
+/// The i18n hook never gives a file a locale segment, so its helper takes
+/// no locale (U20 in `docs/i18n-urls.md`), the rule `pages!` follows.
+fn is_file(template: &str) -> bool {
+    template
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| last.contains('.'))
 }
 
 /// Add one segment below `base`.
@@ -927,6 +1020,72 @@ mod tests {
     fn the_expansion_does_not_change_between_runs() {
         let source = "resources \"/posts\" => p; get \"/about\" => a; root => r;";
         assert_eq!(table(source), table(source));
+    }
+
+    #[test]
+    fn a_table_without_localized_emits_what_it_did() {
+        let out = table("get \"/about\" => a;");
+        assert!(!out.contains("LocaleSegment"), "{out}");
+        assert!(!out.contains("LOCALIZED_TEMPLATES"), "{out}");
+        assert!(out.contains("pub fn path () ->"), "{out}");
+    }
+
+    #[test]
+    fn localized_gives_every_helper_a_locale() {
+        let out = table("localized; get \"/about\" => a; resources \"/posts\" => p, only: [show];");
+        assert!(
+            out.contains("pub fn path (locale : impl :: brocanth :: routing :: LocaleSegment) ->"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "pub fn path (locale : impl :: brocanth :: routing :: LocaleSegment , id : impl"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                r#"pub const LOCALIZED_TEMPLATES : & [& str] = & ["/about" , "/posts/{id}"]"#
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn unlocalized_keeps_its_routes_out_of_the_segment() {
+        let out = table(
+            "localized;
+             get \"/about\" => a;
+             unlocalized { get \"/healthz\" => h; scope \"/hooks\" { post \"/stripe\" => s; } }
+             get \"/robots.txt\" => r;",
+        );
+        assert!(
+            out.contains(r#"pub const LOCALIZED_TEMPLATES : & [& str] = & ["/about"]"#),
+            "{out}"
+        );
+        let healthz = out.find("pub mod healthz").expect("a helper");
+        assert!(out[healthz..].contains("pub fn path () ->"), "{out}");
+    }
+
+    #[test]
+    fn unlocalized_without_localized_is_an_error() {
+        let out = table("unlocalized { get \"/healthz\" => h; }");
+        assert!(out.contains("compile_error !"), "{out}");
+        assert!(out.contains("starts with `localized;`"), "{out}");
+    }
+
+    #[test]
+    fn localized_after_the_first_line_is_an_error() {
+        let out = table("get \"/about\" => a; localized;");
+        assert!(out.contains("compile_error !"), "{out}");
+        assert!(out.contains("goes first"), "{out}");
+    }
+
+    #[test]
+    fn a_path_cannot_be_localized_for_one_verb_only() {
+        let out = table("localized; get \"/x\" => a; unlocalized { post \"/x\" => b; }");
+        assert!(out.contains("compile_error !"), "{out}");
+        assert!(out.contains("one URL per locale or one URL"), "{out}");
     }
 
     #[test]

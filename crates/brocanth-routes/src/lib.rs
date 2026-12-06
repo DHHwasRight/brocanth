@@ -57,6 +57,8 @@
 //! | `scope "/admin" { .. }` | a URL prefix, and the helper modules to match |
 //! | `namespace admin { .. }` | the same, written as one identifier |
 //! | `member { .. }` / `collection { .. }` | inside a resource: under `/posts/{id}` or under `/posts` |
+//! | `localized;` | first line only: every helper takes a locale, `path(locale, ..)`, and `bare(..)` gives the path with no segment |
+//! | `unlocalized { .. }` | in a `localized;` table: routes that keep one URL and a `path(..)` with no locale |
 //!
 //! `resources "/posts" => ctrl` is these seven, in this order:
 //!

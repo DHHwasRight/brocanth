@@ -185,6 +185,38 @@ mod shallow {
     }
 }
 
+/// A table with per-language URLs: every helper takes the locale, except
+/// the routes inside `unlocalized { .. }`.
+mod localized {
+    use super::{page, pages, Handler};
+
+    brocanth_routes::routes! {
+        localized;
+        root          => pages::index;
+        get "/about"  => pages::about;
+        resources "/posts" => crate::controllers::posts, only: [show];
+        unlocalized {
+            get "/healthz" => pages::dashboard;
+        }
+    }
+}
+
+/// Stands in for the `Locale` a project's build script writes.
+#[derive(Clone, Copy)]
+pub enum Locale {
+    En,
+    PtBr,
+}
+
+impl brocanth::routing::LocaleSegment for Locale {
+    fn segment(&self) -> &str {
+        match self {
+            Locale::En => "en",
+            Locale::PtBr => "pt-BR",
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Helpers for the assertions.
 // ---------------------------------------------------------------------------
@@ -422,4 +454,37 @@ fn a_url_hangs_the_path_off_a_base() {
         site::routes::posts::id::url("https://example.com/api", 42),
         "https://example.com/api/posts/42"
     );
+}
+
+#[test]
+fn a_localized_helper_takes_the_locale_first() {
+    assert_eq!(localized::routes::about::path(Locale::PtBr), "/pt-BR/about");
+    assert_eq!(localized::routes::root::path(Locale::En), "/en");
+    assert_eq!(
+        localized::routes::posts::id::path(Locale::En, 7),
+        "/en/posts/7"
+    );
+    assert_eq!(localized::routes::posts::id::bare(7), "/posts/7");
+    assert_eq!(
+        localized::routes::about::url("https://example.com", Locale::En),
+        "https://example.com/en/about"
+    );
+}
+
+#[test]
+fn an_unlocalized_route_keeps_one_path() {
+    assert_eq!(localized::routes::healthz::path(), "/healthz");
+    assert_eq!(
+        localized::LOCALIZED_TEMPLATES,
+        &["/", "/about", "/posts/{id}"]
+    );
+}
+
+#[test]
+fn a_localized_table_still_registers_the_bare_routes() {
+    // The i18n hook takes the segment off before dispatch.
+    let router = router_of(localized::mount, "");
+    let mut patterns: Vec<&str> = router.routes().iter().map(|(t, _)| t.pattern()).collect();
+    patterns.sort_unstable();
+    assert_eq!(patterns, ["/", "/about", "/healthz", "/posts/{id}"]);
 }

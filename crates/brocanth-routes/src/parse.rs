@@ -32,10 +32,15 @@ pub mod kw {
     syn::custom_keyword!(except);
     syn::custom_keyword!(param);
     syn::custom_keyword!(shallow);
+    syn::custom_keyword!(localized);
+    syn::custom_keyword!(unlocalized);
 }
 
 /// The whole macro body.
 pub struct Routes {
+    /// `localized;` at the top: every route's helper takes a locale, except
+    /// inside `unlocalized { .. }`.
+    pub localized: bool,
     /// The items, in the order they were written. Registration order is what
     /// `Router::routes()` lists, so it is kept.
     pub items: Vec<Item>,
@@ -51,6 +56,18 @@ pub enum Item {
     Resource(Resource),
     /// `member { .. }` or `collection { .. }`, inside a resource block.
     Block(Block),
+    /// `unlocalized { .. }`: routes that keep no locale segment.
+    Unlocalized(Unlocalized),
+}
+
+/// `unlocalized { .. }`: the routes inside keep one URL with no locale
+/// segment, and their helpers take no locale. Only in a table that starts
+/// with `localized;`.
+pub struct Unlocalized {
+    /// Where it was written, for the error in a table without `localized;`.
+    pub span: Span,
+    /// The items inside the braces.
+    pub items: Vec<Item>,
 }
 
 /// One route and the function that answers it.
@@ -209,16 +226,40 @@ impl Action {
 
 impl Parse for Routes {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        // A word for the whole table, so it goes first and once.
+        let localized = if input.peek(kw::localized) {
+            input.parse::<kw::localized>()?;
+            input.parse::<Token![;]>()?;
+            true
+        } else {
+            false
+        };
         let mut items = Vec::new();
         while !input.is_empty() {
             items.push(input.parse()?);
         }
-        Ok(Self { items })
+        Ok(Self { localized, items })
     }
 }
 
 impl Parse for Item {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.peek(kw::localized) {
+            let token: kw::localized = input.parse()?;
+            return Err(syn::Error::new(
+                token.span,
+                "`localized;` is a word for the whole table, so it goes first, \
+                 once; to keep some routes out of the locale segment, put them in \
+                 `unlocalized { .. }`",
+            ));
+        }
+        if input.peek(kw::unlocalized) {
+            let token: kw::unlocalized = input.parse()?;
+            return Ok(Self::Unlocalized(Unlocalized {
+                span: token.span,
+                items: braces(input)?,
+            }));
+        }
         let lookahead = input.lookahead1();
         if lookahead.peek(kw::root) {
             let token: kw::root = input.parse()?;
