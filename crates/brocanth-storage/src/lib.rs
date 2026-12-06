@@ -177,7 +177,8 @@ pub use token::{FileToken, FileTokenKey, FileTokens, UnixTime, DEFAULT_TTL};
 
 #[cfg(feature = "variants")]
 pub use variants::{
-    derive_variant, derive_variant_with, render, render_with, Variant, MAX_VARIANT_BYTES,
+    derive_variant, derive_variant_on, derive_variant_with, render, render_with, RenderLimits,
+    Renderer, Variant, MAX_VARIANT_BYTES,
 };
 
 /// The largest width or height a *source* image may declare before this crate

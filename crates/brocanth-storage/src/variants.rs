@@ -31,21 +31,26 @@
 //! # Computed once
 //!
 //! [`derive_variant`] asks the store for the cached variant first and writes it back
-//! after rendering. Two simultaneous requests for a cold thumbnail may both
-//! render it — there is no lock, because a lock here is a distributed lock the
-//! moment there are two instances — but both produce the same bytes and the
+//! after rendering. In one process, the [`Renderer`] renders a cold variant
+//! once for every request that asks for it at the same time
+//! ([`derive_variant_on`]: one flight per object and spec). Two instances
+//! may both render it — there is no lock across them, because that lock is
+//! a coordination service — but both produce the same bytes and the
 //! backend's write is atomic, so a reader sees one or the other and never a
-//! fragment. The cost of the race is one wasted resize; the cost of avoiding
-//! it would be a coordination service.
+//! fragment.
 //!
-//! # Off the reactor, a few at a time
+//! # Off the reactor, a few at a time, for a bounded time
 //!
 //! A decode of a large source and its resize take tens or hundreds of
-//! milliseconds of CPU and up to [`MAX_DECODE_ALLOC`] bytes. [`derive_variant`]
+//! milliseconds of CPU and up to [`MAX_DECODE_ALLOC`] bytes. The renderer
 //! runs [`render`] on Tokio's blocking pool, so a request thread never waits
-//! on it, and at most [`MAX_CONCURRENT_RENDERS`] renders run at once: a
+//! on it, under weighted permits ([`RenderLimits::max_renders`], 4): a
 //! burst of cold thumbnails waits its turn instead of taking every blocking
-//! thread and gigabytes of memory.
+//! thread and gigabytes of memory. A turn that does not come within
+//! [`RenderLimits::render_wait`] (10 s) is [`StorageError::Busy`], a 503
+//! with `Retry-After` on the routes, and so is a variant not ready by
+//! [`RenderLimits::deadline`] (20 s); that render goes on and caches. A
+//! source that failed to decode is not tried again for ten minutes.
 //!
 //! # What the result is encoded as
 //!
@@ -75,10 +80,13 @@
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageReader, Limits};
+use std::collections::HashMap;
 use std::io::Cursor;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use tokio::sync::Semaphore;
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 use crate::error::StorageError;
 use crate::key::ObjectKey;
@@ -90,15 +98,10 @@ use crate::{MAX_SOURCE_BYTES, MAX_SOURCE_DIM, MAX_SOURCE_PIXELS};
 /// How many bytes the decoder may allocate: 256 MiB.
 const MAX_DECODE_ALLOC: u64 = 256 * 1024 * 1024;
 
-/// How many renders run at once, in this process. Each may hold up to
+/// How many renders run at once, in this process, by default: the
+/// permits of [`RenderLimits::default`]. Each may hold up to
 /// [`MAX_DECODE_ALLOC`] bytes, so this also bounds the memory renders take.
 pub const MAX_CONCURRENT_RENDERS: usize = 4;
-
-/// The renders' turns. See [`MAX_CONCURRENT_RENDERS`].
-fn turns() -> &'static Semaphore {
-    static TURNS: OnceLock<Semaphore> = OnceLock::new();
-    TURNS.get_or_init(|| Semaphore::new(MAX_CONCURRENT_RENDERS))
-}
 
 /// The quality a derived JPEG is encoded at when the spec names none.
 const JPEG_QUALITY: u8 = 82;
@@ -169,34 +172,30 @@ pub(crate) async fn derive_capped(
     max_pixels: u64,
     max_output: u64,
 ) -> Result<Variant, StorageError> {
-    if let Some(bytes) = store.get_variant(key, spec).await? {
-        // The cached bytes are ours, so sniffing them is reading back what we
-        // wrote rather than trusting a stranger.
-        let content_type = ContentType::sniff(&bytes).unwrap_or_else(ContentType::octet_stream);
-        return Ok(Variant {
-            bytes,
-            content_type,
-        });
-    }
-    // A source is read whole to be decoded. With streamed uploads it can be
-    // gigabytes, so its size is checked before a byte is read (D85).
-    let size = store.meta(key).await?.size;
-    if size > MAX_SOURCE_BYTES {
-        return Err(StorageError::TooLarge {
-            size,
-            limit: MAX_SOURCE_BYTES,
-        });
-    }
-    let source = store.get(key).await?;
-    // The semaphore is never closed, so `acquire` cannot fail.
-    let _turn = turns()
-        .acquire()
+    Renderer::shared()
+        .derive_borrowed(store, *key, spec, max_pixels, max_output)
         .await
-        .map_err(|e| StorageError::backend(format!("waiting for a render: {e}")))?;
-    let variant =
-        crate::local::offload(move || render_capped(&source, spec, max_pixels, max_output)).await?;
-    store.put_variant(key, spec, &variant.bytes).await?;
-    Ok(variant)
+}
+
+/// [`derive_variant_with`] through `renderer`, with every guard of D118:
+/// one render per variant in flight in the process, the permits within
+/// the render wait, the negative cache, and the deadline. The store is
+/// owned, so a render that outlives its request still caches.
+///
+/// # Errors
+/// See [`derive_variant`], and [`StorageError::Busy`] when no permit came
+/// free within the render wait, or the variant was not ready by the
+/// deadline.
+pub async fn derive_variant_on(
+    renderer: &Renderer,
+    store: Arc<dyn Storage>,
+    key: &ObjectKey,
+    spec: VariantSpec,
+    max_pixels: u64,
+) -> Result<Variant, StorageError> {
+    renderer
+        .derive(store, *key, spec, max_pixels, MAX_VARIANT_BYTES)
+        .await
 }
 
 /// Renders a variant, with no store and no cache.
@@ -427,4 +426,364 @@ impl std::io::Write for Capped {
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
     }
+}
+
+// ---------------------------------------------------------------------------
+// The renderer (`docs/image-variants.md` D118)
+// ---------------------------------------------------------------------------
+
+/// How long a request waits for a render permit by default: 10 seconds.
+pub const DEFAULT_RENDER_WAIT: Duration = Duration::from_secs(10);
+
+/// How long a request waits for its variant in all by default: 20 seconds.
+pub const DEFAULT_RENDER_DEADLINE: Duration = Duration::from_secs(20);
+
+/// What a busy answer tells the client to wait: `Retry-After: 5`.
+pub const RETRY_AFTER: Duration = Duration::from_secs(5);
+
+/// How long a source that failed to decode is not tried again: 10 minutes.
+const NEGATIVE_TTL: Duration = Duration::from_secs(600);
+
+/// The most sources the negative cache holds. Past it, the expired ones
+/// go; when none has expired, all go.
+const NEGATIVE_ENTRIES: usize = 1024;
+
+/// What bounds the renders of one process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RenderLimits {
+    /// The permits: a JPEG, PNG or WebP render takes one. Each render may
+    /// hold up to 256 MiB of decode budget, so this bounds the memory too.
+    /// [`MAX_CONCURRENT_RENDERS`] (4) by default; 0 is taken as 1.
+    pub max_renders: u32,
+    /// How long a render waits for its permits before the request gets a
+    /// busy answer (a 503 with `Retry-After` on the routes). 10 seconds.
+    pub render_wait: Duration,
+    /// How long a request waits for its variant in all. Past it, the
+    /// request gets a busy answer and the render goes on in the
+    /// background, then caches. A CPU task on the blocking pool cannot be
+    /// stopped, so this frees the request, not the CPU; the permits bound
+    /// the CPU. 20 seconds.
+    pub deadline: Duration,
+}
+
+impl Default for RenderLimits {
+    fn default() -> Self {
+        Self {
+            max_renders: MAX_CONCURRENT_RENDERS as u32,
+            render_wait: DEFAULT_RENDER_WAIT,
+            deadline: DEFAULT_RENDER_DEADLINE,
+        }
+    }
+}
+
+/// The renders of a process: weighted permits, a bounded wait, one render
+/// per variant in flight, a short memory of sources that failed to
+/// decode, and a deadline (`docs/image-variants.md` D118).
+///
+/// Shared by clone: every clone holds the same permits.
+/// [`Renderer::shared`] is the process-wide one with the default limits;
+/// the file routes take it unless [`RoutesConfig::renderer`] names
+/// another. Give every set of routes of one process the same renderer, or
+/// each brings its own permits.
+///
+/// [`RoutesConfig::renderer`]: crate::routes::RoutesConfig::renderer
+///
+/// Inside a Tokio runtime, a render runs on a task of its own, so a
+/// request that stops waiting (its deadline, or a client that left) does
+/// not stop it: it ends, caches its variant, and wakes every request that
+/// waits for the same variant. Outside a runtime there is no task and no
+/// clock: a render runs in place, under the permits, with no deadline.
+#[derive(Clone)]
+pub struct Renderer {
+    inner: Arc<Shared>,
+}
+
+struct Shared {
+    limits: RenderLimits,
+    permits: Arc<Semaphore>,
+    /// The renders in flight, by object and spec. A request for one of
+    /// them waits for its outcome instead of rendering again.
+    flights: Mutex<HashMap<(ObjectKey, VariantSpec), Flight>>,
+    /// The sources that failed to decode, with when and why.
+    failed: Mutex<HashMap<ObjectKey, (Instant, String)>>,
+    /// How many renders started, for the tests.
+    started: AtomicU64,
+}
+
+type Outcome = Result<Variant, StorageError>;
+
+/// A render in flight: its outcome, once it is there.
+type Flight = watch::Receiver<Option<Outcome>>;
+
+impl Renderer {
+    /// A renderer with its own permits.
+    pub fn new(limits: RenderLimits) -> Self {
+        let limits = RenderLimits {
+            max_renders: limits.max_renders.max(1),
+            ..limits
+        };
+        Self {
+            inner: Arc::new(Shared {
+                limits,
+                permits: Arc::new(Semaphore::new(limits.max_renders as usize)),
+                flights: Mutex::default(),
+                failed: Mutex::default(),
+                started: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    /// The process-wide renderer, with the default limits. Every call
+    /// answers a clone of the same one.
+    pub fn shared() -> Self {
+        static SHARED: OnceLock<Renderer> = OnceLock::new();
+        SHARED
+            .get_or_init(|| Renderer::new(RenderLimits::default()))
+            .clone()
+    }
+
+    /// The limits this renderer holds to.
+    pub fn limits(&self) -> RenderLimits {
+        self.inner.limits
+    }
+
+    /// How many renders this renderer started. A render that waited for
+    /// another's outcome is not one.
+    pub fn renders_started(&self) -> u64 {
+        self.inner.started.load(Ordering::Relaxed)
+    }
+
+    /// The permits a render of `spec` takes. Every format today takes one;
+    /// the weight is there for an encoder that costs more (AVIF, phase 4).
+    fn weight(&self, _spec: VariantSpec) -> u32 {
+        1
+    }
+
+    /// The variant from the cache, or rendered once for every request that
+    /// asks for it at the same time, and cached.
+    pub(crate) async fn derive(
+        &self,
+        store: Arc<dyn Storage>,
+        key: ObjectKey,
+        spec: VariantSpec,
+        max_pixels: u64,
+        max_output: u64,
+    ) -> Result<Variant, StorageError> {
+        if let Some(variant) = cached(store.as_ref(), &key, spec).await? {
+            return Ok(variant);
+        }
+        self.failed_before(&key)?;
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return self
+                .render_and_cache(store.as_ref(), key, spec, max_pixels, max_output)
+                .await;
+        };
+        let outcome = {
+            let mut flights = lock(&self.inner.flights);
+            match flights.get(&(key, spec)) {
+                Some(waiting) => waiting.clone(),
+                None => {
+                    let (done, outcome) = watch::channel(None);
+                    flights.insert((key, spec), outcome.clone());
+                    let this = self.clone();
+                    runtime.spawn(async move {
+                        let result = this
+                            .render_and_cache(store.as_ref(), key, spec, max_pixels, max_output)
+                            .await;
+                        // The outcome first, then the entry out of the
+                        // map: a request that comes between the two finds
+                        // the outcome ready.
+                        let _ = done.send(Some(result));
+                        lock(&this.inner.flights).remove(&(key, spec));
+                    });
+                    outcome
+                }
+            }
+        };
+        match tokio::time::timeout(self.inner.limits.deadline, settled(outcome)).await {
+            Ok(result) => result,
+            Err(_) => Err(StorageError::Busy {
+                retry_after: RETRY_AFTER,
+            }),
+        }
+    }
+
+    /// [`Renderer::derive`] over a borrowed store: the permits, their wait
+    /// and the negative cache, with no flight and no deadline, because a
+    /// task cannot hold a borrowed store.
+    pub(crate) async fn derive_borrowed(
+        &self,
+        store: &dyn Storage,
+        key: ObjectKey,
+        spec: VariantSpec,
+        max_pixels: u64,
+        max_output: u64,
+    ) -> Result<Variant, StorageError> {
+        if let Some(variant) = cached(store, &key, spec).await? {
+            return Ok(variant);
+        }
+        self.failed_before(&key)?;
+        self.render_and_cache(store, key, spec, max_pixels, max_output)
+            .await
+    }
+
+    /// Reads the source, renders it under the permits, caches the result.
+    async fn render_and_cache(
+        &self,
+        store: &dyn Storage,
+        key: ObjectKey,
+        spec: VariantSpec,
+        max_pixels: u64,
+        max_output: u64,
+    ) -> Result<Variant, StorageError> {
+        // A source is read whole to be decoded. With streamed uploads it
+        // can be gigabytes, so its size is checked before a byte is read
+        // (D85).
+        let size = store.meta(&key).await?.size;
+        if size > MAX_SOURCE_BYTES {
+            return Err(StorageError::TooLarge {
+                size,
+                limit: MAX_SOURCE_BYTES,
+            });
+        }
+        // The permits before the read: a burst of requests that wait holds
+        // no source bytes.
+        let permit = self.permit(self.weight(spec)).await?;
+        let source = store.get(&key).await?;
+        self.inner.started.fetch_add(1, Ordering::Relaxed);
+        let rendered = crate::local::offload(move || {
+            let _permit = permit;
+            render_capped(&source, spec, max_pixels, max_output)
+        })
+        .await;
+        let variant = match rendered {
+            Ok(variant) => variant,
+            Err(StorageError::Image(reason)) => {
+                self.remember_failure(key, &reason);
+                return Err(StorageError::Image(reason));
+            }
+            Err(e) => return Err(e),
+        };
+        // A variant that the store failed to keep is still the variant:
+        // serve it, and the next request renders again (D118, §6).
+        let _ = store.put_variant(&key, spec, &variant.bytes).await;
+        Ok(variant)
+    }
+
+    /// `weight` permits, within the render wait. Outside a runtime there
+    /// is no clock, so it waits for as long as it takes.
+    async fn permit(&self, weight: u32) -> Result<OwnedSemaphorePermit, StorageError> {
+        let weight = weight.min(self.inner.limits.max_renders);
+        let permits = Arc::clone(&self.inner.permits);
+        let closed = |_| StorageError::backend("the render permits are closed");
+        if let Ok(permit) = Arc::clone(&permits).try_acquire_many_owned(weight) {
+            return Ok(permit);
+        }
+        let turn = permits.acquire_many_owned(weight);
+        if tokio::runtime::Handle::try_current().is_ok() {
+            match tokio::time::timeout(self.inner.limits.render_wait, turn).await {
+                Ok(permit) => permit.map_err(closed),
+                Err(_) => Err(StorageError::Busy {
+                    retry_after: RETRY_AFTER,
+                }),
+            }
+        } else {
+            turn.await.map_err(closed)
+        }
+    }
+
+    /// Whether `other` is this renderer: the same permits.
+    #[cfg(test)]
+    pub(crate) fn is(&self, other: &Renderer) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Runs `work` on the blocking pool under `weight` permits, as a render
+    /// does. For the tests of the permits.
+    #[cfg(test)]
+    pub(crate) async fn run_weighted<T: Send + 'static>(
+        &self,
+        weight: u32,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, StorageError> {
+        let permit = self.permit(weight).await?;
+        crate::local::offload(move || {
+            let _permit = permit;
+            Ok(work())
+        })
+        .await
+    }
+
+    /// The error of a source that failed to decode within the negative
+    /// TTL: the same answer, and no read and no decode.
+    fn failed_before(&self, key: &ObjectKey) -> Result<(), StorageError> {
+        let failed = lock(&self.inner.failed);
+        match failed.get(key) {
+            Some((at, reason)) if at.elapsed() < NEGATIVE_TTL => {
+                Err(StorageError::Image(reason.clone()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn remember_failure(&self, key: ObjectKey, reason: &str) {
+        let mut failed = lock(&self.inner.failed);
+        if failed.len() >= NEGATIVE_ENTRIES {
+            failed.retain(|_, (at, _)| at.elapsed() < NEGATIVE_TTL);
+            if failed.len() >= NEGATIVE_ENTRIES {
+                failed.clear();
+            }
+        }
+        failed.insert(key, (Instant::now(), reason.to_string()));
+    }
+}
+
+impl Default for Renderer {
+    /// [`Renderer::shared`].
+    fn default() -> Self {
+        Self::shared()
+    }
+}
+
+impl std::fmt::Debug for Renderer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Renderer")
+            .field("limits", &self.inner.limits)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The outcome of a flight, once it is there.
+async fn settled(mut outcome: Flight) -> Outcome {
+    match outcome.wait_for(Option::is_some).await {
+        Ok(done) => done.clone().expect("waited for an outcome"),
+        // The task ended without an outcome: a panic in the render.
+        Err(_) => Err(StorageError::backend(
+            "a render stopped before its end\n\
+             help: this is a panic in the image code or a runtime shutting down; see the log above",
+        )),
+    }
+}
+
+/// The cached variant, typed by its own bytes.
+async fn cached(
+    store: &dyn Storage,
+    key: &ObjectKey,
+    spec: VariantSpec,
+) -> Result<Option<Variant>, StorageError> {
+    // The cached bytes are ours, so sniffing them is reading back what we
+    // wrote rather than trusting a stranger.
+    Ok(store.get_variant(key, spec).await?.map(|bytes| {
+        let content_type = ContentType::sniff(&bytes).unwrap_or_else(ContentType::octet_stream);
+        Variant {
+            bytes,
+            content_type,
+        }
+    }))
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }

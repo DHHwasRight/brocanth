@@ -9,7 +9,7 @@
 /// and the difference between them is exactly what an attacker probes for.
 /// [`brocanth-auth`'s `AuthError`](https://docs.rs/brocanth-auth) makes the
 /// same cut for the same reason.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum StorageError {
     /// Nothing is stored at that address.
@@ -59,6 +59,20 @@ pub enum StorageError {
     /// The image could not be decoded, resized or re-encoded.
     #[error("the image could not be processed: {0}")]
     Image(String),
+
+    /// No render permit came free within the render wait, or the variant
+    /// was not ready by the deadline (`docs/image-variants.md` D118). A
+    /// render past the deadline goes on and caches, so the same request
+    /// later is served.
+    #[error(
+        "every image render is taken, so this one did not start or end in time\n\
+         help: try again in {} seconds",
+        retry_after.as_secs()
+    )]
+    Busy {
+        /// How long to wait before the same request: `Retry-After`.
+        retry_after: std::time::Duration,
+    },
 
     /// The encoded variant is past the output cap, so it is not cached
     /// (`docs/image-variants.md` D119). Both numbers are this crate's own.

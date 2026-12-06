@@ -1870,6 +1870,9 @@ mod streams;
 #[cfg(feature = "variants")]
 mod render;
 
+#[cfg(feature = "variants")]
+mod renderer;
+
 mod conformance {
     use std::sync::Arc;
 

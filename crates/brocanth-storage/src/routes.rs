@@ -181,6 +181,12 @@ pub struct RoutesConfig {
     /// `jpeg` only: PNG and WebP are lossless here, and [`FileRoutes::new`]
     /// refuses a quality on them (`docs/image-variants.md` D110, D114).
     pub variants: Vec<VariantSpec>,
+    /// The renders of the process: their permits, wait, deadline, flights
+    /// and negative cache (`docs/image-variants.md` D118).
+    /// [`Renderer::shared`](crate::variants::Renderer::shared) by default,
+    /// so every set of routes of a process shares one.
+    #[cfg(feature = "variants")]
+    pub renderer: crate::variants::Renderer,
     /// The most pixels a source may declare before a thumbnail of it is
     /// rendered: a `413` past it. At most
     /// [`MAX_SOURCE_PIXELS`](crate::MAX_SOURCE_PIXELS), the default.
@@ -285,6 +291,8 @@ impl Default for RoutesConfig {
                 .collect(),
             formats: Vec::new(),
             variants: Vec::new(),
+            #[cfg(feature = "variants")]
+            renderer: crate::variants::Renderer::shared(),
             max_pixels: crate::MAX_SOURCE_PIXELS,
             dedupe: false,
             csrf_field: "_csrf_token".to_string(),
@@ -1109,8 +1117,9 @@ impl FileRoutes {
     ) -> Result<(Vec<u8>, ContentType, Option<Filename>), Refusal> {
         #[cfg(feature = "variants")]
         {
-            match crate::variants::derive_variant_with(
-                self.inner.store.as_ref(),
+            match crate::variants::derive_variant_on(
+                &self.inner.config.renderer,
+                Arc::clone(&self.inner.store),
                 key,
                 spec,
                 self.inner.config.max_pixels,
@@ -1132,6 +1141,14 @@ impl FileRoutes {
                      help: upload the image again, saved as PNG or JPEG",
                 )),
                 Err(e @ StorageError::VariantTooLarge { .. }) => Err(refuse(422, &e.to_string())),
+                // Every permit taken for the render wait, or past the
+                // deadline: come back later (D118).
+                Err(e @ StorageError::Busy { retry_after }) => {
+                    let mut answer = plain(503, &e.to_string());
+                    let wait = retry_after.as_secs().max(1);
+                    set(&mut answer, http::header::RETRY_AFTER, &wait.to_string());
+                    Err(Box::new(answer))
+                }
                 Err(e) => Err(Box::new(failed(&e))),
             }
         }

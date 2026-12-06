@@ -2300,3 +2300,49 @@ fn an_image_that_cannot_be_read_is_a_422_with_help() {
     assert_eq!(answer.status(), 422, "{}", answer.text());
     assert!(answer.text().contains("help:"), "{}", answer.text());
 }
+
+// ---------------------------------------------------------------------------
+// Image variants, phase 2: the renderer behind the route (D118)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_render_past_its_deadline_is_a_503_with_retry_after_and_is_cached_after() {
+    use brocanth_storage::variants::{RenderLimits, Renderer};
+    // A runtime, so the render runs on a task and the deadline has a clock.
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let _inside = runtime.enter();
+    let config = RoutesConfig {
+        thumb_sizes: vec!["300x200".parse().unwrap()],
+        // A deadline no render meets.
+        renderer: Renderer::new(RenderLimits {
+            deadline: Duration::from_millis(1),
+            ..RenderLimits::default()
+        }),
+        ..RoutesConfig::default()
+    };
+    let rig = rig(config, true);
+    let key = block_on(rig.store.put(&png(1200, 800), &ObjectInfo::new())).unwrap();
+    let url = format!("{}&thumb=300x200", rig.routes.url(&key));
+
+    let busy = get(&rig, &url);
+    assert_eq!(busy.status(), 503, "{}", busy.text());
+    assert_eq!(busy.header("retry-after"), Some("5"));
+    assert!(busy.text().contains("help:"), "{}", busy.text());
+
+    // The render went on, and cached: the next request reads the cache.
+    let spec: VariantSpec = "300x200".parse().unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while block_on(rig.store.get_variant(&key, spec))
+        .unwrap()
+        .is_none()
+    {
+        assert!(std::time::Instant::now() < until, "never cached");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let served = get(&rig, &url);
+    assert_eq!(served.status(), 200, "{}", served.text());
+}
