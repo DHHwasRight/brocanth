@@ -348,10 +348,20 @@ fn a_redirect_keeps_the_query_and_the_choice_the_query_made() {
     let app = routed();
     let r = run_routed(&app, get("/search?q=a%20b&locale=fr&page=2", &[]));
     assert_eq!(r.status(), 307);
-    assert_eq!(
-        r.headers()["location"],
-        "/fr/search?q=a%20b&locale=fr&page=2"
-    );
+    // The parameter that chose the locale is dropped: the cookie keeps the
+    // choice, and the page keeps one URL.
+    assert_eq!(r.headers()["location"], "/fr/search?q=a%20b&page=2");
+    let cookie = r.headers()["set-cookie"].to_str().expect("ascii");
+    assert!(cookie.starts_with("locale=fr;"), "{cookie}");
+    let r = run_routed(&app, get("/about?locale=fr", &[]));
+    assert_eq!(r.headers()["location"], "/fr/about");
+    // A parameter named otherwise is kept.
+    let app = routed_with(NegotiatorConfig {
+        query: Some("lang".into()),
+        ..NegotiatorConfig::default()
+    });
+    let r = run_routed(&app, get("/about?lang=fr&locale=x", &[]));
+    assert_eq!(r.headers()["location"], "/fr/about?locale=x");
     let r = run_routed(&app, get("/", &[("cookie", "locale=fr-CA")]));
     assert_eq!(r.headers()["location"].to_str().expect("ascii"), "/fr-CA");
 }

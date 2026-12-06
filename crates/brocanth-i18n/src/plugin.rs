@@ -241,9 +241,20 @@ impl<L: Locales> Negotiate<L> {
             return Ok(Flow::Continue);
         }
         let mut location = prefixed(negotiated.locale.tag(), &path);
-        if let Some(query) = request.uri().query() {
+        // The parameter that chose the locale has done its work, and the
+        // cookie keeps the choice: `/about?locale=fr&page=2` goes to
+        // `/fr/about?page=2`, so one page keeps one URL.
+        let query = request.uri().query().map(|query| {
+            let name = self.negotiator.config().query.as_deref();
+            query
+                .split('&')
+                .filter(|pair| name.is_none_or(|name| pair.split('=').next() != Some(name)))
+                .collect::<Vec<_>>()
+                .join("&")
+        });
+        if let Some(query) = query.filter(|query| !query.is_empty()) {
             location.push('?');
-            location.push_str(query);
+            location.push_str(&query);
         }
         let response = http::Response::builder()
             .status(307)
