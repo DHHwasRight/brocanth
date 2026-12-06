@@ -187,6 +187,12 @@ impl Lock {
         Ok(Some((text, lock)))
     }
 
+    /// Whether `current` is what the generator wrote into `path`: `None`
+    /// when the lock has no row for it.
+    pub fn unedited(&self, path: &str, current: &str) -> Option<bool> {
+        self.files.get(path).map(|row| row.hash == hash(current))
+    }
+
     /// The lock after a command, from the one before it (`None` for a
     /// project from before the lock) and the `fresh` lock of the new
     /// generation.
@@ -232,6 +238,24 @@ impl Lock {
             pending: old.map(|l| l.pending.clone()).unwrap_or_default(),
         }
     }
+}
+
+/// The one test for "unedited" that `add` and `remove` apply to a file of
+/// the developer's (`docs/module-versions.md`, §7.1).
+///
+/// `current` is unedited when it holds the text `lock` records for `path`,
+/// whichever generator wrote it: a brocanth that changed a template since
+/// does not turn an untouched file into an edit. It is unedited too when it
+/// equals `was`, what the installed generator writes for the recorded
+/// modules: the only test before the lock, and still a safe one, because
+/// that text can be written again (MV27).
+pub fn unedited(
+    lock: Option<&(String, Lock)>,
+    path: &str,
+    current: &str,
+    was: Option<&str>,
+) -> bool {
+    was == Some(current) || lock.and_then(|(_, lock)| lock.unedited(path, current)) == Some(true)
 }
 
 /// The lock `add` or `remove` writes, as one more entry of its writes:
@@ -333,6 +357,14 @@ mod tests {
     fn a_lock_of_another_format_is_refused_with_a_help_line() {
         let wrong = Lock::parse("format = 2\n").expect_err("format 2");
         assert!(wrong[0].message.contains("format 2"), "{:?}", wrong[0]);
+    }
+
+    #[test]
+    fn a_file_is_unedited_when_it_holds_the_recorded_text() {
+        let one = lock(&[("src/app.rs", "old template\n")]);
+        assert_eq!(one.unedited("src/app.rs", "old template\n"), Some(true));
+        assert_eq!(one.unedited("src/app.rs", "my edit\n"), Some(false));
+        assert_eq!(one.unedited("src/other.rs", "x"), None);
     }
 
     #[test]

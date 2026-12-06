@@ -779,7 +779,8 @@ difference. Three rules decide what it may touch:
 2. **An unedited file is the generator's.** A file of the developer's
    (`src/pages/mod.rs`, `.github/workflows/ci.yml`, a plugin's
    `mod.rs`) that still holds, byte for byte, what the generator wrote
-   for the recorded modules is rewritten. Nobody edited it, so nothing is
+   is rewritten: the text `brocanth.lock` records for it, or what this
+   brocanth writes for the recorded modules. Nobody edited it, so nothing is
    lost. Before this rule, `add admin`, `add openapi` and `add resource`
    were refused on a new project, because each changes
    `src/pages/mod.rs`, and `add jobs` was refused on a default project,
@@ -840,11 +841,14 @@ stays the exception: its line is a middleware mount, a decision whose
 absence leaves a working project, so an edited `app.rs` gets the line
 printed and the add goes on.
 
-"Unedited" is measured against the generator of the brocanth that runs
-the command. After an upgrade that changed a template, an untouched file
-reads as edited, and `add` refuses with the diff. That is the safe
-direction: it never mistakes an edit for the generator's text.
-`brocanth check` says so first, with `check/module-version` (below).
+"Unedited" is measured against `brocanth.lock`, which records the hash
+of the text the generator wrote into each file. A file that still holds
+it is unedited, whichever brocanth wrote it, so a template that changed
+since does not turn an untouched file into an edit. A file with no row
+(a project from before the lock) falls back to the text the installed
+generator writes for the recorded modules. Before the lock, that was the
+only test, and after an upgrade that changed a template an untouched file
+read as edited (`docs/module-versions.md`, phase 2, closed this hole).
 
 ### Removing from a project — what `remove` may delete
 
@@ -859,7 +863,8 @@ generator is the one source of what a module wrote, so `add` and
    `jobs` leaves.
 2. **An unedited file goes.** A file of the developer's that only the
    module needed is deleted while it holds, byte for byte, what the
-   generator wrote. Then the directories it leaves empty go.
+   generator wrote: the text `brocanth.lock` records, or what this
+   brocanth writes. Then the directories it leaves empty go.
 3. **An edit is never deleted.** An edited file that would go or change
    stops the command, with the edit as a diff and a `help:` line. Nothing
    is written. `src/app.rs` is no exception here: a mount of a middleware

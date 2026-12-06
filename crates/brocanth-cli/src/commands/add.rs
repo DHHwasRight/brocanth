@@ -33,8 +33,10 @@
 //!   this add; a file the generator wrote before and the developer has
 //!   since deleted stays deleted.
 //!   Rewritten only while it still holds, byte for byte, what the
-//!   generator wrote for the modules recorded before this add: then
-//!   nobody has edited it, and rewriting it loses nothing.
+//!   generator wrote: the text `brocanth.lock` records for it
+//!   ([`crate::lock::unedited`]), or what this brocanth writes for the
+//!   modules recorded before this add. Then nobody has edited it, and
+//!   rewriting it loses nothing.
 //!
 //! A new backend can replace the provider of a Kind with a default
 //! (`add storage-s3` over `storage-fs`). The replaced provider then leaves
@@ -258,6 +260,16 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
 
     let mut kept_deleted: Vec<&str> = Vec::new();
     let mut fresh_lock = String::new();
+    // Unedited: the text brocanth.lock records, or what the installed
+    // generator writes for the recorded modules.
+    let unedited = |path: &str, current: &str| {
+        crate::lock::unedited(
+            old_lock.as_ref(),
+            path,
+            current,
+            before.get(path).map(String::as_str),
+        )
+    };
     for (path, text) in &after {
         // Written last, from what this add does to the other files.
         if path == crate::lock::PATH {
@@ -294,7 +306,7 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
                     && text.contains(PANELS_CALL) =>
             {
                 let current = on_disk.as_deref().unwrap_or_default();
-                if old_admin(text).iter().any(|old| old == current) {
+                if unedited(path, current) || old_admin(text).iter().any(|old| old == current) {
                     writes.push((full, text.clone(), "rewritten"));
                 } else {
                     by_hand.push((path.clone(), owned::diff(current, text)));
@@ -316,7 +328,7 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
                     }) =>
             {
                 let current = on_disk.as_deref().unwrap_or_default();
-                if old_admin(text).iter().any(|old| old == current) {
+                if unedited(path, current) || old_admin(text).iter().any(|old| old == current) {
                     writes.push((full, text.clone(), "rewritten"));
                 } else {
                     by_hand.push((path.clone(), owned::diff(current, text)));
@@ -333,7 +345,7 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
                     && adding.contains(&"backoffice-standalone")
                     && on_disk.as_deref().is_some_and(|current| {
                         current != text
-                            && before.get(path).map(String::as_str) != Some(current)
+                            && !unedited(path, current)
                             && !before
                                 .get(path)
                                 .is_some_and(|was| applied(current, was, text))
@@ -390,18 +402,22 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
                 // module, or changed by hand to match it.
                 (Some(current), _) if current == text => {}
                 (Some(_), Some(was)) if was == text => {}
-                // Byte for byte what the generator wrote before this add.
-                // Nobody has edited it, so rewriting it loses nothing.
-                (Some(current), Some(was)) if current == was => {
+                // Byte for byte what the generator wrote: the text
+                // brocanth.lock records, whichever brocanth wrote it, or
+                // what this one writes for the modules recorded before
+                // this add. Nobody has edited it, so rewriting it loses
+                // nothing.
+                // Kept by an earlier `brocanth remove`: the migrations are
+                // the database's history and the `migrate` tool's list.
+                // They are theirs, and this add writes around them, even
+                // one that still holds what the generator wrote.
+                (Some(_), None) if path.starts_with("migrations/") => {}
+                (Some(current), _) if unedited(path, current) => {
                     writes.push((full, text.clone(), "rewritten"));
                 }
                 // Edited, and the developer has already made this module's
                 // change in it, around their own lines.
                 (Some(current), Some(was)) if applied(current, was, text) => {}
-                // Kept by an earlier `brocanth remove`: the migrations are
-                // the database's history and the `migrate` tool's list.
-                // They are theirs, and this add writes around them.
-                (Some(_), None) if path.starts_with("migrations/") => {}
                 (Some(_), was) => {
                     let was = was.cloned().unwrap_or_default();
                     if path == "src/app.rs" {
@@ -458,7 +474,8 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
         let Ok(current) = std::fs::read_to_string(&full) else {
             continue;
         };
-        match remove::leaving(path, Some(was), &current, args.force, &gone) {
+        let locked = crate::lock::unedited(old_lock.as_ref(), path, &current, None);
+        match remove::leaving(path, Some(was), &current, locked, args.force, &gone) {
             remove::Leaving::Delete => deletes.push(full),
             remove::Leaving::Keep(why) => kept.push((path.clone(), why)),
             remove::Leaving::Refuse(d) => refusals.extend(d),

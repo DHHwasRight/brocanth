@@ -214,10 +214,12 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
         // its values into the leaving module's file, below.
         if now.is_none() && legacy.is_none() {
             if let Some(current) = &on_disk {
+                let locked = crate::lock::unedited(old_lock.as_ref(), path, current, None);
                 match leaving(
                     path,
                     was.map(String::as_str),
                     current,
+                    locked,
                     args.force,
                     &removing,
                 ) {
@@ -305,7 +307,11 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
                 (_, _, None) => {}
                 (Some(text), _, Some(current)) if current == text => {}
                 (Some(text), Some(was), Some(_)) if was == text => {}
-                (Some(text), Some(was), Some(current)) if current == was => {
+                // The text brocanth.lock records, or what this brocanth
+                // writes for the modules recorded before this remove.
+                (Some(text), Some(was), Some(current))
+                    if crate::lock::unedited(old_lock.as_ref(), path, current, Some(was)) =>
+                {
                     writes.push((full, text.clone(), "rewritten"));
                 }
                 (Some(text), Some(was), Some(current)) if add::applied(current, was, text) => {}
@@ -581,13 +587,16 @@ pub(crate) enum Leaving {
 
 /// The rule for a file that leaves with a module: `remove` applies it to
 /// the modules it takes out, `add` to a provider it replaces. Delete only
-/// what the generator wrote. Keep the migrations, and a module file that
-/// holds choices. Refuse to delete an edit. `modules` holds the modules
-/// that leave, for the line that says how a kept module file comes back.
+/// what the generator wrote: `was`, or the text brocanth.lock records
+/// (`locked`), whichever brocanth wrote it. Keep the migrations, and a
+/// module file that holds choices. Refuse to delete an edit. `modules`
+/// holds the modules that leave, for the line that says how a kept module
+/// file comes back.
 pub(crate) fn leaving(
     path: &str,
     was: Option<&str>,
     current: &str,
+    locked: bool,
     force: bool,
     modules: &[&'static str],
 ) -> Leaving {
@@ -599,7 +608,7 @@ pub(crate) fn leaving(
         // The project's choices: it goes while it is what the generator
         // wrote, and stays once it holds a choice.
         Kind::Theirs if crate::choices::is_module_file(path) => {
-            if current == was {
+            if current == was || locked {
                 Leaving::Delete
             } else {
                 Leaving::Keep(returns(path, modules))
@@ -624,7 +633,7 @@ pub(crate) fn leaving(
         }
         // A config file the module brought, and nothing else wants.
         Kind::Shared if same_document(current, was) => Leaving::Delete,
-        Kind::Theirs if current == was => Leaving::Delete,
+        Kind::Theirs if current == was || locked => Leaving::Delete,
         Kind::Theirs if path == super::admin::PLUGIN && current == super::admin::wired(was) => {
             Leaving::Delete
         }
@@ -1774,6 +1783,65 @@ mod tests {
             panic!("{}", said(&e));
         }
         assert_eq!(lock(), created);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `path` as an older template wrote it: its text with one more line,
+    /// recorded in the lock as the generator's, as the older brocanth
+    /// recorded it. Answers the older text.
+    fn written_by_an_older_template(root: &Path, path: &str) -> String {
+        let old = format!("// An older template.\n{}", read(root, path));
+        std::fs::write(root.join(path), &old).expect("write");
+        let mut lock = crate::lock::Lock::parse(&read(root, crate::lock::PATH)).expect("a lock");
+        lock.files.get_mut(path).expect("a row").hash = crate::lock::hash(&old);
+        std::fs::write(
+            root.join(crate::lock::PATH),
+            owned::stamp(crate::lock::PATH, &lock.render()),
+        )
+        .expect("write the lock");
+        old
+    }
+
+    /// The hole of `docs/modules.md` §7, closed (`docs/module-versions.md`,
+    /// phase 2): a file an older template wrote and nobody edited holds
+    /// the text brocanth.lock records, so `add` rewrites it and `remove`
+    /// deletes it. The same text without its row is an edit, and stops
+    /// both.
+    #[test]
+    fn a_file_an_older_template_wrote_is_unedited_for_add_and_remove() {
+        // `add admin` changes `src/pages/mod.rs`.
+        let root = project("lockold", DEFAULT);
+        written_by_an_older_template(&root, "src/pages/mod.rs");
+        if let Err(e) = add(&root, &["admin"]) {
+            panic!("{}", said(&e));
+        }
+        assert_as_created(&root, "lockold", &with(DEFAULT, &["admin"]), &[]);
+
+        // `remove admin` deletes the admin's plugin file.
+        let plugin = "src/plugins/admin/mod.rs";
+        written_by_an_older_template(&root, plugin);
+        if let Err(e) = remove(&root, &["admin"]) {
+            panic!("{}", said(&e));
+        }
+        assert!(!root.join(plugin).exists());
+        assert_as_created(&root, "lockold", DEFAULT, &[]);
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Without the row, the same text is the developer's.
+        let root = project("locknorow", DEFAULT);
+        let edited = format!("// An older template.\n{}", read(&root, "src/pages/mod.rs"));
+        std::fs::write(root.join("src/pages/mod.rs"), &edited).expect("write");
+        let refused = said(&add(&root, &["admin"]).expect_err("an edit"));
+        assert!(refused.contains("src/pages/mod.rs"), "{refused}");
+        assert_eq!(read(&root, "src/pages/mod.rs"), edited);
+        let _ = std::fs::remove_dir_all(&root);
+
+        let root = project("locknorowrm", &with(DEFAULT, &["admin"]));
+        let edited = format!("// An older template.\n{}", read(&root, plugin));
+        std::fs::write(root.join(plugin), &edited).expect("write");
+        let refused = said(&remove(&root, &["admin"]).expect_err("an edit"));
+        assert!(refused.contains(plugin), "{refused}");
+        assert_eq!(read(&root, plugin), edited);
         let _ = std::fs::remove_dir_all(&root);
     }
 
