@@ -1,6 +1,7 @@
 # Module versions and `brocanth upgrade`
 
-Status: **proposed** (2026-12-06), against `main` at `ddf45a7a`. Nothing
+Status: **accepted** (2026-12-06): the owner took every recommendation in
+section 10. Written against `main` at `ddf45a7a`. Nothing
 here is built. The decisions number MV1 to MV22. Section 10 holds the
 questions for the owner, each with a recommendation first.
 

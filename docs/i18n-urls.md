@@ -1,6 +1,7 @@
 # Per-language URLs
 
-Status: **proposed** (2026-12-06). Nothing below is built unless §2 says
+Status: **accepted** (2026-12-06): the owner took every recommendation in
+§9. Nothing below is built unless §2 says
 so. Code references are to `main` at `ddf45a7a`.
 
 This design takes the per-language URLs that exist today (the

@@ -1,6 +1,7 @@
 # Image variants: resized and re-encoded images, for uploads and `assets/`
 
-Status: proposed (2026-12-06). Nothing here is built. It extends
+Status: accepted (2026-12-06): the owner took every recommendation in §12.
+Nothing here is built. It extends
 `docs/object-storage.md`, so the decisions number on from D106 (D107 to
 D129). The shape follows §13 of that page: what exists, goals,
 decisions, API, failure modes, tests, options, questions, phases.
