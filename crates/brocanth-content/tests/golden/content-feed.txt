@@ -4165,6 +4165,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "rsx", "markdown", "content", "feed", "meta"]
@@ -4174,6 +4175,7 @@ ConfigSource = { provider = "config", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -4182,6 +4184,7 @@ adapted_to = []
 
 [modules.rsx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/pages/about.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx"]
 config = []
@@ -4190,6 +4193,7 @@ adapted_to = ["meta", "feed"]
 
 [modules.markdown]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/markdown.rs"]
 config = []
@@ -4198,6 +4202,7 @@ adapted_to = ["rsx"]
 
 [modules.content]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "routes"]
 files = ["src/modules/content.rs", "content/posts/hello.md", "src/pages/posts/[slug].rs", "src/pages/posts/[slug].rsx", "src/pages/posts/index.rs", "src/pages/posts/index.rsx", "src/pages/posts/tags/[tag].rs", "src/pages/posts/tags/[tag].rsx", "src/pages/posts/tags/index.rs", "src/pages/posts/tags/index.rsx", "src/plugins/content/", "build.rs"]
 config = ["content"]
@@ -4206,6 +4211,7 @@ adapted_to = ["meta"]
 
 [modules.feed]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/feed.rs", "src/pages/feed.xml.rs", "src/plugins/feed/"]
 config = ["feed"]
@@ -4214,10 +4220,57 @@ adapted_to = []
 
 [modules.meta]
 version = "0.1.0"
+revision = 1
 kind = ["renderer", "enhancer"]
 files = ["src/modules/meta.rs", "src/plugins/meta/"]
 config = ["meta"]
 crates = ["brocanth-meta"]
 adapted_to = ["rsx"]
 
-# brocanth-digest: 26a1c04e68fd8a2a
+# brocanth-digest: 2b93b1211ebe8a05
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"content/posts/hello.md" = { hash = "3c996861876101c9", by = ["content"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/content.rs" = { hash = "9a0ac36aaf067fe2", by = ["content"] }
+"src/modules/feed.rs" = { hash = "0edfa91968215ad3", by = ["feed"] }
+"src/modules/markdown.rs" = { hash = "df46307320af8b27", by = ["markdown"] }
+"src/modules/meta.rs" = { hash = "7e29618ba4befbb9", by = ["meta"] }
+"src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
+"src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
+"src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
+"src/pages/feed.xml.rs" = { hash = "d813c0ff8109408a", by = ["feed"] }
+"src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
+"src/pages/index.rsx" = { hash = "6d9ba8a3398acf91", by = ["rsx"] }
+"src/pages/layout.rsx" = { hash = "48a6e6b035e7fa02", by = ["rsx", "feed", "meta"] }
+"src/pages/mod.rs" = { hash = "1702bff510217fa5", by = ["brocanth", "rsx", "content", "feed", "meta"] }
+"src/pages/posts/[slug].rs" = { hash = "06268c13601d158b", by = ["content", "meta"] }
+"src/pages/posts/[slug].rsx" = { hash = "6efa2c58b96fcf7f", by = ["content"] }
+"src/pages/posts/index.rs" = { hash = "6a2254b5ddbdf937", by = ["content", "meta"] }
+"src/pages/posts/index.rsx" = { hash = "396ec57ca20f8d2c", by = ["content"] }
+"src/pages/posts/tags/[tag].rs" = { hash = "484f9e6105986adc", by = ["content", "meta"] }
+"src/pages/posts/tags/[tag].rsx" = { hash = "8859793926b38cc2", by = ["content"] }
+"src/pages/posts/tags/index.rs" = { hash = "b74211acbab04b64", by = ["content", "meta"] }
+"src/pages/posts/tags/index.rsx" = { hash = "71f3457d1d5a1d33", by = ["content"] }
+"src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
+"src/pages/users/layout.rsx" = { hash = "64ef05ce087a4bdb", by = ["rsx"] }
+"src/plugins/content/mod.rs" = { hash = "4f4bc39c7a2ad9ac", by = ["config", "content"] }
+"src/plugins/content/posts.rs" = { hash = "e5e4b3ef736a76d7", by = ["content"] }
+"src/plugins/feed/mod.rs" = { hash = "dd2b074241373e5b", by = ["config", "feed"] }
+"src/plugins/meta/mod.rs" = { hash = "2d88cc87a1b0d3f3", by = ["config", "rsx", "meta"] }
+
+[pending]
+
+# brocanth-digest: 8b6e90661ef335d4

@@ -8,9 +8,8 @@
 //!   `brocanth.toml` recommends one the project lacks. Only this tool holds
 //!   every module's manifest, so only it can say so. It reads
 //!   `brocanth.toml` as text and nothing else. `check/module-version`: the
-//!   installed CLI writes a module at another version than the one
-//!   `brocanth.toml` records, so `add` and `remove` compare the project
-//!   with text it was not written from. `check/module-files`: a module
+//!   installed CLI writes a module, or the core, at another revision than
+//!   the one `brocanth.toml` records (`docs/module-versions.md`). `check/module-files`: a module
 //!   without its file in `src/modules/`, or a `src/flags.rs` from before
 //!   those files. The values in the module files are the project's own
 //!   check (`docs/module-config.md`, section 3.3): a bad flag name stops
@@ -173,45 +172,71 @@ pub fn modules(project: &Project) -> Vec<Diagnostic> {
     found
 }
 
-/// A module this CLI writes at another version than the one that wrote the
-/// project, or a module with no recorded version.
+/// A module, or the core, that this CLI writes at another revision than
+/// the one that wrote the project, or with no recorded revision.
 ///
-/// A warning and not an error: the project builds and runs. What goes
-/// wrong is the next `add` or `remove`, which takes a file the old version
-/// wrote for an edit, because it compares with what this version writes.
-/// The finding says so before the refusal does.
+/// A warning and not an error: the project builds and runs. The revision
+/// is what the tools compare, not the version: the crate version does not
+/// move between two commits of the workspace (`docs/module-versions.md`,
+/// MV1). `add` and `remove` read `brocanth.lock`, so a file the older
+/// generator wrote and nobody edited is still rewritten; an edited file
+/// that the newer generator changes is printed as a diff.
 pub fn versions(project: &Project) -> Vec<Diagnostic> {
-    project
-        .modules
-        .iter()
-        .filter(|key| crate::modules::find(key).is_some())
-        .filter_map(|key| {
-            let now = crate::commands::create::module_version(key);
-            let diagnostic = match project.version(key) {
-                Some(was) if was == now => return None,
+    let now_core = crate::commands::create::CORE_REVISION;
+    let core = match project.core_revision {
+        Some(was) if was == now_core => None,
+        was => Some((None, was, now_core)),
+    };
+    core.into_iter()
+        .chain(
+            project
+                .modules
+                .iter()
+                .filter(|key| crate::modules::find(key).is_some())
+                .filter_map(|key| {
+                    let now = crate::commands::create::module_revision(key);
+                    match project.revisions.get(key.as_str()).copied() {
+                        Some(was) if was == now => None,
+                        was => Some((Some(key.as_str()), was, now)),
+                    }
+                }),
+        )
+        .map(|(key, was, now)| {
+            let named = key.map_or_else(|| "the core".to_string(), |key| format!("`{key}`"));
+            let diagnostic = match was {
+                Some(was) if was > now => Diagnostic::warning(
+                    "check/module-version",
+                    format!(
+                        "{named} is at revision {was}, newer than the {now} this brocanth writes"
+                    ),
+                )
+                .note("a newer brocanth wrote the project")
+                .help("install that brocanth before you run `brocanth add` or `brocanth remove`"),
                 Some(was) => Diagnostic::warning(
                     "check/module-version",
-                    format!("`{key}` was written by version {was}, and this brocanth writes {now}"),
+                    format!(
+                        "{named} is at revision {was}, and this brocanth writes revision {now}"
+                    ),
                 )
-                .note(format!(
-                    "`brocanth add` and `brocanth remove` compare each file with what this \
-                     version writes, so a file that {was} wrote can read as edited"
-                ))
+                .note(
+                    "`brocanth add` and `brocanth remove` rewrite a file that still holds the \
+                     text brocanth.lock records, and print the change to a file you edited",
+                )
                 .help(format!(
-                    "to stay on {was}, install that brocanth; to move to {now}, run \
-                     `brocanth add` or `brocanth remove`, apply the changes they print, \
-                     and they record {now}"
+                    "run `brocanth add` or `brocanth remove`, apply the changes they print, and \
+                     they record revision {now}"
                 )),
                 None => Diagnostic::warning(
                     "check/module-version",
-                    format!("brocanth.toml records no version for `{key}`"),
+                    format!("brocanth.toml records no revision for {named}"),
                 )
-                .note("the project was written before brocanth.toml recorded module versions")
+                .note("the project was written before brocanth.toml recorded revisions")
                 .help(format!(
-                    "the next `brocanth add` or `brocanth remove` records {now} for it"
+                    "the next `brocanth add` or `brocanth remove` records revision {now} and \
+                     writes brocanth.lock"
                 )),
             };
-            Some(diagnostic.at("brocanth.toml"))
+            diagnostic.at("brocanth.toml")
         })
         .collect()
 }
@@ -302,15 +327,11 @@ mod tests {
         Project {
             root: PathBuf::from("/p"),
             modules: modules.iter().map(|m| (*m).to_owned()).collect(),
-            versions: modules
+            revisions: modules
                 .iter()
-                .map(|m| {
-                    (
-                        (*m).to_owned(),
-                        crate::commands::create::module_version(m).to_owned(),
-                    )
-                })
+                .map(|m| ((*m).to_owned(), crate::commands::create::module_revision(m)))
                 .collect(),
+            core_revision: Some(crate::commands::create::CORE_REVISION),
         }
     }
 
@@ -446,26 +467,38 @@ mod tests {
     }
 
     #[test]
-    fn a_module_written_at_another_version_is_a_warning_that_says_what_to_do() {
+    fn a_module_written_at_another_revision_is_a_warning_that_says_what_to_do() {
         let mut p = project(&["config", "commands"]);
-        assert!(versions(&p).is_empty(), "the versions this CLI writes");
+        assert!(versions(&p).is_empty(), "the revisions this CLI writes");
 
-        p.versions.insert("config".to_owned(), "0.0.1".to_owned());
-        p.versions.remove("commands");
+        p.revisions.insert("config".to_owned(), 0);
+        p.revisions.remove("commands");
+        p.core_revision = None;
         let found = versions(&p);
         let ids: Vec<&str> = found.iter().filter_map(|d| d.code.as_deref()).collect();
-        assert_eq!(ids, ["check/module-version", "check/module-version"]);
+        assert_eq!(ids, ["check/module-version"; 3]);
         let said: String = found.iter().map(Diagnostic::render).collect();
+        assert!(said.contains("records no revision for the core"), "{said}");
         assert!(
-            said.contains("`config` was written by version 0.0.1"),
+            said.contains("`config` is at revision 0, and this brocanth writes revision 1"),
             "{said}"
         );
-        assert!(said.contains("records no version for `commands`"), "{said}");
+        assert!(
+            said.contains("records no revision for `commands`"),
+            "{said}"
+        );
         assert!(said.contains("help:"), "{said}");
         assert!(
             found
                 .iter()
                 .all(|d| d.severity == crate::ui::Severity::Warning),
+            "{said}"
+        );
+
+        p.revisions.insert("commands".to_owned(), 9);
+        let said: String = versions(&p).iter().map(Diagnostic::render).collect();
+        assert!(
+            said.contains("newer than the 1 this brocanth writes"),
             "{said}"
         );
     }
@@ -487,6 +520,15 @@ mod tests {
             .expect("a record")
             .1;
         let doc: toml_edit::DocumentMut = record.parse().expect("TOML");
+        // And the revisions, which the tools compare: one per module, and
+        // one for the core.
+        let revisions = crate::commands::project::revisions(&doc);
+        assert_eq!(revisions["config"], 1);
+        assert_eq!(revisions["admin"], 1);
+        assert_eq!(
+            doc["project"]["revision"].as_integer(),
+            Some(i64::from(crate::commands::create::CORE_REVISION))
+        );
         let recorded = crate::commands::project::versions(&doc);
         assert_eq!(recorded["config"], env!("CARGO_PKG_VERSION"));
         // The admin says its own crate's version, which the eject header

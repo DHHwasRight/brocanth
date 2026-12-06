@@ -3876,6 +3876,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "rsx", "markdown", "content", "sitemap"]
@@ -3885,6 +3886,7 @@ ConfigSource = { provider = "config", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -3893,6 +3895,7 @@ adapted_to = []
 
 [modules.rsx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/pages/about.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx"]
 config = []
@@ -3901,6 +3904,7 @@ adapted_to = []
 
 [modules.markdown]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/markdown.rs"]
 config = []
@@ -3909,6 +3913,7 @@ adapted_to = ["rsx"]
 
 [modules.content]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "routes"]
 files = ["src/modules/content.rs", "content/posts/hello.md", "src/pages/posts/[slug].rs", "src/pages/posts/[slug].rsx", "src/pages/posts/index.rs", "src/pages/posts/index.rsx", "src/pages/posts/tags/[tag].rs", "src/pages/posts/tags/[tag].rsx", "src/pages/posts/tags/index.rs", "src/pages/posts/tags/index.rsx", "src/plugins/content/", "build.rs"]
 config = ["content"]
@@ -3917,10 +3922,55 @@ adapted_to = []
 
 [modules.sitemap]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/sitemap.rs", "src/pages/sitemap.xml.rs", "src/plugins/sitemap/"]
 config = ["sitemap"]
 crates = ["brocanth-robots"]
 adapted_to = ["content"]
 
-# brocanth-digest: 24ea26b7a9fefc18
+# brocanth-digest: d93bdc40cec89076
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"content/posts/hello.md" = { hash = "3c996861876101c9", by = ["content"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/content.rs" = { hash = "9a0ac36aaf067fe2", by = ["content"] }
+"src/modules/markdown.rs" = { hash = "df46307320af8b27", by = ["markdown"] }
+"src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
+"src/modules/sitemap.rs" = { hash = "2ab49ce072e5672e", by = ["sitemap"] }
+"src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
+"src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
+"src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
+"src/pages/index.rsx" = { hash = "6d9ba8a3398acf91", by = ["rsx"] }
+"src/pages/layout.rsx" = { hash = "a6a57ed991d165c4", by = ["rsx"] }
+"src/pages/mod.rs" = { hash = "65991f2ad8c7ac58", by = ["brocanth", "rsx", "content", "sitemap"] }
+"src/pages/posts/[slug].rs" = { hash = "c5f50cb00c30a895", by = ["content"] }
+"src/pages/posts/[slug].rsx" = { hash = "6efa2c58b96fcf7f", by = ["content"] }
+"src/pages/posts/index.rs" = { hash = "a20cca948b718e31", by = ["content"] }
+"src/pages/posts/index.rsx" = { hash = "396ec57ca20f8d2c", by = ["content"] }
+"src/pages/posts/tags/[tag].rs" = { hash = "f77bb1c538c52ba7", by = ["content"] }
+"src/pages/posts/tags/[tag].rsx" = { hash = "8859793926b38cc2", by = ["content"] }
+"src/pages/posts/tags/index.rs" = { hash = "ce50a4dd04a92bd6", by = ["content"] }
+"src/pages/posts/tags/index.rsx" = { hash = "71f3457d1d5a1d33", by = ["content"] }
+"src/pages/sitemap.xml.rs" = { hash = "37e911136a9ae0f1", by = ["content", "sitemap"] }
+"src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
+"src/pages/users/layout.rsx" = { hash = "64ef05ce087a4bdb", by = ["rsx"] }
+"src/plugins/content/mod.rs" = { hash = "4f4bc39c7a2ad9ac", by = ["config", "content"] }
+"src/plugins/content/posts.rs" = { hash = "e5e4b3ef736a76d7", by = ["content"] }
+"src/plugins/sitemap/mod.rs" = { hash = "c16364840269cfc5", by = ["config", "content", "sitemap"] }
+
+[pending]
+
+# brocanth-digest: ba52efb2c8ec3af5

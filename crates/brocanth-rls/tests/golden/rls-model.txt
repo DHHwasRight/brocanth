@@ -3856,6 +3856,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["db", "model", "commands", "rls"]
@@ -3865,6 +3866,7 @@ PgPool = { provider = "db", why = "model requires PgPool" }
 
 [modules.db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/db.rs", "src/commands/dbshell.rs", "src/plugins/db/"]
 config = ["db"]
@@ -3873,6 +3875,7 @@ adapted_to = ["commands", "model"]
 
 [modules.model]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/model.rs", "migrations/", "src/bin/migrate.rs", "src/plugins/model/"]
 config = []
@@ -3881,6 +3884,7 @@ adapted_to = ["commands"]
 
 [modules.commands]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/commands.rs", "src/commands/"]
 config = []
@@ -3889,10 +3893,46 @@ adapted_to = []
 
 [modules.rls]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/rls.rs", "src/commands/rls.rs", "src/plugins/rls/"]
 config = []
 crates = ["brocanth-rls"]
 adapted_to = ["model"]
 
-# brocanth-digest: 4aa4426b9acb2056
+# brocanth-digest: 2f17fe8b5a7e419d
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "869b96e802dfcd92", by = ["brocanth", "commands"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/bin/migrate.rs" = { hash = "9e309e04ca8207b3", by = ["model"] }
+"src/commands/dbshell.rs" = { hash = "31a8e5bfdadfd5e6", by = ["db", "commands"] }
+"src/commands/migrate.rs" = { hash = "2483250ee4ae6852", by = ["model", "commands"] }
+"src/commands/rls.rs" = { hash = "c2014cc5c86976c6", by = ["model", "rls"] }
+"src/commands/routes.rs" = { hash = "14a760ba3a7edda8", by = ["commands"] }
+"src/commands/serve.rs" = { hash = "95f4e3e0731f2362", by = ["commands"] }
+"src/commands/settings.rs" = { hash = "b533d31cb7cc3dd2", by = ["commands"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/commands.rs" = { hash = "b68d60359f1da1d9", by = ["commands"] }
+"src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
+"src/modules/model.rs" = { hash = "a5a88cb2e6ace053", by = ["model"] }
+"src/modules/rls.rs" = { hash = "49e2d13953fddeff", by = ["rls"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "84e34ba68aa1dbac", by = ["brocanth", "db", "model", "commands"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/db/mod.rs" = { hash = "a1ef725fc3324d8d", by = ["db"] }
+"src/plugins/model/mod.rs" = { hash = "fbadfc6c7bdb5eca", by = ["model"] }
+"src/plugins/rls/mod.rs" = { hash = "8c0c32917e6a00cf", by = ["rls"] }
+
+[pending]
+
+# brocanth-digest: 4a14a2bf708d6aff

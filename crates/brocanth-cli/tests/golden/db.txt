@@ -2920,6 +2920,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "db"]
@@ -2930,6 +2931,7 @@ PgPool = { provider = "db", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -2938,10 +2940,35 @@ adapted_to = []
 
 [modules.db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/db.rs", "src/plugins/db/"]
 config = ["db"]
 crates = ["brocanth-db"]
 adapted_to = ["config"]
 
-# brocanth-digest: c685d75bfefeefb8
+# brocanth-digest: 5300cdd2a1c816bd
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "d3ef1e551deb2d76", by = ["brocanth", "db"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/db/mod.rs" = { hash = "8b1a5f86c457233a", by = ["config", "db"] }
+
+[pending]
+
+# brocanth-digest: 6458c24adc51bc79

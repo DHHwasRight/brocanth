@@ -3176,6 +3176,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["realtime", "realtime-sse"]
@@ -3184,6 +3185,7 @@ enabled = ["realtime", "realtime-sse"]
 
 [modules.realtime]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware"]
 files = ["src/modules/realtime.rs", "src/plugins/realtime/"]
 config = ["realtime"]
@@ -3192,10 +3194,38 @@ adapted_to = ["realtime-sse"]
 
 [modules.realtime-sse]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/realtime_sse.rs", "src/pages/realtime/events.rs", "src/plugins/realtime/authorise.rs", "src/plugins/realtime_sse/"]
 config = []
 crates = ["brocanth-events"]
 adapted_to = []
 
-# brocanth-digest: 91f1e2738c562a0b
+# brocanth-digest: 0b5cf5c88a87c8f2
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/realtime.rs" = { hash = "792a2bb432abd957", by = ["realtime"] }
+"src/modules/realtime_sse.rs" = { hash = "07bd995e274005bb", by = ["realtime-sse"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "8e78cdaa7a8a4e35", by = ["brocanth", "realtime-sse"] }
+"src/pages/realtime/events.rs" = { hash = "7be7787b90ba59ec", by = ["realtime-sse"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/realtime/authorise.rs" = { hash = "e60107fdd0d564e9", by = ["realtime", "realtime-sse"] }
+"src/plugins/realtime/mod.rs" = { hash = "d4b76db7434d84ab", by = ["realtime", "realtime-sse"] }
+"src/plugins/realtime_sse/mod.rs" = { hash = "7c6f7365125845bc", by = ["realtime-sse"] }
+
+[pending]
+
+# brocanth-digest: 2e8599d109c66c1b

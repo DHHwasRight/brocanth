@@ -3371,6 +3371,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "realtime", "realtime-websocket"]
@@ -3380,6 +3381,7 @@ ConfigSource = { provider = "config", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -3388,6 +3390,7 @@ adapted_to = []
 
 [modules.realtime]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware"]
 files = ["src/modules/realtime.rs", "src/plugins/realtime/"]
 config = ["realtime"]
@@ -3396,10 +3399,39 @@ adapted_to = ["realtime-websocket"]
 
 [modules.realtime-websocket]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/realtime_websocket.rs", "src/pages/realtime/socket.rs", "src/plugins/realtime/authorise.rs", "src/plugins/realtime_websocket/"]
 config = []
 crates = ["brocanth-server", "brocanth-events"]
 adapted_to = []
 
-# brocanth-digest: e102a4f3dd6bfb45
+# brocanth-digest: f40ffcb47b43a16f
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/realtime.rs" = { hash = "792a2bb432abd957", by = ["realtime"] }
+"src/modules/realtime_websocket.rs" = { hash = "b7f09d3c185967c2", by = ["realtime-websocket"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "ee72ff3b43c7514d", by = ["brocanth", "realtime-websocket"] }
+"src/pages/realtime/socket.rs" = { hash = "73c56c8e341ca005", by = ["realtime-websocket"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/realtime/authorise.rs" = { hash = "e60107fdd0d564e9", by = ["realtime", "realtime-websocket"] }
+"src/plugins/realtime/mod.rs" = { hash = "c71c7af7560a8fa7", by = ["config", "realtime", "realtime-websocket"] }
+"src/plugins/realtime_websocket/mod.rs" = { hash = "bb1c327fad430606", by = ["realtime-websocket"] }
+
+[pending]
+
+# brocanth-digest: eae37f26e919cc09

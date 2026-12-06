@@ -2762,6 +2762,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-shop"
 title = "My Shop"
+revision = 1
 
 [modules]
 enabled = ["config", "webhooks", "webhooks-in"]
@@ -2771,6 +2772,7 @@ ConfigSource = { provider = "config", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -2779,6 +2781,7 @@ adapted_to = []
 
 [modules.webhooks]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/webhooks.rs"]
 config = []
@@ -2787,10 +2790,36 @@ adapted_to = []
 
 [modules.webhooks-in]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/webhooks_in.rs", "src/plugins/webhooks_in/"]
 config = ["webhooks_in"]
 crates = ["brocanth-webhooks", "serde"]
 adapted_to = ["config"]
 
-# brocanth-digest: 91bca28c7f47c551
+# brocanth-digest: f57b5c7dcf69826f
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "996cfad05840170f", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/webhooks.rs" = { hash = "d5d64e240e5bb7b0", by = ["webhooks"] }
+"src/modules/webhooks_in.rs" = { hash = "75de033a3665f866", by = ["webhooks-in"] }
+"src/pages/about.rs" = { hash = "f69abb6bf8be8a65", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "9d969fede8f27cb1", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "5ccaf3f54f5674b5", by = ["brocanth"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/webhooks_in/mod.rs" = { hash = "68f8527b2931da9e", by = ["config", "webhooks-in"] }
+
+[pending]
+
+# brocanth-digest: 1e5ee7a97681ba46

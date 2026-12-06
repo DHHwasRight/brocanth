@@ -4343,6 +4343,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "rsx", "markdown", "content", "feed", "i18n", "i18n-routing"]
@@ -4352,6 +4353,7 @@ ConfigSource = { provider = "config", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -4360,6 +4362,7 @@ adapted_to = []
 
 [modules.rsx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/pages/about.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx"]
 config = []
@@ -4368,6 +4371,7 @@ adapted_to = ["feed"]
 
 [modules.markdown]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/markdown.rs"]
 config = []
@@ -4376,6 +4380,7 @@ adapted_to = ["rsx"]
 
 [modules.content]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "routes"]
 files = ["src/modules/content.rs", "content/posts/hello.fr.md", "content/posts/hello.md", "src/pages/posts/[slug].rs", "src/pages/posts/[slug].rsx", "src/pages/posts/index.rs", "src/pages/posts/index.rsx", "src/pages/posts/tags/[tag].rs", "src/pages/posts/tags/[tag].rsx", "src/pages/posts/tags/index.rs", "src/pages/posts/tags/index.rsx", "src/plugins/content/"]
 config = ["content"]
@@ -4384,6 +4389,7 @@ adapted_to = ["i18n", "i18n-routing"]
 
 [modules.feed]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/feed.rs", "src/pages/feed.xml.rs", "src/plugins/feed/"]
 config = ["feed"]
@@ -4392,6 +4398,7 @@ adapted_to = ["i18n-routing"]
 
 [modules.i18n]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "content/posts/hello.fr.md", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/"]
 config = ["i18n"]
@@ -4400,10 +4407,61 @@ adapted_to = ["rsx", "i18n-routing"]
 
 [modules.i18n-routing]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "renderer"]
 files = ["src/modules/i18n_routing.rs"]
 config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 3ddd94ffed733b96
+# brocanth-digest: c359a7a7a7a0ece8
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"content/posts/hello.fr.md" = { hash = "481f4344bf5bc865", by = ["content", "i18n"] }
+"content/posts/hello.md" = { hash = "3c996861876101c9", by = ["content"] }
+"locales/en.toml" = { hash = "aabf434d95188964", by = ["i18n"] }
+"locales/fr.toml" = { hash = "c11958dc6c2731ff", by = ["i18n"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/content.rs" = { hash = "9a0ac36aaf067fe2", by = ["content"] }
+"src/modules/feed.rs" = { hash = "0edfa91968215ad3", by = ["feed"] }
+"src/modules/i18n.rs" = { hash = "90a50662b235a52d", by = ["i18n"] }
+"src/modules/i18n_routing.rs" = { hash = "ce17686d0dadc96b", by = ["i18n-routing"] }
+"src/modules/markdown.rs" = { hash = "df46307320af8b27", by = ["markdown"] }
+"src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
+"src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
+"src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
+"src/pages/feed.xml.rs" = { hash = "d813c0ff8109408a", by = ["feed"] }
+"src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
+"src/pages/index.rsx" = { hash = "6d9ba8a3398acf91", by = ["rsx"] }
+"src/pages/layout.rsx" = { hash = "1fa7491f8ae8a34a", by = ["rsx", "feed"] }
+"src/pages/mod.rs" = { hash = "dae58bd7b2d41fde", by = ["brocanth", "rsx", "content", "feed", "i18n-routing"] }
+"src/pages/posts/[slug].rs" = { hash = "b54cdebb18aa430d", by = ["content", "i18n", "i18n-routing"] }
+"src/pages/posts/[slug].rsx" = { hash = "6efa2c58b96fcf7f", by = ["content"] }
+"src/pages/posts/index.rs" = { hash = "d97f842de91b771e", by = ["content", "i18n", "i18n-routing"] }
+"src/pages/posts/index.rsx" = { hash = "396ec57ca20f8d2c", by = ["content"] }
+"src/pages/posts/tags/[tag].rs" = { hash = "49fab247d7fa048c", by = ["content", "i18n", "i18n-routing"] }
+"src/pages/posts/tags/[tag].rsx" = { hash = "8859793926b38cc2", by = ["content"] }
+"src/pages/posts/tags/index.rs" = { hash = "c80aabf7fce46433", by = ["content", "i18n-routing"] }
+"src/pages/posts/tags/index.rsx" = { hash = "71f3457d1d5a1d33", by = ["content"] }
+"src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
+"src/pages/users/layout.rsx" = { hash = "64ef05ce087a4bdb", by = ["rsx"] }
+"src/plugins/content/mod.rs" = { hash = "4f4bc39c7a2ad9ac", by = ["config", "content"] }
+"src/plugins/content/posts.rs" = { hash = "e5e4b3ef736a76d7", by = ["content"] }
+"src/plugins/feed/mod.rs" = { hash = "564bf00e81a8b45c", by = ["config", "feed", "i18n-routing"] }
+"src/plugins/i18n/mod.rs" = { hash = "411c0a8f1cde135f", by = ["i18n"] }
+
+[pending]
+
+# brocanth-digest: 2043594981c9a7cf

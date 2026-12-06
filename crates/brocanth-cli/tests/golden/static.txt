@@ -3979,6 +3979,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["static", "config", "commands", "rsx", "rsx-tailwind", "rsx-htmx", "ci", "ci-github", "gtag"]
@@ -3988,6 +3989,7 @@ ConfigSource = { provider = "config", why = "chosen" }
 
 [modules.static]
 version = "0.1.0"
+revision = 1
 kind = ["external", "enhancer"]
 files = ["src/modules/static.rs", "src/commands/export.rs"]
 config = []
@@ -3996,6 +3998,7 @@ adapted_to = ["rsx-tailwind", "rsx-htmx"]
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml", "src/commands/check.rs"]
 config = []
@@ -4004,6 +4007,7 @@ adapted_to = ["commands"]
 
 [modules.commands]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/commands.rs", "src/commands/"]
 config = []
@@ -4012,6 +4016,7 @@ adapted_to = []
 
 [modules.rsx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/assets.rs", "src/pages/about.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx", "src/plugins/static_files/"]
 config = []
@@ -4020,6 +4025,7 @@ adapted_to = ["rsx-tailwind", "rsx-htmx"]
 
 [modules.rsx-tailwind]
 version = "0.1.0"
+revision = 1
 kind = ["external", "enhancer"]
 files = ["src/modules/rsx_tailwind.rs", "assets/css/_tailwind.css", "assets/css/site.css", "src/commands/css.rs", "package.json"]
 config = []
@@ -4028,6 +4034,7 @@ adapted_to = []
 
 [modules.rsx-htmx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "src/pages/link.rsx"]
 config = []
@@ -4036,6 +4043,7 @@ adapted_to = []
 
 [modules.ci]
 version = "0.1.0"
+revision = 1
 kind = ["external"]
 files = ["src/modules/ci.rs"]
 config = []
@@ -4044,6 +4052,7 @@ adapted_to = []
 
 [modules.ci-github]
 version = "0.1.0"
+revision = 1
 kind = ["external"]
 files = ["src/modules/ci_github.rs", ".github/workflows/ci.yml"]
 config = []
@@ -4052,10 +4061,60 @@ adapted_to = ["static"]
 
 [modules.gtag]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/gtag.rs"]
 config = ["gtag", "gtag.banner"]
 crates = ["brocanth-gtag"]
 adapted_to = []
 
-# brocanth-digest: 60b7cd26f220d6b0
+# brocanth-digest: e607c9119f7cbd44
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".github/workflows/ci.yml" = { hash = "23e965d38ae1cb8d", by = ["static", "ci-github"] }
+".gitignore" = { hash = "0d6256b0dfaa2c45", by = ["brocanth", "static", "rsx-tailwind"] }
+"assets/css/_tailwind.css" = { hash = "90d0794c419bb418", by = ["rsx-tailwind"] }
+"assets/css/site.css" = { hash = "b49df8f6c0db2254", by = ["rsx-tailwind"] }
+"mise.toml" = { hash = "60e30badb73497b0", by = ["brocanth", "static", "commands", "rsx-tailwind"] }
+"package.json" = { hash = "e0ac82cee7a383b5", by = ["rsx-tailwind"] }
+"public/dpswap.min.js" = { hash = "f05746dde953a9e3", by = ["rsx-htmx"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/assets.rs" = { hash = "8f2d2771fc1976a2", by = ["rsx"] }
+"src/commands/check.rs" = { hash = "b1af39e88884286c", by = ["config", "commands"] }
+"src/commands/css.rs" = { hash = "6f8cb7927b3acdf2", by = ["rsx-tailwind"] }
+"src/commands/export.rs" = { hash = "d5fbdf128df92d9d", by = ["static"] }
+"src/commands/routes.rs" = { hash = "14a760ba3a7edda8", by = ["commands"] }
+"src/commands/serve.rs" = { hash = "95f4e3e0731f2362", by = ["commands"] }
+"src/commands/settings.rs" = { hash = "b533d31cb7cc3dd2", by = ["commands"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/ci.rs" = { hash = "23ec053ee144c508", by = ["ci"] }
+"src/modules/ci_github.rs" = { hash = "c706e6f36f7505fc", by = ["ci-github"] }
+"src/modules/commands.rs" = { hash = "b68d60359f1da1d9", by = ["commands"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/gtag.rs" = { hash = "8f8041d6ddebb2ce", by = ["gtag"] }
+"src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
+"src/modules/rsx_htmx.rs" = { hash = "4cf461054dc363b0", by = ["rsx-htmx"] }
+"src/modules/rsx_tailwind.rs" = { hash = "ad2d06f8474f2305", by = ["rsx-tailwind"] }
+"src/modules/static.rs" = { hash = "53378594b6c003c5", by = ["static"] }
+"src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
+"src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
+"src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
+"src/pages/index.rsx" = { hash = "e43e85b7007e2f59", by = ["rsx", "rsx-htmx"] }
+"src/pages/layout.rsx" = { hash = "6d23bde53b6ec9e5", by = ["rsx", "rsx-tailwind", "rsx-htmx"] }
+"src/pages/link.rsx" = { hash = "f1d198241b907c96", by = ["rsx-htmx"] }
+"src/pages/mod.rs" = { hash = "106ac77c198afd34", by = ["brocanth", "commands", "rsx", "rsx-htmx"] }
+"src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
+"src/pages/users/layout.rsx" = { hash = "8f9ef79d70f86346", by = ["rsx", "rsx-htmx"] }
+"src/plugins/static_files/mod.rs" = { hash = "fa9d5abb9b460df3", by = ["rsx"] }
+
+[pending]
+
+# brocanth-digest: ee313de5f8cf14a3

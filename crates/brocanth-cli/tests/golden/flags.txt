@@ -2994,6 +2994,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["sessions", "storage", "storage-fs"]
@@ -3004,6 +3005,7 @@ ObjectStore = { provider = "storage-fs", why = "storage requires ObjectStore" }
 
 [modules.sessions]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/sessions.rs", "src/plugins/sessions/"]
 config = ["sessions"]
@@ -3012,6 +3014,7 @@ adapted_to = []
 
 [modules.storage]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage"]
@@ -3020,10 +3023,37 @@ adapted_to = []
 
 [modules.storage-fs]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/storage_fs.rs"]
 config = []
 crates = ["brocanth-storage"]
 adapted_to = []
 
-# brocanth-digest: 3601b4f806ba0008
+# brocanth-digest: 2913c38ebe00ba0c
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "91a85ae354cae6bd", by = ["brocanth", "sessions"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/sessions.rs" = { hash = "d3b7e419f89781c3", by = ["sessions"] }
+"src/modules/storage.rs" = { hash = "ec89d791f7c2d7e5", by = ["storage"] }
+"src/modules/storage_fs.rs" = { hash = "6dccb25a3176df7a", by = ["storage-fs"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "5ccaf3f54f5674b5", by = ["brocanth"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/sessions/mod.rs" = { hash = "521c4a09e88fb50a", by = ["sessions"] }
+"src/plugins/storage/mod.rs" = { hash = "10dea2e9205a9157", by = ["storage"] }
+
+[pending]
+
+# brocanth-digest: 4bc060f6d7045bde

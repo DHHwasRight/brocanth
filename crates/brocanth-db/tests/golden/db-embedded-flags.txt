@@ -3263,6 +3263,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["db", "db-embedded"]
@@ -3272,6 +3273,7 @@ PgPool = { provider = "db", why = "chosen" }
 
 [modules.db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/db.rs", "src/plugins/db/"]
 config = ["db"]
@@ -3280,10 +3282,36 @@ adapted_to = ["db-embedded"]
 
 [modules.db-embedded]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/db_embedded.rs", "src/plugins/db_embedded/"]
 config = ["db_embedded"]
 crates = ["brocanth-db"]
 adapted_to = []
 
-# brocanth-digest: c4bb1b0aa8c4c7ae
+# brocanth-digest: 3669818b329673f1
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "95ca6b67b1146235", by = ["brocanth", "db-embedded"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
+"src/modules/db_embedded.rs" = { hash = "aae55a5051fe6ecb", by = ["db-embedded"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "d3ef1e551deb2d76", by = ["brocanth", "db"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/db/mod.rs" = { hash = "03ca585c34e9ca87", by = ["db", "db-embedded"] }
+"src/plugins/db_embedded/mod.rs" = { hash = "2fb63c488efab474", by = ["db-embedded"] }
+
+[pending]
+
+# brocanth-digest: 9820ec2a54a44e06

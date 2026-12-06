@@ -46,6 +46,9 @@ pub fn kind(path: &str) -> Kind {
         // The module list itself, and the per-module record a later
         // `remove` will read.
         "brocanth.toml" => Kind::Owned,
+        // What the generator wrote into each file of the developer's
+        // (`crate::lock`): every byte follows from the generation.
+        crate::lock::PATH => Kind::Owned,
         // `mod assets;` arrives with tailwind, `mod commands;` with the
         // command line. It varies with the module set and with nothing
         // else.
@@ -83,7 +86,7 @@ pub fn kind(path: &str) -> Kind {
 /// the top of a Markdown file is a heading rather than a note to the
 /// reader.
 fn comment(path: &str) -> (&'static str, &'static str) {
-    if path.ends_with(".toml") {
+    if path.ends_with(".toml") || path == crate::lock::PATH {
         ("#", "#")
     } else if path.ends_with(".md") {
         ("<!--", "-->")
@@ -103,6 +106,9 @@ fn instead(path: &str) -> &'static str {
             "Change the module list with `brocanth add` and `brocanth remove`, not here."
         }
         "AGENTS.md" => "Notes of your own go in a file of your own, beside this one.",
+        crate::lock::PATH => {
+            "What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it."
+        }
         "src/modules/mod.rs" => "A choice of yours goes in the module's own file, beside this one.",
         "src/plugins/shape.rs" => {
             "Your choices go in src/modules/<module>.rs; this file is their shape."
@@ -265,7 +271,7 @@ pub fn unedited(text: &str) -> Option<bool> {
 /// `DefaultHasher` would also have done and is explicitly documented not to
 /// be stable across Rust releases. This digest is written into other
 /// people's projects, so it has to mean the same thing next year.
-fn digest(text: &str) -> String {
+pub(crate) fn digest(text: &str) -> String {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.as_bytes() {
         hash ^= u64::from(*byte);

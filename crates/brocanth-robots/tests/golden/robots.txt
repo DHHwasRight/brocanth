@@ -3362,6 +3362,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "admin", "robots"]
@@ -3371,6 +3372,7 @@ ConfigSource = { provider = "config", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -3379,6 +3381,7 @@ adapted_to = []
 
 [modules.admin]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/admin.rs", "src/plugins/admin/"]
 config = ["admin"]
@@ -3387,10 +3390,38 @@ adapted_to = []
 
 [modules.robots]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/robots.rs", "src/pages/robots.txt.rs", "src/plugins/robots/"]
 config = ["robots"]
 crates = ["brocanth-robots"]
 adapted_to = ["config"]
 
-# brocanth-digest: 5a6816bb971c1c11
+# brocanth-digest: 1036f46ba2b27dd3
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/robots.rs" = { hash = "48cb79f9dd29d926", by = ["robots"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "364e9e35b0eadd00", by = ["brocanth", "admin", "robots"] }
+"src/pages/robots.txt.rs" = { hash = "a40b6150b25cdb6c", by = ["config", "robots"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/admin/mod.rs" = { hash = "b35e918266f25afc", by = ["config", "admin"] }
+"src/plugins/robots/mod.rs" = { hash = "b703895487729356", by = ["config", "admin", "robots"] }
+
+[pending]
+
+# brocanth-digest: a6236d8632827a6f

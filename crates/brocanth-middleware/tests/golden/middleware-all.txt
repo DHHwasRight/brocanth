@@ -3800,6 +3800,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash"]
@@ -3809,6 +3810,7 @@ ConfigSource = { provider = "config", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -3817,6 +3819,7 @@ adapted_to = []
 
 [modules.middleware]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware.rs"]
 config = []
@@ -3825,6 +3828,7 @@ adapted_to = []
 
 [modules.middleware-csrf]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_csrf.rs"]
 config = ["csrf"]
@@ -3833,6 +3837,7 @@ adapted_to = []
 
 [modules.middleware-security-headers]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_security_headers.rs"]
 config = ["security_headers", "security_headers.hsts", "security_headers.csp"]
@@ -3841,6 +3846,7 @@ adapted_to = []
 
 [modules.middleware-rate-limit]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_rate_limit.rs"]
 config = ["rate_limit"]
@@ -3849,6 +3855,7 @@ adapted_to = ["config"]
 
 [modules.middleware-conditional-get]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_conditional_get.rs"]
 config = ["conditional_get"]
@@ -3857,6 +3864,7 @@ adapted_to = []
 
 [modules.middleware-compression]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_compression.rs"]
 config = ["compression"]
@@ -3865,10 +3873,40 @@ adapted_to = []
 
 [modules.flash]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/flash.rs"]
 config = ["flash"]
 crates = ["brocanth-middleware"]
 adapted_to = []
 
-# brocanth-digest: 496bc6fc47cb294a
+# brocanth-digest: abe049946ecf5a6f
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/flash.rs" = { hash = "253573556113a2bb", by = ["flash"] }
+"src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
+"src/modules/middleware_compression.rs" = { hash = "c256787f90100072", by = ["middleware-compression"] }
+"src/modules/middleware_conditional_get.rs" = { hash = "ee4e32b14dba29cd", by = ["middleware-conditional-get"] }
+"src/modules/middleware_csrf.rs" = { hash = "51b1f56883733659", by = ["middleware-csrf"] }
+"src/modules/middleware_rate_limit.rs" = { hash = "fb0571af6bcd1b5e", by = ["middleware-rate-limit"] }
+"src/modules/middleware_security_headers.rs" = { hash = "54644f82a4267a1d", by = ["middleware-security-headers"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "5ccaf3f54f5674b5", by = ["brocanth"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+
+[pending]
+
+# brocanth-digest: f692e37c3fe7d092

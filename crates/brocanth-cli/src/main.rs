@@ -9,6 +9,7 @@
 mod choices;
 mod commands;
 mod explain;
+mod lock;
 mod modules;
 mod owned;
 mod questions;
@@ -16,6 +17,14 @@ mod resolve;
 mod tui;
 mod ui;
 mod wizard;
+
+/// The commit this CLI was built from, for `brocanth.lock`'s `generator`.
+///
+/// `None` in the unit tests, so a golden does not change with each commit.
+#[cfg(not(test))]
+pub(crate) const COMMIT: Option<&str> = Some(env!("BROCANTH_COMMIT"));
+#[cfg(test)]
+pub(crate) const COMMIT: Option<&str> = None;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

@@ -134,6 +134,9 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
         .help("undo the edit, or pass --force to let `add` rewrite it")]);
     }
     let project = read_record(&recorded)?;
+    // What the generator wrote last time, file by file. `None` for a
+    // project from before `brocanth.lock`: this add writes it.
+    let old_lock = crate::lock::Lock::read(&root)?;
 
     let (wanted, wanted_named) = crate::resolve::split_words(&args.modules)?;
     let mut already: Vec<String> = wanted
@@ -254,7 +257,13 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
     )?;
 
     let mut kept_deleted: Vec<&str> = Vec::new();
+    let mut fresh_lock = String::new();
     for (path, text) in &after {
+        // Written last, from what this add does to the other files.
+        if path == crate::lock::PATH {
+            fresh_lock.clone_from(text);
+            continue;
+        }
         let full = root.join(path);
         let on_disk = std::fs::read_to_string(&full).ok();
         match owned::kind(path) {
@@ -474,6 +483,19 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
                 }
             }
         }
+    }
+
+    match crate::lock::after_command(
+        &root,
+        old_lock.as_ref(),
+        &fresh_lock,
+        &writes,
+        &deletes,
+        args.force,
+    ) {
+        Ok(Some(lock)) => writes.push(lock),
+        Ok(None) => {}
+        Err(d) => refusals.extend(d),
     }
 
     if !refusals.is_empty() {

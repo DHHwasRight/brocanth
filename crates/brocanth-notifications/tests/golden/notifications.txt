@@ -4674,6 +4674,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "commands", "db", "auth", "middleware", "middleware-csrf", "notifications"]
@@ -4685,6 +4686,7 @@ SessionCookie = { provider = "auth", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml", "src/commands/check.rs"]
 config = []
@@ -4693,6 +4695,7 @@ adapted_to = ["commands"]
 
 [modules.commands]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/commands.rs", "src/commands/"]
 config = []
@@ -4701,6 +4704,7 @@ adapted_to = []
 
 [modules.db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/db.rs", "src/commands/dbshell.rs", "src/commands/migrate.rs", "src/plugins/db/"]
 config = ["db"]
@@ -4709,6 +4713,7 @@ adapted_to = ["commands", "config"]
 
 [modules.auth]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer"]
 files = ["src/modules/auth.rs", "src/plugins/auth/"]
 config = ["auth"]
@@ -4717,6 +4722,7 @@ adapted_to = ["db"]
 
 [modules.middleware]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware.rs"]
 config = []
@@ -4725,6 +4731,7 @@ adapted_to = []
 
 [modules.middleware-csrf]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_csrf.rs"]
 config = ["csrf"]
@@ -4733,10 +4740,49 @@ adapted_to = []
 
 [modules.notifications]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/notifications.rs", "src/pages/notifications.rs", "src/plugins/notifications/"]
 config = ["notifications"]
 crates = ["brocanth-notifications"]
 adapted_to = []
 
-# brocanth-digest: afc7f7172d7619e6
+# brocanth-digest: 5b54bc4c107b3f1c
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "869b96e802dfcd92", by = ["brocanth", "commands"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/commands/check.rs" = { hash = "b1af39e88884286c", by = ["config", "commands"] }
+"src/commands/dbshell.rs" = { hash = "31a8e5bfdadfd5e6", by = ["commands", "db"] }
+"src/commands/migrate.rs" = { hash = "9dc34327f128b87e", by = ["commands", "db"] }
+"src/commands/routes.rs" = { hash = "14a760ba3a7edda8", by = ["commands"] }
+"src/commands/serve.rs" = { hash = "95f4e3e0731f2362", by = ["commands"] }
+"src/commands/settings.rs" = { hash = "b533d31cb7cc3dd2", by = ["commands"] }
+"src/modules/auth.rs" = { hash = "bbfa0349e673c40f", by = ["auth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/commands.rs" = { hash = "b68d60359f1da1d9", by = ["commands"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
+"src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
+"src/modules/middleware_csrf.rs" = { hash = "51b1f56883733659", by = ["middleware-csrf"] }
+"src/modules/notifications.rs" = { hash = "cc376e257408e8e3", by = ["notifications"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "2eaa54c61cedf278", by = ["brocanth", "commands", "db", "notifications"] }
+"src/pages/notifications.rs" = { hash = "c1ea48425f5a218e", by = ["notifications"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/auth/mod.rs" = { hash = "634a704279d8bb1f", by = ["config", "db", "auth"] }
+"src/plugins/db/mod.rs" = { hash = "8b1a5f86c457233a", by = ["config", "db"] }
+"src/plugins/notifications/mod.rs" = { hash = "6aed8f39ccc66184", by = ["notifications"] }
+
+[pending]
+
+# brocanth-digest: a62ba2ca50e7589a

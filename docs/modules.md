@@ -935,22 +935,18 @@ the code that writes the module:
   name one number by construction, and an upgrade that changes the
   shipped screens shows in both.
 
-`brocanth check` warns (`check/module-version`) when the installed CLI
-writes a module at another version than the recorded one, or when no
-version is recorded. A warning, because the project builds and runs. The
-cost lands on the next `add` or `remove`, which compares the files with
-what the installed CLI writes: a file the old version wrote reads as
-edited. The `help:` line gives both ways out: install the recorded
-version, or run `add` or `remove`, apply the changes it prints, and let
-it record the new version.
-
 The version does not say what changed. Between two commits with one
-workspace version, a template can change and the number does not. The
-digest and the byte-for-byte comparison still catch that file by file.
+workspace version, a template can change and the number does not. So the
+tools compare a **revision** instead (`docs/module-versions.md`, built in
+phase 1): `revision` under `[modules.<key>]` and under `[project]` for
+the core, a whole number on the manifest (`Manifest::revision`) that goes
+up each time the module's output changes. `brocanth check` warns
+(`check/module-version`) when the installed CLI writes another revision,
+or when none is recorded. A warning, because the project builds and runs.
 
-A proposal closes this gap: a revision per module, a record of what the
-generator wrote (`brocanth.lock`), and `brocanth upgrade`. See
-`docs/module-versions.md`.
+`brocanth.lock` records what the generator wrote: the hash of the
+generator's text for each file of the developer's. `create`, `add` and
+`remove` write it.
 
 ---
 

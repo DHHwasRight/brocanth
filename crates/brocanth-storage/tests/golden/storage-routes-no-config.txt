@@ -3590,6 +3590,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-photos"
 title = "My Photos"
+revision = 1
 
 [modules]
 enabled = ["middleware", "middleware-csrf", "storage", "storage-fs", "storage-routes"]
@@ -3599,6 +3600,7 @@ ObjectStore = { provider = "storage-fs", why = "storage requires ObjectStore" }
 
 [modules.middleware]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware.rs"]
 config = []
@@ -3607,6 +3609,7 @@ adapted_to = []
 
 [modules.middleware-csrf]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_csrf.rs"]
 config = ["csrf"]
@@ -3615,6 +3618,7 @@ adapted_to = []
 
 [modules.storage]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage"]
@@ -3623,6 +3627,7 @@ adapted_to = []
 
 [modules.storage-fs]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/storage_fs.rs"]
 config = []
@@ -3631,10 +3636,39 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes"]
 crates = ["brocanth-storage"]
 adapted_to = []
 
-# brocanth-digest: 776c00307bb7496e
+# brocanth-digest: 73b43b934f732d76
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b6eb60cb76b03336", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
+"src/modules/middleware_csrf.rs" = { hash = "51b1f56883733659", by = ["middleware-csrf"] }
+"src/modules/storage.rs" = { hash = "ec89d791f7c2d7e5", by = ["storage"] }
+"src/modules/storage_fs.rs" = { hash = "6dccb25a3176df7a", by = ["storage-fs"] }
+"src/modules/storage_routes.rs" = { hash = "bfc39fe3d10865d2", by = ["storage-routes"] }
+"src/pages/about.rs" = { hash = "22d95a7f6c60c182", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "ef83a3dd8f8de09d", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "5ccaf3f54f5674b5", by = ["brocanth"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/storage/mod.rs" = { hash = "10dea2e9205a9157", by = ["storage"] }
+"src/plugins/storage_routes/mod.rs" = { hash = "65f6d3989f2a009d", by = ["storage-routes"] }
+
+[pending]
+
+# brocanth-digest: 2a9d0eae62bd7247

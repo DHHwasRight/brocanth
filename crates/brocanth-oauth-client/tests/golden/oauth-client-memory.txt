@@ -4408,6 +4408,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-app"
 title = "My App"
+revision = 1
 
 [modules]
 enabled = ["db", "auth", "oauth", "oauth-client", "oauth-client-memory"]
@@ -4418,6 +4419,7 @@ SessionCookie = { provider = "auth", why = "chosen" }
 
 [modules.db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/db.rs", "src/plugins/db/"]
 config = ["db"]
@@ -4426,6 +4428,7 @@ adapted_to = []
 
 [modules.auth]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer"]
 files = ["src/modules/auth.rs", "src/plugins/auth/"]
 config = ["auth"]
@@ -4434,6 +4437,7 @@ adapted_to = ["db"]
 
 [modules.oauth]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/oauth.rs"]
 config = []
@@ -4442,6 +4446,7 @@ adapted_to = []
 
 [modules.oauth-client]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/oauth_client.rs", "src/plugins/oauth_client/"]
 config = ["oauth_client"]
@@ -4450,10 +4455,40 @@ adapted_to = ["oauth-client-memory"]
 
 [modules.oauth-client-memory]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/oauth_client_memory.rs"]
 config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 0237059b7cd78517
+# brocanth-digest: 873b8e81e5b1c73f
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "bac320f654a3bb7e", by = ["brocanth"] }
+"src/modules/auth.rs" = { hash = "bbfa0349e673c40f", by = ["auth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
+"src/modules/oauth.rs" = { hash = "d3ad0a6a09143c7c", by = ["oauth"] }
+"src/modules/oauth_client.rs" = { hash = "d9d83f6e8bddff3e", by = ["oauth-client"] }
+"src/modules/oauth_client_memory.rs" = { hash = "21901ba1ea7ef960", by = ["oauth-client-memory"] }
+"src/pages/about.rs" = { hash = "5aad717e20be4386", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "24be07a207218ac7", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "545e3533f2196325", by = ["brocanth", "db", "oauth-client"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/auth/mod.rs" = { hash = "c7e0923f535be700", by = ["db", "auth"] }
+"src/plugins/db/mod.rs" = { hash = "2722ba0bd27b94be", by = ["db"] }
+"src/plugins/oauth_client/mod.rs" = { hash = "1a8127349d8b1756", by = ["oauth-client", "oauth-client-memory"] }
+
+[pending]
+
+# brocanth-digest: bef55de2348d1ee6

@@ -3559,6 +3559,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["static", "config", "commands", "robots", "sitemap"]
@@ -3568,6 +3569,7 @@ ConfigSource = { provider = "config", why = "chosen" }
 
 [modules.static]
 version = "0.1.0"
+revision = 1
 kind = ["external", "enhancer"]
 files = ["src/modules/static.rs", "src/commands/export.rs"]
 config = []
@@ -3576,6 +3578,7 @@ adapted_to = []
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml", "src/commands/check.rs"]
 config = []
@@ -3584,6 +3587,7 @@ adapted_to = ["commands"]
 
 [modules.commands]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/commands.rs", "src/commands/"]
 config = []
@@ -3592,6 +3596,7 @@ adapted_to = []
 
 [modules.robots]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/robots.rs", "src/pages/robots.txt.rs", "src/plugins/robots/"]
 config = ["robots"]
@@ -3600,10 +3605,46 @@ adapted_to = ["sitemap", "static", "config"]
 
 [modules.sitemap]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/sitemap.rs", "src/pages/sitemap.xml.rs", "src/plugins/sitemap/"]
 config = ["sitemap"]
 crates = ["brocanth-robots"]
 adapted_to = ["static"]
 
-# brocanth-digest: a37b384f140f3781
+# brocanth-digest: d3f8943f5dad3c19
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "d01c2049a309313e", by = ["brocanth", "static"] }
+"mise.toml" = { hash = "8e365e5fbc020783", by = ["brocanth", "static", "commands"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/commands/check.rs" = { hash = "b1af39e88884286c", by = ["config", "commands"] }
+"src/commands/export.rs" = { hash = "8fb790caafdfcdef", by = ["static"] }
+"src/commands/routes.rs" = { hash = "14a760ba3a7edda8", by = ["commands"] }
+"src/commands/serve.rs" = { hash = "95f4e3e0731f2362", by = ["commands"] }
+"src/commands/settings.rs" = { hash = "b533d31cb7cc3dd2", by = ["commands"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/commands.rs" = { hash = "b68d60359f1da1d9", by = ["commands"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/robots.rs" = { hash = "48cb79f9dd29d926", by = ["robots"] }
+"src/modules/sitemap.rs" = { hash = "2ab49ce072e5672e", by = ["sitemap"] }
+"src/modules/static.rs" = { hash = "53378594b6c003c5", by = ["static"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "b6707e30d25e2a59", by = ["brocanth", "commands", "robots", "sitemap"] }
+"src/pages/robots.txt.rs" = { hash = "86180194da50708f", by = ["static", "robots", "sitemap"] }
+"src/pages/sitemap.xml.rs" = { hash = "8bffe394567244e7", by = ["sitemap"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/robots/mod.rs" = { hash = "2cfa14fbd160d0cc", by = ["config", "robots", "sitemap"] }
+"src/plugins/sitemap/mod.rs" = { hash = "2ccf24f67ee57140", by = ["config", "sitemap"] }
+
+[pending]
+
+# brocanth-digest: 3f645c31d70f9cb4

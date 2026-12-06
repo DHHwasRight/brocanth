@@ -203,7 +203,7 @@ error[deploy/cookie-insecure]: `[auth] secure` is false, so the cookie also trav
 | Id | Severity | When |
 |---|---|---|
 | `check/recommended` | warning | a module in the project recommends one it lacks (the CLI's half) |
-| `check/module-version` | warning | the installed CLI writes a module at another version than `brocanth.toml` records, or no version is recorded (the CLI's half) |
+| `check/module-version` | warning | the installed CLI writes a module, or the core, at another revision than `brocanth.toml` records, or no revision is recorded (the CLI's half) |
 | `deploy/development-only` | error | `--deploy` for production, and the project has a module for tests and development only, such as `cache-memory` or `jobs-memory` (the CLI's half) |
 | `check/db-url` | error | `[db] url` is not a `postgres://` or `postgresql://` URL (every environment) |
 | `deploy/env` | warning | `--deploy` reads `development` or `test` |

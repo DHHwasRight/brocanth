@@ -4291,6 +4291,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-shop"
 title = "My Shop"
+revision = 1
 
 [modules]
 enabled = ["config", "db", "jobs", "admin", "webhooks", "webhooks-out"]
@@ -4302,6 +4303,7 @@ JobQueue = { provider = "jobs", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -4310,6 +4312,7 @@ adapted_to = []
 
 [modules.db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/db.rs", "src/plugins/db/"]
 config = ["db"]
@@ -4318,6 +4321,7 @@ adapted_to = ["config"]
 
 [modules.jobs]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/jobs.rs", "src/plugins/jobs/"]
 config = ["jobs"]
@@ -4326,6 +4330,7 @@ adapted_to = []
 
 [modules.admin]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/admin.rs", "src/plugins/admin/"]
 config = ["admin"]
@@ -4334,6 +4339,7 @@ adapted_to = []
 
 [modules.webhooks]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/webhooks.rs"]
 config = []
@@ -4342,10 +4348,42 @@ adapted_to = []
 
 [modules.webhooks-out]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/webhooks_out.rs", "src/plugins/webhooks_out/"]
 config = ["webhooks_out"]
 crates = ["brocanth-webhooks", "serde_json"]
 adapted_to = []
 
-# brocanth-digest: 6a0c5385958135e4
+# brocanth-digest: c2ebc9de1edf01dd
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "996cfad05840170f", by = ["brocanth"] }
+"src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
+"src/modules/jobs.rs" = { hash = "9d0b4ab144629f51", by = ["jobs"] }
+"src/modules/webhooks.rs" = { hash = "d5d64e240e5bb7b0", by = ["webhooks"] }
+"src/modules/webhooks_out.rs" = { hash = "aef8e795ca74fc99", by = ["webhooks-out"] }
+"src/pages/about.rs" = { hash = "f69abb6bf8be8a65", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "9d969fede8f27cb1", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "3964d763b0032673", by = ["brocanth", "db", "admin"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/admin/mod.rs" = { hash = "eded35c79b6d8134", by = ["config", "admin"] }
+"src/plugins/db/mod.rs" = { hash = "a97a56a3e6ea279e", by = ["config", "db"] }
+"src/plugins/jobs/mod.rs" = { hash = "0da8e0425b2d8f2e", by = ["config", "jobs"] }
+"src/plugins/webhooks_out/mod.rs" = { hash = "57f73e5df80c046f", by = ["webhooks-out"] }
+
+[pending]
+
+# brocanth-digest: 542c74bc783135b9

@@ -1,8 +1,9 @@
 # Module versions and `brocanth upgrade`
 
 Status: **accepted** (2026-12-06): the owner took every recommendation in
-section 10. Written against `main` at `ddf45a7a`. Nothing
-here is built. The decisions number MV1 to MV22. Section 10 holds the
+section 10. Written against `main` at `ddf45a7a`. **Phase 1 is built**
+(section 11): the revisions and `brocanth.lock`. The decisions number MV1
+to MV22, and MV23 on are the changes the build made. Section 10 holds the
 questions for the owner, each with a recommendation first.
 
 A generated project records which modules it has and which revision of
@@ -508,6 +509,10 @@ upgrade missed a change, or a change needs a declared step.
 | MV20 | A project with no record starts at revision 0, and a file with no row has no base. The first `--apply` writes the lock. | Nothing can prove what an old generator wrote. Treating unknown as edited is the safe direction, as `add` does today. | Assume the old text equals today's: overwrites an edit. |
 | MV21 | An unedited `src/modules/<key>.rs` (equal to its recorded hash) is rewritten like any theirs file. An edited one is never touched. | Rule 4 of `add` ("written once") existed because nothing recorded what was written. With the hash, an unedited module file holds no choice, so a rewrite loses nothing and brings new options. | Keep "written once": every new option of a module stays a manual step forever (question 5). |
 | MV22 | A module page's "Upgrading" section is generated from the `Upgrade` declarations. | The note and the command cannot disagree. Today's note in `storage-index.md` becomes the first declaration. | Keep hand-written notes: two sources. |
+| MV23 | Until phase 4, `add` and `remove` record every module, and the core, at the CLI's revision, as they record `version` today. "The others unchanged" (§3.3) arrives with the MV18 refusal. | `brocanth.toml` is owned and regenerated whole, and without the refusal `add` already rewrites the other modules' unedited files with the current text (phase 2). The lock keeps the per-file truth: a file `add` left alone keeps its old row, so `upgrade` still sees its base. Holding old revisions would leave `check/module-version` warning with no command to clear it until phase 4. | Patch the old revisions back into `brocanth.toml`: a warning nobody can act on for three phases. |
+| MV24 | The lock's `generator` holds the commit only from the installed CLI. The unit tests and `brocanth_cli::testing` (goldens, `testing::build`) write the version alone, `0.1.0`. `build.rs` reads `git rev-parse --short=8 HEAD`, and reruns when `HEAD` moves. | A golden that held the commit would change with every commit, and so would the lock's digest. | Normalize the line in each golden after the fact: the golden's digest would then not match its text. |
+| MV25 | `by` is a difference, as the record's `files` is: `brocanth` when a project with no module writes the file, then each module whose absence changes or removes it. `brocanth` alone when no single absence changes it. | The generator does not track which module wrote which line of a file it assembles from slots. Generating without each module is what `files` already does; the two share one pass. | Slot owners per file: `create.rs` does not record which slots fill which file. |
+| MV26 | A `--<module>.<option>=VALUE` choice is not in the hash: the row holds the generator's text without it. | MV5. A choice is the developer's: `remove` keeps a module file that holds one, so a re-add finds it. A hash of the chosen text would make `remove` delete it. | Hash the text as written: the choice would read as unedited and be lost. |
 
 ## 10. Questions for the owner
 
@@ -548,7 +553,7 @@ upgrade missed a change, or a change needs a declared step.
 
 | Phase | Work | Gate | Hours |
 |---|---|---|---|
-| 1 | The record. `Manifest::revision`, `[project] revision`, `brocanth.lock` written by `create`, `add` and `remove` (`[files]`, `generator` from a `build.rs`). `Project` reads both. `check/module-version` compares revisions. Bless every golden once. | Goldens hold the lock and the revisions; `add` then `remove` round-trips the lock; `cargo nextest run -p brocanth-cli`; clippy. | 6-8 |
+| 1 | **Built.** The record. `Manifest::revision`, `[project] revision`, `brocanth.lock` written by `create`, `add` and `remove` (`[files]`, `generator` from a `build.rs`). `Project` reads both. `check/module-version` compares revisions. Bless every golden once. | Goldens hold the lock and the revisions; `add` then `remove` round-trips the lock (`remove::tests::add_then_remove_round_trips_the_lock`); `cargo nextest run -p brocanth-cli`; clippy. | 6-8 |
 | 2 | One "unedited" test. `add` and `remove` read the lock first and fall back to the installed generator for a file with no row. | A test changes a template between two runs: the file written by the old text is unedited for `add`. The `docs/modules.md` §7 hole is closed in its text. | 4-6 |
 | 3 | The report. `commands/upgrade.rs`: generation, the classes of §6.2, declared steps (empty for now), `Cargo.lock` commit check, text and `--json`, `--check`. Adoption of a project with no lock. | Unit tests per class; the report golden for the `ddf45a7a` `db` fixture; no file written. | 8-10 |
 | 4 | `--apply`. Writes the auto rows through `add`'s writers (owned, theirs, shared), updates the lock, bumps settled modules, `[pending]` and `--done`. MV18 refusal in `add` and `remove`. Record upgrades move in (MV19). | The three fixtures of §8 upgrade to a fresh generation, byte for byte; the edit, delete and refusal tests; the full CLI test suite. | 8-10 |

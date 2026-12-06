@@ -5007,6 +5007,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "rsx", "admin", "middleware", "middleware-csrf", "storage", "storage-fs", "storage-routes", "i18n", "i18n-routing"]
@@ -5017,6 +5018,7 @@ ObjectStore = { provider = "storage-fs", why = "storage requires ObjectStore" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -5025,6 +5027,7 @@ adapted_to = []
 
 [modules.rsx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/pages/about.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx"]
 config = []
@@ -5033,6 +5036,7 @@ adapted_to = []
 
 [modules.admin]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/admin.rs", "src/plugins/admin/"]
 config = ["admin"]
@@ -5041,6 +5045,7 @@ adapted_to = ["middleware-csrf"]
 
 [modules.middleware]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware.rs"]
 config = []
@@ -5049,6 +5054,7 @@ adapted_to = []
 
 [modules.middleware-csrf]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_csrf.rs"]
 config = ["csrf"]
@@ -5057,6 +5063,7 @@ adapted_to = []
 
 [modules.storage]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage"]
@@ -5065,6 +5072,7 @@ adapted_to = []
 
 [modules.storage-fs]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/storage_fs.rs"]
 config = []
@@ -5073,6 +5081,7 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes"]
@@ -5081,6 +5090,7 @@ adapted_to = []
 
 [modules.i18n]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
@@ -5089,10 +5099,53 @@ adapted_to = ["rsx", "i18n-routing"]
 
 [modules.i18n-routing]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "renderer"]
 files = ["src/modules/i18n_routing.rs"]
 config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 5750f2e6ad1c0bb0
+# brocanth-digest: e80362904e0631d1
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"locales/en.toml" = { hash = "aabf434d95188964", by = ["i18n"] }
+"locales/fr.toml" = { hash = "c11958dc6c2731ff", by = ["i18n"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/i18n.rs" = { hash = "90a50662b235a52d", by = ["i18n"] }
+"src/modules/i18n_routing.rs" = { hash = "ce17686d0dadc96b", by = ["i18n-routing"] }
+"src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
+"src/modules/middleware_csrf.rs" = { hash = "51b1f56883733659", by = ["middleware-csrf"] }
+"src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
+"src/modules/storage.rs" = { hash = "ec89d791f7c2d7e5", by = ["storage"] }
+"src/modules/storage_fs.rs" = { hash = "6dccb25a3176df7a", by = ["storage-fs"] }
+"src/modules/storage_routes.rs" = { hash = "bfc39fe3d10865d2", by = ["storage-routes"] }
+"src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
+"src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
+"src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
+"src/pages/index.rsx" = { hash = "6d9ba8a3398acf91", by = ["rsx"] }
+"src/pages/layout.rsx" = { hash = "a6a57ed991d165c4", by = ["rsx"] }
+"src/pages/mod.rs" = { hash = "b091dca306656a12", by = ["brocanth", "rsx", "admin", "i18n-routing"] }
+"src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
+"src/pages/users/layout.rsx" = { hash = "64ef05ce087a4bdb", by = ["rsx"] }
+"src/plugins/admin/mod.rs" = { hash = "11a2ec380bf6fec9", by = ["config", "admin", "middleware-csrf"] }
+"src/plugins/i18n/mod.rs" = { hash = "411c0a8f1cde135f", by = ["i18n"] }
+"src/plugins/storage/mod.rs" = { hash = "2967d7a525657ac6", by = ["config", "storage"] }
+"src/plugins/storage_routes/mod.rs" = { hash = "a7f67f90a3f91eb2", by = ["config", "storage-routes"] }
+
+[pending]
+
+# brocanth-digest: e1dcdf39a05bdb70

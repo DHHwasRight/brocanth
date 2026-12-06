@@ -2867,6 +2867,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["errors"]
@@ -2875,10 +2876,34 @@ enabled = ["errors"]
 
 [modules.errors]
 version = "0.1.0"
+revision = 1
 kind = ["renderer", "middleware"]
 files = ["src/modules/errors.rs", "src/plugins/errors/"]
 config = ["errors"]
 crates = ["brocanth-errors"]
 adapted_to = []
 
-# brocanth-digest: 059b97d41c440600
+# brocanth-digest: 432d128adc49c72e
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "354d7be17374702b", by = ["brocanth", "errors"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/errors.rs" = { hash = "89f8b4166162fb27", by = ["errors"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "3f1913c4f35998c2", by = ["brocanth", "errors"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/errors/mod.rs" = { hash = "b11ca0dc3b6f3598", by = ["errors"] }
+
+[pending]
+
+# brocanth-digest: b7b8a5fa8cfbdc9d

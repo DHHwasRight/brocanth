@@ -3175,6 +3175,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["auth", "superuser"]
@@ -3184,6 +3185,7 @@ SessionCookie = { provider = "auth", why = "chosen" }
 
 [modules.auth]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer"]
 files = ["src/modules/auth.rs", "src/plugins/auth/"]
 config = ["auth"]
@@ -3192,10 +3194,36 @@ adapted_to = []
 
 [modules.superuser]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/superuser.rs", "src/plugins/superuser/"]
 config = ["superuser"]
 crates = ["brocanth-auth"]
 adapted_to = []
 
-# brocanth-digest: c07bd2b244141a04
+# brocanth-digest: c94a2bd4af826523
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/auth.rs" = { hash = "bbfa0349e673c40f", by = ["auth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/superuser.rs" = { hash = "639f14178c9e5a6e", by = ["superuser"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "5ccaf3f54f5674b5", by = ["brocanth"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/auth/mod.rs" = { hash = "d28c618e06ea0730", by = ["auth"] }
+"src/plugins/superuser/mod.rs" = { hash = "79a152859815b98c", by = ["superuser"] }
+
+[pending]
+
+# brocanth-digest: 36c68e05f5c8d25e

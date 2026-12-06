@@ -4192,6 +4192,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "db", "jobs", "mail"]
@@ -4203,6 +4204,7 @@ JobQueue = { provider = "jobs", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -4211,6 +4213,7 @@ adapted_to = []
 
 [modules.db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/db.rs", "src/plugins/db/"]
 config = ["db"]
@@ -4219,6 +4222,7 @@ adapted_to = ["config"]
 
 [modules.jobs]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/jobs.rs", "src/plugins/jobs/"]
 config = ["jobs"]
@@ -4227,10 +4231,39 @@ adapted_to = []
 
 [modules.mail]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/mail.rs", "src/plugins/mail/"]
 config = ["mail"]
 crates = ["brocanth-mail"]
 adapted_to = ["jobs", "db"]
 
-# brocanth-digest: 01280ad2877db558
+# brocanth-digest: 4def3aec6ae1f7a3
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "2a64e42b93b6dde1", by = ["brocanth", "mail"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
+"src/modules/jobs.rs" = { hash = "9d0b4ab144629f51", by = ["jobs"] }
+"src/modules/mail.rs" = { hash = "f7f47c80531f38d0", by = ["mail"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "d3ef1e551deb2d76", by = ["brocanth", "db"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/db/mod.rs" = { hash = "8b1a5f86c457233a", by = ["config", "db"] }
+"src/plugins/jobs/mod.rs" = { hash = "0da8e0425b2d8f2e", by = ["config", "jobs"] }
+"src/plugins/mail/mod.rs" = { hash = "d3d94d7538bbb6a9", by = ["config", "db", "jobs", "mail"] }
+
+[pending]
+
+# brocanth-digest: ef5a55964db5df82

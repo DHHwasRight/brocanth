@@ -29309,6 +29309,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "analytics", "config", "db", "db-embedded", "model", "cache", "cache-redis", "jobs", "jobs-memory", "flags", "audit", "mail", "auth", "auth-oauth", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa", "superuser", "roles", "impersonate", "policy", "rls", "storage", "storage-db", "storage-routes", "storage-thumbnails", "image", "input", "client", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash", "gtag", "openapi", "validation", "resource", "admin", "admin-model", "admin-actions", "backoffice", "webhooks", "webhooks-in", "webhooks-out", "oauth", "oauth-client", "oauth-client-memory", "realtime", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-tailwind", "rsx-htmx", "sanitize", "markdown", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "humanize", "meta", "errors", "debug", "debug-toolbar", "docker", "docker-kubernetes", "ci", "ci-github", "ci-security"]
@@ -29323,6 +29324,7 @@ ObjectStore = { provider = "storage-db", why = "storage requires ObjectStore" }
 
 [modules.observability]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer", "routes"]
 files = ["src/modules/observability.rs", "src/plugins/observability/"]
 config = ["observability"]
@@ -29331,6 +29333,7 @@ adapted_to = ["observability-logs", "observability-health", "observability-metri
 
 [modules.observability-logs]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/observability_logs.rs"]
 config = []
@@ -29339,6 +29342,7 @@ adapted_to = []
 
 [modules.observability-health]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/observability_health.rs"]
 config = []
@@ -29347,6 +29351,7 @@ adapted_to = []
 
 [modules.observability-metrics]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/observability_metrics.rs"]
 config = []
@@ -29355,6 +29360,7 @@ adapted_to = []
 
 [modules.observability-tracing]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/observability_tracing.rs"]
 config = []
@@ -29363,6 +29369,7 @@ adapted_to = []
 
 [modules.analytics]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/analytics.rs"]
 config = ["analytics"]
@@ -29371,6 +29378,7 @@ adapted_to = []
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml", "src/commands/check.rs"]
 config = []
@@ -29379,6 +29387,7 @@ adapted_to = ["commands"]
 
 [modules.db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/db.rs", "src/commands/createsuperuser.rs", "src/commands/dbshell.rs", "src/plugins/db/"]
 config = ["db"]
@@ -29387,6 +29396,7 @@ adapted_to = ["commands", "model", "db-embedded", "config"]
 
 [modules.db-embedded]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/db_embedded.rs", "src/plugins/db_embedded/"]
 config = ["db_embedded"]
@@ -29395,6 +29405,7 @@ adapted_to = []
 
 [modules.model]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/model.rs", "migrations/", "src/bin/migrate.rs", "src/plugins/model/"]
 config = []
@@ -29403,6 +29414,7 @@ adapted_to = ["commands", "debug-toolbar"]
 
 [modules.cache]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/cache.rs"]
 config = []
@@ -29411,6 +29423,7 @@ adapted_to = ["cache-redis"]
 
 [modules.cache-redis]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/cache_redis.rs"]
 config = ["cache"]
@@ -29419,6 +29432,7 @@ adapted_to = []
 
 [modules.jobs]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/jobs.rs", "src/plugins/jobs/"]
 config = ["jobs"]
@@ -29427,6 +29441,7 @@ adapted_to = ["jobs-memory", "observability", "observability-metrics"]
 
 [modules.jobs-memory]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/jobs_memory.rs"]
 config = []
@@ -29435,6 +29450,7 @@ adapted_to = []
 
 [modules.flags]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/flags.rs", "src/plugins/flags/"]
 config = ["flags"]
@@ -29443,6 +29459,7 @@ adapted_to = ["auth"]
 
 [modules.audit]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer"]
 files = ["src/modules/audit.rs", "src/plugins/audit/"]
 config = ["audit"]
@@ -29451,6 +29468,7 @@ adapted_to = []
 
 [modules.mail]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/mail.rs", "src/plugins/mail/"]
 config = ["mail"]
@@ -29459,6 +29477,7 @@ adapted_to = ["jobs", "db"]
 
 [modules.auth]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer"]
 files = ["src/modules/auth.rs", "src/plugins/auth/"]
 config = ["auth"]
@@ -29467,6 +29486,7 @@ adapted_to = ["auth-oauth", "db"]
 
 [modules.auth-oauth]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_oauth.rs", "src/plugins/auth_oauth/"]
 config = ["auth_oauth"]
@@ -29475,6 +29495,7 @@ adapted_to = ["middleware-csrf"]
 
 [modules.auth-screens]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_screens.rs", "src/pages/account/code.rs", "src/pages/account/elevate.rs", "src/pages/account/forgot.rs", "src/pages/account/reset/[token].rs", "src/pages/account/screens.rsx", "src/pages/account/signin.rs", "src/pages/account/signout.rs", "src/pages/account/signup.rs", "src/pages/account/totp.rs", "src/pages/account/verify/[token].rs", "src/plugins/auth_screens/"]
 config = ["auth_screens"]
@@ -29483,6 +29504,7 @@ adapted_to = ["auth-lockout", "auth-otp", "auth-mfa", "db"]
 
 [modules.auth-lockout]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/auth_lockout.rs", "src/plugins/auth_lockout.rs"]
 config = []
@@ -29491,6 +29513,7 @@ adapted_to = []
 
 [modules.auth-otp]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_otp.rs", "src/pages/account/otp/code.rs", "src/pages/account/otp/index.rs", "src/pages/account/otp/screens.rsx", "src/plugins/auth_otp/"]
 config = ["auth_otp"]
@@ -29499,6 +29522,7 @@ adapted_to = ["db"]
 
 [modules.auth-mfa]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "middleware", "enhancer"]
 files = ["src/modules/auth_mfa.rs", "src/pages/account/mfa/index.rs", "src/pages/account/mfa/off.rs", "src/pages/account/mfa/recovery.rs", "src/pages/account/mfa/screens.rsx", "src/pages/account/mfa/setup.rs", "src/plugins/auth_mfa/"]
 config = ["auth_mfa"]
@@ -29507,6 +29531,7 @@ adapted_to = ["db"]
 
 [modules.superuser]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/superuser.rs", "src/commands/createsuperuser.rs", "src/plugins/superuser/"]
 config = ["superuser"]
@@ -29515,6 +29540,7 @@ adapted_to = ["commands", "admin", "db"]
 
 [modules.roles]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/roles.rs", "src/plugins/roles/"]
 config = []
@@ -29523,6 +29549,7 @@ adapted_to = []
 
 [modules.impersonate]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "middleware", "enhancer"]
 files = ["src/modules/impersonate.rs", "src/pages/impersonate/index.rs", "src/pages/impersonate/screens.rsx", "src/pages/impersonate/stop.rs", "src/plugins/impersonate/"]
 config = []
@@ -29531,6 +29558,7 @@ adapted_to = ["audit", "db"]
 
 [modules.policy]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/policy.rs", "src/plugins/policy/"]
 config = []
@@ -29539,6 +29567,7 @@ adapted_to = ["realtime", "rls", "notifications"]
 
 [modules.rls]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/rls.rs", "src/commands/rls.rs", "src/plugins/rls/"]
 config = []
@@ -29547,6 +29576,7 @@ adapted_to = ["model", "admin-model", "policy", "resource", "notifications"]
 
 [modules.storage]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage"]
@@ -29555,6 +29585,7 @@ adapted_to = []
 
 [modules.storage-db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/storage_db.rs"]
 config = []
@@ -29563,6 +29594,7 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes"]
@@ -29571,6 +29603,7 @@ adapted_to = ["storage-thumbnails", "image"]
 
 [modules.storage-thumbnails]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/storage_thumbnails.rs"]
 config = []
@@ -29579,6 +29612,7 @@ adapted_to = []
 
 [modules.image]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/image.rs", "src/plugins/image/"]
 config = []
@@ -29587,6 +29621,7 @@ adapted_to = ["storage-db"]
 
 [modules.input]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "renderer"]
 files = ["src/modules/input.rs"]
 config = []
@@ -29595,6 +29630,7 @@ adapted_to = ["rsx"]
 
 [modules.client]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/client.rs", "src/commands/api.rs"]
 config = []
@@ -29603,6 +29639,7 @@ adapted_to = []
 
 [modules.middleware]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware.rs"]
 config = []
@@ -29611,6 +29648,7 @@ adapted_to = []
 
 [modules.middleware-csrf]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_csrf.rs"]
 config = ["csrf"]
@@ -29619,6 +29657,7 @@ adapted_to = []
 
 [modules.middleware-security-headers]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_security_headers.rs"]
 config = ["security_headers", "security_headers.hsts", "security_headers.csp"]
@@ -29627,6 +29666,7 @@ adapted_to = ["admin", "gtag"]
 
 [modules.middleware-rate-limit]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_rate_limit.rs"]
 config = ["rate_limit"]
@@ -29635,6 +29675,7 @@ adapted_to = ["auth-screens", "config"]
 
 [modules.middleware-conditional-get]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_conditional_get.rs"]
 config = ["conditional_get"]
@@ -29643,6 +29684,7 @@ adapted_to = []
 
 [modules.middleware-compression]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_compression.rs"]
 config = ["compression"]
@@ -29651,6 +29693,7 @@ adapted_to = []
 
 [modules.flash]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/flash.rs"]
 config = ["flash"]
@@ -29659,6 +29702,7 @@ adapted_to = []
 
 [modules.gtag]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/gtag.rs"]
 config = ["gtag", "gtag.banner"]
@@ -29667,6 +29711,7 @@ adapted_to = ["i18n"]
 
 [modules.openapi]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/openapi.rs", "src/pages/openapi.json.rs", "src/pages/openapi.yaml.rs", "src/plugins/openapi/"]
 config = ["openapi"]
@@ -29675,6 +29720,7 @@ adapted_to = ["input", "auth-oauth", "oauth-client"]
 
 [modules.validation]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/validation.rs", "src/plugins/validation/"]
 config = ["validation"]
@@ -29683,6 +29729,7 @@ adapted_to = []
 
 [modules.resource]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/resource.rs", "src/plugins/resource/"]
 config = []
@@ -29691,6 +29738,7 @@ adapted_to = ["middleware-csrf"]
 
 [modules.admin]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/admin.rs", "src/commands/admin.rs", "src/plugins/admin/"]
 config = ["admin"]
@@ -29699,6 +29747,7 @@ adapted_to = ["middleware-csrf", "superuser", "admin-model", "rls", "policy", "c
 
 [modules.admin-model]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/admin_model.rs", "src/plugins/admin/models.rs"]
 config = []
@@ -29707,6 +29756,7 @@ adapted_to = []
 
 [modules.admin-actions]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/admin_actions.rs"]
 config = []
@@ -29715,6 +29765,7 @@ adapted_to = []
 
 [modules.backoffice]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "external"]
 files = ["src/modules/backoffice.rs", "src/bin/backoffice.rs", "src/plugins/backoffice/"]
 config = ["backoffice"]
@@ -29723,6 +29774,7 @@ adapted_to = ["superuser", "admin-model"]
 
 [modules.webhooks]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/webhooks.rs"]
 config = []
@@ -29731,6 +29783,7 @@ adapted_to = []
 
 [modules.webhooks-in]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/webhooks_in.rs", "src/plugins/webhooks_in/"]
 config = ["webhooks_in"]
@@ -29739,6 +29792,7 @@ adapted_to = ["db", "config"]
 
 [modules.webhooks-out]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/webhooks_out.rs", "src/plugins/webhooks_out/"]
 config = ["webhooks_out"]
@@ -29747,6 +29801,7 @@ adapted_to = []
 
 [modules.oauth]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/oauth.rs"]
 config = []
@@ -29755,6 +29810,7 @@ adapted_to = []
 
 [modules.oauth-client]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/oauth_client.rs", "src/plugins/oauth_client/"]
 config = ["oauth_client"]
@@ -29763,6 +29819,7 @@ adapted_to = ["middleware-csrf", "oauth-client-memory"]
 
 [modules.oauth-client-memory]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/oauth_client_memory.rs"]
 config = []
@@ -29771,6 +29828,7 @@ adapted_to = []
 
 [modules.realtime]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware"]
 files = ["src/modules/realtime.rs", "src/plugins/realtime/"]
 config = ["realtime"]
@@ -29779,6 +29837,7 @@ adapted_to = ["realtime-sse", "realtime-websocket"]
 
 [modules.realtime-sse]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/realtime_sse.rs", "src/pages/realtime/events.rs", "src/plugins/realtime_sse/"]
 config = []
@@ -29787,6 +29846,7 @@ adapted_to = []
 
 [modules.realtime-websocket]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/realtime_websocket.rs", "src/pages/realtime/socket.rs", "src/plugins/realtime_websocket/"]
 config = []
@@ -29795,6 +29855,7 @@ adapted_to = []
 
 [modules.notifications]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/notifications.rs", "src/pages/notifications.rs", "src/plugins/notifications/"]
 config = ["notifications"]
@@ -29803,6 +29864,7 @@ adapted_to = ["mail", "realtime", "policy", "rls"]
 
 [modules.commands]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/commands.rs", "src/commands/"]
 config = []
@@ -29811,6 +29873,7 @@ adapted_to = ["input"]
 
 [modules.rsx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/assets.rs", "src/pages/about.rsx", "src/pages/error.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/not-found.rsx", "src/pages/parts/pager.rsx", "src/pages/search.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx", "src/plugins/static_files/"]
 config = []
@@ -29819,6 +29882,7 @@ adapted_to = ["rsx-tailwind", "rsx-htmx", "meta", "feed", "flash"]
 
 [modules.jt]
 version = "0.1.0"
+revision = 1
 kind = ["renderer", "routes"]
 files = ["src/modules/jt.rs", "src/pages/parts/pager.jt", "src/pages/status.jt", "src/pages/status.rs"]
 config = []
@@ -29827,6 +29891,7 @@ adapted_to = []
 
 [modules.rsx-tailwind]
 version = "0.1.0"
+revision = 1
 kind = ["external", "enhancer"]
 files = ["src/modules/rsx_tailwind.rs", "assets/css/_tailwind.css", "assets/css/site.css", "src/commands/css.rs", "package.json"]
 config = []
@@ -29835,6 +29900,7 @@ adapted_to = []
 
 [modules.rsx-htmx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "src/pages/link.rsx"]
 config = []
@@ -29843,6 +29909,7 @@ adapted_to = []
 
 [modules.sanitize]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/sanitize.rs"]
 config = []
@@ -29851,6 +29918,7 @@ adapted_to = ["rsx"]
 
 [modules.markdown]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/markdown.rs"]
 config = []
@@ -29859,6 +29927,7 @@ adapted_to = ["rsx"]
 
 [modules.robots]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/robots.rs", "src/pages/robots.txt.rs", "src/plugins/robots/"]
 config = ["robots"]
@@ -29867,6 +29936,7 @@ adapted_to = ["sitemap", "i18n-routing", "config"]
 
 [modules.sitemap]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/sitemap.rs", "src/pages/sitemap.xml.rs", "src/plugins/sitemap/"]
 config = ["sitemap"]
@@ -29875,6 +29945,7 @@ adapted_to = ["jt", "realtime-sse", "i18n-routing", "meta", "content"]
 
 [modules.content]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "routes"]
 files = ["src/modules/content.rs", "content/posts/hello.fr.md", "content/posts/hello.md", "src/pages/posts/[slug].rs", "src/pages/posts/[slug].rsx", "src/pages/posts/index.rs", "src/pages/posts/index.rsx", "src/pages/posts/tags/[tag].rs", "src/pages/posts/tags/[tag].rsx", "src/pages/posts/tags/index.rs", "src/pages/posts/tags/index.rsx", "src/plugins/content/"]
 config = ["content"]
@@ -29883,6 +29954,7 @@ adapted_to = ["meta", "i18n", "i18n-routing"]
 
 [modules.feed]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/feed.rs", "src/pages/feed.xml.rs", "src/plugins/feed/"]
 config = ["feed"]
@@ -29891,6 +29963,7 @@ adapted_to = ["i18n-routing"]
 
 [modules.pagination]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/pagination.rs", "src/pages/parts/pager.jt", "src/pages/parts/pager.rsx"]
 config = []
@@ -29899,6 +29972,7 @@ adapted_to = ["rsx", "jt", "policy"]
 
 [modules.filters]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/filters.rs"]
 config = []
@@ -29907,6 +29981,7 @@ adapted_to = ["pagination"]
 
 [modules.search]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/search.rs", "migrations/m20260101_000000_search_documents.rs", "src/pages/search.rs", "src/pages/search.rsx"]
 config = []
@@ -29915,6 +29990,7 @@ adapted_to = ["model", "rsx"]
 
 [modules.i18n]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "content/posts/hello.fr.md", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/"]
 config = ["i18n"]
@@ -29923,6 +29999,7 @@ adapted_to = ["gtag", "rsx", "jt", "i18n-routing"]
 
 [modules.i18n-routing]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "renderer"]
 files = ["src/modules/i18n_routing.rs"]
 config = []
@@ -29931,6 +30008,7 @@ adapted_to = []
 
 [modules.humanize]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/humanize.rs", "src/plugins/humanize/"]
 config = []
@@ -29939,6 +30017,7 @@ adapted_to = ["i18n"]
 
 [modules.meta]
 version = "0.1.0"
+revision = 1
 kind = ["renderer", "enhancer"]
 files = ["src/modules/meta.rs", "src/plugins/meta/"]
 config = ["meta"]
@@ -29947,6 +30026,7 @@ adapted_to = ["i18n", "i18n-routing", "rsx", "sitemap"]
 
 [modules.errors]
 version = "0.1.0"
+revision = 1
 kind = ["renderer", "middleware"]
 files = ["src/modules/errors.rs", "src/pages/error.rsx", "src/pages/not-found.rsx", "src/plugins/errors/"]
 config = ["errors"]
@@ -29955,6 +30035,7 @@ adapted_to = ["rsx", "i18n-routing"]
 
 [modules.debug]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/debug.rs"]
 config = []
@@ -29963,6 +30044,7 @@ adapted_to = []
 
 [modules.debug-toolbar]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/debug_toolbar.rs", "src/plugins/debug_toolbar/"]
 config = ["debug_toolbar"]
@@ -29971,6 +30053,7 @@ adapted_to = ["model"]
 
 [modules.docker]
 version = "0.1.0"
+revision = 1
 kind = ["external"]
 files = ["src/modules/docker.rs", ".dockerignore", "Dockerfile"]
 config = []
@@ -29979,6 +30062,7 @@ adapted_to = ["observability-health", "backoffice"]
 
 [modules.docker-kubernetes]
 version = "0.1.0"
+revision = 1
 kind = ["external"]
 files = ["src/modules/docker_kubernetes.rs", "deploy/kubernetes.yaml"]
 config = []
@@ -29987,6 +30071,7 @@ adapted_to = ["observability-metrics", "backoffice"]
 
 [modules.ci]
 version = "0.1.0"
+revision = 1
 kind = ["external"]
 files = ["src/modules/ci.rs"]
 config = []
@@ -29995,6 +30080,7 @@ adapted_to = []
 
 [modules.ci-github]
 version = "0.1.0"
+revision = 1
 kind = ["external"]
 files = ["src/modules/ci_github.rs", ".github/workflows/ci.yml"]
 config = []
@@ -30003,10 +30089,246 @@ adapted_to = ["docker", "rls", "db"]
 
 [modules.ci-security]
 version = "0.1.0"
+revision = 1
 kind = ["external"]
 files = ["src/modules/ci_security.rs", ".github/workflows/security.yml", "deny.toml"]
 config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 8ad702dcb41ae7e8
+# brocanth-digest: e63dee24689afe89
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".dockerignore" = { hash = "5efc19946d7431d8", by = ["docker"] }
+".github/workflows/ci.yml" = { hash = "d9bb7fc0670d5727", by = ["db", "rls", "docker", "ci-github"] }
+".github/workflows/security.yml" = { hash = "9b81ecbed5d50318", by = ["ci-security"] }
+".gitignore" = { hash = "127e885152be9c64", by = ["brocanth", "db", "db-embedded", "mail", "rsx-tailwind"] }
+"Dockerfile" = { hash = "f49f39c960a61d8f", by = ["observability-health", "backoffice", "docker"] }
+"assets/css/_tailwind.css" = { hash = "90d0794c419bb418", by = ["rsx-tailwind"] }
+"assets/css/site.css" = { hash = "b49df8f6c0db2254", by = ["rsx-tailwind"] }
+"content/posts/hello.fr.md" = { hash = "481f4344bf5bc865", by = ["content", "i18n"] }
+"content/posts/hello.md" = { hash = "3c996861876101c9", by = ["content"] }
+"deny.toml" = { hash = "2f25a748be9d29df", by = ["ci-security"] }
+"deploy/kubernetes.yaml" = { hash = "cd805fec020ae00f", by = ["observability-metrics", "backoffice", "docker-kubernetes"] }
+"locales/en.toml" = { hash = "ba3292cc14a25cb9", by = ["gtag", "i18n"] }
+"locales/fr.toml" = { hash = "daf94fc3c9deff43", by = ["gtag", "i18n"] }
+"migrations/m20260101_000000_search_documents.rs" = { hash = "de478c4cf2dc6284", by = ["model", "search"] }
+"mise.toml" = { hash = "867ee043ddce6173", by = ["brocanth", "backoffice", "commands", "rsx-tailwind"] }
+"package.json" = { hash = "e0ac82cee7a383b5", by = ["rsx-tailwind"] }
+"public/dpswap.min.js" = { hash = "f05746dde953a9e3", by = ["rsx-htmx"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "354d7be17374702b", by = ["brocanth", "errors"] }
+"src/assets.rs" = { hash = "8f2d2771fc1976a2", by = ["rsx"] }
+"src/bin/migrate.rs" = { hash = "9e309e04ca8207b3", by = ["model"] }
+"src/commands/admin.rs" = { hash = "c38e2a7ce475fc65", by = ["admin", "commands"] }
+"src/commands/api.rs" = { hash = "ba371197a023af6a", by = ["client"] }
+"src/commands/check.rs" = { hash = "b1af39e88884286c", by = ["config", "commands"] }
+"src/commands/createsuperuser.rs" = { hash = "82fa25c85bb776c9", by = ["db", "superuser", "commands"] }
+"src/commands/css.rs" = { hash = "6f8cb7927b3acdf2", by = ["rsx-tailwind"] }
+"src/commands/dbshell.rs" = { hash = "31a8e5bfdadfd5e6", by = ["db", "commands"] }
+"src/commands/migrate.rs" = { hash = "2483250ee4ae6852", by = ["model", "commands"] }
+"src/commands/rls.rs" = { hash = "c2014cc5c86976c6", by = ["model", "rls"] }
+"src/commands/routes.rs" = { hash = "8247a0c421b64fab", by = ["input", "commands"] }
+"src/commands/serve.rs" = { hash = "95f4e3e0731f2362", by = ["commands"] }
+"src/commands/settings.rs" = { hash = "b533d31cb7cc3dd2", by = ["commands"] }
+"src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
+"src/modules/admin_actions.rs" = { hash = "4ab2200327803c83", by = ["admin-actions"] }
+"src/modules/admin_model.rs" = { hash = "86121dad11028238", by = ["admin-model"] }
+"src/modules/analytics.rs" = { hash = "7ceddcdea7f66b77", by = ["analytics"] }
+"src/modules/audit.rs" = { hash = "77d2ff7cd11f4702", by = ["audit"] }
+"src/modules/auth.rs" = { hash = "bbfa0349e673c40f", by = ["auth"] }
+"src/modules/auth_lockout.rs" = { hash = "460748854683851b", by = ["auth-lockout"] }
+"src/modules/auth_mfa.rs" = { hash = "f1b05efcb1f2a1b4", by = ["auth-mfa"] }
+"src/modules/auth_oauth.rs" = { hash = "903a472df22e204a", by = ["auth-oauth"] }
+"src/modules/auth_otp.rs" = { hash = "5a5afd55ca772253", by = ["auth-otp"] }
+"src/modules/auth_screens.rs" = { hash = "c5276566d86f3982", by = ["auth-screens"] }
+"src/modules/backoffice.rs" = { hash = "c499ea336a766030", by = ["backoffice"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/cache.rs" = { hash = "645160ab0a89f7d4", by = ["cache", "cache-redis"] }
+"src/modules/cache_redis.rs" = { hash = "bdab722fa477c9f0", by = ["cache-redis"] }
+"src/modules/ci.rs" = { hash = "23ec053ee144c508", by = ["ci"] }
+"src/modules/ci_github.rs" = { hash = "c706e6f36f7505fc", by = ["ci-github"] }
+"src/modules/ci_security.rs" = { hash = "6717e1d3fc824875", by = ["ci-security"] }
+"src/modules/client.rs" = { hash = "433748b41029957d", by = ["client"] }
+"src/modules/commands.rs" = { hash = "b68d60359f1da1d9", by = ["commands"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/content.rs" = { hash = "9a0ac36aaf067fe2", by = ["content"] }
+"src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
+"src/modules/db_embedded.rs" = { hash = "aae55a5051fe6ecb", by = ["db-embedded"] }
+"src/modules/debug.rs" = { hash = "84cbab59e3449637", by = ["debug"] }
+"src/modules/debug_toolbar.rs" = { hash = "f042a28ba7d04a09", by = ["debug-toolbar"] }
+"src/modules/docker.rs" = { hash = "a307e6732b086bc9", by = ["docker"] }
+"src/modules/docker_kubernetes.rs" = { hash = "59727ef7fee65f8a", by = ["docker-kubernetes"] }
+"src/modules/errors.rs" = { hash = "89f8b4166162fb27", by = ["errors"] }
+"src/modules/feed.rs" = { hash = "0edfa91968215ad3", by = ["feed"] }
+"src/modules/filters.rs" = { hash = "a30955886914d51e", by = ["filters"] }
+"src/modules/flags.rs" = { hash = "959e2a982833b715", by = ["flags"] }
+"src/modules/flash.rs" = { hash = "253573556113a2bb", by = ["flash"] }
+"src/modules/gtag.rs" = { hash = "8f8041d6ddebb2ce", by = ["gtag"] }
+"src/modules/humanize.rs" = { hash = "7d5ea2dc347a6672", by = ["humanize"] }
+"src/modules/i18n.rs" = { hash = "90a50662b235a52d", by = ["i18n"] }
+"src/modules/i18n_routing.rs" = { hash = "ce17686d0dadc96b", by = ["i18n-routing"] }
+"src/modules/image.rs" = { hash = "ce4be96e0ada86c4", by = ["image"] }
+"src/modules/impersonate.rs" = { hash = "c7f28a48795868fa", by = ["impersonate"] }
+"src/modules/input.rs" = { hash = "af3f314e83a52b15", by = ["input"] }
+"src/modules/jobs.rs" = { hash = "297bc5845f6dbb8b", by = ["jobs", "jobs-memory"] }
+"src/modules/jobs_memory.rs" = { hash = "5b2dd5d1e4ef5d28", by = ["jobs-memory"] }
+"src/modules/jt.rs" = { hash = "ef30aafb7c8755eb", by = ["jt"] }
+"src/modules/mail.rs" = { hash = "f7f47c80531f38d0", by = ["mail"] }
+"src/modules/markdown.rs" = { hash = "df46307320af8b27", by = ["markdown"] }
+"src/modules/meta.rs" = { hash = "7e29618ba4befbb9", by = ["meta"] }
+"src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
+"src/modules/middleware_compression.rs" = { hash = "c256787f90100072", by = ["middleware-compression"] }
+"src/modules/middleware_conditional_get.rs" = { hash = "ee4e32b14dba29cd", by = ["middleware-conditional-get"] }
+"src/modules/middleware_csrf.rs" = { hash = "51b1f56883733659", by = ["middleware-csrf"] }
+"src/modules/middleware_rate_limit.rs" = { hash = "fb0571af6bcd1b5e", by = ["middleware-rate-limit"] }
+"src/modules/middleware_security_headers.rs" = { hash = "54644f82a4267a1d", by = ["middleware-security-headers"] }
+"src/modules/model.rs" = { hash = "a5a88cb2e6ace053", by = ["model"] }
+"src/modules/notifications.rs" = { hash = "cc376e257408e8e3", by = ["notifications"] }
+"src/modules/oauth.rs" = { hash = "d3ad0a6a09143c7c", by = ["oauth"] }
+"src/modules/oauth_client.rs" = { hash = "d9d83f6e8bddff3e", by = ["oauth-client"] }
+"src/modules/oauth_client_memory.rs" = { hash = "21901ba1ea7ef960", by = ["oauth-client-memory"] }
+"src/modules/observability.rs" = { hash = "44f879406bb4261b", by = ["observability", "observability-logs"] }
+"src/modules/observability_health.rs" = { hash = "673abf0f8176e37d", by = ["observability-health"] }
+"src/modules/observability_logs.rs" = { hash = "01bb944b65421ea8", by = ["observability-logs"] }
+"src/modules/observability_metrics.rs" = { hash = "99314eca1b8d296b", by = ["observability-metrics"] }
+"src/modules/observability_tracing.rs" = { hash = "597c296c10f3ca4e", by = ["observability-tracing"] }
+"src/modules/openapi.rs" = { hash = "1c4efb4c0552c922", by = ["openapi"] }
+"src/modules/pagination.rs" = { hash = "65584f3ce1292eef", by = ["pagination"] }
+"src/modules/policy.rs" = { hash = "9d256fb1e5777807", by = ["policy"] }
+"src/modules/realtime.rs" = { hash = "792a2bb432abd957", by = ["realtime"] }
+"src/modules/realtime_sse.rs" = { hash = "07bd995e274005bb", by = ["realtime-sse"] }
+"src/modules/realtime_websocket.rs" = { hash = "b7f09d3c185967c2", by = ["realtime-websocket"] }
+"src/modules/resource.rs" = { hash = "d10d7ec7553e23de", by = ["resource"] }
+"src/modules/rls.rs" = { hash = "49e2d13953fddeff", by = ["rls"] }
+"src/modules/robots.rs" = { hash = "48cb79f9dd29d926", by = ["robots"] }
+"src/modules/roles.rs" = { hash = "77c06ac12fe45167", by = ["roles"] }
+"src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
+"src/modules/rsx_htmx.rs" = { hash = "4cf461054dc363b0", by = ["rsx-htmx"] }
+"src/modules/rsx_tailwind.rs" = { hash = "ad2d06f8474f2305", by = ["rsx-tailwind"] }
+"src/modules/sanitize.rs" = { hash = "94dd42956d531874", by = ["sanitize"] }
+"src/modules/search.rs" = { hash = "73a1e0b62237753a", by = ["search"] }
+"src/modules/sitemap.rs" = { hash = "2ab49ce072e5672e", by = ["sitemap"] }
+"src/modules/storage.rs" = { hash = "4a96a0ba2892fbb7", by = ["storage", "storage-db"] }
+"src/modules/storage_db.rs" = { hash = "1004e9c9b24f9972", by = ["storage-db"] }
+"src/modules/storage_routes.rs" = { hash = "bfc39fe3d10865d2", by = ["storage-routes"] }
+"src/modules/storage_thumbnails.rs" = { hash = "b6841869d38ef591", by = ["storage-thumbnails"] }
+"src/modules/superuser.rs" = { hash = "639f14178c9e5a6e", by = ["superuser"] }
+"src/modules/validation.rs" = { hash = "7f00311a99e4fefa", by = ["validation"] }
+"src/modules/webhooks.rs" = { hash = "d5d64e240e5bb7b0", by = ["webhooks"] }
+"src/modules/webhooks_in.rs" = { hash = "75de033a3665f866", by = ["webhooks-in"] }
+"src/modules/webhooks_out.rs" = { hash = "aef8e795ca74fc99", by = ["webhooks-out"] }
+"src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
+"src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
+"src/pages/account/code.rs" = { hash = "60d2d3218ad92851", by = ["auth-screens"] }
+"src/pages/account/elevate.rs" = { hash = "7a73adda857a934d", by = ["auth-screens"] }
+"src/pages/account/forgot.rs" = { hash = "b098e0407ff33706", by = ["auth-screens"] }
+"src/pages/account/mfa/index.rs" = { hash = "7e55a105b2efb4ae", by = ["auth-mfa"] }
+"src/pages/account/mfa/off.rs" = { hash = "c29e8872863cb853", by = ["auth-mfa"] }
+"src/pages/account/mfa/recovery.rs" = { hash = "424c3d57ad438116", by = ["auth-mfa"] }
+"src/pages/account/mfa/screens.rsx" = { hash = "8cbd2abd8f5441c0", by = ["auth-mfa"] }
+"src/pages/account/mfa/setup.rs" = { hash = "f6ec2283a80fa52e", by = ["auth-mfa"] }
+"src/pages/account/otp/code.rs" = { hash = "ea58a8b5974638aa", by = ["auth-otp"] }
+"src/pages/account/otp/index.rs" = { hash = "a6b9b82152d45486", by = ["auth-otp"] }
+"src/pages/account/otp/screens.rsx" = { hash = "aca85bd66bdc859e", by = ["auth-otp"] }
+"src/pages/account/reset/[token].rs" = { hash = "546290c91ad17aa7", by = ["auth-screens", "auth-lockout"] }
+"src/pages/account/screens.rsx" = { hash = "2ad001668fa9b009", by = ["auth-screens", "auth-otp"] }
+"src/pages/account/signin.rs" = { hash = "c32066efd677d610", by = ["auth-screens", "auth-lockout"] }
+"src/pages/account/signout.rs" = { hash = "409cca6a666219c9", by = ["auth-screens"] }
+"src/pages/account/signup.rs" = { hash = "f18341cb1167773d", by = ["auth-screens"] }
+"src/pages/account/totp.rs" = { hash = "5a5dd7239cee2e24", by = ["auth-screens", "auth-mfa"] }
+"src/pages/account/verify/[token].rs" = { hash = "212be9986104970b", by = ["auth-screens"] }
+"src/pages/error.rsx" = { hash = "877b3a04ae778006", by = ["rsx", "errors"] }
+"src/pages/feed.xml.rs" = { hash = "d813c0ff8109408a", by = ["feed"] }
+"src/pages/impersonate/index.rs" = { hash = "9e4617f4e5f4c73b", by = ["impersonate"] }
+"src/pages/impersonate/screens.rsx" = { hash = "90c6fcff1d0e344b", by = ["impersonate"] }
+"src/pages/impersonate/stop.rs" = { hash = "d77262217c775f76", by = ["impersonate"] }
+"src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
+"src/pages/index.rsx" = { hash = "e43e85b7007e2f59", by = ["rsx", "rsx-htmx"] }
+"src/pages/layout.rsx" = { hash = "d859740071b204e1", by = ["flash", "rsx", "rsx-tailwind", "rsx-htmx", "feed", "meta"] }
+"src/pages/link.rsx" = { hash = "f1d198241b907c96", by = ["rsx-htmx"] }
+"src/pages/mod.rs" = { hash = "18bcf35781614e06", by = ["brocanth", "observability", "db", "model", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "policy", "input", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "meta", "errors"] }
+"src/pages/not-found.rsx" = { hash = "7e702926fc80408e", by = ["rsx", "errors"] }
+"src/pages/notifications.rs" = { hash = "f9134412756c34c0", by = ["policy", "rls", "notifications"] }
+"src/pages/openapi.json.rs" = { hash = "bc7c96783bc39672", by = ["openapi"] }
+"src/pages/openapi.yaml.rs" = { hash = "cd9394e67fbcd016", by = ["openapi"] }
+"src/pages/parts/pager.jt" = { hash = "cdbe110901e6b3f2", by = ["jt", "pagination"] }
+"src/pages/parts/pager.rsx" = { hash = "a138510068929c7e", by = ["rsx", "pagination"] }
+"src/pages/posts/[slug].rs" = { hash = "a6e66d3fce0574db", by = ["content", "i18n", "i18n-routing", "meta"] }
+"src/pages/posts/[slug].rsx" = { hash = "6efa2c58b96fcf7f", by = ["content"] }
+"src/pages/posts/index.rs" = { hash = "064afb3feae17e8c", by = ["content", "i18n", "i18n-routing", "meta"] }
+"src/pages/posts/index.rsx" = { hash = "396ec57ca20f8d2c", by = ["content"] }
+"src/pages/posts/tags/[tag].rs" = { hash = "f513d13b1d4b9039", by = ["content", "i18n", "i18n-routing", "meta"] }
+"src/pages/posts/tags/[tag].rsx" = { hash = "8859793926b38cc2", by = ["content"] }
+"src/pages/posts/tags/index.rs" = { hash = "0fe0e75d0973d635", by = ["content", "i18n-routing", "meta"] }
+"src/pages/posts/tags/index.rsx" = { hash = "71f3457d1d5a1d33", by = ["content"] }
+"src/pages/realtime/events.rs" = { hash = "7be7787b90ba59ec", by = ["realtime-sse"] }
+"src/pages/realtime/socket.rs" = { hash = "73c56c8e341ca005", by = ["realtime-websocket"] }
+"src/pages/robots.txt.rs" = { hash = "a40b6150b25cdb6c", by = ["config", "robots"] }
+"src/pages/search.rs" = { hash = "2dae76f67ff6bd48", by = ["rsx", "search"] }
+"src/pages/search.rsx" = { hash = "58bc9301db39c1f7", by = ["rsx", "search"] }
+"src/pages/sitemap.xml.rs" = { hash = "3d0097e16eb223d6", by = ["admin", "sitemap", "content", "i18n-routing"] }
+"src/pages/status.jt" = { hash = "22e1f49d056fc7af", by = ["jt"] }
+"src/pages/status.rs" = { hash = "257d7ff85765cac2", by = ["jt"] }
+"src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
+"src/pages/users/layout.rsx" = { hash = "8f9ef79d70f86346", by = ["rsx", "rsx-htmx"] }
+"src/plugins/admin/mod.rs" = { hash = "a226d0d5878f9934", by = ["config", "superuser", "policy", "rls", "middleware-csrf", "admin", "admin-model"] }
+"src/plugins/admin/models.rs" = { hash = "8d00964861ab176d", by = ["admin-model"] }
+"src/plugins/audit/mod.rs" = { hash = "855c27539d5c333f", by = ["audit"] }
+"src/plugins/auth/mod.rs" = { hash = "51a48663a68e15b0", by = ["config", "db", "auth", "auth-oauth"] }
+"src/plugins/auth_lockout.rs" = { hash = "3a47b51e8c6c0d74", by = ["auth-lockout"] }
+"src/plugins/auth_mfa/mod.rs" = { hash = "dfed617952494fc6", by = ["config", "db", "auth-mfa"] }
+"src/plugins/auth_oauth/mod.rs" = { hash = "49baf8df025cec71", by = ["config", "auth-oauth", "middleware-csrf"] }
+"src/plugins/auth_otp/mod.rs" = { hash = "935b735b782162d0", by = ["config", "db", "auth-otp"] }
+"src/plugins/auth_screens/mod.rs" = { hash = "65f2ef537e494476", by = ["config", "db", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa"] }
+"src/plugins/backoffice/mod.rs" = { hash = "522aeb144ad46eef", by = ["config", "superuser", "admin-model", "backoffice"] }
+"src/plugins/cache/mod.rs" = { hash = "3a5c402055011436", by = ["config", "cache-redis"] }
+"src/plugins/content/mod.rs" = { hash = "4f4bc39c7a2ad9ac", by = ["config", "content"] }
+"src/plugins/content/posts.rs" = { hash = "e5e4b3ef736a76d7", by = ["content"] }
+"src/plugins/db/mod.rs" = { hash = "7834a132300a2ef6", by = ["config", "db", "db-embedded"] }
+"src/plugins/db_embedded/mod.rs" = { hash = "09580dc702b19514", by = ["config", "db-embedded"] }
+"src/plugins/debug_toolbar/mod.rs" = { hash = "cfb3cd7966096fbe", by = ["model", "debug-toolbar"] }
+"src/plugins/errors/mod.rs" = { hash = "63df772fac958b4a", by = ["rsx", "i18n-routing", "errors"] }
+"src/plugins/feed/mod.rs" = { hash = "564bf00e81a8b45c", by = ["config", "feed", "i18n-routing"] }
+"src/plugins/flags/mod.rs" = { hash = "3d3eaa1f06783aa9", by = ["flags", "auth"] }
+"src/plugins/humanize/mod.rs" = { hash = "c37dc6f0e2c5f308", by = ["i18n", "humanize"] }
+"src/plugins/i18n/mod.rs" = { hash = "411c0a8f1cde135f", by = ["i18n"] }
+"src/plugins/image/mod.rs" = { hash = "d86ab19aff346b55", by = ["storage-db", "image"] }
+"src/plugins/impersonate/mod.rs" = { hash = "6073f103b9d8ae66", by = ["db", "audit", "impersonate"] }
+"src/plugins/jobs/mod.rs" = { hash = "cd1569f722fb78d2", by = ["observability", "observability-metrics", "config", "jobs", "jobs-memory"] }
+"src/plugins/mail/mod.rs" = { hash = "d3d94d7538bbb6a9", by = ["config", "db", "mail"] }
+"src/plugins/meta/mod.rs" = { hash = "c2de20839a0e6d8f", by = ["config", "rsx", "sitemap", "i18n-routing", "meta"] }
+"src/plugins/model/mod.rs" = { hash = "843d7062cba3a71b", by = ["config", "model", "debug-toolbar"] }
+"src/plugins/notifications/mod.rs" = { hash = "c0a7fb77ddfda6a3", by = ["mail", "policy", "rls", "realtime", "notifications"] }
+"src/plugins/oauth_client/mod.rs" = { hash = "7c920180a384ea17", by = ["config", "middleware-csrf", "oauth-client", "oauth-client-memory"] }
+"src/plugins/observability/mod.rs" = { hash = "cf9b5711985223a9", by = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "config"] }
+"src/plugins/observability/serving.rs" = { hash = "6f1715ae904491b1", by = ["observability", "observability-metrics"] }
+"src/plugins/openapi/mod.rs" = { hash = "445364c2530982ab", by = ["config", "auth-oauth", "input", "openapi", "admin", "oauth-client"] }
+"src/plugins/policy/mod.rs" = { hash = "e91b0947de484170", by = ["policy", "rls", "realtime", "notifications"] }
+"src/plugins/realtime/authorise.rs" = { hash = "e60107fdd0d564e9", by = ["realtime"] }
+"src/plugins/realtime/mod.rs" = { hash = "c71c7af7560a8fa7", by = ["config", "realtime"] }
+"src/plugins/realtime_sse/mod.rs" = { hash = "7c6f7365125845bc", by = ["realtime-sse"] }
+"src/plugins/realtime_websocket/mod.rs" = { hash = "bb1c327fad430606", by = ["realtime-websocket"] }
+"src/plugins/resource/mod.rs" = { hash = "81c6d4c384bd0803", by = ["resource"] }
+"src/plugins/rls/mod.rs" = { hash = "f53686310d135ed1", by = ["policy", "rls", "admin-model", "notifications"] }
+"src/plugins/robots/mod.rs" = { hash = "4d982785a9c27f78", by = ["config", "admin", "robots", "sitemap", "i18n-routing"] }
+"src/plugins/roles/mod.rs" = { hash = "9e891b3a20ab3e0c", by = ["roles"] }
+"src/plugins/sitemap/mod.rs" = { hash = "a03b0b22f596fecf", by = ["config", "admin", "realtime-sse", "jt", "sitemap", "content", "i18n-routing"] }
+"src/plugins/static_files/mod.rs" = { hash = "fa9d5abb9b460df3", by = ["rsx"] }
+"src/plugins/storage/mod.rs" = { hash = "883513dee7712c52", by = ["config", "storage", "storage-db"] }
+"src/plugins/storage_routes/mod.rs" = { hash = "7f4e4eba19c02136", by = ["config", "storage-routes", "storage-thumbnails", "image"] }
+"src/plugins/superuser/mod.rs" = { hash = "a6b6eadd5e4e41d9", by = ["config", "superuser"] }
+"src/plugins/validation/mod.rs" = { hash = "ada7887148d2606e", by = ["config", "validation"] }
+"src/plugins/webhooks_in/mod.rs" = { hash = "68886c9615537ca1", by = ["config", "db", "webhooks-in"] }
+"src/plugins/webhooks_out/mod.rs" = { hash = "57f73e5df80c046f", by = ["webhooks-out"] }
+
+[pending]
+
+# brocanth-digest: 81803ffff89c3b68

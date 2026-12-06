@@ -7764,6 +7764,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "commands", "db", "model", "auth", "admin", "admin-model", "superuser", "policy", "rls", "backoffice"]
@@ -7775,6 +7776,7 @@ SessionCookie = { provider = "auth", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml", "src/commands/check.rs"]
 config = []
@@ -7783,6 +7785,7 @@ adapted_to = ["commands"]
 
 [modules.commands]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/commands.rs", "src/commands/"]
 config = []
@@ -7791,6 +7794,7 @@ adapted_to = []
 
 [modules.db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/db.rs", "src/commands/createsuperuser.rs", "src/commands/dbshell.rs", "src/plugins/db/"]
 config = ["db"]
@@ -7799,6 +7803,7 @@ adapted_to = ["commands", "model", "config"]
 
 [modules.model]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/model.rs", "migrations/", "src/bin/migrate.rs", "src/plugins/model/"]
 config = []
@@ -7807,6 +7812,7 @@ adapted_to = ["commands"]
 
 [modules.auth]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer"]
 files = ["src/modules/auth.rs", "src/plugins/auth/"]
 config = ["auth"]
@@ -7815,6 +7821,7 @@ adapted_to = ["db"]
 
 [modules.admin]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/admin.rs", "src/commands/admin.rs", "src/plugins/admin/"]
 config = ["admin"]
@@ -7823,6 +7830,7 @@ adapted_to = ["superuser", "admin-model", "rls", "policy", "commands"]
 
 [modules.admin-model]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/admin_model.rs", "src/plugins/admin/models.rs"]
 config = []
@@ -7831,6 +7839,7 @@ adapted_to = []
 
 [modules.superuser]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/superuser.rs", "src/commands/createsuperuser.rs", "src/plugins/superuser/"]
 config = ["superuser"]
@@ -7839,6 +7848,7 @@ adapted_to = ["commands", "admin", "db"]
 
 [modules.policy]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/policy.rs", "src/plugins/policy/"]
 config = []
@@ -7847,6 +7857,7 @@ adapted_to = ["rls"]
 
 [modules.rls]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/rls.rs", "src/commands/rls.rs", "src/plugins/rls/"]
 config = []
@@ -7855,10 +7866,62 @@ adapted_to = ["model", "admin-model", "policy"]
 
 [modules.backoffice]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "external"]
 files = ["src/modules/backoffice.rs", "src/bin/backoffice.rs", "src/plugins/backoffice/"]
 config = ["backoffice"]
 crates = ["brocanth-backoffice"]
 adapted_to = ["superuser", "admin-model"]
 
-# brocanth-digest: ae5fe3eaeda07464
+# brocanth-digest: b86a1b77978d7cec
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "beb9ab03485d3588", by = ["brocanth", "commands", "backoffice"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/bin/migrate.rs" = { hash = "9e309e04ca8207b3", by = ["model"] }
+"src/commands/admin.rs" = { hash = "c38e2a7ce475fc65", by = ["commands", "admin"] }
+"src/commands/check.rs" = { hash = "b1af39e88884286c", by = ["config", "commands"] }
+"src/commands/createsuperuser.rs" = { hash = "82fa25c85bb776c9", by = ["commands", "db", "superuser"] }
+"src/commands/dbshell.rs" = { hash = "31a8e5bfdadfd5e6", by = ["commands", "db"] }
+"src/commands/migrate.rs" = { hash = "2483250ee4ae6852", by = ["commands", "model"] }
+"src/commands/rls.rs" = { hash = "c2014cc5c86976c6", by = ["model", "rls"] }
+"src/commands/routes.rs" = { hash = "14a760ba3a7edda8", by = ["commands"] }
+"src/commands/serve.rs" = { hash = "95f4e3e0731f2362", by = ["commands"] }
+"src/commands/settings.rs" = { hash = "b533d31cb7cc3dd2", by = ["commands"] }
+"src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
+"src/modules/admin_model.rs" = { hash = "86121dad11028238", by = ["admin-model"] }
+"src/modules/auth.rs" = { hash = "bbfa0349e673c40f", by = ["auth"] }
+"src/modules/backoffice.rs" = { hash = "c499ea336a766030", by = ["backoffice"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/commands.rs" = { hash = "b68d60359f1da1d9", by = ["commands"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
+"src/modules/model.rs" = { hash = "a5a88cb2e6ace053", by = ["model"] }
+"src/modules/policy.rs" = { hash = "9d256fb1e5777807", by = ["policy"] }
+"src/modules/rls.rs" = { hash = "49e2d13953fddeff", by = ["rls"] }
+"src/modules/superuser.rs" = { hash = "639f14178c9e5a6e", by = ["superuser"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "3444f97cc0645572", by = ["brocanth", "commands", "db", "model", "admin"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/admin/mod.rs" = { hash = "39676c2360d37b67", by = ["config", "admin", "admin-model", "superuser", "policy", "rls"] }
+"src/plugins/admin/models.rs" = { hash = "8d00964861ab176d", by = ["admin-model"] }
+"src/plugins/auth/mod.rs" = { hash = "634a704279d8bb1f", by = ["config", "db", "auth"] }
+"src/plugins/backoffice/mod.rs" = { hash = "522aeb144ad46eef", by = ["config", "admin-model", "superuser", "backoffice"] }
+"src/plugins/db/mod.rs" = { hash = "8b1a5f86c457233a", by = ["config", "db"] }
+"src/plugins/model/mod.rs" = { hash = "5ecb44ebd91eb494", by = ["config", "model"] }
+"src/plugins/policy/mod.rs" = { hash = "cd0a4ef8aaede441", by = ["policy", "rls"] }
+"src/plugins/rls/mod.rs" = { hash = "84dd91f3ae6c6f48", by = ["admin-model", "policy", "rls"] }
+"src/plugins/superuser/mod.rs" = { hash = "a6b6eadd5e4e41d9", by = ["config", "superuser"] }
+
+[pending]
+
+# brocanth-digest: 4dbb70647433fa82

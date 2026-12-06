@@ -105,6 +105,13 @@ pub fn check_module(module: &dyn crate::Module, known: &[&str]) -> Vec<String> {
             m.key
         ));
     }
+    if m.revision == 0 {
+        wrong.push(format!(
+            "`{}` is at revision 0: revisions start at 1, and 0 means a project written \
+             before revisions; remove `.revision(0)` from its manifest",
+            m.key
+        ));
+    }
     if m.blocked.is_some() {
         return wrong;
     }

@@ -15,10 +15,13 @@ pub struct Project {
     pub root: PathBuf,
     /// `[modules] enabled`, empty for a marker from before the list.
     pub modules: Vec<String>,
-    /// `[modules.<key>] version`: which version of each module wrote the
-    /// project. A module with no entry was written before the record held
-    /// versions.
-    pub versions: BTreeMap<String, String>,
+    /// `[modules.<key>] revision`: which output of each module the project
+    /// holds. A module with no entry is at revision 0: written before the
+    /// record held revisions (`docs/module-versions.md`, §3.4).
+    pub revisions: BTreeMap<String, u32>,
+    /// `[project] revision`: which output of the core generator the project
+    /// holds. `None` before the record held revisions.
+    pub core_revision: Option<u32>,
 }
 
 impl Project {
@@ -59,17 +62,18 @@ impl Project {
                     .collect()
             })
             .unwrap_or_default();
-        let versions = versions(&doc);
+        let revisions = revisions(&doc);
+        let core_revision = doc
+            .get("project")
+            .and_then(|p| p.get("revision"))
+            .and_then(|r| r.as_integer())
+            .and_then(|r| u32::try_from(r).ok());
         Ok(Self {
             root,
             modules,
-            versions,
+            revisions,
+            core_revision,
         })
-    }
-
-    /// The version `brocanth.toml` records for a module, if any.
-    pub fn version(&self, module: &str) -> Option<&str> {
-        self.versions.get(module).map(String::as_str)
     }
 
     /// Whether `brocanth.toml` lists this module.
@@ -78,7 +82,25 @@ impl Project {
     }
 }
 
-/// `[modules.<key>] version`, for every module that has one.
+/// `[modules.<key>] revision`, for every module that has one.
+pub fn revisions(doc: &toml_edit::DocumentMut) -> BTreeMap<String, u32> {
+    doc.get("modules")
+        .and_then(|m| m.as_table_like())
+        .map(|modules| {
+            modules
+                .iter()
+                .filter_map(|(key, item)| {
+                    let revision = item.get("revision")?.as_integer()?;
+                    Some((key.to_owned(), u32::try_from(revision).ok()?))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `[modules.<key>] version`, for every module that has one. For a
+/// person: the tools compare [`revisions`].
+#[cfg(test)]
 pub fn versions(doc: &toml_edit::DocumentMut) -> BTreeMap<String, String> {
     doc.get("modules")
         .and_then(|m| m.as_table_like())

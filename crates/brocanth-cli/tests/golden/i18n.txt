@@ -3517,6 +3517,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["rsx", "gtag", "i18n"]
@@ -3525,6 +3526,7 @@ enabled = ["rsx", "gtag", "i18n"]
 
 [modules.rsx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/pages/about.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx"]
 config = []
@@ -3533,6 +3535,7 @@ adapted_to = []
 
 [modules.gtag]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/gtag.rs"]
 config = ["gtag", "gtag.banner"]
@@ -3541,10 +3544,43 @@ adapted_to = ["i18n"]
 
 [modules.i18n]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
 crates = ["brocanth-i18n"]
 adapted_to = ["gtag", "rsx"]
 
-# brocanth-digest: 35610bf730bb9649
+# brocanth-digest: 1e79402c7b6bb943
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"locales/en.toml" = { hash = "ba3292cc14a25cb9", by = ["gtag", "i18n"] }
+"locales/fr.toml" = { hash = "daf94fc3c9deff43", by = ["gtag", "i18n"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/gtag.rs" = { hash = "8f8041d6ddebb2ce", by = ["gtag"] }
+"src/modules/i18n.rs" = { hash = "90a50662b235a52d", by = ["i18n"] }
+"src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
+"src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
+"src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
+"src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
+"src/pages/index.rsx" = { hash = "6d9ba8a3398acf91", by = ["rsx"] }
+"src/pages/layout.rsx" = { hash = "a6a57ed991d165c4", by = ["rsx"] }
+"src/pages/mod.rs" = { hash = "1f9d0707ac147cd4", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
+"src/pages/users/layout.rsx" = { hash = "64ef05ce087a4bdb", by = ["rsx"] }
+"src/plugins/i18n/mod.rs" = { hash = "411c0a8f1cde135f", by = ["i18n"] }
+
+[pending]
+
+# brocanth-digest: a6bd349d795fc753

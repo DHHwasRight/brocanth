@@ -1243,13 +1243,18 @@ pub fn scaffold(a: &Answers) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
     named_selection(&a.picks, &a.named, Door::Create)?;
     let built = contributions(a)?;
     let mut files = scaffold_files(a)?;
+    let without = withouts(a);
 
     // The record of what all of it was made from, after everything it
     // records: `attributed` reads the paths this list produced.
     files.push((
         "brocanth.toml".to_string(),
-        brocanth_toml(a, &built, &files),
+        brocanth_toml(a, &built, &files, &without),
     ));
+    // And what the generator wrote into each file of the developer's, so a
+    // later `add` or `remove` can tell an edit from a change of brocanth.
+    let lock = lock_of(a, &files, &without);
+    files.push((crate::lock::PATH.to_string(), lock.render()));
 
     // Header and digest on the files the generator will come back and
     // rewrite. Everything else is the developer's from the moment it lands.
@@ -1534,13 +1539,19 @@ fn package_json(a: &Answers, built: &Built) -> String {
 /// ([`module_version`]). `brocanth check` compares it with the installed
 /// CLI's, because `add` and `remove` measure "unedited" against what the
 /// installed CLI writes.
-fn brocanth_toml(a: &Answers, built: &Built, files: &[(String, String)]) -> String {
+fn brocanth_toml(
+    a: &Answers,
+    built: &Built,
+    files: &[(String, String)],
+    without: &Withouts,
+) -> String {
     let mut out = format!(
         "# What this project is made of. Every other generated file follows from it.\n\
          \n\
          [project]\n\
          name = {name:?}\n\
          title = {title}\n\
+         revision = {CORE_REVISION}\n\
          \n\
          [modules]\n\
          enabled = [{enabled}]\n",
@@ -1593,9 +1604,10 @@ fn brocanth_toml(a: &Answers, built: &Built, files: &[(String, String)]) -> Stri
         // that one changes what this one wrote.
         let m = about(key);
         out.push_str(&format!(
-            "\n[modules.{key}]\nversion = {version:?}\nkind = [{kind}]\nfiles = [{files}]\n\
+            "\n[modules.{key}]\nversion = {version:?}\nrevision = {revision}\nkind = [{kind}]\nfiles = [{files}]\n\
              config = [{sections}]\ncrates = [{crates}]\nadapted_to = [{adapted}]\n",
             version = module_version(key),
+            revision = module_revision(key),
             kind = quoted(
                 &m.categories
                     .iter()
@@ -1617,7 +1629,7 @@ fn brocanth_toml(a: &Answers, built: &Built, files: &[(String, String)]) -> Stri
                     }))
                     .collect::<Vec<_>>()
             ),
-            files = quoted(&attributed(a, files, key)),
+            files = quoted(&attributed(files, without.rest(key))),
             sections = quoted(&sections_of(built, key)),
             crates = quoted(
                 &about(key).crates.iter().fold(Vec::new(), |mut names, dep| {
@@ -1640,6 +1652,119 @@ pub fn module_version(key: &str) -> &'static str {
     about(key).version.unwrap_or(env!("CARGO_PKG_VERSION"))
 }
 
+/// Which output of the core generator this CLI writes: what this file
+/// writes outside any module (`src/main.rs`, `src/pages/`, `Cargo.toml`,
+/// ...). Add one each time that output changes, as a module adds one to
+/// its `Manifest::revision` (`docs/module-versions.md`, MV2).
+pub const CORE_REVISION: u32 = 1;
+
+/// Which output of `key` this CLI writes (`Manifest::revision`).
+pub fn module_revision(key: &str) -> u32 {
+    about(key).revision
+}
+
+/// A generated project, as `(path, text)` pairs.
+type Files = Vec<(String, String)>;
+
+/// The project generated again without each of its modules, once: the
+/// record's `files` and the lock's `by` both read it.
+pub(crate) struct Withouts {
+    /// Every module of the project, with the files of the project without
+    /// it. `None` when the project without it does not generate.
+    per_module: Vec<(&'static str, Option<Files>)>,
+    /// The files of a project with no module at all.
+    core: Option<Files>,
+}
+
+impl Withouts {
+    fn rest(&self, key: &str) -> Option<&[(String, String)]> {
+        self.per_module
+            .iter()
+            .find(|(k, _)| *k == key)
+            .and_then(|(_, files)| files.as_deref())
+    }
+}
+
+/// The project of `a` without each of its modules, and with none.
+fn withouts(a: &Answers) -> Withouts {
+    let with = |picks: Vec<&'static str>, named: Vec<crate::resolve::NamedBinding>| Answers {
+        name: a.name.clone(),
+        title: a.title.clone(),
+        picks,
+        local: a.local.clone(),
+        git: a.git,
+        named,
+    };
+    // A smaller module list cannot make two modules collide, so these
+    // cannot fail where the list they came from did not.
+    let per_module = a
+        .enabled()
+        .into_iter()
+        .map(|key| {
+            let without = with(
+                a.picks.iter().copied().filter(|k| *k != key).collect(),
+                a.named
+                    .iter()
+                    .filter(|n| n.provider != key)
+                    .cloned()
+                    .collect(),
+            );
+            (key, scaffold_files(&without).ok())
+        })
+        .collect();
+    let core = scaffold_files(&with(Vec::new(), Vec::new())).ok();
+    Withouts { per_module, core }
+}
+
+/// `brocanth.lock` for the generation `files`: the hash of each file of
+/// the developer's, and who wrote into it.
+///
+/// `by` is a difference, as the record's `files` is: `brocanth` when a
+/// project with no module has the file, and each module whose absence
+/// changes it or takes it away.
+fn lock_of(a: &Answers, files: &[(String, String)], without: &Withouts) -> crate::lock::Lock {
+    let mut lock = crate::lock::Lock {
+        generator: crate::lock::generator(),
+        ..Default::default()
+    };
+    let text_in = |files: &[(String, String)], path: &str| -> Option<String> {
+        files
+            .iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, t)| t.clone())
+    };
+    for (path, text) in files.iter().filter(|(path, _)| crate::lock::listed(path)) {
+        let mut by: Vec<String> = Vec::new();
+        if without
+            .core
+            .as_deref()
+            .is_some_and(|core| text_in(core, path).is_some())
+        {
+            by.push("brocanth".to_string());
+        }
+        for key in a.enabled() {
+            if let Some(rest) = without.rest(key) {
+                if text_in(rest, path).as_deref() != Some(text.as_str()) {
+                    by.push(key.to_string());
+                }
+            }
+        }
+        // Two modules that each write the file alone: no one absence
+        // changes it, and the generator wrote it either way.
+        if by.is_empty() {
+            by.push("brocanth".to_string());
+        }
+        lock.files.insert(
+            path.clone(),
+            crate::lock::Row {
+                hash: crate::lock::hash(text),
+                by,
+            },
+        );
+    }
+    lock
+}
+
 /// A TOML array's contents, from a list of strings.
 fn quoted(values: &[String]) -> String {
     values
@@ -1660,23 +1785,8 @@ fn quoted(values: &[String]) -> String {
 /// A directory, where the module owns one. `src/plugins/jobs/mod.rs` is
 /// recorded as `src/plugins/jobs/`, because what the module owns is the
 /// directory and what a later `remove` deletes is the directory.
-fn attributed(a: &Answers, files: &[(String, String)], key: &str) -> Vec<String> {
-    let without = Answers {
-        name: a.name.clone(),
-        title: a.title.clone(),
-        picks: a.picks.iter().copied().filter(|k| k != &key).collect(),
-        local: a.local.clone(),
-        git: a.git,
-        named: a
-            .named
-            .iter()
-            .filter(|n| n.provider != key)
-            .cloned()
-            .collect(),
-    };
-    // A smaller module list cannot make two modules collide, so this cannot
-    // fail where the list it came from did not.
-    let Ok(rest) = scaffold_files(&without) else {
+fn attributed(files: &[(String, String)], rest: Option<&[(String, String)]>) -> Vec<String> {
+    let Some(rest) = rest else {
         return Vec::new();
     };
     let mut out: Vec<String> = Vec::new();

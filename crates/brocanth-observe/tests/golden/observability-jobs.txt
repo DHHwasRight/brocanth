@@ -3285,6 +3285,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["observability", "observability-logs", "observability-metrics", "jobs", "jobs-memory"]
@@ -3294,6 +3295,7 @@ JobQueue = { provider = "jobs", why = "chosen" }
 
 [modules.observability]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer", "routes"]
 files = ["src/modules/observability.rs", "src/plugins/observability/"]
 config = ["observability"]
@@ -3302,6 +3304,7 @@ adapted_to = ["observability-logs", "observability-metrics"]
 
 [modules.observability-logs]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/observability_logs.rs"]
 config = []
@@ -3310,6 +3313,7 @@ adapted_to = []
 
 [modules.observability-metrics]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/observability_metrics.rs"]
 config = []
@@ -3318,6 +3322,7 @@ adapted_to = []
 
 [modules.jobs]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/jobs.rs", "src/plugins/jobs/"]
 config = ["jobs"]
@@ -3326,10 +3331,40 @@ adapted_to = ["jobs-memory", "observability", "observability-metrics"]
 
 [modules.jobs-memory]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/jobs_memory.rs"]
 config = []
 crates = ["brocanth-jobs"]
 adapted_to = []
 
-# brocanth-digest: e7674d470485a2f6
+# brocanth-digest: 53d27cd8d74c41be
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/jobs.rs" = { hash = "297bc5845f6dbb8b", by = ["jobs", "jobs-memory"] }
+"src/modules/jobs_memory.rs" = { hash = "5b2dd5d1e4ef5d28", by = ["jobs-memory"] }
+"src/modules/observability.rs" = { hash = "44f879406bb4261b", by = ["observability", "observability-logs"] }
+"src/modules/observability_logs.rs" = { hash = "01bb944b65421ea8", by = ["observability-logs"] }
+"src/modules/observability_metrics.rs" = { hash = "99314eca1b8d296b", by = ["observability-metrics"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "5ccaf3f54f5674b5", by = ["brocanth"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/jobs/mod.rs" = { hash = "d958234a8047ed25", by = ["observability", "observability-metrics", "jobs", "jobs-memory"] }
+"src/plugins/observability/mod.rs" = { hash = "9c1dc84fd1e1deb5", by = ["observability", "observability-logs", "observability-metrics"] }
+"src/plugins/observability/serving.rs" = { hash = "6f1715ae904491b1", by = ["observability", "observability-metrics"] }
+
+[pending]
+
+# brocanth-digest: 4f74e2b6a350755f

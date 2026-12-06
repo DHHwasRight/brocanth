@@ -246,6 +246,16 @@ pub struct Manifest {
     /// lives there writes at the CLI's version by construction. A module
     /// from another repository sets it, with its own crate's version.
     pub version: Option<&'static str>,
+    /// Which output of this module the generator writes: a whole number
+    /// that goes up by one each time the files the module writes change.
+    /// Set with [`Manifest::revision`]; 1 when not set.
+    ///
+    /// `brocanth.toml` records it per module, and `brocanth check` compares
+    /// it with the installed CLI's. [`version`](Manifest::version) is for a
+    /// person; this is what the tools compare, because the crate version
+    /// does not move between two commits of one repository
+    /// (`docs/module-versions.md`, MV1).
+    pub revision: u32,
     /// The hooks this module's plugin registers, each with one line on what
     /// it does and whether a project may turn it off. Set with
     /// [`Manifest::hook`].
@@ -368,6 +378,7 @@ impl Manifest {
             adapts_to: Vec::new(),
             recommends: Vec::new(),
             version: None,
+            revision: 1,
             hooks: Vec::new(),
             integrations: Vec::new(),
             options: Vec::new(),
@@ -577,6 +588,15 @@ impl Manifest {
     /// crate takes the workspace version, which is the CLI's.
     pub fn version(mut self, version: &'static str) -> Self {
         self.version = Some(version);
+        self
+    }
+
+    /// Which output of this module the generator writes. Start at 1, the
+    /// default, and add one each time the files the module writes change,
+    /// so a project can tell which output it holds
+    /// (`docs/module-versions.md`, §4).
+    pub fn revision(mut self, revision: u32) -> Self {
+        self.revision = revision;
         self
     }
 

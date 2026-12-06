@@ -3309,6 +3309,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["admin", "sitemap"]
@@ -3317,6 +3318,7 @@ enabled = ["admin", "sitemap"]
 
 [modules.admin]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/admin.rs", "src/plugins/admin/"]
 config = ["admin"]
@@ -3325,10 +3327,37 @@ adapted_to = []
 
 [modules.sitemap]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/sitemap.rs", "src/pages/sitemap.xml.rs", "src/plugins/sitemap/"]
 config = ["sitemap"]
 crates = ["brocanth-robots"]
 adapted_to = []
 
-# brocanth-digest: 0e9436e9459c2ff9
+# brocanth-digest: b6dc0f6f82e246a4
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/sitemap.rs" = { hash = "2ab49ce072e5672e", by = ["sitemap"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "fe0b000df203272b", by = ["brocanth", "admin", "sitemap"] }
+"src/pages/sitemap.xml.rs" = { hash = "40879ffb85ebae5b", by = ["admin", "sitemap"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/admin/mod.rs" = { hash = "523a4c7a9be5d9a2", by = ["admin"] }
+"src/plugins/sitemap/mod.rs" = { hash = "7722b1ae469e6f24", by = ["admin", "sitemap"] }
+
+[pending]
+
+# brocanth-digest: eab41b15e9f576b3

@@ -13142,6 +13142,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "commands", "db", "model", "auth", "auth-screens", "rsx", "input", "middleware", "middleware-csrf", "mail", "flash", "superuser", "roles", "admin", "admin-model", "policy", "rls", "flags", "openapi", "observability", "observability-health", "docker", "docker-kubernetes", "backoffice", "backoffice-standalone"]
@@ -13153,6 +13154,7 @@ SessionCookie = { provider = "auth", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml", "config/backoffice.toml", "src/commands/check.rs"]
 config = []
@@ -13161,6 +13163,7 @@ adapted_to = ["commands"]
 
 [modules.commands]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/commands.rs", "src/commands/"]
 config = []
@@ -13169,6 +13172,7 @@ adapted_to = ["input"]
 
 [modules.db]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/db.rs", "src/commands/createsuperuser.rs", "src/commands/dbshell.rs", "src/plugins/db/"]
 config = ["db"]
@@ -13177,6 +13181,7 @@ adapted_to = ["commands", "model", "config"]
 
 [modules.model]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "middleware", "renderer"]
 files = ["src/modules/model.rs", "migrations/", "src/bin/migrate.rs", "src/plugins/model/"]
 config = []
@@ -13185,6 +13190,7 @@ adapted_to = ["commands"]
 
 [modules.auth]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer"]
 files = ["src/modules/auth.rs", "src/plugins/auth/"]
 config = ["auth"]
@@ -13193,6 +13199,7 @@ adapted_to = ["db"]
 
 [modules.auth-screens]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_screens.rs", "src/pages/account/code.rs", "src/pages/account/elevate.rs", "src/pages/account/forgot.rs", "src/pages/account/reset/[token].rs", "src/pages/account/screens.rsx", "src/pages/account/signin.rs", "src/pages/account/signout.rs", "src/pages/account/signup.rs", "src/pages/account/totp.rs", "src/pages/account/verify/[token].rs", "src/plugins/auth_screens/"]
 config = ["auth_screens"]
@@ -13201,6 +13208,7 @@ adapted_to = ["db"]
 
 [modules.rsx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/pages/about.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx"]
 config = []
@@ -13209,6 +13217,7 @@ adapted_to = ["flash"]
 
 [modules.input]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "renderer"]
 files = ["src/modules/input.rs"]
 config = []
@@ -13217,6 +13226,7 @@ adapted_to = ["rsx"]
 
 [modules.middleware]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware.rs"]
 config = []
@@ -13225,6 +13235,7 @@ adapted_to = []
 
 [modules.middleware-csrf]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_csrf.rs"]
 config = ["csrf"]
@@ -13233,6 +13244,7 @@ adapted_to = []
 
 [modules.mail]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/mail.rs", "src/plugins/mail/"]
 config = ["mail"]
@@ -13241,6 +13253,7 @@ adapted_to = ["db"]
 
 [modules.flash]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/flash.rs"]
 config = ["flash"]
@@ -13249,6 +13262,7 @@ adapted_to = []
 
 [modules.superuser]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/superuser.rs", "src/commands/createsuperuser.rs", "src/plugins/superuser/"]
 config = ["superuser"]
@@ -13257,6 +13271,7 @@ adapted_to = ["commands", "admin", "backoffice-standalone", "db"]
 
 [modules.roles]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/roles.rs", "src/plugins/roles/"]
 config = []
@@ -13265,6 +13280,7 @@ adapted_to = []
 
 [modules.admin]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/admin.rs", "src/commands/admin.rs", "src/plugins/admin/"]
 config = ["admin"]
@@ -13273,6 +13289,7 @@ adapted_to = ["middleware-csrf", "superuser", "admin-model", "rls", "policy", "c
 
 [modules.admin-model]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/admin_model.rs", "src/plugins/admin/models.rs"]
 config = []
@@ -13281,6 +13298,7 @@ adapted_to = []
 
 [modules.policy]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/policy.rs", "src/plugins/policy/"]
 config = []
@@ -13289,6 +13307,7 @@ adapted_to = ["rls"]
 
 [modules.rls]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/rls.rs", "src/commands/rls.rs", "src/plugins/rls/"]
 config = []
@@ -13297,6 +13316,7 @@ adapted_to = ["model", "admin-model", "policy"]
 
 [modules.flags]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/flags.rs", "src/plugins/flags/"]
 config = ["flags"]
@@ -13305,6 +13325,7 @@ adapted_to = ["auth"]
 
 [modules.openapi]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/openapi.rs", "src/pages/openapi.json.rs", "src/pages/openapi.yaml.rs", "src/plugins/openapi/"]
 config = ["openapi"]
@@ -13313,6 +13334,7 @@ adapted_to = ["input"]
 
 [modules.observability]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer", "routes"]
 files = ["src/modules/observability.rs", "src/plugins/observability/"]
 config = ["observability"]
@@ -13321,6 +13343,7 @@ adapted_to = ["observability-health"]
 
 [modules.observability-health]
 version = "0.1.0"
+revision = 1
 kind = ["routes"]
 files = ["src/modules/observability_health.rs"]
 config = []
@@ -13329,6 +13352,7 @@ adapted_to = []
 
 [modules.docker]
 version = "0.1.0"
+revision = 1
 kind = ["external"]
 files = ["src/modules/docker.rs", ".dockerignore", "Dockerfile"]
 config = []
@@ -13337,6 +13361,7 @@ adapted_to = ["observability-health", "backoffice"]
 
 [modules.docker-kubernetes]
 version = "0.1.0"
+revision = 1
 kind = ["external"]
 files = ["src/modules/docker_kubernetes.rs", "deploy/kubernetes.yaml"]
 config = []
@@ -13345,6 +13370,7 @@ adapted_to = ["backoffice", "backoffice-standalone"]
 
 [modules.backoffice]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "external"]
 files = ["src/modules/backoffice.rs", "src/bin/backoffice.rs", "src/plugins/backoffice/"]
 config = ["backoffice"]
@@ -13353,10 +13379,105 @@ adapted_to = ["superuser", "admin-model", "backoffice-standalone"]
 
 [modules.backoffice-standalone]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "external"]
 files = ["src/modules/backoffice_standalone.rs", "config/backoffice.toml", "src/plugins/backoffice_standalone/"]
 config = []
 crates = []
 adapted_to = ["admin-model", "db", "roles", "config"]
 
-# brocanth-digest: 87556e8a3ec98d7f
+# brocanth-digest: 3caf8c7a9f1dbe30
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".dockerignore" = { hash = "5efc19946d7431d8", by = ["docker"] }
+".gitignore" = { hash = "2a64e42b93b6dde1", by = ["brocanth", "mail"] }
+"Dockerfile" = { hash = "f49f39c960a61d8f", by = ["observability-health", "docker", "backoffice"] }
+"deploy/kubernetes.yaml" = { hash = "f16cf1bc43255678", by = ["docker-kubernetes", "backoffice", "backoffice-standalone"] }
+"mise.toml" = { hash = "9125d9885b1291f9", by = ["brocanth", "config", "commands", "backoffice-standalone"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/bin/migrate.rs" = { hash = "9e309e04ca8207b3", by = ["model"] }
+"src/commands/admin.rs" = { hash = "c38e2a7ce475fc65", by = ["commands", "admin"] }
+"src/commands/check.rs" = { hash = "b1af39e88884286c", by = ["config", "commands"] }
+"src/commands/createsuperuser.rs" = { hash = "82fa25c85bb776c9", by = ["commands", "db", "superuser"] }
+"src/commands/dbshell.rs" = { hash = "31a8e5bfdadfd5e6", by = ["commands", "db"] }
+"src/commands/migrate.rs" = { hash = "2483250ee4ae6852", by = ["commands", "model"] }
+"src/commands/rls.rs" = { hash = "c2014cc5c86976c6", by = ["model", "rls"] }
+"src/commands/routes.rs" = { hash = "8247a0c421b64fab", by = ["commands", "input"] }
+"src/commands/serve.rs" = { hash = "95f4e3e0731f2362", by = ["commands"] }
+"src/commands/settings.rs" = { hash = "b533d31cb7cc3dd2", by = ["commands"] }
+"src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
+"src/modules/admin_model.rs" = { hash = "86121dad11028238", by = ["admin-model"] }
+"src/modules/auth.rs" = { hash = "bbfa0349e673c40f", by = ["auth"] }
+"src/modules/auth_screens.rs" = { hash = "c5276566d86f3982", by = ["auth-screens"] }
+"src/modules/backoffice.rs" = { hash = "c499ea336a766030", by = ["backoffice"] }
+"src/modules/backoffice_standalone.rs" = { hash = "d19ff6a54ec831ac", by = ["backoffice-standalone"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/commands.rs" = { hash = "b68d60359f1da1d9", by = ["commands"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
+"src/modules/docker.rs" = { hash = "a307e6732b086bc9", by = ["docker"] }
+"src/modules/docker_kubernetes.rs" = { hash = "59727ef7fee65f8a", by = ["docker-kubernetes"] }
+"src/modules/flags.rs" = { hash = "959e2a982833b715", by = ["flags"] }
+"src/modules/flash.rs" = { hash = "253573556113a2bb", by = ["flash"] }
+"src/modules/input.rs" = { hash = "af3f314e83a52b15", by = ["input"] }
+"src/modules/mail.rs" = { hash = "f7f47c80531f38d0", by = ["mail"] }
+"src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
+"src/modules/middleware_csrf.rs" = { hash = "51b1f56883733659", by = ["middleware-csrf"] }
+"src/modules/model.rs" = { hash = "a5a88cb2e6ace053", by = ["model"] }
+"src/modules/observability.rs" = { hash = "b8890a4b814d4846", by = ["observability", "observability-health"] }
+"src/modules/observability_health.rs" = { hash = "673abf0f8176e37d", by = ["observability-health"] }
+"src/modules/openapi.rs" = { hash = "1c4efb4c0552c922", by = ["openapi"] }
+"src/modules/policy.rs" = { hash = "9d256fb1e5777807", by = ["policy"] }
+"src/modules/rls.rs" = { hash = "49e2d13953fddeff", by = ["rls"] }
+"src/modules/roles.rs" = { hash = "77c06ac12fe45167", by = ["roles"] }
+"src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
+"src/modules/superuser.rs" = { hash = "639f14178c9e5a6e", by = ["superuser"] }
+"src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
+"src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
+"src/pages/account/code.rs" = { hash = "60d2d3218ad92851", by = ["auth-screens"] }
+"src/pages/account/elevate.rs" = { hash = "7a73adda857a934d", by = ["auth-screens"] }
+"src/pages/account/forgot.rs" = { hash = "b098e0407ff33706", by = ["auth-screens"] }
+"src/pages/account/reset/[token].rs" = { hash = "de77d4da4ae8656e", by = ["auth-screens"] }
+"src/pages/account/screens.rsx" = { hash = "5b742ef1d5649124", by = ["auth-screens"] }
+"src/pages/account/signin.rs" = { hash = "e2ec66c30dc77b26", by = ["auth-screens"] }
+"src/pages/account/signout.rs" = { hash = "409cca6a666219c9", by = ["auth-screens"] }
+"src/pages/account/signup.rs" = { hash = "f18341cb1167773d", by = ["auth-screens"] }
+"src/pages/account/totp.rs" = { hash = "024b0d25464dc80b", by = ["auth-screens"] }
+"src/pages/account/verify/[token].rs" = { hash = "212be9986104970b", by = ["auth-screens"] }
+"src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
+"src/pages/index.rsx" = { hash = "6d9ba8a3398acf91", by = ["rsx"] }
+"src/pages/layout.rsx" = { hash = "a6909c0b4c7eb3f8", by = ["rsx", "flash"] }
+"src/pages/mod.rs" = { hash = "1b90a3dfd719399b", by = ["brocanth", "config", "commands", "db", "model", "auth-screens", "rsx", "input", "admin", "openapi"] }
+"src/pages/openapi.json.rs" = { hash = "bc7c96783bc39672", by = ["openapi"] }
+"src/pages/openapi.yaml.rs" = { hash = "cd9394e67fbcd016", by = ["openapi"] }
+"src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
+"src/pages/users/layout.rsx" = { hash = "64ef05ce087a4bdb", by = ["rsx"] }
+"src/plugins/admin/mod.rs" = { hash = "a226d0d5878f9934", by = ["config", "middleware-csrf", "superuser", "admin", "admin-model", "policy", "rls"] }
+"src/plugins/admin/models.rs" = { hash = "8d00964861ab176d", by = ["admin-model"] }
+"src/plugins/auth/mod.rs" = { hash = "634a704279d8bb1f", by = ["config", "db", "auth"] }
+"src/plugins/auth_screens/mod.rs" = { hash = "38a655f8a1fe43b5", by = ["config", "db", "auth-screens"] }
+"src/plugins/backoffice/mod.rs" = { hash = "522aeb144ad46eef", by = ["config", "superuser", "admin-model", "backoffice"] }
+"src/plugins/backoffice_standalone/mod.rs" = { hash = "199082daffdd7642", by = ["config", "db", "roles", "admin-model", "backoffice-standalone"] }
+"src/plugins/db/mod.rs" = { hash = "8b1a5f86c457233a", by = ["config", "db"] }
+"src/plugins/flags/mod.rs" = { hash = "3d3eaa1f06783aa9", by = ["auth", "flags"] }
+"src/plugins/mail/mod.rs" = { hash = "ff529b13bbaaab3c", by = ["config", "db", "mail"] }
+"src/plugins/model/mod.rs" = { hash = "5ecb44ebd91eb494", by = ["config", "model"] }
+"src/plugins/observability/mod.rs" = { hash = "ce3f2494cf4076ec", by = ["config", "observability", "observability-health"] }
+"src/plugins/observability/serving.rs" = { hash = "2970ca614af233cd", by = ["observability"] }
+"src/plugins/openapi/mod.rs" = { hash = "0b94f35c794f679c", by = ["config", "input", "admin", "openapi"] }
+"src/plugins/policy/mod.rs" = { hash = "cd0a4ef8aaede441", by = ["policy", "rls"] }
+"src/plugins/rls/mod.rs" = { hash = "84dd91f3ae6c6f48", by = ["admin-model", "policy", "rls"] }
+"src/plugins/roles/mod.rs" = { hash = "9e891b3a20ab3e0c", by = ["roles"] }
+"src/plugins/superuser/mod.rs" = { hash = "d42cdd10e02da124", by = ["config", "superuser", "backoffice-standalone"] }
+
+[pending]
+
+# brocanth-digest: aecd29cc0844fe0f

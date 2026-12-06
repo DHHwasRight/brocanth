@@ -2771,6 +2771,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["sessions", "commands"]
@@ -2780,6 +2781,7 @@ SessionCookie = { provider = "sessions", why = "chosen" }
 
 [modules.sessions]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/sessions.rs", "src/plugins/sessions/"]
 config = ["sessions"]
@@ -2788,10 +2790,38 @@ adapted_to = []
 
 [modules.commands]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/commands.rs", "src/commands/"]
 config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: 189721afb3156536
+# brocanth-digest: 32f0f9292e2772b1
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
+"mise.toml" = { hash = "869b96e802dfcd92", by = ["brocanth", "commands"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "91a85ae354cae6bd", by = ["brocanth", "sessions"] }
+"src/commands/routes.rs" = { hash = "14a760ba3a7edda8", by = ["commands"] }
+"src/commands/serve.rs" = { hash = "95f4e3e0731f2362", by = ["commands"] }
+"src/commands/settings.rs" = { hash = "b533d31cb7cc3dd2", by = ["commands"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/commands.rs" = { hash = "b68d60359f1da1d9", by = ["commands"] }
+"src/modules/sessions.rs" = { hash = "d3b7e419f89781c3", by = ["sessions"] }
+"src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
+"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
+"src/pages/mod.rs" = { hash = "df3ce7a78a4bdb9e", by = ["brocanth", "commands"] }
+"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/sessions/mod.rs" = { hash = "521c4a09e88fb50a", by = ["sessions"] }
+
+[pending]
+
+# brocanth-digest: 81b9d32140b1a206

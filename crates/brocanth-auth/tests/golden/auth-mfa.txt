@@ -7420,6 +7420,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
+revision = 1
 
 [modules]
 enabled = ["config", "auth", "auth-screens", "rsx", "input", "middleware", "middleware-csrf", "mail", "flash", "auth-mfa"]
@@ -7430,6 +7431,7 @@ SessionCookie = { provider = "auth", why = "chosen" }
 
 [modules.config]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/config.rs", "config/development.toml"]
 config = []
@@ -7438,6 +7440,7 @@ adapted_to = []
 
 [modules.auth]
 version = "0.1.0"
+revision = 1
 kind = ["middleware", "enhancer"]
 files = ["src/modules/auth.rs", "src/plugins/auth/"]
 config = ["auth"]
@@ -7446,6 +7449,7 @@ adapted_to = []
 
 [modules.auth-screens]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_screens.rs", "src/pages/account/code.rs", "src/pages/account/elevate.rs", "src/pages/account/forgot.rs", "src/pages/account/reset/[token].rs", "src/pages/account/screens.rsx", "src/pages/account/signin.rs", "src/pages/account/signout.rs", "src/pages/account/signup.rs", "src/pages/account/totp.rs", "src/pages/account/verify/[token].rs", "src/plugins/auth_screens/"]
 config = ["auth_screens"]
@@ -7454,6 +7458,7 @@ adapted_to = ["auth-mfa"]
 
 [modules.rsx]
 version = "0.1.0"
+revision = 1
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/pages/about.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx"]
 config = []
@@ -7462,6 +7467,7 @@ adapted_to = ["flash"]
 
 [modules.input]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer", "renderer"]
 files = ["src/modules/input.rs"]
 config = []
@@ -7470,6 +7476,7 @@ adapted_to = ["rsx"]
 
 [modules.middleware]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware.rs"]
 config = []
@@ -7478,6 +7485,7 @@ adapted_to = []
 
 [modules.middleware-csrf]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/middleware_csrf.rs"]
 config = ["csrf"]
@@ -7486,6 +7494,7 @@ adapted_to = []
 
 [modules.mail]
 version = "0.1.0"
+revision = 1
 kind = ["enhancer"]
 files = ["src/modules/mail.rs", "src/plugins/mail/"]
 config = ["mail"]
@@ -7494,6 +7503,7 @@ adapted_to = []
 
 [modules.flash]
 version = "0.1.0"
+revision = 1
 kind = ["middleware"]
 files = ["src/modules/flash.rs"]
 config = ["flash"]
@@ -7502,10 +7512,67 @@ adapted_to = []
 
 [modules.auth-mfa]
 version = "0.1.0"
+revision = 1
 kind = ["routes", "middleware", "enhancer"]
 files = ["src/modules/auth_mfa.rs", "src/pages/account/mfa/index.rs", "src/pages/account/mfa/off.rs", "src/pages/account/mfa/recovery.rs", "src/pages/account/mfa/screens.rsx", "src/pages/account/mfa/setup.rs", "src/plugins/auth_mfa/"]
 config = ["auth_mfa"]
 crates = ["qrcode"]
 adapted_to = []
 
-# brocanth-digest: 45f49811e4cd9ada
+# brocanth-digest: f908e1f498f95f5d
+===== brocanth.lock =====
+# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
+#
+format = 1
+generator = "0.1.0"
+
+[files]
+".gitignore" = { hash = "2a64e42b93b6dde1", by = ["brocanth", "mail"] }
+"mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
+"rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
+"src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/modules/auth.rs" = { hash = "bbfa0349e673c40f", by = ["auth"] }
+"src/modules/auth_mfa.rs" = { hash = "f1b05efcb1f2a1b4", by = ["auth-mfa"] }
+"src/modules/auth_screens.rs" = { hash = "c5276566d86f3982", by = ["auth-screens"] }
+"src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
+"src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
+"src/modules/flash.rs" = { hash = "253573556113a2bb", by = ["flash"] }
+"src/modules/input.rs" = { hash = "af3f314e83a52b15", by = ["input"] }
+"src/modules/mail.rs" = { hash = "f7f47c80531f38d0", by = ["mail"] }
+"src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
+"src/modules/middleware_csrf.rs" = { hash = "51b1f56883733659", by = ["middleware-csrf"] }
+"src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
+"src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
+"src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
+"src/pages/account/code.rs" = { hash = "60d2d3218ad92851", by = ["auth-screens"] }
+"src/pages/account/elevate.rs" = { hash = "7a73adda857a934d", by = ["auth-screens"] }
+"src/pages/account/forgot.rs" = { hash = "b098e0407ff33706", by = ["auth-screens"] }
+"src/pages/account/mfa/index.rs" = { hash = "7e55a105b2efb4ae", by = ["auth-mfa"] }
+"src/pages/account/mfa/off.rs" = { hash = "c29e8872863cb853", by = ["auth-mfa"] }
+"src/pages/account/mfa/recovery.rs" = { hash = "424c3d57ad438116", by = ["auth-mfa"] }
+"src/pages/account/mfa/screens.rsx" = { hash = "8cbd2abd8f5441c0", by = ["auth-mfa"] }
+"src/pages/account/mfa/setup.rs" = { hash = "f6ec2283a80fa52e", by = ["auth-mfa"] }
+"src/pages/account/reset/[token].rs" = { hash = "de77d4da4ae8656e", by = ["auth-screens"] }
+"src/pages/account/screens.rsx" = { hash = "5b742ef1d5649124", by = ["auth-screens"] }
+"src/pages/account/signin.rs" = { hash = "e2ec66c30dc77b26", by = ["auth-screens"] }
+"src/pages/account/signout.rs" = { hash = "409cca6a666219c9", by = ["auth-screens"] }
+"src/pages/account/signup.rs" = { hash = "f18341cb1167773d", by = ["auth-screens"] }
+"src/pages/account/totp.rs" = { hash = "5a5dd7239cee2e24", by = ["auth-screens", "auth-mfa"] }
+"src/pages/account/verify/[token].rs" = { hash = "212be9986104970b", by = ["auth-screens"] }
+"src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
+"src/pages/index.rsx" = { hash = "6d9ba8a3398acf91", by = ["rsx"] }
+"src/pages/layout.rsx" = { hash = "a6909c0b4c7eb3f8", by = ["rsx", "flash"] }
+"src/pages/mod.rs" = { hash = "6724eceaa06db90b", by = ["brocanth", "auth-screens", "rsx", "input", "auth-mfa"] }
+"src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
+"src/pages/users/layout.rsx" = { hash = "64ef05ce087a4bdb", by = ["rsx"] }
+"src/plugins/auth/mod.rs" = { hash = "25d56ec0d03d5c61", by = ["config", "auth"] }
+"src/plugins/auth_mfa/mod.rs" = { hash = "0e83a05d061a4e5b", by = ["config", "auth-mfa"] }
+"src/plugins/auth_screens/mod.rs" = { hash = "05460f93121a6e81", by = ["config", "auth-screens", "auth-mfa"] }
+"src/plugins/auth_screens/testing.rs" = { hash = "2d751b3c685a1e76", by = ["auth-screens"] }
+"src/plugins/mail/mod.rs" = { hash = "3401a1e5a1ea6c73", by = ["config", "mail"] }
+
+[pending]
+
+# brocanth-digest: 8eaa536fd64f951e

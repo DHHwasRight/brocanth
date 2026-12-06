@@ -106,6 +106,7 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
         .help("undo the edit, or pass --force to let `remove` rewrite it")]);
     }
     let project = add::read_record(&recorded)?;
+    let old_lock = crate::lock::Lock::read(&root)?;
 
     let (wanted, wanted_named) = crate::resolve::split_words(&args.modules)?;
     let removing: Vec<&'static str> = wanted
@@ -196,6 +197,10 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
 
     let paths: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
     for path in paths {
+        // Written last, from what this remove does to the other files.
+        if path == crate::lock::PATH {
+            continue;
+        }
         let full = root.join(path);
         let on_disk = std::fs::read_to_string(&full).ok();
         let was = before.get(path);
@@ -338,6 +343,19 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
             Ok(_) => {}
             Err(d) => refusals.extend(d),
         }
+    }
+
+    match crate::lock::after_command(
+        &root,
+        old_lock.as_ref(),
+        after.get(crate::lock::PATH).map_or("", String::as_str),
+        &writes,
+        &deletes,
+        args.force,
+    ) {
+        Ok(Some(lock)) => writes.push(lock),
+        Ok(None) => {}
+        Err(d) => refusals.extend(d),
     }
 
     if !refusals.is_empty() {
@@ -1408,6 +1426,15 @@ mod tests {
             };
             if owned::kind(path) == Kind::Shared {
                 assert!(same_document(text, want), "{path}:\n{text}\n---\n{want}");
+            } else if path == crate::lock::PATH && !kept.is_empty() {
+                // A kept file keeps the row it had: the rest is as created.
+                let rows = |text: &str| {
+                    let mut lock = crate::lock::Lock::parse(text).expect("a lock");
+                    lock.files
+                        .retain(|path, _| !kept.iter().any(|k| path.starts_with(k)));
+                    lock
+                };
+                assert_eq!(rows(text), rows(want), "{path}");
             } else {
                 assert_eq!(text, want, "{path}");
             }
@@ -1716,6 +1743,58 @@ mod tests {
             assert_as_created(&root, &name, &without, &[]);
             let _ = std::fs::remove_dir_all(&root);
         }
+    }
+
+    /// `brocanth.lock` after `add` is the lock `create` writes for the
+    /// same modules, and `remove` gives back the lock it started from, byte
+    /// for byte (`docs/module-versions.md`, phase 1).
+    #[test]
+    fn add_then_remove_round_trips_the_lock() {
+        let root = project("lockround", DEFAULT);
+        let lock = || read(&root, crate::lock::PATH);
+        let created = lock();
+        assert!(
+            created.contains("\"src/pages/mod.rs\" = { hash = "),
+            "{created}"
+        );
+        assert!(created.contains("\n[pending]\n"), "{created}");
+
+        if let Err(e) = add(&root, &["admin"]) {
+            panic!("{}", said(&e));
+        }
+        let added = lock();
+        assert_ne!(added, created, "admin writes files of its own");
+        assert!(
+            added.contains("\"src/plugins/admin/mod.rs\" = { hash = "),
+            "{added}"
+        );
+        assert_as_created(&root, "lockround", &with(DEFAULT, &["admin"]), &[]);
+
+        if let Err(e) = remove(&root, &["admin"]) {
+            panic!("{}", said(&e));
+        }
+        assert_eq!(lock(), created);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An edited lock is refused as any owned file is, and a project from
+    /// before the lock gets one from its next `add`.
+    #[test]
+    fn an_edited_lock_is_refused_and_a_missing_one_is_written() {
+        let root = project("lockedit", DEFAULT);
+        let path = root.join(crate::lock::PATH);
+        let created = read(&root, crate::lock::PATH);
+        std::fs::write(&path, created.replace("format = 1", "format = 1\n# mine")).expect("edit");
+        let refused = said(&add(&root, &["admin"]).expect_err("an edited lock"));
+        assert!(refused.contains("brocanth.lock"), "{refused}");
+        assert!(!root.join("src/plugins/admin/mod.rs").exists());
+
+        std::fs::remove_file(&path).expect("remove the lock");
+        if let Err(e) = add(&root, &["admin"]) {
+            panic!("{}", said(&e));
+        }
+        assert_as_created(&root, "lockedit", &with(DEFAULT, &["admin"]), &[]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

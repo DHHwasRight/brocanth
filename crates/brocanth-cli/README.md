@@ -171,11 +171,17 @@ crate's version with `Manifest::version`. The admin declares it too,
 because `brocanth admin eject` writes the same number into the header of
 each screen it copies.
 
-`add` and `remove` write the version again. `brocanth check` warns
-(`check/module-version`) when the installed CLI writes a module at another
-version than the recorded one. `add` and `remove` compare each file with
-what the installed CLI writes, so after an upgrade a file that you did not
-edit can read as edited.
+The version is for a person. The tools compare the **revision**:
+`[modules.<key>] revision` per module and `[project] revision` for the
+core, a whole number that goes up each time the module's output changes
+(`Manifest::revision`). `brocanth check` warns (`check/module-version`)
+when the installed CLI writes another revision than the recorded one.
+
+`brocanth.lock`, beside `brocanth.toml`, records the hash of the text the
+generator wrote into each of your files. `create`, `add` and `remove`
+write it; commit it. `add` and `remove` read it to decide "unedited": a
+file that still holds the recorded text is rewritten, whichever brocanth
+wrote it. See `docs/module-versions.md`.
 
 ### Migrations: a command of the project, not of `brocanth`
 

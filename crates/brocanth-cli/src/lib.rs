@@ -16,6 +16,7 @@
 mod choices;
 mod commands;
 mod explain;
+mod lock;
 mod modules;
 mod owned;
 mod questions;
@@ -23,6 +24,10 @@ mod resolve;
 mod tui;
 mod ui;
 mod wizard;
+
+/// No commit in `brocanth.lock`'s `generator`: this target generates for
+/// tests and goldens, which must not change with each commit.
+pub(crate) const COMMIT: Option<&str> = None;
 
 /// Generate a project from module keys, with modules the CLI does not have.
 pub mod testing {
