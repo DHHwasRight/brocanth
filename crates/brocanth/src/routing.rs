@@ -90,7 +90,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-pub use crate::routing_codegen::{generate_helpers, CodegenError, RouteHelper};
+pub use crate::routing_codegen::{generate_helpers, CodegenError, LocaleSegment, RouteHelper};
 pub use crate::routing_middleware::{Layer, MiddlewareStack, Next, Scope};
 pub use crate::routing_middleware_async::{
     AsyncLayer, AsyncMiddlewareStack, AsyncNext, AsyncTerminal,

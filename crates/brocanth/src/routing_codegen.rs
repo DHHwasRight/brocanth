@@ -41,6 +41,22 @@
 //! of your choice. The generated file is self-contained: it needs no
 //! dependency, brocanth included, so the crate that builds it cannot create
 //! a cycle.
+//!
+//! # A route with a locale
+//!
+//! [`RouteHelper::localized`] emits the form a project with per-language
+//! URLs uses (`docs/i18n-urls.md`, U3). The helper takes the locale first,
+//! so a link that forgets it does not compile:
+//!
+//! ```text
+//! routes::about::path(locale)   // "/fr/about"
+//! routes::about::bare()         // "/about": the x-default, which redirects
+//! routes::about::path()         // error[E0061]: argument #1 of type
+//!                               //   `impl LocaleSegment` is missing
+//! ```
+//!
+//! That form names [`LocaleSegment`], so it needs `brocanth` as a
+//! dependency. A file with no localized route still needs none.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -54,6 +70,47 @@ use crate::routing_verb::Verb;
 /// is called one of these would collide with its own helper.
 const RESERVED: &[&str] = &["path", "url", "TEMPLATE", "VERBS"];
 
+/// The names a localized route adds to [`RESERVED`]. Reserved only there,
+/// so a project without localized routes keeps every name it had.
+const RESERVED_LOCALIZED: &[&str] = &["bare", "LOCALIZED"];
+
+/// The path segment a locale contributes to a URL: `fr`, `pt-BR`.
+///
+/// A localized route helper takes `impl LocaleSegment` as its first
+/// argument, so a link that forgets the locale is a compile error at the
+/// call (`docs/i18n-urls.md`, U3 and U5).
+///
+/// The core names no locale type: it depends on no capability crate. A
+/// project implements this for its own `Locale` (the `i18n-routing` module
+/// writes the impl). There is no impl for `&str`: a typo in a tag would
+/// compile.
+///
+/// ```
+/// use brocanth::routing::LocaleSegment;
+///
+/// #[derive(Clone, Copy)]
+/// enum Locale { En, Fr }
+///
+/// impl LocaleSegment for Locale {
+///     fn segment(&self) -> &str {
+///         match self { Locale::En => "en", Locale::Fr => "fr" }
+///     }
+/// }
+///
+/// assert_eq!(Locale::Fr.segment(), "fr");
+/// assert_eq!((&Locale::En).segment(), "en");
+/// ```
+pub trait LocaleSegment {
+    /// The segment, as the URL carries it: the locale's tag.
+    fn segment(&self) -> &str;
+}
+
+impl<T: LocaleSegment + ?Sized> LocaleSegment for &T {
+    fn segment(&self) -> &str {
+        (**self).segment()
+    }
+}
+
 /// The module the encoder helpers go in. A top-level route directory of
 /// this name would collide with it.
 const SUPPORT_MODULE: &str = "__brocanth_url";
@@ -64,6 +121,7 @@ pub struct RouteHelper {
     module_path: Vec<String>,
     template: RouteTemplate,
     verbs: Vec<Verb>,
+    localized: bool,
 }
 
 impl RouteHelper {
@@ -76,6 +134,7 @@ impl RouteHelper {
             module_path,
             template,
             verbs: Vec::new(),
+            localized: false,
         }
     }
 
@@ -98,6 +157,25 @@ impl RouteHelper {
         self.verbs.sort_unstable_by_key(|v| v.index());
         self.verbs.dedup();
         self
+    }
+
+    /// Emit the localized form: `path(locale, ..)`, `bare(..)`,
+    /// `url(base, locale, ..)`, and `LOCALIZED = true`.
+    ///
+    /// `path` puts the locale's [`LocaleSegment`] in front of the route:
+    /// `/fr/about`, and `/fr` for `/`. `bare` is the route with no segment,
+    /// the `x-default`. Off by default: the helper keeps `path(..)` with
+    /// the route's parameters only.
+    #[must_use]
+    pub const fn localized(mut self, on: bool) -> Self {
+        self.localized = on;
+        self
+    }
+
+    /// Whether [`RouteHelper::localized`] turned the localized form on.
+    #[must_use]
+    pub const fn is_localized(&self) -> bool {
+        self.localized
     }
 
     /// Where the helper lives, as module names.
@@ -202,8 +280,13 @@ fn check_collisions(node: &Node<'_>, stack: &mut Vec<String>) -> Result<(), Code
             item: SUPPORT_MODULE.to_owned(),
         });
     }
-    if node.leaf.is_some() {
-        for reserved in RESERVED {
+    if let Some(leaf) = node.leaf {
+        let localized = if leaf.localized {
+            RESERVED_LOCALIZED
+        } else {
+            &[]
+        };
+        for reserved in RESERVED.iter().chain(localized) {
             if node.children.contains_key(*reserved) {
                 return Err(CodegenError::ReservedName {
                     module: stack.join("::"),
@@ -264,9 +347,31 @@ fn emit_leaf(out: &mut String, route: &RouteHelper, depth: usize, pad: &str) {
     }
 
     let args = signature(params);
-    let _ = writeln!(out, "{pad}/// Build the path for `{template}`.");
+    let forward: Vec<String> = params.iter().map(|p| arg_ident(p.name())).collect();
+    let forward = forward.join(", ");
+
+    // The localized form keeps the plain body under the name `bare`, and
+    // `path` puts the segment in front of it.
+    let bare_name = if route.localized { "bare" } else { "path" };
+    if route.localized {
+        let _ = writeln!(
+            out,
+            "{pad}/// This route takes a locale segment: `/{{locale}}{template}`."
+        );
+        let _ = writeln!(out, "{pad}pub const LOCALIZED: bool = true;");
+        let _ = writeln!(
+            out,
+            "{pad}/// Build the path for `{template}` with no locale segment: the \
+             `x-default`, which redirects to the visitor's locale."
+        );
+    } else {
+        let _ = writeln!(out, "{pad}/// Build the path for `{template}`.");
+    }
     let _ = writeln!(out, "{pad}#[must_use]");
-    let _ = writeln!(out, "{pad}pub fn path({args}) -> ::std::string::String {{");
+    let _ = writeln!(
+        out,
+        "{pad}pub fn {bare_name}({args}) -> ::std::string::String {{"
+    );
     if params.is_empty() {
         let _ = writeln!(
             out,
@@ -297,12 +402,57 @@ fn emit_leaf(out: &mut String, route: &RouteHelper, depth: usize, pad: &str) {
     }
     let _ = writeln!(out, "{pad}}}");
 
-    let url_args = if params.is_empty() {
-        "base: impl ::core::fmt::Display".to_owned()
+    // The locale goes first, so `path(locale, id)` reads like the URL
+    // `/fr/users/7`. A route parameter called `locale` keeps its name; the
+    // locale argument then takes another one.
+    let locale = if params.iter().any(|p| arg_ident(p.name()) == "locale") {
+        "in_locale"
     } else {
-        format!("base: impl ::core::fmt::Display, {args}")
+        "locale"
     };
-    let forward: Vec<String> = params.iter().map(|p| arg_ident(p.name())).collect();
+    let locale_arg = format!("{locale}: impl ::brocanth::routing::LocaleSegment");
+    if route.localized {
+        let path_args = if params.is_empty() {
+            locale_arg.clone()
+        } else {
+            format!("{locale_arg}, {args}")
+        };
+        let _ = writeln!(
+            out,
+            "{pad}/// Build the path for `{template}` under the segment of `{locale}`: \
+             `/fr{template}`."
+        );
+        let _ = writeln!(out, "{pad}#[must_use]");
+        let _ = writeln!(
+            out,
+            "{pad}pub fn path({path_args}) -> ::std::string::String {{"
+        );
+        let _ = writeln!(out, "{pad}    let tail = bare({forward});");
+        let _ = writeln!(
+            out,
+            "{pad}    let segment = ::brocanth::routing::LocaleSegment::segment(&{locale});"
+        );
+        let _ = writeln!(
+            out,
+            "{pad}    let mut out = ::std::string::String::with_capacity(1 + segment.len() + tail.len());"
+        );
+        let _ = writeln!(out, "{pad}    out.push('/');");
+        let _ = writeln!(out, "{pad}    out.push_str(segment);");
+        let _ = writeln!(out, "{pad}    if tail != \"/\" {{ out.push_str(&tail); }}");
+        let _ = writeln!(out, "{pad}    out");
+        let _ = writeln!(out, "{pad}}}");
+    }
+
+    let mut url_args = vec!["base: impl ::core::fmt::Display".to_owned()];
+    let mut path_call = Vec::new();
+    if route.localized {
+        url_args.push(locale_arg);
+        path_call.push(locale.to_owned());
+    }
+    if !params.is_empty() {
+        url_args.push(args);
+        path_call.push(forward);
+    }
     let _ = writeln!(
         out,
         "{pad}/// Build an absolute URL for `{template}` under `base`."
@@ -310,11 +460,16 @@ fn emit_leaf(out: &mut String, route: &RouteHelper, depth: usize, pad: &str) {
     let _ = writeln!(out, "{pad}#[must_use]");
     let _ = writeln!(
         out,
-        "{pad}pub fn url({url_args}) -> ::std::string::String {{"
+        "{pad}pub fn url({}) -> ::std::string::String {{",
+        url_args.join(", ")
     );
     let _ = writeln!(out, "{pad}    let mut out = base.to_string();");
     let _ = writeln!(out, "{pad}    while out.ends_with('/') {{ out.pop(); }}");
-    let _ = writeln!(out, "{pad}    out.push_str(&path({}));", forward.join(", "));
+    let _ = writeln!(
+        out,
+        "{pad}    out.push_str(&path({}));",
+        path_call.join(", ")
+    );
     let _ = writeln!(out, "{pad}    out");
     let _ = writeln!(out, "{pad}}}");
 }
@@ -421,3 +576,123 @@ pub mod __brocanth_url {
     }
 }
 "##;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn helper(file: &str) -> RouteHelper {
+        RouteHelper::for_file(file, "src/pages").expect("a route")
+    }
+
+    fn source(routes: &[RouteHelper]) -> String {
+        generate_helpers(routes).expect("the helpers generate")
+    }
+
+    #[test]
+    fn a_route_without_a_locale_keeps_its_signature_and_names_no_crate() {
+        let out = source(&[helper("src/pages/users/[id].rs")]);
+        assert!(
+            out.contains("pub fn path(id: impl ::core::fmt::Display)"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "pub fn url(base: impl ::core::fmt::Display, id: impl ::core::fmt::Display)"
+            ),
+            "{out}"
+        );
+        // The promise to a `build.rs` user: no dependency, brocanth included.
+        assert!(!out.contains("::brocanth"), "{out}");
+        assert!(!out.contains("LOCALIZED"), "{out}");
+        assert!(!out.contains("fn bare"), "{out}");
+    }
+
+    #[test]
+    fn a_localized_route_takes_the_locale_first() {
+        let out = source(&[helper("src/pages/users/[id].rs").localized(true)]);
+        assert!(out.contains("pub const LOCALIZED: bool = true;"), "{out}");
+        assert!(
+            out.contains(
+                "pub fn path(locale: impl ::brocanth::routing::LocaleSegment, \
+                 id: impl ::core::fmt::Display)"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("pub fn bare(id: impl ::core::fmt::Display)"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "pub fn url(base: impl ::core::fmt::Display, \
+                 locale: impl ::brocanth::routing::LocaleSegment, \
+                 id: impl ::core::fmt::Display)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("out.push_str(&path(locale, id));"), "{out}");
+    }
+
+    #[test]
+    fn a_localized_route_with_no_parameter_takes_only_the_locale() {
+        let out = source(&[helper("src/pages/index.rs").localized(true)]);
+        assert!(
+            out.contains("pub fn path(locale: impl ::brocanth::routing::LocaleSegment)"),
+            "{out}"
+        );
+        assert!(out.contains("pub fn bare()"), "{out}");
+        // The root in a locale is `/fr`, as `PathLocale::href("/")` gives.
+        assert!(
+            out.contains(r#"if tail != "/" { out.push_str(&tail); }"#),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_parameter_called_locale_keeps_its_name() {
+        let out = source(&[helper("src/pages/flags/[locale].rs").localized(true)]);
+        assert!(
+            out.contains(
+                "pub fn path(in_locale: impl ::brocanth::routing::LocaleSegment, \
+                 locale: impl ::core::fmt::Display)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("let tail = bare(locale);"), "{out}");
+    }
+
+    #[test]
+    fn a_localized_route_reserves_bare_and_a_plain_one_does_not() {
+        let routes = [
+            helper("src/pages/about.rs"),
+            helper("src/pages/about/bare.rs"),
+        ];
+        assert!(generate_helpers(&routes).is_ok());
+
+        let routes = [
+            helper("src/pages/about.rs").localized(true),
+            helper("src/pages/about/bare.rs"),
+        ];
+        assert_eq!(
+            generate_helpers(&routes),
+            Err(CodegenError::ReservedName {
+                module: "about".to_owned(),
+                item: "bare".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_catch_all_route_takes_the_locale_then_the_rest() {
+        let out = source(&[helper("src/pages/docs/[...rest].rs").localized(true)]);
+        assert!(
+            out.contains(
+                "pub fn path(locale: impl ::brocanth::routing::LocaleSegment, \
+                 rest: impl ::core::fmt::Display)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("catch_all(&rest.to_string())"), "{out}");
+    }
+}
