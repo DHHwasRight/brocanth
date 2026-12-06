@@ -31,6 +31,9 @@ struct Page {
     /// Only with the `localized` word, and only when the file does not opt
     /// out.
     localized: bool,
+    /// The file declares `pub const LOCALIZED`, which the expansion then
+    /// names so a binary crate does not warn that it is never used.
+    declares_localized: bool,
 }
 
 /// One handler, read off its signature.
@@ -215,6 +218,19 @@ pub fn expand(root: &Path, manifest: &Path, words: Words) -> TokenStream2 {
         )
     });
 
+    // `pub const LOCALIZED` is read by this macro, not by code, so in a
+    // binary crate it would be "never used". One reference per page that
+    // declares it keeps the warning away, with or without the word.
+    let declared = pages
+        .iter()
+        .filter(|page| page.declares_localized)
+        .map(|page| {
+            let path = page.module.iter().map(|part| ident(part));
+            quote!(
+                const _: () = { let _ = #(#path ::)* LOCALIZED; };
+            )
+        });
+
     let helpers = match helpers(root, &pages) {
         Ok(helpers) => helpers,
         Err(message) => return error(&message),
@@ -252,6 +268,8 @@ pub fn expand(root: &Path, manifest: &Path, words: Words) -> TokenStream2 {
         #mods
 
         #(#watched)*
+
+        #(#declared)*
 
         #helpers
 
@@ -563,6 +581,10 @@ fn page(root: &Path, path: &Path, localized: bool) -> Result<Page, String> {
 
     let file = parse(path, &route_file)?;
     let localized = localized && is_localized(&file, &route_file, &template)?;
+    let declares_localized = file.items.iter().any(|item| {
+        matches!(item, syn::Item::Const(c)
+            if c.ident == "LOCALIZED" && matches!(c.vis, syn::Visibility::Public(_)))
+    });
     Ok(Page {
         handlers: handlers(&file, &route_file)?,
         route_file,
@@ -570,6 +592,7 @@ fn page(root: &Path, path: &Path, localized: bool) -> Result<Page, String> {
         module,
         template,
         localized,
+        declares_localized,
     })
 }
 
@@ -889,6 +912,11 @@ mod tests {
         ]);
         assert!(
             out.contains(r#"pub const LOCALIZED_TEMPLATES : & [& str] = & ["/about"]"#),
+            "{out}"
+        );
+        // Named once, so a binary crate does not call it never used.
+        assert!(
+            out.contains("const _ : () = { let _ = healthz :: LOCALIZED ; } ;"),
             "{out}"
         );
         let healthz = out.find("pub mod healthz {").expect("the helper module");
