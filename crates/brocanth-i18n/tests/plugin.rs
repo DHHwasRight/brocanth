@@ -529,6 +529,40 @@ fn href_keeps_the_query_and_takes_a_relative_path_from_the_root() {
 }
 
 #[test]
+fn href_leaves_alone_a_path_that_keeps_no_segment() {
+    // The admin's path, kept as a generated project keeps it, beside the
+    // default `/api`.
+    let app = routed_with(NegotiatorConfig::default().keep_unprefixed("/admin"));
+    let mut request = get("/fr/about", &[]);
+    let mut state = RequestState::new();
+    app.run(&mut request, &mut state, |_, state| {
+        let fr = state.get::<PathLocale>().expect("the hook wrote it");
+        for kept in [
+            "/admin",
+            "/admin/users?page=2",
+            "/api/posts",
+            "/robots.txt",
+            "/assets/app.css?v=3",
+            "/en/about",
+            "/FR/about",
+            "https://example.com/about",
+            "mailto:team@example.com",
+            "//cdn.example.com/x",
+            "#team",
+            "?page=2",
+        ] {
+            assert_eq!(fr.href(kept), kept, "{kept}");
+        }
+        assert_eq!(fr.href("/administration"), "/fr/administration");
+        assert_eq!(fr.href("/about?tab=2#team"), "/fr/about?tab=2#team");
+        assert_eq!(fr.href("/?page=2"), "/fr?page=2");
+        assert_eq!(fr.href("/v1.2/docs"), "/fr/v1.2/docs");
+        assert_eq!(fr.href("/docs/a:b"), "/fr/docs/a:b");
+        Ok(http::Response::new(Vec::new().into()))
+    });
+}
+
+#[test]
 fn a_kept_prefix_with_a_slash_and_the_default_are_accepted() {
     let config = NegotiatorConfig {
         unprefixed: vec!["/".into(), "/admin/".into()],

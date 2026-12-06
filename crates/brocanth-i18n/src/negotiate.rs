@@ -298,6 +298,8 @@ pub struct Negotiator<L> {
     config: Arc<NegotiatorConfig>,
     /// The locales a request may get. Never empty.
     offered: Arc<[L]>,
+    /// `config.unprefixed`, shared with every [`PathLocale`] this hands out.
+    unprefixed: Arc<[String]>,
     /// The locale a request that asks for nothing offered gets.
     default: L,
 }
@@ -307,6 +309,7 @@ impl<L: Copy> Clone for Negotiator<L> {
         Self {
             config: Arc::clone(&self.config),
             offered: Arc::clone(&self.offered),
+            unprefixed: Arc::clone(&self.unprefixed),
             default: self.default,
         }
     }
@@ -346,6 +349,7 @@ impl<L: Locales> Negotiator<L> {
             .filter(|l| offered.contains(l))
             .unwrap_or(fallback);
         Self {
+            unprefixed: config.unprefixed.clone().into(),
             config: Arc::new(config),
             offered: offered.into(),
             default,
@@ -492,19 +496,7 @@ impl<L: Locales> Negotiator<L> {
     /// negotiated one. Not a file (a last segment with a `.`), and not
     /// under a prefix of [`NegotiatorConfig::unprefixed`].
     pub fn redirects(&self, path: &str) -> bool {
-        let file = path
-            .rsplit('/')
-            .next()
-            .is_some_and(|last| last.contains('.'));
-        let kept = self.config.unprefixed.iter().any(|prefix| {
-            let prefix = prefix.trim_end_matches('/');
-            prefix.is_empty()
-                || path == prefix
-                || path
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('/'))
-        });
-        !file && !kept
+        !keeps_no_segment(&self.unprefixed, path)
     }
 
     /// Every URL a page at `path` answers at with no redirect: one per
@@ -527,8 +519,26 @@ impl<L: Locales> Negotiator<L> {
         PathLocale {
             tag: locale.tag(),
             offered: self.offered.iter().map(|l| l.tag()).collect(),
+            unprefixed: Arc::clone(&self.unprefixed),
         }
     }
+}
+
+/// Whether `path` keeps no locale segment: a file (a last segment with a
+/// `.`) or a path under a prefix of `unprefixed`.
+fn keeps_no_segment(unprefixed: &[String], path: &str) -> bool {
+    let file = path
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| last.contains('.'));
+    file || unprefixed.iter().any(|prefix| {
+        let prefix = prefix.trim_end_matches('/');
+        prefix.is_empty()
+            || path == prefix
+            || path
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
 }
 
 /// The locale a path named, for a page: `/fr/about` answers with `fr`, and
@@ -542,9 +552,11 @@ impl<L: Locales> Negotiator<L> {
 /// ```
 /// use brocanth_i18n::PathLocale;
 ///
-/// let fr = PathLocale::new("fr", &["en", "fr"]);
+/// let fr = PathLocale::new("fr", &["en", "fr"]).with_unprefixed(["/admin"]);
 /// assert_eq!(fr.href("/about"), "/fr/about");
 /// assert_eq!(fr.href("/"), "/fr");
+/// assert_eq!(fr.href("/admin/users"), "/admin/users");
+/// assert_eq!(fr.href("/robots.txt"), "/robots.txt");
 /// assert_eq!(
 ///     fr.alternates("/about"),
 ///     [("en", "/en/about".to_string()), ("fr", "/fr/about".to_string()), ("x-default", "/about".to_string())]
@@ -554,15 +566,31 @@ impl<L: Locales> Negotiator<L> {
 pub struct PathLocale {
     tag: &'static str,
     offered: Arc<[&'static str]>,
+    /// The prefixes that keep no segment: [`NegotiatorConfig::unprefixed`].
+    unprefixed: Arc<[String]>,
 }
 
 impl PathLocale {
-    /// A path locale, for a test or a page built by hand.
+    /// A path locale, for a test or a page built by hand. It keeps no
+    /// prefix unprefixed: see [`with_unprefixed`](Self::with_unprefixed).
     pub fn new(tag: &'static str, offered: &[&'static str]) -> Self {
         Self {
             tag,
             offered: offered.into(),
+            unprefixed: Arc::new([]),
         }
+    }
+
+    /// The prefixes [`href`](Self::href) leaves alone, as
+    /// [`NegotiatorConfig::unprefixed`] names them. The hook gives a page a
+    /// `PathLocale` that has the configured list already.
+    #[must_use]
+    pub fn with_unprefixed(
+        mut self,
+        prefixes: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.unprefixed = prefixes.into_iter().map(Into::into).collect();
+        self
     }
 
     /// The tag the path named: `fr`.
@@ -576,8 +604,51 @@ impl PathLocale {
     }
 
     /// A path of this site in this locale: `/about` is `/fr/about`.
+    ///
+    /// A path that keeps no segment comes back as it is: one under a prefix
+    /// of [`NegotiatorConfig::unprefixed`] (the admin, an API), a file
+    /// (`/robots.txt`), a path that names an offered locale already
+    /// (`/en/about`, a language switcher), an absolute or
+    /// protocol-relative URL, and a link to a fragment or a query of the
+    /// current page (`#top`, `?page=2`). A relative path is taken from the
+    /// root: `about` is `/fr/about`.
     pub fn href(&self, path: &str) -> String {
-        prefixed(self.tag, path)
+        self.localize(path).unwrap_or_else(|| path.to_string())
+    }
+
+    /// `path` with this locale's segment, or `None` when it keeps none:
+    /// the rule [`href`](Self::href) states.
+    pub(crate) fn localize(&self, path: &str) -> Option<String> {
+        if path.starts_with("//") || path.starts_with("/\\") {
+            return None;
+        }
+        if path.starts_with('#') || path.starts_with('?') {
+            return None;
+        }
+        let cut = path.find(['?', '#']).unwrap_or(path.len());
+        let (bare, rest) = path.split_at(cut);
+        // A scheme: `https:`, `mailto:`. A `:` after the first `/` is part
+        // of a path.
+        if bare
+            .split('/')
+            .next()
+            .is_some_and(|first| first.contains(':'))
+        {
+            return None;
+        }
+        let rooted = if bare.starts_with('/') {
+            bare.to_string()
+        } else {
+            format!("/{bare}")
+        };
+        let first = rooted[1..].split('/').next().unwrap_or("");
+        if self.offered.iter().any(|tag| same_tag(tag, first)) {
+            return None;
+        }
+        if keeps_no_segment(&self.unprefixed, &rooted) {
+            return None;
+        }
+        Some(format!("{}{rest}", prefixed(self.tag, &rooted)))
     }
 
     /// The same page in every offered locale, then `x-default`: the path
