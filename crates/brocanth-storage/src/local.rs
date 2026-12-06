@@ -5,7 +5,7 @@
 //! ```text
 //! <root>/objects/ab/cd/abcd…               the bytes
 //! <root>/objects/ab/cd/abcd….meta          media type and original filename
-//! <root>/variants/ab/cd/abcd…/300x200t     a derived image
+//! <root>/variants/ab/cd/abcd…/r2_300x200t  a derived image (`VariantSpec::cache_name`)
 //! <root>/tmp/<random>                      never served, see below
 //! ```
 //!
@@ -335,7 +335,7 @@ impl LocalDisk {
     }
 
     fn variant_path(&self, key: &ObjectKey, spec: VariantSpec) -> PathBuf {
-        self.variant_dir(key).join(spec.to_string())
+        self.variant_dir(key).join(spec.cache_name())
     }
 
     /// [`Storage::put_stream`] (`key` is `None`) and

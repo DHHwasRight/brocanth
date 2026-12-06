@@ -166,7 +166,9 @@ pub use local::LocalDisk;
 pub use meta::{ContentType, Filename, ObjectInfo, ObjectMeta, MAX_FILENAME_LEN};
 pub use named::{Location, StoreName};
 pub use objects::ObjectStorage;
-pub use spec::{CropAnchor, VariantFormat, VariantMode, VariantSpec, MAX_VARIANT_DIM};
+pub use spec::{
+    CropAnchor, Quality, VariantFormat, VariantMode, VariantSpec, MAX_VARIANT_DIM, RENDER_REVISION,
+};
 
 #[cfg(feature = "postgres")]
 pub use postgres::{PgStorage, DEFAULT_MAX_OBJECT_BYTES, OBJECT_SIZE_CEILING};
@@ -174,7 +176,9 @@ pub use storage::{Opened, Storage, MAX_STREAM_BYTES};
 pub use token::{FileToken, FileTokenKey, FileTokens, UnixTime, DEFAULT_TTL};
 
 #[cfg(feature = "variants")]
-pub use variants::{derive_variant, derive_variant_with, render, render_with, Variant};
+pub use variants::{
+    derive_variant, derive_variant_with, render, render_with, Variant, MAX_VARIANT_BYTES,
+};
 
 /// The largest width or height a *source* image may declare before this crate
 /// refuses to decode it.

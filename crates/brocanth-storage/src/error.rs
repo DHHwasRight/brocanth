@@ -60,6 +60,17 @@ pub enum StorageError {
     #[error("the image could not be processed: {0}")]
     Image(String),
 
+    /// The encoded variant is past the output cap, so it is not cached
+    /// (`docs/image-variants.md` D119). Both numbers are this crate's own.
+    #[error(
+        "the variant encodes to more than {limit} bytes, past the output cap\n\
+         help: ask for a smaller size, or a lossy format (jpeg) for a photograph"
+    )]
+    VariantTooLarge {
+        /// The cap, in bytes.
+        limit: u64,
+    },
+
     /// The object is bigger than the backend will store.
     ///
     /// Distinct from [`StorageError::Backend`] because it is the one backend

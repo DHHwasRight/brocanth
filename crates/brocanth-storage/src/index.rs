@@ -187,9 +187,11 @@ impl FileRow {
         ObjectKey::parse(&self.address).ok()
     }
 
-    /// Whether the object may show inline: a sniffed raster image.
+    /// Whether the object is an image a thumbnail can be rendered from
+    /// ([`ContentType::is_image`](crate::meta::ContentType::is_image)). An
+    /// AVIF shows inline but has no thumbnail.
     pub fn is_image(&self) -> bool {
-        crate::meta::ContentType::parse(&self.content_type).is_some_and(|t| t.is_safe_to_inline())
+        crate::meta::ContentType::parse(&self.content_type).is_some_and(|t| t.is_image())
     }
 }
 

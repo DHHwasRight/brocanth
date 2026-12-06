@@ -24,6 +24,9 @@
 //! );
 //! ```
 //!
+//! * **`spec` holds the cache name** (`VariantSpec::cache_name`,
+//!   `r2_300x200t`): the render revision is part of it, so a row of an older
+//!   revision is never read again (`docs/image-variants.md` D117).
 //! * **`key` is `BYTEA`, not hex `TEXT`.** An
 //!   [`ObjectKey`](crate::key::ObjectKey) is thirty-two bytes; the hex form is
 //!   sixty-four characters plus a varlena header, so the text column is more

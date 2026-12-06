@@ -2109,3 +2109,194 @@ async fn an_upload_waits_for_a_slot_and_is_a_503_when_none_comes_free() {
     let (next, _) = streamed(vec![Ok(form(&[], ("c.txt", "x/y", b"c")))], false);
     assert_eq!(routes.upload(&next, &state).await.status(), 201);
 }
+
+// ---------------------------------------------------------------------------
+// Image variants, phase 1 (`docs/image-variants.md` D110, D117, D122)
+// ---------------------------------------------------------------------------
+
+/// The `max-age` of an answer, in seconds.
+fn max_age(answer: &TestResponse) -> u64 {
+    let cache = answer.header("cache-control").unwrap();
+    cache
+        .strip_prefix("private, max-age=")
+        .unwrap_or_else(|| panic!("{cache}"))
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn a_thumbnail_names_its_render_revision_and_lives_no_longer_than_its_token() {
+    let config = RoutesConfig {
+        thumb_sizes: vec!["30x20".parse().unwrap()],
+        ..RoutesConfig::default()
+    };
+    let rig = rig(config, true);
+    let key = block_on(rig.store.put(&png(300, 200), &ObjectInfo::new())).unwrap();
+    let hex = key.to_hex();
+    // A token issued 100 seconds ago, of 120: 20 seconds left.
+    let token = tokens().issue_at(&key, brocanth_storage::token::now() - 100);
+    let url = format!("/files/{hex}?token={}", token.as_str());
+
+    let thumb = get(&rig, &format!("{url}&thumb=30x20"));
+    assert_eq!(thumb.status(), 200, "{}", thumb.text());
+    let etag = thumb.header("etag").unwrap().to_string();
+    assert_eq!(
+        etag,
+        format!("\"{hex}-r{}_30x20\"", brocanth_storage::RENDER_REVISION)
+    );
+    assert!(
+        (18..=20).contains(&max_age(&thumb)),
+        "{:?}",
+        thumb.header("cache-control")
+    );
+    assert_eq!(thumb.header("accept-ranges"), Some("none"));
+    assert_eq!(thumb.header("x-content-type-options"), Some("nosniff"));
+    // No `Vary: Accept`: the URL names the format (D112). The CSRF check of
+    // the rig adds `Vary: Cookie`, which is its own.
+    assert!(!thumb.header("vary").unwrap_or("").contains("Accept"));
+    // The file itself, too: no longer than the token has left.
+    let file = get(&rig, &url);
+    assert!((18..=20).contains(&max_age(&file)));
+    // A fresh token: the whole life.
+    let fresh = get(&rig, &format!("{}&thumb=30x20", rig.routes.url(&key)));
+    assert!((118..=120).contains(&max_age(&fresh)));
+
+    // The browser's copy is still good: 304, nothing read.
+    let again =
+        (rig.send)(TestRequest::get(format!("{url}&thumb=30x20")).header("if-none-match", &etag));
+    assert_eq!(again.status(), 304);
+    assert_eq!(again.header("etag"), Some(etag.as_str()));
+
+    // `r` busts a browser cache and nothing else: any value, one variant.
+    for r in ["1", "2", "junk"] {
+        let answer = get(&rig, &format!("{url}&thumb=30x20&r={r}"));
+        assert_eq!(answer.status(), 200, "r={r}");
+        assert_eq!(answer.header("etag"), Some(etag.as_str()));
+        assert_eq!(answer.body(), thumb.body());
+    }
+
+    // A range of a variant gets the whole variant.
+    let ranged =
+        (rig.send)(TestRequest::get(format!("{url}&thumb=30x20")).header("range", "bytes=0-9"));
+    assert_eq!(ranged.status(), 200);
+    assert_eq!(ranged.body(), thumb.body());
+    assert_eq!(ranged.header("content-range"), None);
+}
+
+#[test]
+fn a_quality_is_served_only_in_a_listed_variant() {
+    let q70: VariantSpec = "30x20"
+        .parse::<VariantSpec>()
+        .unwrap()
+        .with_format(Some(VariantFormat::Jpeg))
+        .with_quality(Some(brocanth_storage::Quality::new(70).unwrap()));
+    let config = RoutesConfig {
+        thumb_sizes: vec!["30x20".parse().unwrap()],
+        variants: vec![q70],
+        ..RoutesConfig::default()
+    };
+    let rig = rig(config, true);
+    let key = block_on(rig.store.put(&png(300, 200), &ObjectInfo::new())).unwrap();
+    let url = rig.routes.url(&key);
+
+    let answer = get(&rig, &format!("{url}&thumb=30x20&fmt=jpeg&q=70"));
+    assert_eq!(answer.status(), 200, "{}", answer.text());
+    assert_eq!(answer.header("content-type"), Some("image/jpeg"));
+    assert!(answer
+        .header("etag")
+        .unwrap()
+        .ends_with(&format!("-{}\"", q70.cache_name())));
+    assert!(block_on(rig.store.get_variant(&key, q70))
+        .unwrap()
+        .is_some());
+    // The helper writes the same link.
+    let link = brocanth_storage::routes::thumb_url("/files", &key, &tokens().issue(&key), q70);
+    assert!(link.ends_with("&thumb=30x20&fmt=jpeg&q=70"), "{link}");
+    assert_eq!(get(&rig, &link).status(), 200);
+
+    // Off the list: a 400 before a byte is read, with what to do.
+    for refused in [
+        "&thumb=30x20&fmt=jpeg&q=71",
+        "&thumb=30x20&q=70",
+        "&thumb=30x20&fmt=webp&q=70",
+        "&thumb=31x20&fmt=jpeg&q=70",
+        "&thumb=30x20&fmt=jpeg&q=070",
+        "&thumb=30x20&fmt=jpeg&q=0",
+        "&q=70",
+    ] {
+        let answer = get(&rig, &format!("{url}{refused}"));
+        assert_eq!(answer.status(), 400, "{refused}");
+        assert!(
+            answer.text().contains("help:"),
+            "{refused}: {}",
+            answer.text()
+        );
+    }
+    let listed = get(&rig, &format!("{url}&thumb=30x20&fmt=jpeg&q=71"));
+    assert!(
+        listed.text().contains("thumb=30x20&fmt=jpeg&q=70"),
+        "{}",
+        listed.text()
+    );
+    let q71 = q70.with_quality(Some(brocanth_storage::Quality::new(71).unwrap()));
+    assert!(block_on(rig.store.get_variant(&key, q71))
+        .unwrap()
+        .is_none());
+
+    // With no listed variant, any quality is refused, and says what to do.
+    let plain_rig = self::rig(RoutesConfig::default(), true);
+    let key = block_on(plain_rig.store.put(&png(300, 200), &ObjectInfo::new())).unwrap();
+    let answer = get(
+        &plain_rig,
+        &format!("{}&thumb=300x200&q=70", plain_rig.routes.url(&key)),
+    );
+    assert_eq!(answer.status(), 400);
+    assert!(
+        answer.text().contains("help: drop `&q=`"),
+        "{}",
+        answer.text()
+    );
+}
+
+#[test]
+fn a_quality_on_a_lossless_format_stops_the_start() {
+    let q = Some(brocanth_storage::Quality::new(70).unwrap());
+    for format in [Some(VariantFormat::WebP), Some(VariantFormat::Png), None] {
+        let spec = "30x20"
+            .parse::<VariantSpec>()
+            .unwrap()
+            .with_format(format)
+            .with_quality(q);
+        let dir = tempfile::tempdir().unwrap();
+        let store: Arc<dyn Storage> = Arc::new(LocalDisk::open(dir.path()).unwrap());
+        let refused = FileRoutes::new(
+            store,
+            tokens(),
+            RoutesConfig {
+                variants: vec![spec],
+                ..RoutesConfig::default()
+            },
+            |_: &http::Request<Vec<u8>>, _: &brocanth::plugin_hooks::RequestState| false,
+        );
+        let Err(error) = refused else {
+            panic!("a quality on {format:?} started");
+        };
+        let error = error.to_string();
+        assert!(error.contains("help:"), "{error}");
+    }
+}
+
+#[test]
+fn an_image_that_cannot_be_read_is_a_422_with_help() {
+    let config = RoutesConfig {
+        thumb_sizes: vec!["30x20".parse().unwrap()],
+        ..RoutesConfig::default()
+    };
+    let rig = rig(config, true);
+    // PNG magic, then nothing a decoder can use.
+    let broken = b"\x89PNG\r\n\x1a\nthis is not a chunk stream".to_vec();
+    let key = block_on(rig.store.put(&broken, &ObjectInfo::new())).unwrap();
+    let answer = get(&rig, &format!("{}&thumb=30x20", rig.routes.url(&key)));
+    assert_eq!(answer.status(), 422, "{}", answer.text());
+    assert!(answer.text().contains("help:"), "{}", answer.text());
+}

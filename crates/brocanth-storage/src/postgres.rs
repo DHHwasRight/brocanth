@@ -409,7 +409,7 @@ impl Storage for PgStorage {
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let row = sqlx::query(sql::SELECT_VARIANT)
             .bind(&key.as_bytes()[..])
-            .bind(spec.to_string())
+            .bind(spec.cache_name())
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| backend("read a variant", e))?;
@@ -432,7 +432,7 @@ impl Storage for PgStorage {
         self.check_size(content)?;
         let result = sqlx::query(sql::INSERT_VARIANT)
             .bind(&key.as_bytes()[..])
-            .bind(spec.to_string())
+            .bind(spec.cache_name())
             .bind(content)
             .execute(&self.pool)
             .await;

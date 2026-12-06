@@ -23,8 +23,19 @@
 //!
 //! A spec may also carry a [`VariantFormat`], set by
 //! [`VariantSpec::with_format`] and never parsed from the size text: it is
-//! `&fmt=` on the routes. `Display` writes it as a suffix, `300x200t.webp`,
-//! so each format has its own cache entry.
+//! `&fmt=` on the routes. `Display` writes it as a suffix, `300x200t.webp`.
+//! A spec may carry a [`Quality`] too ([`VariantSpec::with_quality`],
+//! `&q=` on the routes).
+//!
+//! # The cache name
+//!
+//! A store names a cached variant by [`VariantSpec::cache_name`], not by
+//! `Display`: `r2_300x200t_q70.jpeg` holds the [`RENDER_REVISION`], the
+//! size, the quality and the format. A change to the render that changes
+//! the pixels of one spec (the EXIF orientation, `docs/image-variants.md`
+//! D115) bumps the revision, so a store never serves the old pixels under
+//! the new name (D117). `Display` stays the URL text, so links keep their
+//! spelling.
 //!
 //! # Two limits that are security rather than taste
 //!
@@ -52,6 +63,66 @@ pub const MAX_VARIANT_DIM: u32 = 4096;
 /// card and a fit. Here and not in `routes`, so the scaffold, which is
 /// built without `routes`, writes the same list into a project.
 pub const DEFAULT_THUMB_SIZES: &[&str] = &["150x150t", "300x200", "600x600f"];
+
+/// The render revision: a number in every cache name and every variant
+/// ETag (`docs/image-variants.md` D117).
+///
+/// Bump it when a change to the render changes the pixels or the bytes of
+/// a spec that already has a cache name. Revision 2 applies the EXIF
+/// orientation (D115) and keeps the ICC profile (D116); revision 1 was the
+/// name with no prefix. A file of an older revision is an orphan: nothing
+/// reads it again.
+pub const RENDER_REVISION: u32 = 2;
+
+/// The quality of a lossy encoding, 1 to 100: `&q=` on the routes.
+///
+/// Only JPEG reads it; PNG and WebP are lossless here, and a route refuses
+/// a listed variant that pairs a quality with them
+/// ([`FileRoutes::new`](crate::routes::FileRoutes::new) with `routes`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Quality(u8);
+
+impl Quality {
+    /// A quality from 1 to 100.
+    ///
+    /// # Errors
+    /// [`StorageError::InvalidSpec`] for 0 or anything past 100.
+    pub fn new(value: u8) -> Result<Self, StorageError> {
+        if (1..=100).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(StorageError::InvalidSpec("a quality is 1 to 100"))
+        }
+    }
+
+    /// Parses `1` to `100`, digits only, with no leading zero: one spelling
+    /// per quality keeps one cache entry per quality.
+    ///
+    /// # Errors
+    /// [`StorageError::InvalidSpec`] for anything else.
+    pub fn parse(text: &str) -> Result<Self, StorageError> {
+        let refused = StorageError::InvalidSpec("a quality is 1 to 100, digits only");
+        if text.is_empty()
+            || text.len() > 3
+            || !text.bytes().all(|b| b.is_ascii_digit())
+            || text.starts_with('0')
+        {
+            return Err(refused);
+        }
+        text.parse::<u8>().map_err(|_| refused).and_then(Self::new)
+    }
+
+    /// The number, 1 to 100.
+    pub fn get(self) -> u8 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for Quality {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
 
 /// Where a crop keeps the pixels it keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -94,6 +165,8 @@ pub struct VariantSpec {
     /// The encoding asked for, or `None` for the crate's choice: JPEG for
     /// an opaque image, PNG for one with alpha.
     format: Option<VariantFormat>,
+    /// The quality asked for, or `None` for the encoder's default (JPEG 82).
+    quality: Option<Quality>,
 }
 
 /// An encoding a variant may be converted to: `&fmt=` on the file routes.
@@ -194,6 +267,7 @@ impl VariantSpec {
             height,
             mode,
             format: None,
+            quality: None,
         })
     }
 
@@ -265,6 +339,33 @@ impl VariantSpec {
     pub fn with_format(self, format: Option<VariantFormat>) -> Self {
         Self { format, ..self }
     }
+
+    /// The quality asked for. `None` takes the encoder's default.
+    pub fn quality(self) -> Option<Quality> {
+        self.quality
+    }
+
+    /// The same size and format at another quality. A spec with a quality
+    /// is cached apart from the same spec without one.
+    pub fn with_quality(self, quality: Option<Quality>) -> Self {
+        Self { quality, ..self }
+    }
+
+    /// The name a store gives this variant: the render revision, the size,
+    /// the quality and the format, as `r2_600x400_q70.jpeg` or
+    /// `r2_150x150t`. One spelling per spec, and a safe path component:
+    /// digits, `r`, `x`, `t`, `b`, `f`, `q`, `_`, `.` and a format name.
+    pub fn cache_name(self) -> String {
+        let mut name = format!("r{RENDER_REVISION}_{}", self.with_format(None));
+        if let Some(quality) = self.quality {
+            name.push_str(&format!("_q{quality}"));
+        }
+        if let Some(format) = self.format {
+            name.push('.');
+            name.push_str(format.as_str());
+        }
+        name
+    }
 }
 
 fn parse_dim(text: &str) -> Result<u32, StorageError> {
@@ -286,7 +387,9 @@ fn parse_dim(text: &str) -> Result<u32, StorageError> {
 }
 
 impl std::fmt::Display for VariantSpec {
-    /// The canonical spelling, which is also the cache path component.
+    /// The canonical spelling: the size, and `.format` when the spec names
+    /// one. The URL text of `&thumb=`; a quality is `&q=` beside it, so it
+    /// is not here. A store names a variant by [`VariantSpec::cache_name`].
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let suffix = match self.mode {
             VariantMode::Crop(CropAnchor::Centre) | VariantMode::Scale => "",
@@ -306,7 +409,10 @@ impl std::fmt::Display for VariantSpec {
 
 impl std::fmt::Debug for VariantSpec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "VariantSpec({self})")
+        match self.quality {
+            Some(quality) => write!(f, "VariantSpec({self} q{quality})"),
+            None => write!(f, "VariantSpec({self})"),
+        }
     }
 }
 

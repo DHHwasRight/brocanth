@@ -452,14 +452,14 @@ mod disk {
         for path in &files {
             assert!(path.starts_with(&root), "{path:?} escaped the root");
             // Every component below the root is hex, a fixed directory name, a
-            // metadata sidecar or a canonical size. Nothing a client sent.
+            // metadata sidecar or a cache name. Nothing a client sent.
             for component in path.strip_prefix(&root).unwrap().components() {
                 let text = component.as_os_str().to_string_lossy().to_string();
                 let text = text.strip_suffix(".meta").unwrap_or(&text).to_string();
                 let allowed =
                     matches!(text.as_str(), "objects" | "variants" | "tmp" | ".gitignore")
                         || text.bytes().all(|b| b.is_ascii_hexdigit())
-                        || VariantSpec::parse(&text).is_ok();
+                        || text == VariantSpec::parse("10x10").unwrap().cache_name();
                 assert!(allowed, "{text:?} is not a name this crate generates");
             }
         }
@@ -1867,6 +1867,9 @@ mod formats {
 /// its own, so parallel runs share a bucket and clean only what they wrote.
 mod streams;
 
+#[cfg(feature = "variants")]
+mod render;
+
 mod conformance {
     use std::sync::Arc;
 
@@ -1977,6 +1980,23 @@ mod conformance {
         assert_eq!(
             block_on(objects.get_variant(&key, spec)).unwrap().unwrap(),
             b"thumb"
+        );
+        // Both name it by its cache name, the render revision first (D117).
+        let hex = key.to_hex();
+        let listed = block_on(crate::bucket::Bucket::list(
+            &FsBucket::open(dir.path()).unwrap(),
+            &format!("variants/{}/{}/{hex}/", &hex[0..2], &hex[2..4]),
+        ))
+        .unwrap();
+        let names: Vec<&str> = listed.iter().map(|l| l.path.as_str()).collect();
+        assert_eq!(
+            names,
+            [format!(
+                "variants/{}/{}/{hex}/{}",
+                &hex[0..2],
+                &hex[2..4],
+                spec.cache_name()
+            )]
         );
 
         let png2 = b"\x89PNG\r\n\x1a\nwritten by objects".to_vec();

@@ -1,9 +1,9 @@
 # Image variants: resized and re-encoded images, for uploads and `assets/`
 
 Status: accepted (2026-12-06): the owner took every recommendation in §12.
-Nothing here is built. It extends
+Phase 1 is built (2026-12-06); §13 has the state of each phase. It extends
 `docs/object-storage.md`, so the decisions number on from D106 (D107 to
-D129). The shape follows §13 of that page: what exists, goals,
+D129, and D130 on for what the build changed). The shape follows §13 of that page: what exists, goals,
 decisions, API, failure modes, tests, options, questions, phases.
 
 Read first: `crates/brocanth-storage/src/variants.rs`, `spec.rs`,
@@ -47,6 +47,11 @@ Two words, used with one meaning each on this page:
 | D127 | Backoffice: the Files tab detail lists the cached variants of a file (name, size) and offers "Drop variants" (`files.edit`). The preview uses the first preset, else the first thumbnail size (as §10.9 today). | Staff can free the space of one file, or force a new render after a complaint, without a shell. The wire carries names and sizes, never bytes (D86). |
 | D128 | `ContentType::sniff` recognises AVIF (`ftypavif`), and AVIF is safe to inline. `is_image` (what the render decodes) stays PNG, JPEG, GIF and WebP. | The route sniffs a cached variant to set its type (`variants.rs:137`). AVIF decode needs `dav1d`, a C library, so an AVIF upload stays a file, not a source. |
 | D129 | Later phase: with `static`, `image-assets` writes every asset image × preset spec into `dist/` at its D111 path, and lifts the `static` conflict for `image-assets` only. | Asset images are known at build time, so a static site can have variants too. Stored images still need a server. |
+| D130 | Phase 1 serves a quality through `RoutesConfig::variants`: a list of whole specs (size, format, quality) the route allows beside `thumb_sizes` × `formats`. Phase 4 fills it from the presets. `FileRoutes::new` refuses a quality on PNG, WebP or no format, with a `help:` line. (Phase 1, 2026-12-06.) | D110 needs an allowed set with qualities before the presets exist. One list keeps one membership test, and phase 4 changes what fills it, not the route. |
+| D131 | `thumb_url` gains `&q=` and not yet `&r=`. `&r=` comes with the stable links of phase 4 (`preset_url`, `picture`, D123). The route reads no `r` today either. (Phase 1.) | A link holds a fresh token at each call, so `r` busts no cache yet. The generated helper tests assert the link text, so `r` now would change generated output for no gain. |
+| D132 | A source that is not an image stays a 415, not the 404 of §6. A decode failure is a 422 with a `help:` line; an output past the cap is a 422 that names a smaller size or a lossy format. (Phase 1.) | 415 is what the routes answered before this page, and the route tests assert it. "Unsupported media type" is the right word for a PDF asked for a thumbnail. |
+| D133 | The `max-age` from the token's time left (D122) applies to the file itself too, not to variants only. (Phase 1.) | The fault is the same for the original: a browser kept a link that already failed. One line, one rule. |
+| D134 | A truncated JPEG decodes, its missing rows grey: the JPEG decoder is lenient, as browsers are. The truncated-file row of §10 holds for PNG and WebP. A colour profile past 1 MiB is dropped, not copied. (Phase 1.) | Leniency is `image`'s choice for JPEG and matches what a browser shows for the original. A real profile is a few kilobytes; a huge one would make every variant of the source heavy. |
 
 ## 1. What exists
 
@@ -596,7 +601,7 @@ Each question has the recommended answer first.
 
 | Phase | Work | Gate | Hours |
 |---|---|---|---|
-| 1 | Correctness in place, in `brocanth-storage`: EXIF orientation, ICC copy, `REV` and `cache_name` in the three stores, ETag with the revision, quality in the spec and `&q=`, `max-age` from the token's time left, output cap, AVIF sniff (D128). | render unit rows; bomb binary; conformance variants rows on every backend; every golden unchanged; a phone portrait fixture renders upright | 10-12 |
+| 1 | **Built (2026-12-06).** Correctness in place, in `brocanth-storage`: EXIF orientation, ICC copy, `REV` and `cache_name` in the three stores, ETag with the revision, quality in the spec and `&q=`, `max-age` from the token's time left, output cap, AVIF sniff (D128). D130 to D134 record what the build changed. Tests: `src/tests/render.rs`, `tests/variant_bombs.rs`, the conformance variant rows, four route tests in `tests/routes.rs`. | render unit rows; bomb binary; conformance variants rows on every backend; every golden unchanged; a phone portrait fixture renders upright | 10-12 |
 | 2 | The renderer: weighted permits, `render_wait` and 503, single flight, negative cache, deadline; `max_renders` and `render_wait` settings. | renderer rows; a 40-image cold gallery test answers each request or a 503 within 10 s | 6-8 |
 | 3 | The crate split: `brocanth-image` (`codecs`), the move, the re-exports; `brocanth-storage` `variants` over it. | `cargo tree -p brocanth-storage` without `variants` has no `image`; `brocanth-cli/tests/lean.rs` passes; no public path changes (doc tests) | 5-7 |
 | 4 | Presets and AVIF: `Preset`, `Presets`, `[image]`, `configure` checks; `picture` and `preset_url`; `issue_windowed`; feature `avif`, `avif_speed`, weight 2; module `image-avif`. | route and token rows; `cargo tree -e features -i rayon` empty with `avif`; no `cc`, `nasm` or `-sys` crate added; `cargo deny check licenses` passes; measured and recorded here: AVIF encode p50 and p95 at 300, 600 and 1600 px, compile time and binary size with and without `avif` | 10-12 |

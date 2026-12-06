@@ -297,10 +297,24 @@ pub async fn storage(store: Arc<dyn Storage>, can: Can<'_>) {
         store.get_variant(&key, spec).await.unwrap().unwrap(),
         b"small"
     );
+    // A variant is named by its cache name (`docs/image-variants.md`
+    // D117): a format and a quality each name another variant.
+    let jpeg = spec.with_format(Some(crate::spec::VariantFormat::Jpeg));
+    let q70 = jpeg.with_quality(Some(crate::spec::Quality::new(70).unwrap()));
+    let q71 = jpeg.with_quality(Some(crate::spec::Quality::new(71).unwrap()));
+    store.put_variant(&key, q70, b"q70").await.expect("q70");
+    assert_eq!(store.get_variant(&key, q70).await.unwrap().unwrap(), b"q70");
+    assert_eq!(store.get_variant(&key, q71).await.unwrap(), None);
+    assert_eq!(store.get_variant(&key, jpeg).await.unwrap(), None);
+    assert_eq!(
+        store.get_variant(&key, spec).await.unwrap().unwrap(),
+        b"small"
+    );
     store.delete(&key).await.expect("delete");
     assert!(!store.exists(&key).await.unwrap());
     assert_eq!(store.get_variant(&key, spec).await.unwrap(), None);
     assert_eq!(store.get_variant(&key, other).await.unwrap(), None);
+    assert_eq!(store.get_variant(&key, q70).await.unwrap(), None);
     store.delete(&key).await.expect("delete is idempotent");
 
     // The limit, refused before anything is stored.

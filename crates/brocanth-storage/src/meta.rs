@@ -80,8 +80,9 @@ impl ContentType {
 
     /// Recognises a media type from the first bytes of the content.
     ///
-    /// Only the four raster formats this crate can derive a variant from, and
-    /// that is the point: the sniffed type is trusted over the client's
+    /// Only the four raster formats this crate can derive a variant from,
+    /// and AVIF (`ftypavif`), which a variant may be encoded as and a browser
+    /// renders as inertly (`docs/image-variants.md` D128). That is the point: the sniffed type is trusted over the client's
     /// declared one in [`Storage::put`], so the set of things it can claim has
     /// to be the set of things that are inert in a browser. Adding
     /// `text/html` here would be adding stored XSS.
@@ -101,6 +102,11 @@ impl ContentType {
         }
         if content.len() >= 12 && &content[0..4] == b"RIFF" && &content[8..12] == b"WEBP" {
             return Some(Self("image/webp".into()));
+        }
+        // An ISO base media file whose major brand is `avif`: a box size,
+        // then `ftyp`, then the brand. `avis` (a sequence) is not taken.
+        if content.len() >= 12 && &content[4..12] == b"ftypavif" {
+            return Some(Self("image/avif".into()));
         }
         None
     }
@@ -126,13 +132,18 @@ impl ContentType {
     pub fn is_safe_to_inline(&self) -> bool {
         matches!(
             self.essence(),
-            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/avif"
         )
     }
 
-    /// Whether this crate would try to derive an image variant from it.
+    /// Whether this crate would try to derive an image variant from it:
+    /// PNG, JPEG, GIF and WebP. Not AVIF: its decoder is C (`dav1d`), so an
+    /// AVIF upload stays a file and is never a source (D128).
     pub fn is_image(&self) -> bool {
-        self.is_safe_to_inline()
+        matches!(
+            self.essence(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        )
     }
 
     /// The media type a backend stores: what the bytes are, then what the

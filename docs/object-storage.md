@@ -347,9 +347,9 @@ non-goals (§13.1): resumable uploads, streamed thumbnails, Postgres
 streaming, multi-range answers, and a scaffold for an application's own
 streamed route.
 
-Proposed (2026-12-06): image variants, for stored images and `assets/`
+Accepted (2026-12-06): image variants, for stored images and `assets/`
 images: presets, AVIF, EXIF orientation, a render revision, a sweep.
-`docs/image-variants.md`, D107 to D129.
+`docs/image-variants.md`, D107 on; its §13 says which phases are built.
 
 ## 9. Named stores and signed downloads
 

@@ -6,7 +6,7 @@
 //!
 //! ```text
 //! objects/ab/cd/<hex>             the bytes; media type and filename as metadata
-//! variants/ab/cd/<hex>/<spec>     a derived image
+//! variants/ab/cd/<hex>/<cache name>  a derived image (`VariantSpec::cache_name`)
 //! ```
 //!
 //! * **The address.** SHA-256, or HMAC-SHA256 under the deployment's
@@ -142,7 +142,7 @@ fn variant_prefix(key: &ObjectKey) -> String {
 }
 
 fn variant_path(key: &ObjectKey, spec: VariantSpec) -> ObjectPath {
-    ObjectPath::parse(&format!("{}{spec}", variant_prefix(key)))
+    ObjectPath::parse(&format!("{}{}", variant_prefix(key), spec.cache_name()))
         .expect("hex and a variant spec are a valid path")
 }
 

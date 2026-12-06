@@ -127,7 +127,7 @@ use crate::bucket::{ByteRange, ByteStream};
 use crate::error::StorageError;
 use crate::key::ObjectKey;
 use crate::meta::{attachment, ContentType, Filename, ObjectInfo};
-use crate::spec::{VariantFormat, VariantSpec};
+use crate::spec::{Quality, VariantFormat, VariantSpec};
 use crate::storage::{Storage, MAX_STREAM_BYTES};
 use crate::token::{now, FileToken, FileTokens, UnixTime};
 
@@ -173,6 +173,14 @@ pub struct RoutesConfig {
     /// The formats `&fmt=` may convert a thumbnail to. Empty, the default,
     /// refuses every `&fmt=` with a `400`.
     pub formats: Vec<VariantFormat>,
+    /// More variants the routes serve, each a whole spec: size, format and
+    /// quality (`&thumb=`, `&fmt=`, `&q=`). A request is served when its
+    /// spec is in this list, or when it names no quality, its size is in
+    /// [`thumb_sizes`](Self::thumb_sizes) and its format in
+    /// [`formats`](Self::formats). Empty by default. A quality goes with
+    /// `jpeg` only: PNG and WebP are lossless here, and [`FileRoutes::new`]
+    /// refuses a quality on them (`docs/image-variants.md` D110, D114).
+    pub variants: Vec<VariantSpec>,
     /// The most pixels a source may declare before a thumbnail of it is
     /// rendered: a `413` past it. At most
     /// [`MAX_SOURCE_PIXELS`](crate::MAX_SOURCE_PIXELS), the default.
@@ -276,6 +284,7 @@ impl Default for RoutesConfig {
                 .map(|text| VariantSpec::parse(text).expect("a valid default size"))
                 .collect(),
             formats: Vec::new(),
+            variants: Vec::new(),
             max_pixels: crate::MAX_SOURCE_PIXELS,
             dedupe: false,
             csrf_field: "_csrf_token".to_string(),
@@ -448,6 +457,22 @@ impl FileRoutes {
                 config.max_pixels,
                 crate::MAX_SOURCE_PIXELS,
                 crate::MAX_SOURCE_PIXELS
+            )));
+        }
+        if !config.variants.is_empty() && !config.thumbnails {
+            return Err(PluginError::new(
+                "[storage_routes] variants lists a variant and thumbnails are off, so nothing serves it\n\
+                 help: empty `variants`, or turn thumbnails on",
+            ));
+        }
+        if let Some(lossless) = config
+            .variants
+            .iter()
+            .find(|spec| spec.quality().is_some() && spec.format() != Some(VariantFormat::Jpeg))
+        {
+            return Err(PluginError::new(format!(
+                "[storage_routes] the variant {lossless:?} has a quality, and only jpeg reads one: png and webp are lossless here\n\
+                 help: name `jpeg` as its format, or drop its quality"
             )));
         }
         if !config.formats.is_empty() && !config.thumbnails {
@@ -772,58 +797,9 @@ impl FileRoutes {
             None if config.public => None,
             None => return plain(403, "this file needs a link from the page that shows it"),
         };
-        let thumb = match param(query, "thumb") {
-            None => None,
-            Some(_) if !config.thumbnails => {
-                return plain(404, "this application serves no thumbnail")
-            }
-            Some(text) => match VariantSpec::parse(text) {
-                Ok(spec) if config.thumb_sizes.contains(&spec) => Some(spec),
-                Ok(_) => {
-                    return plain(
-                        400,
-                        &format!(
-                            "this application serves no thumbnail of that size\n\
-                             help: ask for one of {}",
-                            sizes(&config.thumb_sizes)
-                        ),
-                    )
-                }
-                Err(e) => return plain(400, &e.to_string()),
-            },
-        };
-        let thumb = match (thumb, param(query, "fmt")) {
-            (thumb, None) => thumb,
-            (None, Some(_)) => {
-                return plain(
-                    400,
-                    "`fmt` converts a thumbnail, and this request names none\n\
-                     help: add `&thumb=` with a size the application lists",
-                )
-            }
-            (Some(spec), Some(text)) => match VariantFormat::parse(text) {
-                Ok(format) if config.formats.contains(&format) => {
-                    Some(spec.with_format(Some(format)))
-                }
-                Ok(_) if config.formats.is_empty() => {
-                    return plain(
-                        400,
-                        "this application converts no thumbnail to another format",
-                    )
-                }
-                Ok(_) => {
-                    let listed: Vec<&str> = config.formats.iter().map(|f| f.as_str()).collect();
-                    return plain(
-                        400,
-                        &format!(
-                            "this application converts no thumbnail to that format\n\
-                             help: ask for one of {}",
-                            listed.join(", ")
-                        ),
-                    );
-                }
-                Err(e) => return plain(400, &e.to_string()),
-            },
+        let thumb = match self.listed_variant(query) {
+            Ok(thumb) => thumb,
+            Err(answer) => return *answer,
         };
         // A redirect for a whole object read with GET. HEAD, a thumbnail
         // and a conversion keep proxying (D30): a URL signed for GET
@@ -831,16 +807,19 @@ impl FileRoutes {
         if thumb.is_none() && self.redirects() && request.method() == http::Method::GET {
             return self.redirect(&key, token_expires).await;
         }
+        // A variant's tag holds its cache name, and so the render revision:
+        // a render that changes the pixels changes the tag
+        // (`docs/image-variants.md` D117, D122).
         let etag = match thumb {
-            Some(spec) => format!("\"{}-{spec}\"", key.to_hex()),
+            Some(spec) => format!("\"{}-{}\"", key.to_hex(), spec.cache_name()),
             None => key.etag(),
         };
-        let cache = if token.is_some() {
-            // No longer than the token, which the cache would outlive.
-            format!("private, max-age={}", self.inner.tokens.ttl())
-        } else {
+        let cache = match token_expires {
+            // No longer than the token has left: a browser that kept the
+            // answer longer would keep a link that already fails (D122).
+            Some(expires) => format!("private, max-age={}", self.time_left(expires)),
             // The address is the content: it never changes.
-            "public, max-age=31536000, immutable".to_string()
+            None => "public, max-age=31536000, immutable".to_string(),
         };
         if request
             .headers()
@@ -874,6 +853,9 @@ impl FileRoutes {
                     http::header::CONTENT_LENGTH,
                     &length.to_string(),
                 );
+                // A variant is small and buffered, so a range buys nothing:
+                // a `Range` gets the whole variant (D122).
+                set(&mut answer, http::header::ACCEPT_RANGES, "none");
                 (answer, content_type, filename)
             }
             // HEAD reads the metadata and no byte (D84).
@@ -926,6 +908,90 @@ impl FileRoutes {
             );
         }
         answer
+    }
+
+    /// The seconds a token that expires at `expires` has left, at most the
+    /// TTL: the `max-age` of an answer to a link with a token.
+    fn time_left(&self, expires: UnixTime) -> u64 {
+        u64::try_from(expires.saturating_sub(now()))
+            .unwrap_or(0)
+            .min(u64::try_from(self.inner.tokens.ttl()).unwrap_or(0))
+    }
+
+    /// The variant a download asks for with `&thumb=`, `&fmt=` and `&q=`,
+    /// when the routes list it, or `None` for the file itself. Nobody reads
+    /// `&r=`: it only makes a new URL after a render change (D110). Each
+    /// refusal comes before a byte is read.
+    fn listed_variant(&self, query: &str) -> Result<Option<VariantSpec>, Refusal> {
+        let config = &self.inner.config;
+        let (format, quality) = (param(query, "fmt"), param(query, "q"));
+        let Some(size) = param(query, "thumb") else {
+            if format.is_none() && quality.is_none() {
+                return Ok(None);
+            }
+            return Err(refuse(
+                400,
+                "`fmt` and `q` shape a thumbnail, and this request names none\n\
+                 help: add `&thumb=` with a size the application lists",
+            ));
+        };
+        if !config.thumbnails {
+            return Err(refuse(404, "this application serves no thumbnail"));
+        }
+        let bad = |e: StorageError| refuse(400, &e.to_string());
+        let size = VariantSpec::parse(size).map_err(bad)?;
+        let format = format.map(VariantFormat::parse).transpose().map_err(bad)?;
+        let quality = quality.map(Quality::parse).transpose().map_err(bad)?;
+        let spec = size.with_format(format).with_quality(quality);
+        if config.variants.contains(&spec) {
+            return Ok(Some(spec));
+        }
+        if quality.is_some() && config.variants.is_empty() {
+            return Err(refuse(
+                400,
+                "this application serves no thumbnail at a chosen quality\n\
+                 help: drop `&q=`",
+            ));
+        }
+        if quality.is_some() {
+            return Err(refuse(
+                400,
+                &format!(
+                    "this application serves no thumbnail in that size, format and quality\n\
+                     help: ask for one of {}",
+                    listed(&config.variants)
+                ),
+            ));
+        }
+        if !config.thumb_sizes.contains(&size) {
+            return Err(refuse(
+                400,
+                &format!(
+                    "this application serves no thumbnail of that size\n\
+                     help: ask for one of {}",
+                    sizes(&config.thumb_sizes)
+                ),
+            ));
+        }
+        match format {
+            None => Ok(Some(spec)),
+            Some(format) if config.formats.contains(&format) => Ok(Some(spec)),
+            Some(_) if config.formats.is_empty() => Err(refuse(
+                400,
+                "this application converts no thumbnail to another format",
+            )),
+            Some(_) => {
+                let listed: Vec<&str> = config.formats.iter().map(|f| f.as_str()).collect();
+                Err(refuse(
+                    400,
+                    &format!(
+                        "this application converts no thumbnail to that format\n\
+                         help: ask for one of {}",
+                        listed.join(", ")
+                    ),
+                ))
+            }
+        }
     }
 
     /// The object as a stream: whole (`200`), or the one range the request
@@ -1059,6 +1125,13 @@ impl FileRoutes {
                 Err(StorageError::ImageTooLarge { .. } | StorageError::TooLarge { .. }) => {
                     Err(refuse(413, "the image is too large to make a thumbnail of"))
                 }
+                // The bytes say image and the decoder cannot read them.
+                Err(StorageError::Image(_)) => Err(refuse(
+                    422,
+                    "the image cannot be read, so it has no thumbnail\n\
+                     help: upload the image again, saved as PNG or JPEG",
+                )),
+                Err(e @ StorageError::VariantTooLarge { .. }) => Err(refuse(422, &e.to_string())),
                 Err(e) => Err(Box::new(failed(&e))),
             }
         }
@@ -1382,12 +1455,13 @@ fn failed(error: &StorageError) -> Response {
     }
 }
 
-/// The link to a thumbnail: `{path}/{address}?token=…&thumb=300x200t`, and
-/// `&fmt=webp` when `size` names a format
-/// ([`VariantSpec::with_format`]).
+/// The link to a thumbnail: `{path}/{address}?token=…&thumb=300x200t`,
+/// `&fmt=webp` when `size` names a format ([`VariantSpec::with_format`]),
+/// and `&q=70` when it names a quality ([`VariantSpec::with_quality`]).
 ///
 /// The size must be one the routes list, and the format one
-/// [`RoutesConfig::formats`] lists, or the link answers `400`.
+/// [`RoutesConfig::formats`] lists, or the link answers `400`. A spec with
+/// a quality must be in [`RoutesConfig::variants`].
 pub fn thumb_url(path: &str, key: &ObjectKey, token: &FileToken, size: VariantSpec) -> String {
     let bare = size.with_format(None);
     let mut url = format!(
@@ -1398,6 +1472,9 @@ pub fn thumb_url(path: &str, key: &ObjectKey, token: &FileToken, size: VariantSp
     if let Some(format) = size.format() {
         url.push_str("&fmt=");
         url.push_str(format.as_str());
+    }
+    if let Some(quality) = size.quality() {
+        url.push_str(&format!("&q={quality}"));
     }
     url
 }
@@ -1412,6 +1489,25 @@ pub fn srcset(path: &str, key: &ObjectKey, token: &FileToken, sizes: &[VariantSp
         .iter()
         .filter(|size| size.width() > 0)
         .map(|size| format!("{} {}w", thumb_url(path, key, token, *size), size.width()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The listed variants, as a request names them:
+/// `thumb=300x200&fmt=jpeg&q=70, …`.
+fn listed(specs: &[VariantSpec]) -> String {
+    specs
+        .iter()
+        .map(|spec| {
+            let mut text = format!("thumb={}", spec.with_format(None));
+            if let Some(format) = spec.format() {
+                text.push_str(&format!("&fmt={format}"));
+            }
+            if let Some(quality) = spec.quality() {
+                text.push_str(&format!("&q={quality}"));
+            }
+            text
+        })
         .collect::<Vec<_>>()
         .join(", ")
 }
