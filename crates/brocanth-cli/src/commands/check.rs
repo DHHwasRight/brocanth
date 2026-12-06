@@ -9,7 +9,9 @@
 //!   every module's manifest, so only it can say so. It reads
 //!   `brocanth.toml` as text and nothing else. `check/module-version`: the
 //!   installed CLI writes a module, or the core, at another revision than
-//!   the one `brocanth.toml` records (`docs/module-versions.md`). `check/module-files`: a module
+//!   the one `brocanth.toml` records (`docs/module-versions.md`).
+//!   `check/upgrade-pending`: `brocanth.lock` holds manual steps of an
+//!   upgrade nobody marked done. `check/module-files`: a module
 //!   without its file in `src/modules/`, or a `src/flags.rs` from before
 //!   those files. The values in the module files are the project's own
 //!   check (`docs/module-config.md`, section 3.3): a bad flag name stops
@@ -169,7 +171,31 @@ pub fn modules(project: &Project) -> Vec<Diagnostic> {
         })
         .collect();
     found.extend(versions(project));
+    found.extend(pending(project));
     found
+}
+
+/// Each manual step of an upgrade that `brocanth.lock` holds in
+/// `[pending]`: `brocanth upgrade --apply` recorded it, and nobody has run
+/// `brocanth upgrade --done` for it (`docs/module-versions.md`, MV16).
+pub fn pending(project: &Project) -> Vec<Diagnostic> {
+    let Ok(Some((_, lock))) = crate::lock::Lock::read(&project.root) else {
+        return Vec::new();
+    };
+    lock.pending
+        .iter()
+        .map(|(step, what)| {
+            Diagnostic::warning(
+                "check/upgrade-pending",
+                format!("an upgrade step is pending: {step}"),
+            )
+            .at(crate::lock::PATH)
+            .note(what.clone())
+            .help(format!(
+                "make the change, then run `brocanth upgrade --done {step}`"
+            ))
+        })
+        .collect()
 }
 
 /// A module, or the core, that this CLI writes at another revision than
@@ -178,9 +204,8 @@ pub fn modules(project: &Project) -> Vec<Diagnostic> {
 /// A warning and not an error: the project builds and runs. The revision
 /// is what the tools compare, not the version: the crate version does not
 /// move between two commits of the workspace (`docs/module-versions.md`,
-/// MV1). `add` and `remove` read `brocanth.lock`, so a file the older
-/// generator wrote and nobody edited is still rewritten; an edited file
-/// that the newer generator changes is printed as a diff.
+/// MV1). `add` and `remove` refuse such a project, and `brocanth upgrade`
+/// says what changed.
 pub fn versions(project: &Project) -> Vec<Diagnostic> {
     let now_core = crate::commands::create::CORE_REVISION;
     let core = match project.core_revision {
@@ -218,13 +243,9 @@ pub fn versions(project: &Project) -> Vec<Diagnostic> {
                         "{named} is at revision {was}, and this brocanth writes revision {now}"
                     ),
                 )
-                .note(
-                    "`brocanth add` and `brocanth remove` rewrite a file that still holds the \
-                     text brocanth.lock records, and print the change to a file you edited",
-                )
+                .note("`brocanth add` and `brocanth remove` refuse a project that is behind")
                 .help(format!(
-                    "run `brocanth add` or `brocanth remove`, apply the changes they print, and \
-                     they record revision {now}"
+                    "run `brocanth upgrade` to see what changed; `--apply` records revision {now}"
                 )),
                 None => Diagnostic::warning(
                     "check/module-version",
@@ -232,8 +253,8 @@ pub fn versions(project: &Project) -> Vec<Diagnostic> {
                 )
                 .note("the project was written before brocanth.toml recorded revisions")
                 .help(format!(
-                    "the next `brocanth add` or `brocanth remove` records revision {now} and \
-                     writes brocanth.lock"
+                    "run `brocanth upgrade` to see what changed; `--apply` records revision {now} \
+                     and writes brocanth.lock"
                 )),
             };
             diagnostic.at("brocanth.toml")
@@ -256,7 +277,7 @@ pub fn module_files(project: &Project) -> Vec<Diagnostic> {
         )
         .at(LEGACY_FLAGS)
         .note("the flag choices now live in src/modules/, one file per module")
-        .help("the next `brocanth add` moves its values and deletes it")];
+        .help("run `brocanth upgrade --apply`: it moves the values and deletes the file")];
     }
     std::iter::once(FRAMEWORK)
         .chain(project.modules.iter().map(String::as_str))
@@ -574,6 +595,38 @@ mod tests {
             said.contains("src/flags.rs is from before src/modules/"),
             "{said}"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_pending_upgrade_step_is_a_warning_until_it_is_done() {
+        let root =
+            std::env::temp_dir().join(format!("brocanth-check-pending-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let mut p = project(&["config"]);
+        p.root = root.clone();
+        assert!(pending(&p).is_empty(), "no lock: nothing pending");
+
+        let mut lock = crate::lock::Lock {
+            generator: "0.1.0".into(),
+            ..Default::default()
+        };
+        lock.pending.insert(
+            "i18n@1".into(),
+            "make brocanth's change to src/modules/i18n.rs by hand".into(),
+        );
+        std::fs::write(
+            root.join(crate::lock::PATH),
+            crate::owned::stamp(crate::lock::PATH, &lock.render()),
+        )
+        .expect("write");
+        let found = pending(&p);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].code.as_deref(), Some("check/upgrade-pending"));
+        let said = found[0].render();
+        assert!(said.contains("src/modules/i18n.rs"), "{said}");
+        assert!(said.contains("brocanth upgrade --done i18n@1"), "{said}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

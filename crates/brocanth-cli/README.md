@@ -183,28 +183,66 @@ write it; commit it. `add` and `remove` read it to decide "unedited": a
 file that still holds the recorded text is rewritten, whichever brocanth
 wrote it. See `docs/module-versions.md`.
 
+`add` and `remove` refuse a project whose revisions are behind the CLI,
+with `help: run brocanth upgrade first`: one command, one kind of change.
+
 ### `brocanth upgrade`
 
-Says what changed since the brocanth that wrote the project, and writes
-nothing. It generates the project again with the modules in
-`brocanth.toml` and compares each file, with `brocanth.lock` as the
-record of what the generator wrote.
+Brings a project to what the installed brocanth writes. With no flag it
+prints a report and writes nothing:
+
+```
+$ brocanth upgrade
+my-app: at this brocanth's revisions (0.1.0+6a4d5bae), and some files differ
+
+config 1
+  auto     config/development.toml         adds `i18n.remember`
+
+middleware-csrf 1
+  auto     src/modules/middleware_csrf.rs  unedited; rewritten
+
+i18n 1
+  manual   src/modules/i18n.rs             you edited it, and brocanth changed it
+           help: make this change by hand, keeping your own lines, then run `brocanth upgrade --done i18n@1`
+             //! No field turns this hook off, because the module needs it:
+           - //! - `i18n.negotiate`: choose the request's locale before the page runs; with
+           + //! - `i18n.negotiate`: choose the request's locale before the page runs and
+           ..
+
+core 1
+  auto     AGENTS.md                       owned; rewritten
+
+3 auto, 1 manual, 0 pending. Nothing written.
+help: run `brocanth upgrade --apply` to write the 3 auto changes
+help: `--apply` writes none of the manual rows: it records them in `[pending]` until you make the change and run `brocanth upgrade --done <module>@<rev>`
+```
+
+A project from before `brocanth.lock` starts at revision 0, and a file
+that differs from what this brocanth writes reads as edited: nothing
+records what the older brocanth wrote.
 
 Each row has a class. `auto`: a file nobody edited, an owned file, a new
 file, or a key, dependency or feature a shared file lacks. `manual`: an
 edit of yours that brocanth also changed, a file with no record, or a
 migration, with the diff and a `help:` line. `yours` and `kept`: a file
-you changed or deleted that brocanth did not change. A project from
-before `brocanth.lock` starts at revision 0, and a file that differs from
-what this brocanth writes reads as edited.
+you changed or deleted that brocanth did not change. `pending`: a manual
+step an earlier `--apply` recorded.
 
+- `--apply` writes the auto rows and records the revisions. It never
+  rewrites an edit or a config key, and has no `--force`. Each manual row
+  goes into `[pending]` in `brocanth.lock`.
+- `--done <module>@<rev>` marks the manual steps of that module done,
+  once you made them: the file then reads as yours.
 - `--json` prints the same report, one object per row (`module`, `from`,
   `to`, `class`, `path` or `step`, `what`, `help`, `diff`).
-- `--check` exits 1 while a revision is behind, or an auto, manual or
-  pending row is left: for CI.
+- `--check` writes nothing, and exits 1 while a revision is behind, or an
+  auto, manual or pending row is left: for CI.
 
 It warns when `Cargo.lock` builds another brocanth commit than the CLI
-writes for: run `cargo update -p brocanth`.
+writes for: run `cargo update -p brocanth`. It never runs `cargo`, a
+migration or `rls make`, and never writes into `migrations/`. It also
+runs the one-off upgrades of older records: a `storage` with no backend,
+and an old `src/flags.rs`, whose values move into `src/modules/`.
 
 ### Migrations: a command of the project, not of `brocanth`
 

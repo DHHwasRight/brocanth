@@ -114,16 +114,17 @@ enum Command {
     /// The same generator, with one entry fewer on the list. It deletes and
     /// rewrites only what the generator wrote and nobody edited, and
     /// refuses with the edit to make otherwise. It keeps renames in
-    /// src/flags.rs, ejected admin screens and migrations, so a later `add`
+    /// src/modules/, ejected admin screens and migrations, so a later `add`
     /// finds them again.
     Remove(commands::remove::RemoveArgs),
-    /// Say what changed since the brocanth that wrote this project
+    /// Bring the project to what this brocanth writes: a report, then `--apply`
     ///
     /// It generates the project again with the modules in brocanth.toml and
     /// compares, file by file, with brocanth.lock as the record of what the
-    /// generator wrote. The report says what an upgrade writes (unedited and
+    /// generator wrote. The report says what `--apply` writes (unedited and
     /// owned files, missing config keys and dependencies) and what you do by
-    /// hand. It writes nothing. `--json` for agents, `--check` for CI.
+    /// hand. It never rewrites an edit or a config key. `--json` for agents,
+    /// `--check` for CI, `--done <module>@<rev>` to clear a manual step.
     Upgrade(commands::upgrade::UpgradeArgs),
     /// Find what is wrong with the modules, the configuration and the source
     ///

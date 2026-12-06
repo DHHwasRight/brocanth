@@ -50,6 +50,10 @@
 //!
 //! # When it refuses
 //!
+//! A project behind this brocanth: a revision older than the one it
+//! writes, or an old record. `brocanth upgrade` runs first, so the diff
+//! holds one kind of change (`docs/module-versions.md`, MV18).
+//!
 //! A module whose arrival would change a file the developer has edited.
 //! The change is a wiring line the new module needs (a `mod` line, a
 //! route, a derive), so a project without it does not compile or does not
@@ -136,6 +140,9 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
         .help("undo the edit, or pass --force to let `add` rewrite it")]);
     }
     let project = read_record(&recorded)?;
+    // One kind of change per command: a project behind this brocanth is
+    // upgraded first (MV18).
+    crate::commands::upgrade::refuse_behind(&root, &recorded, &project, "add")?;
     // What the generator wrote last time, file by file. `None` for a
     // project from before `brocanth.lock`: this add writes it.
     let old_lock = crate::lock::Lock::read(&root)?;
@@ -251,13 +258,6 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
     let mut by_hand: Vec<(String, String)> = Vec::new();
     let mut shared: Vec<(String, String, String)> = Vec::new();
 
-    // A project from before `src/modules/`: its `src/flags.rs` moves into
-    // the module files, which this add writes.
-    let moved = legacy_flags(
-        &root,
-        &create::module_shapes(&answers(after_picks.clone(), &after_named))?,
-    )?;
-
     let mut kept_deleted: Vec<&str> = Vec::new();
     let mut fresh_lock = String::new();
     // Unedited: the text brocanth.lock records, or what the installed
@@ -281,17 +281,11 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
         match owned::kind(path) {
             // The project's choices: written when missing, never rewritten,
             // so a choice is never lost and a later `add` never refuses on
-            // one. Missing means the module is new here, or the project is
-            // older than `src/modules/`; `mod.rs` names the file either way.
+            // one. Missing means the module is new here; `mod.rs` names the
+            // file either way.
             Kind::Theirs if crate::choices::is_module_file(path) => {
                 if on_disk.is_none() {
-                    let text = moved
-                        .as_ref()
-                        .and_then(|m| m.files.get(path))
-                        .unwrap_or(text);
                     writes.push((full, text.clone(), "written"));
-                } else if moved.as_ref().is_some_and(|m| m.files.contains_key(path)) {
-                    refusals.push(legacy_in_the_way(path));
                 }
             }
             // The admin's file from before `plugins::admin_panels`, as the
@@ -535,21 +529,6 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
             Cell::styled((*what).to_string(), DIM).right(),
         ]);
     }
-    // The old flags file, now in src/modules/.
-    if let Some(moved) = &moved {
-        let flags = root.join(crate::choices::LEGACY_FLAGS);
-        std::fs::remove_file(&flags).map_err(|e| write_error(&flags, &e))?;
-        table.row(vec![
-            Cell::styled(crate::choices::LEGACY_FLAGS.to_string(), ACCENT),
-            Cell::styled("moved to src/modules/".to_string(), DIM).right(),
-        ]);
-        for line in &moved.lines {
-            table.row(vec![
-                Cell::styled(format!("  {line}"), DIM),
-                Cell::styled(String::new(), DIM),
-            ]);
-        }
-    }
     // Screens ejected before a `brocanth remove admin`, installed again.
     if adding.contains(&"admin") {
         for path in crate::commands::admin::rewire(&root)? {
@@ -671,7 +650,7 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: AddArgs) -> Outcome {
     Ok(ExitCode::SUCCESS)
 }
 
-// -- a project from before src/modules/ -------------------------------------
+// -- an admin file an older brocanth wrote ----------------------------------
 
 /// The admin's own file.
 pub(crate) const ADMIN_FILE: &str = "src/plugins/admin/mod.rs";
@@ -710,65 +689,6 @@ pub(crate) fn old_admin(text: &str) -> Vec<String> {
     ]
 }
 
-/// The old `src/flags.rs` of the project at `root`, moved into the module
-/// files of `shapes`. `None` when there is no such file.
-///
-/// The file is read as text. It must hold only what the generator wrote:
-/// `WITH_CONFIG` and `RENAMES` entries of two string literals. Anything
-/// else is the developer's, and an edit is never overwritten, so the
-/// command writes nothing and prints the lines to move by hand.
-pub(crate) fn legacy_flags(
-    root: &Path,
-    shapes: &[crate::choices::Shape],
-) -> Result<Option<crate::choices::Moved>, Vec<Diagnostic>> {
-    let path = root.join(crate::choices::LEGACY_FLAGS);
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Ok(None);
-    };
-    let help = "move these lines to src/modules/<module>.rs, then delete src/flags.rs";
-    let legacy = crate::choices::read_legacy(&text).map_err(|lines| {
-        let mut d = Diagnostic::error(
-            "flags",
-            "src/flags.rs holds lines that `brocanth` did not write",
-        )
-        .at(crate::choices::LEGACY_FLAGS)
-        .note("the flag choices now live in src/modules/, one file per module");
-        for line in &lines {
-            d = d.note(format!("not moved: {}", line.trim()));
-        }
-        vec![d.help(help)]
-    })?;
-    let moved = crate::choices::move_legacy(&legacy, shapes);
-    if !moved.stranded.is_empty() {
-        let mut d = Diagnostic::error(
-            "flags",
-            "src/flags.rs renames a flag that no module of this project declares",
-        )
-        .at(crate::choices::LEGACY_FLAGS)
-        .note("the flag choices now live in src/modules/, one file per module");
-        for line in &moved.stranded {
-            d = d.note(format!("not moved: {line}"));
-        }
-        return Err(vec![d.help(
-            "delete these lines from src/flags.rs, or add their module in the same command",
-        )]);
-    }
-    Ok(Some(moved))
-}
-
-/// A module file that exists while an old `src/flags.rs` holds a choice for
-/// it: both cannot be right, so the person decides.
-pub(crate) fn legacy_in_the_way(path: &str) -> Diagnostic {
-    Diagnostic::error(
-        "flags",
-        format!("src/flags.rs holds a choice for {path}, which already exists"),
-    )
-    .at(crate::choices::LEGACY_FLAGS)
-    .help(format!(
-        "move the choice into {path} by hand, then delete src/flags.rs"
-    ))
-}
-
 // -- what the project says about itself -------------------------------------
 
 /// What `brocanth.toml` records.
@@ -782,7 +702,8 @@ pub(crate) struct Record {
     /// `[named_bindings]`.
     pub(crate) named: Vec<crate::resolve::NamedBinding>,
     /// The backend a record from before the `ObjectStore` Kind lacked, now
-    /// in `enabled`. `brocanth upgrade` reports it.
+    /// in `enabled`. `brocanth upgrade` records it; `add` and `remove`
+    /// refuse until it has.
     pub(crate) upgraded: Option<&'static str>,
 }
 

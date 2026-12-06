@@ -50,6 +50,10 @@
 //!
 //! # When it refuses
 //!
+//! A project behind this brocanth: a revision older than the one it
+//! writes, or an old record. `brocanth upgrade` runs first, so the diff
+//! holds one kind of change (`docs/module-versions.md`, MV18).
+//!
 //! A module that another module needs, or that is the parent of a module
 //! that stays: the help line names the modules to remove with it. And a
 //! file it would change or delete that the developer has edited.
@@ -106,6 +110,9 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
         .help("undo the edit, or pass --force to let `remove` rewrite it")]);
     }
     let project = add::read_record(&recorded)?;
+    // One kind of change per command: a project behind this brocanth is
+    // upgraded first (MV18).
+    crate::commands::upgrade::refuse_behind(&root, &recorded, &project, "remove")?;
     let old_lock = crate::lock::Lock::read(&root)?;
 
     let (wanted, wanted_named) = crate::resolve::split_words(&args.modules)?;
@@ -180,11 +187,8 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
         ui.note(format!("  {}", line.line()));
     }
 
-    // A project from before `src/modules/`: its `src/flags.rs` moves into
-    // the module files, those of the leaving modules included, which stay.
     let before_shapes = create::module_shapes(&before_answers)?;
     let after_shapes = create::module_shapes(&after_answers)?;
-    let moved = add::legacy_flags(&root, &before_shapes)?;
 
     // Nothing is written until every file has been accounted for, as in
     // `add`: half a remove is a project nobody can reason about.
@@ -206,13 +210,9 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
         let was = before.get(path);
         let now = after.get(path);
 
-        let legacy = crate::choices::is_module_file(path)
-            .then(|| moved.as_ref().and_then(|m| m.files.get(path)))
-            .flatten();
         // A file the generator no longer writes. `add` applies the same
-        // rule to a provider it replaces. A legacy flags file still moves
-        // its values into the leaving module's file, below.
-        if now.is_none() && legacy.is_none() {
+        // rule to a provider it replaces.
+        if now.is_none() {
             if let Some(current) = &on_disk {
                 let locked = crate::lock::unedited(old_lock.as_ref(), path, current, None);
                 match leaving(
@@ -237,28 +237,11 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
             // generator wrote, and stays once it holds a choice.
             Kind::Theirs if crate::choices::is_module_file(path) => {
                 match (now, on_disk.as_deref()) {
-                    (Some(text), None) => {
-                        writes.push((full, legacy.unwrap_or(text).clone(), "written"));
-                    }
+                    (Some(text), None) => writes.push((full, text.clone(), "written")),
                     (Some(_), Some(current)) => {
-                        refusals.extend(stranded_keys(
-                            path,
-                            current,
-                            &before_shapes,
-                            &after_shapes,
-                        ));
-                        if legacy.is_some() {
-                            refusals.push(add::legacy_in_the_way(path));
-                        }
+                        refusals.extend(stranded_keys(path, current, &before_shapes, &after_shapes))
                     }
-                    // The module leaves, and its values move out of the
-                    // legacy flags file into its module file, which stays.
-                    (None, None) => {
-                        if let Some(text) = legacy {
-                            writes.push((full, text.clone(), "written"));
-                            kept.push((path.clone(), returns(path, &removing)));
-                        }
-                    }
+                    (None, None) => {}
                     (None, Some(_)) => kept.push((path.clone(), returns(path, &removing))),
                 }
             }
@@ -372,21 +355,12 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: RemoveArgs) -> Outcome {
         return Err(refusals);
     }
 
-    let legacy = moved
-        .is_some()
-        .then(|| root.join(crate::choices::LEGACY_FLAGS));
-    apply(&root, &writes, legacy.as_deref(), &deletes)?;
+    apply(&root, &writes, None, &deletes, "remove")?;
     let mut table = Table::new();
     for (full, _, what) in &writes {
         table.row(vec![
             Cell::styled(shown(&root, full), ACCENT),
             Cell::styled((*what).to_string(), DIM).right(),
-        ]);
-    }
-    if legacy.is_some() {
-        table.row(vec![
-            Cell::styled(crate::choices::LEGACY_FLAGS.to_string(), ACCENT),
-            Cell::styled("moved to src/modules/".to_string(), DIM).right(),
         ]);
     }
     for full in &deletes {
@@ -652,18 +626,20 @@ pub(crate) fn shown(root: &Path, full: &Path) -> String {
 const STAGED: &str = ".brocanth-new";
 
 /// Writes, removes `legacy`, and deletes, as close to all-or-nothing as a
-/// file system allows.
+/// file system allows. `command` names the command to run again in a help
+/// line: `remove`, or `upgrade`, which shares this.
 ///
 /// Every new text is written to a staged file beside its target first. A
 /// failure there (a full disk, a read-only directory) removes the staged
 /// files and changes nothing. Then each staged file is renamed over its
 /// target and the deletes run; a failure in this second half is rare, and
 /// its error names every path already changed.
-fn apply(
+pub(crate) fn apply(
     root: &Path,
     writes: &[(PathBuf, String, &'static str)],
     legacy: Option<&Path>,
     deletes: &[PathBuf],
+    command: &str,
 ) -> Result<(), Vec<Diagnostic>> {
     let staged = |full: &Path| {
         let mut name = full.as_os_str().to_owned();
@@ -684,8 +660,9 @@ fn apply(
             }
             let mut out = write_error(&path, &e);
             out.push(
-                Diagnostic::warning("nothing written", "the project is exactly as it was")
-                    .help("fix the cause above, then run `brocanth remove` again"),
+                Diagnostic::warning("nothing written", "the project is exactly as it was").help(
+                    format!("fix the cause above, then run `brocanth {command}` again"),
+                ),
             );
             return Err(out);
         }
@@ -705,10 +682,10 @@ fn apply(
                 "partly written",
                 format!("these paths already changed: {what}"),
             )
-            .help(
+            .help(format!(
                 "finish by hand, or restore them with `git checkout -- <path>` and run \
-                 `brocanth remove` again",
-            ),
+                 `brocanth {command}` again"
+            )),
         );
         out
     };
@@ -1304,7 +1281,7 @@ mod tests {
             (root.join("a.rs"), "new".to_string(), "rewritten"),
             (root.join("blocked/b.rs"), "b".to_string(), "written"),
         ];
-        let refused = apply(&root, &writes, None, &[root.join("gone.rs")])
+        let refused = apply(&root, &writes, None, &[root.join("gone.rs")], "remove")
             .expect_err("the second write cannot succeed");
         let said: String = refused.iter().map(Diagnostic::render).collect();
         assert!(
@@ -1322,7 +1299,7 @@ mod tests {
         );
 
         let writes = vec![(root.join("a.rs"), "new".to_string(), "rewritten")];
-        apply(&root, &writes, None, &[root.join("gone.rs")]).expect("a clean run");
+        apply(&root, &writes, None, &[root.join("gone.rs")], "remove").expect("a clean run");
         assert_eq!(std::fs::read_to_string(root.join("a.rs")).unwrap(), "new");
         assert!(!root.join("gone.rs").exists());
         let _ = std::fs::remove_dir_all(&root);
@@ -2120,53 +2097,6 @@ mod tests {
         assert!(refused.contains(&format!("Key::{variant}")), "{refused}");
         assert!(refused.contains("help:"), "{refused}");
         assert_eq!(tree(&root), before, "a refused remove wrote something");
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn an_old_flags_file_moves_into_the_module_files_on_the_next_add() {
-        let root = project("addlegacy", &["config", "sessions"]);
-        // The project as the generator wrote it before src/modules/.
-        for path in ["src/modules", "src/plugins/shape.rs"] {
-            let full = root.join(path);
-            let _ = std::fs::remove_dir_all(&full);
-            let _ = std::fs::remove_file(&full);
-        }
-        std::fs::write(
-            root.join("src/flags.rs"),
-            "pub const WITH_CONFIG: bool = true;\n\
-             pub const RENAMES: &[(&str, &str)] = &[\n    (\"sessions.cookie\", \"cookie\"),\n];\n",
-        )
-        .expect("write");
-        if let Err(e) = add(&root, &["cache"]) {
-            panic!("{}", said(&e));
-        }
-        assert!(!root.join("src/flags.rs").exists());
-        // `WITH_CONFIG` has nowhere to go: the flags are on beside a file.
-        assert!(!read(&root, "src/modules/brocanth.rs").contains("flags_with_config"));
-        assert!(read(&root, "src/modules/sessions.rs")
-            .contains("rename: &[(Key::Cookie, Flag::As(\"cookie\"))],"));
-        assert!(root.join("src/modules/cache.rs").exists());
-        assert!(root.join("src/plugins/shape.rs").exists());
-        let _ = std::fs::remove_dir_all(&root);
-
-        // A line the generator did not write: nothing moves.
-        let root = project("addlegacy2", &["config", "sessions"]);
-        let _ = std::fs::remove_dir_all(root.join("src/modules"));
-        std::fs::write(
-            root.join("src/flags.rs"),
-            "pub const WITH_CONFIG: bool = false;\npub const MINE: u8 = 1;\n",
-        )
-        .expect("write");
-        let before = tree(&root);
-        let refused = said(&add(&root, &["cache"]).expect_err("a line of theirs"));
-        assert!(refused.contains("pub const MINE: u8 = 1;"), "{refused}");
-        assert!(
-            refused
-                .contains("move these lines to src/modules/<module>.rs, then delete src/flags.rs"),
-            "{refused}"
-        );
-        assert_eq!(tree(&root), before, "a refused add wrote something");
         let _ = std::fs::remove_dir_all(&root);
     }
 

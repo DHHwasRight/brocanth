@@ -17,8 +17,15 @@
 //! * **pending**: a manual step an earlier `--apply` recorded and nobody
 //!   has marked done with `--done <module>@<rev>`.
 //!
-//! It is a report, and it writes nothing (MV9). `--apply`, which writes
-//! the auto rows, is phase 4 of `docs/module-versions.md`.
+//! The default is a report, and it writes nothing (MV9). `--apply` writes
+//! the auto rows, records the revisions, and moves each manual row into
+//! `[pending]` (MV34). It never rewrites an edit or a config key, and has
+//! no `--force` (MV12, MV13).
+//!
+//! The record upgrades of older brocanths run here, and only here (MV19):
+//! a `storage` with no backend gets one, and an old `src/flags.rs` moves
+//! into `src/modules/`. `add` and `remove` refuse a project that needs
+//! either, or whose revisions are behind (MV18).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,25 +37,45 @@ use toml_edit::{DocumentMut, Item};
 
 use crate::commands::add::{self, read_error, toml_error, Record};
 use crate::commands::create::{self, Answers};
-use crate::commands::Outcome;
+use crate::commands::{remove, Outcome};
 use crate::lock::Lock;
 use crate::owned::{self, Kind};
 use crate::ui::{Diagnostic, Ui};
 
 #[derive(Args)]
 pub struct UpgradeArgs {
+    /// Write the auto changes, and record the revisions; manual steps go to `[pending]`
+    #[arg(long, conflicts_with_all = ["check", "done"])]
+    pub apply: bool,
     /// Print the report as JSON, one object per row
     #[arg(long)]
     pub json: bool,
-    /// Exit 1 when anything is behind or pending (for CI)
-    #[arg(long)]
+    /// Write nothing, and exit 1 when anything is behind or pending (for CI)
+    #[arg(long, conflicts_with = "done")]
     pub check: bool,
+    /// Mark the pending manual steps of `<module>@<revision>` done
+    #[arg(long, value_name = "MODULE@REV")]
+    pub done: Option<String>,
+    /// Refused: an upgrade never discards an edit
+    #[arg(long, hide = true)]
+    pub force: bool,
 }
 
 /// The name of the core generator in the report and in `[pending]`.
 const CORE: &str = "core";
 
 pub fn run(ui: &Ui, dir: Option<&Path>, args: UpgradeArgs) -> Outcome {
+    if args.force {
+        return Err(vec![Diagnostic::error(
+            "upgrade",
+            "`brocanth upgrade` has no --force: an upgrade never discards an edit",
+        )
+        .note("an upgrade spans many files, and a flag that discards every edit in them loses work")
+        .help(
+            "make each manual change by hand, or restore the file to the text brocanth wrote \
+             (`git checkout <commit> -- <path>`) so the upgrade rewrites it",
+        )]);
+    }
     let start = match dir {
         Some(dir) => dir.to_path_buf(),
         None => std::env::current_dir().map_err(|e| {
@@ -60,6 +87,30 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: UpgradeArgs) -> Outcome {
     };
     let root = super::delegate::project_root(&start)?;
     let plan = plan(&root, crate::COMMIT)?;
+
+    if let Some(step) = &args.done {
+        let lock = done(&plan, step)?;
+        let full = root.join(crate::lock::PATH);
+        std::fs::write(&full, lock).map_err(|e| add::write_error(&full, &e))?;
+        ui.done(format!(
+            "{} {}",
+            crate::ui::paint(crate::ui::PLAIN, "done"),
+            crate::ui::paint(crate::ui::ACCENT, step)
+        ));
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    if args.apply {
+        apply(&plan)?;
+        let mut report = plan.report;
+        report.written = true;
+        if args.json {
+            ui.result(json(&report));
+        } else {
+            ui.result(text(&report).trim_end());
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
 
     if args.json {
         ui.result(json(&plan.report));
@@ -333,8 +384,7 @@ pub fn text(report: &Report) -> String {
 
 // -- the plan ---------------------------------------------------------------
 
-/// What `--apply` (phase 4) does for one row.
-#[allow(dead_code)]
+/// What `--apply` does for one row.
 #[derive(Debug, Clone)]
 enum Action {
     Nothing,
@@ -342,8 +392,7 @@ enum Action {
     Delete,
 }
 
-/// The report, and what `--apply` (phase 4) needs to act on it.
-#[allow(dead_code)]
+/// The report, and what `--apply` and `--done` need to act on it.
 pub(crate) struct Plan {
     root: PathBuf,
     pub(crate) report: Report,
@@ -418,7 +467,7 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
     let rows_of = old_lock.as_ref().map(|(_, lock)| lock);
 
     // An old `src/flags.rs`: its values go into the module files.
-    let moved = add::legacy_flags(root, &create::module_shapes(&answers)?)?;
+    let moved = legacy_flags(root, &create::module_shapes(&answers)?)?;
 
     let owners = Owners::new(&[fresh.get("brocanth.toml"), Some(&recorded)]);
     let mut planned: Vec<(Row, Action)> = Vec::new();
@@ -586,7 +635,7 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
                     continue;
                 };
                 if from_flags.is_some() {
-                    refusals.push(add::legacy_in_the_way(path));
+                    refusals.push(legacy_in_the_way(path));
                     continue;
                 }
                 if current == *new {
@@ -1041,11 +1090,293 @@ fn cargo_lock_warning(root: &Path, cli: Option<&str>) -> Option<Warning> {
     })
 }
 
-#[cfg(test)]
+// -- --apply ----------------------------------------------------------------
+
+/// Write the plan's auto rows, `brocanth.toml` with the revisions of each
+/// settled module, and `brocanth.lock` with its rows and `[pending]`.
+///
+/// Every module settles: a manual row goes into `[pending]` (MV34). The
+/// core does not while an owned file is edited: the digest refuses `add`
+/// and `remove` too until the edit moves out.
+pub(crate) fn apply(plan: &Plan) -> Result<(), Vec<Diagnostic>> {
+    let root = &plan.root;
+    let mut writes: Vec<(PathBuf, String, &'static str)> = Vec::new();
+    let mut deletes: Vec<PathBuf> = Vec::new();
+    let mut unsettled: BTreeSet<&str> = BTreeSet::new();
+    let mut manual: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (row, action) in plan.report.rows.iter().zip(&plan.actions) {
+        let path = row.path.as_deref().unwrap_or_default();
+        match action {
+            Action::Write(text) => writes.push((root.join(path), text.clone(), "rewritten")),
+            Action::Delete => deletes.push(root.join(path)),
+            Action::Nothing => {}
+        }
+        if row.class == Class::Manual {
+            if owned::kind(path) == Kind::Owned {
+                unsettled.insert(&row.module);
+            } else {
+                manual
+                    .entry(format!("{}@{}", row.module, row.to))
+                    .or_default()
+                    .push(step_of(row));
+            }
+        }
+    }
+
+    // The record: each module at this CLI's revision, but an unsettled
+    // one, which keeps the revision it had.
+    let fresh_record = plan.fresh.get("brocanth.toml").cloned().unwrap_or_default();
+    let record = if unsettled.is_empty() {
+        fresh_record
+    } else {
+        let body = owned::unstamp(&fresh_record).map_or(fresh_record.clone(), |(b, _)| b);
+        let keep: BTreeMap<&str, u32> = unsettled
+            .iter()
+            .map(|m| (*m, plan.from.get(*m).copied().unwrap_or(0)))
+            .collect();
+        owned::stamp("brocanth.toml", &with_revisions(&body, &keep))
+    };
+    let marker = root.join("brocanth.toml");
+    if std::fs::read_to_string(&marker).ok().as_deref() != Some(record.as_str()) {
+        writes.push((marker, record, "rewritten"));
+    }
+
+    // The lock: a row moves where the file got the new text (`Lock::next`).
+    let texts: BTreeMap<String, String> = writes
+        .iter()
+        .filter_map(|(full, text, _)| Some((relative(root, full)?, text.clone())))
+        .collect();
+    let written: BTreeSet<String> = texts.keys().cloned().collect();
+    let gone: BTreeSet<String> = deletes.iter().filter_map(|f| relative(root, f)).collect();
+    let mut next = Lock::next(
+        plan.old_lock.as_ref().map(|(_, l)| l),
+        &plan.fresh_lock,
+        &written,
+        |path| match texts.get(path) {
+            Some(text) => Some(text.clone()),
+            None if gone.contains(path) => None,
+            None => std::fs::read_to_string(root.join(path)).ok(),
+        },
+    );
+    for (step, what) in manual {
+        next.pending.insert(step, what.join("; "));
+    }
+    let lock = owned::stamp(crate::lock::PATH, &next.render());
+    if plan.old_lock.as_ref().map(|(t, _)| t.as_str()) != Some(lock.as_str()) {
+        writes.push((root.join(crate::lock::PATH), lock, "rewritten"));
+    }
+
+    let legacy = plan.legacy.then(|| root.join(crate::choices::LEGACY_FLAGS));
+    remove::apply(root, &writes, legacy.as_deref(), &deletes, "upgrade")?;
+    for full in &deletes {
+        remove::prune(root, full);
+    }
+    Ok(())
+}
+
+/// The `[pending]` text of a manual row.
+fn step_of(row: &Row) -> String {
+    let path = row.path.as_deref().unwrap_or_default();
+    if row.what.starts_with("brocanth no longer writes") {
+        format!("delete {path} or keep it: brocanth no longer writes it")
+    } else if path.starts_with("migrations/") {
+        format!("write brocanth's change to {path} as a new migration")
+    } else {
+        format!("make brocanth's change to {path} by hand (`brocanth upgrade` prints it)")
+    }
+}
+
+/// `body`, a `brocanth.toml` without its stamp, with the `revision` of each
+/// table in `keep` set to its value: `core` for `[project]`, a module key
+/// for `[modules.<key>]`.
+fn with_revisions(body: &str, keep: &BTreeMap<&str, u32>) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut table: Option<String> = None;
+    for line in body.split_inclusive('\n') {
+        let bare = line.trim_end();
+        if let Some(name) = bare.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+            table = Some(match name {
+                "project" => CORE.to_string(),
+                other => other.strip_prefix("modules.").unwrap_or("").to_string(),
+            });
+        } else if bare.starts_with("revision = ") {
+            if let Some(rev) = table.as_deref().and_then(|t| keep.get(t)) {
+                out.push_str(&format!("revision = {rev}\n"));
+                continue;
+            }
+        }
+        out.push_str(line);
+    }
+    out
+}
+
 fn relative(root: &Path, full: &Path) -> Option<String> {
     full.strip_prefix(root)
         .ok()
         .map(|p| p.to_string_lossy().replace('\\', "/"))
+}
+
+// -- --done -----------------------------------------------------------------
+
+/// The lock after `--done <step>`: the pending row gone, and each manual
+/// file of that module recorded at the text this brocanth writes, so it
+/// reads as yours from now on. Refused when no such step is pending.
+pub(crate) fn done(plan: &Plan, step: &str) -> Result<String, Vec<Diagnostic>> {
+    let pending: Vec<&String> = plan
+        .old_lock
+        .iter()
+        .flat_map(|(_, l)| l.pending.keys())
+        .collect();
+    let Some((_, old)) = plan
+        .old_lock
+        .as_ref()
+        .filter(|(_, l)| l.pending.contains_key(step))
+    else {
+        let help = if pending.is_empty() {
+            "nothing is pending; `brocanth upgrade` lists what is behind".to_string()
+        } else {
+            let listed: Vec<String> = pending.iter().map(|s| format!("`{s}`")).collect();
+            format!("pass one of {}", listed.join(", "))
+        };
+        return Err(vec![Diagnostic::error(
+            "upgrade",
+            format!("no pending step is called `{step}`"),
+        )
+        .at(crate::lock::PATH)
+        .help(help)]);
+    };
+    let module = step.rsplit_once('@').map_or(step, |(m, _)| m);
+    let mut next = old.clone();
+    next.pending.remove(step);
+    for row in &plan.report.rows {
+        if row.class != Class::Manual || row.module != module {
+            continue;
+        }
+        let Some(path) = row.path.as_deref() else {
+            continue;
+        };
+        if owned::kind(path) == Kind::Owned {
+            continue;
+        }
+        match plan.fresh_lock.files.get(path) {
+            Some(fresh) => {
+                next.files.insert(path.to_string(), fresh.clone());
+            }
+            None => {
+                next.files.remove(path);
+            }
+        }
+    }
+    Ok(owned::stamp(crate::lock::PATH, &next.render()))
+}
+
+// -- add and remove on a project that is behind -----------------------------
+
+/// Refuse `add` or `remove` (`command`) on a project this brocanth must
+/// upgrade first: a revision behind, a record from before the
+/// `ObjectStore` Kind, or an old `src/flags.rs` (MV18, MV19). One kind of
+/// change per command: a reviewer sees an add, not an add and an upgrade.
+pub(crate) fn refuse_behind(
+    root: &Path,
+    recorded: &str,
+    record: &Record,
+    command: &str,
+) -> Result<(), Vec<Diagnostic>> {
+    let doc: DocumentMut = recorded
+        .parse()
+        .map_err(|e| toml_error("brocanth.toml", &e))?;
+    let revisions = Revisions::of(&doc, record);
+    if let Some(d) = revisions.ahead() {
+        return Err(vec![d]);
+    }
+    let mut why: Vec<String> = revisions
+        .behind()
+        .iter()
+        .map(|b| format!("{} {} -> {}", b.module, b.from, b.to))
+        .collect();
+    if let Some(key) = record.upgraded {
+        why.push(format!(
+            "`storage` has no backend recorded; the upgrade records `{key}`"
+        ));
+    }
+    if root.join(crate::choices::LEGACY_FLAGS).exists() {
+        why.push("src/flags.rs is from before src/modules/; the upgrade moves its values".into());
+    }
+    if why.is_empty() {
+        return Ok(());
+    }
+    let mut d = Diagnostic::error("behind", "this project is behind this brocanth")
+        .at("brocanth.toml")
+        .note(format!(
+            "`brocanth {command}` regenerates every module, and would mix the upgrade into its own change"
+        ));
+    for line in why {
+        d = d.note(line);
+    }
+    Err(vec![d.help(format!(
+        "run brocanth upgrade first (`brocanth upgrade`, then `--apply`), then `brocanth {command}` again"
+    ))])
+}
+
+// -- a project from before src/modules/ -------------------------------------
+
+/// The old `src/flags.rs` of the project at `root`, moved into the module
+/// files of `shapes`. `None` when there is no such file.
+///
+/// The file is read as text. It must hold only what the generator wrote:
+/// `WITH_CONFIG` and `RENAMES` entries of two string literals. Anything
+/// else is the developer's, and an edit is never overwritten, so the
+/// command writes nothing and prints the lines to move by hand.
+pub(crate) fn legacy_flags(
+    root: &Path,
+    shapes: &[crate::choices::Shape],
+) -> Result<Option<crate::choices::Moved>, Vec<Diagnostic>> {
+    let path = root.join(crate::choices::LEGACY_FLAGS);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    let help = "move these lines to src/modules/<module>.rs, then delete src/flags.rs";
+    let legacy = crate::choices::read_legacy(&text).map_err(|lines| {
+        let mut d = Diagnostic::error(
+            "flags",
+            "src/flags.rs holds lines that `brocanth` did not write",
+        )
+        .at(crate::choices::LEGACY_FLAGS)
+        .note("the flag choices now live in src/modules/, one file per module");
+        for line in &lines {
+            d = d.note(format!("not moved: {}", line.trim()));
+        }
+        vec![d.help(help)]
+    })?;
+    let moved = crate::choices::move_legacy(&legacy, shapes);
+    if !moved.stranded.is_empty() {
+        let mut d = Diagnostic::error(
+            "flags",
+            "src/flags.rs renames a flag that no module of this project declares",
+        )
+        .at(crate::choices::LEGACY_FLAGS)
+        .note("the flag choices now live in src/modules/, one file per module");
+        for line in &moved.stranded {
+            d = d.note(format!("not moved: {line}"));
+        }
+        return Err(vec![d.help(
+            "delete these lines from src/flags.rs, then run `brocanth upgrade` again",
+        )]);
+    }
+    Ok(Some(moved))
+}
+
+/// A module file that exists while an old `src/flags.rs` holds a choice for
+/// it: both cannot be right, so the person decides.
+fn legacy_in_the_way(path: &str) -> Diagnostic {
+    Diagnostic::error(
+        "flags",
+        format!("src/flags.rs holds a choice for {path}, which already exists"),
+    )
+    .at(crate::choices::LEGACY_FLAGS)
+    .help(format!(
+        "move the choice into {path} by hand, then delete src/flags.rs"
+    ))
 }
 
 #[cfg(test)]
@@ -1147,6 +1478,23 @@ mod tests {
         out
     }
 
+    /// What `create` writes for the modules `root` records, as a tree.
+    fn fresh_of(root: &Path) -> BTreeMap<String, String> {
+        let record = add::read_record(&read(root, "brocanth.toml")).expect("a record");
+        let answers = Answers {
+            name: record.name,
+            title: record.title,
+            picks: record.enabled,
+            named: record.named,
+            local: None,
+            git: false,
+        };
+        create::scaffold(&answers)
+            .expect("the modules agree")
+            .into_iter()
+            .collect()
+    }
+
     fn read(root: &Path, path: &str) -> String {
         std::fs::read_to_string(root.join(path)).unwrap_or_default()
     }
@@ -1166,6 +1514,150 @@ mod tests {
 
     fn lock(root: &Path) -> Lock {
         Lock::parse(&read(root, crate::lock::PATH)).expect("a lock")
+    }
+
+    fn add_cache(root: &Path, force: bool) -> Outcome {
+        add::run(
+            &ui(),
+            Some(root),
+            add::AddArgs {
+                modules: vec!["cache".into()],
+                force,
+                questions: false,
+                json: false,
+                options: Vec::new(),
+            },
+        )
+    }
+
+    /// The contract of `docs/module-versions.md` §8: an old golden,
+    /// upgraded with `--apply`, equals a fresh generation of its modules,
+    /// byte for byte, `brocanth.lock` included. `default` and `db` are from
+    /// `ddf45a7a`, before the lock (the adoption path); `everything` is
+    /// from `8dc37e6f`, with a lock, and two module files and `AGENTS.md`
+    /// that later commits changed (MV33).
+    fn upgrades_to_a_fresh_generation_byte_for_byte(name: &str) {
+        {
+            let root = fixture(name);
+            let before = tree(&root);
+            let plan = plan_of(&root);
+            assert_eq!(tree(&root), before, "{name}: the report wrote something");
+            assert!(
+                rows(&plan, Class::Manual).is_empty(),
+                "{name}: {}",
+                text(&plan.report)
+            );
+            assert!(plan.report.behind_or_pending(), "{name}: nothing to do?");
+            apply(&plan).unwrap_or_else(|e| panic!("{name}: {}", said(&e)));
+            let have = tree(&root);
+            let want = fresh_of(&root);
+            for (path, text) in &want {
+                assert_eq!(have.get(path), Some(text), "{name}: {path}");
+            }
+            assert_eq!(have.len(), want.len(), "{name}: other files on disk");
+
+            // Again: up to date, and `--check` passes.
+            let again = plan_of(&root);
+            assert!(
+                !again.report.behind_or_pending(),
+                "{name}: {}",
+                text(&again.report)
+            );
+            assert!(text(&again.report).starts_with("my-blog is up to date"));
+            let _ = std::fs::remove_dir_all(&root);
+        }
+    }
+
+    #[test]
+    fn the_default_golden_of_ddf45a7a_upgrades_to_a_fresh_generation() {
+        upgrades_to_a_fresh_generation_byte_for_byte("default");
+    }
+
+    #[test]
+    fn the_db_golden_of_ddf45a7a_upgrades_to_a_fresh_generation() {
+        upgrades_to_a_fresh_generation_byte_for_byte("db");
+    }
+
+    #[test]
+    fn the_everything_golden_of_8dc37e6f_upgrades_to_a_fresh_generation() {
+        upgrades_to_a_fresh_generation_byte_for_byte("everything");
+    }
+
+    /// The two module files `8dc37e6f` wrote that brocanth since changed:
+    /// rewritten with the lock, unknown without it (MV20). Without the
+    /// lock each is a manual row, the rest applies, and `--done` records
+    /// the new text for each.
+    #[test]
+    fn a_project_without_a_lock_treats_each_changed_file_as_edited() {
+        let root = fixture("everything");
+        std::fs::remove_file(root.join(crate::lock::PATH)).expect("no lock");
+        // In the record's order: `middleware-csrf` before `i18n`.
+        let changed = ["src/modules/middleware_csrf.rs", "src/modules/i18n.rs"];
+        let old: Vec<String> = changed.iter().map(|p| read(&root, p)).collect();
+        let plan = plan_of(&root);
+        assert_eq!(rows(&plan, Class::Manual), changed.to_vec());
+        let manual: Vec<&Row> = plan
+            .report
+            .rows
+            .iter()
+            .filter(|r| r.class == Class::Manual)
+            .collect();
+        assert_eq!(manual[1].module, "i18n");
+        assert!(manual[1].what.contains("no record"), "{:?}", manual[1]);
+        assert!(manual[1].diff.as_deref().unwrap_or("").contains("Variance"));
+        assert!(rows(&plan, Class::Auto).contains(&"AGENTS.md"));
+        assert!(rows(&plan, Class::Auto).contains(&crate::lock::PATH));
+        apply(&plan).unwrap_or_else(|e| panic!("{}", said(&e)));
+        for (path, was) in changed.iter().zip(&old) {
+            assert_eq!(&read(&root, path), was, "{path} was written");
+        }
+        let written = lock(&root);
+        assert_eq!(
+            written.pending.keys().collect::<Vec<_>>(),
+            ["i18n@1", "middleware-csrf@1"]
+        );
+        assert!(written.pending["i18n@1"].contains("src/modules/i18n.rs"));
+        let want = fresh_of(&root);
+        for (path, text) in tree(&root) {
+            if path == crate::lock::PATH || changed.contains(&path.as_str()) {
+                continue;
+            }
+            assert_eq!(Some(&text), want.get(&path), "{path}");
+        }
+
+        // The report still shows both, with their diff, and both steps.
+        let again = plan_of(&root);
+        assert_eq!(rows(&again, Class::Manual), changed.to_vec());
+        let pending = again
+            .report
+            .rows
+            .iter()
+            .filter(|r| r.class == Class::Pending)
+            .count();
+        assert_eq!(pending, 2);
+        assert!(again.report.behind_or_pending());
+
+        // `--done` clears one step, and its file reads as yours.
+        let done_lock = done(&again, "i18n@1").unwrap_or_else(|e| panic!("{}", said(&e)));
+        std::fs::write(root.join(crate::lock::PATH), done_lock).expect("write");
+        let after = plan_of(&root);
+        assert_eq!(rows(&after, Class::Manual), vec![changed[0]]);
+        let pending: Vec<&str> = after
+            .report
+            .rows
+            .iter()
+            .filter_map(|r| r.step.as_deref())
+            .collect();
+        assert_eq!(pending, ["middleware-csrf@1"]);
+        assert_eq!(
+            lock(&root).files["src/modules/i18n.rs"].hash,
+            crate::lock::hash(&want["src/modules/i18n.rs"])
+        );
+
+        // A step that is not pending is refused, with the ones that are.
+        let refused = said(&done(&after, "i18n@1").expect_err("done already"));
+        assert!(refused.contains("`middleware-csrf@1`"), "{refused}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The report of the `db` fixture from `ddf45a7a`: what it printed
@@ -1217,11 +1709,11 @@ mod tests {
     /// Each class of §6.2, on one project: an unedited file brocanth
     /// changed, an edit brocanth also changed, an edit brocanth did not
     /// change, a deleted file, an edited owned file, a file brocanth no
-    /// longer writes (unedited and edited), and a missing config key. The
-    /// report writes nothing.
+    /// longer writes (unedited and edited), and a missing config key.
     #[test]
-    fn each_class_is_found_and_nothing_is_written() {
+    fn each_class_is_found_and_only_the_auto_rows_are_written() {
         let root = project("classes", &["config", "db"]);
+        let fresh = tree(&root);
         // Brocanth changed these since it wrote them.
         written_by_an_older_template(&root, "src/pages/mod.rs");
         let edited_old = written_by_an_older_template(&root, "src/pages/about.rs");
@@ -1303,11 +1795,206 @@ mod tests {
             report.starts_with("my-blog: the core is behind"),
             "{report}"
         );
+
+        apply(&plan).unwrap_or_else(|e| panic!("{}", said(&e)));
+        assert_eq!(read(&root, "src/pages/mod.rs"), fresh["src/pages/mod.rs"]);
+        assert_eq!(read(&root, "src/pages/about.rs"), mine);
+        assert_eq!(read(&root, "src/pages/index.rs"), index);
+        assert_eq!(read(&root, "src/main.rs"), main);
+        assert!(!root.join("src/pages/users/[id].rs").exists());
+        assert!(!root.join("src/old.rs").exists());
+        assert_eq!(read(&root, "src/older.rs"), "older, and mine\n");
+        // The key comes in; the developer's key stays.
+        let config = read(&root, "config/development.toml");
+        assert!(config.contains(&line), "{config}");
+        assert!(config.contains("mine = 1"), "{config}");
+        // An edited owned file holds the core's revision; the manual rows
+        // of the developer's files are pending.
+        let record = read(&root, "brocanth.toml");
+        assert!(
+            record.contains("[project]\nname = \"my-blog\"\ntitle = \"My Blog\"\nrevision = 0\n"),
+            "{record}"
+        );
+        assert_eq!(owned::unedited(&record), Some(true));
+        let l = lock(&root);
+        assert_eq!(l.pending.keys().collect::<Vec<_>>(), ["core@1"]);
+        assert!(l.pending["core@1"].contains("src/pages/about.rs"));
+        assert!(l.pending["core@1"].contains("src/older.rs"));
+        assert!(!l.pending["core@1"].contains("src/main.rs"));
+        assert!(!l.files.contains_key("src/old.rs"));
+
+        // The next report: the core still behind, for the owned edit.
+        let again = plan_of(&root);
+        assert_eq!(again.report.behind.len(), 1);
+        assert_eq!(
+            rows(&again, Class::Manual),
+            ["src/main.rs", "src/older.rs", "src/pages/about.rs"]
+        );
+        assert!(
+            rows(&again, Class::Auto).is_empty(),
+            "{}",
+            text(&again.report)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A project with no lock gets back a file it lacks: nothing records
+    /// that the developer deleted it. With a lock, a deleted file stays
+    /// deleted.
+    #[test]
+    fn a_deleted_file_stays_deleted_where_the_lock_says_so() {
+        let root = fixture("db");
+        std::fs::remove_file(root.join("src/pages/about.rs")).expect("delete");
+        let plan = plan_of(&root);
+        assert!(rows(&plan, Class::Auto).contains(&"src/pages/about.rs"));
+        apply(&plan).unwrap_or_else(|e| panic!("{}", said(&e)));
+        assert!(root.join("src/pages/about.rs").exists());
+
+        std::fs::remove_file(root.join("src/pages/about.rs")).expect("delete");
+        let plan = plan_of(&root);
+        assert!(!plan.report.behind_or_pending(), "{}", text(&plan.report));
+        apply(&plan).unwrap_or_else(|e| panic!("{}", said(&e)));
+        assert!(!root.join("src/pages/about.rs").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `add` and `remove` refuse a project that is behind, `--force` or
+    /// not, and say to run the upgrade; after it, both go through.
+    #[test]
+    fn add_and_remove_refuse_a_project_that_is_behind() {
+        let root = fixture("db");
+        let before = tree(&root);
+        let remove = |root: &Path| {
+            remove::run(
+                &ui(),
+                Some(root),
+                remove::RemoveArgs {
+                    modules: vec!["cache".into()],
+                    force: true,
+                },
+            )
+        };
+        let refused = said(&add_cache(&root, true).expect_err("behind"));
+        assert!(refused.contains("run brocanth upgrade first"), "{refused}");
+        assert!(refused.contains("db 0 -> 1"), "{refused}");
+        assert!(refused.contains("core 0 -> 1"), "{refused}");
+        let refused = said(&remove(&root).expect_err("behind"));
+        assert!(refused.contains("brocanth remove"), "{refused}");
+        assert_eq!(tree(&root), before, "a refused command wrote something");
+
+        apply(&plan_of(&root)).unwrap_or_else(|e| panic!("{}", said(&e)));
+        if let Err(e) = add_cache(&root, false) {
+            panic!("{}", said(&e));
+        }
+        if let Err(e) = remove(&root) {
+            panic!("{}", said(&e));
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A record from before the `ObjectStore` Kind: `add` refuses, and the
+    /// upgrade records the backend.
+    #[test]
+    fn a_storage_without_a_backend_is_recorded_by_the_upgrade() {
+        let root = project("storagerecord", &["storage", "storage-fs"]);
+        let want = tree(&root);
+        // The record as an older brocanth wrote it: no backend.
+        let record = read(&root, "brocanth.toml");
+        let mut doc: DocumentMut = owned::unstamp(&record)
+            .expect("stamped")
+            .0
+            .parse()
+            .expect("toml");
+        doc["modules"]["enabled"]
+            .as_array_mut()
+            .expect("a list")
+            .retain(|v| v.as_str() != Some("storage-fs"));
+        doc["modules"]
+            .as_table_mut()
+            .expect("a table")
+            .remove("storage-fs");
+        std::fs::write(
+            root.join("brocanth.toml"),
+            owned::stamp("brocanth.toml", &doc.to_string()),
+        )
+        .expect("write");
+        let refused = said(&add_cache(&root, false).expect_err("a record upgrade"));
+        assert!(refused.contains("records `storage-fs`"), "{refused}");
+
+        let plan = plan_of(&root);
+        let row = plan
+            .report
+            .rows
+            .iter()
+            .find(|r| r.module == "storage-fs")
+            .expect("a row for the backend");
+        assert!(row.what.contains("records `storage-fs`"), "{row:?}");
+        apply(&plan).unwrap_or_else(|e| panic!("{}", said(&e)));
+        assert_eq!(read(&root, "brocanth.toml"), want["brocanth.toml"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An old `src/flags.rs` moves into the module files on `--apply`, and
+    /// `add` refuses until it has. A line the generator did not write
+    /// stops the upgrade.
+    #[test]
+    fn an_old_flags_file_moves_into_the_module_files() {
+        let root = project("legacy", &["config", "sessions"]);
+        // The project as the generator wrote it before src/modules/ and
+        // before the lock.
+        for path in ["src/modules", "src/plugins/shape.rs", crate::lock::PATH] {
+            let full = root.join(path);
+            let _ = std::fs::remove_dir_all(&full);
+            let _ = std::fs::remove_file(&full);
+        }
+        std::fs::write(
+            root.join("src/flags.rs"),
+            "pub const WITH_CONFIG: bool = true;\n\
+             pub const RENAMES: &[(&str, &str)] = &[\n    (\"sessions.cookie\", \"cookie\"),\n];\n",
+        )
+        .expect("write");
+        let refused = said(&add_cache(&root, false).expect_err("src/flags.rs"));
+        assert!(
+            refused.contains("src/flags.rs is from before src/modules/"),
+            "{refused}"
+        );
+
+        let plan = plan_of(&root);
+        assert!(rows(&plan, Class::Auto).contains(&"src/flags.rs"));
+        apply(&plan).unwrap_or_else(|e| panic!("{}", said(&e)));
+        assert!(!root.join("src/flags.rs").exists());
+        // `WITH_CONFIG` has nowhere to go: the flags are on beside a file.
+        assert!(!read(&root, "src/modules/brocanth.rs").contains("flags_with_config"));
+        assert!(read(&root, "src/modules/sessions.rs")
+            .contains("rename: &[(Key::Cookie, Flag::As(\"cookie\"))],"));
+        assert!(root.join("src/plugins/shape.rs").exists());
+        // The choice is the developer's: the lock holds the generator's
+        // text, so nothing is left to write.
+        assert!(rows(&plan_of(&root), Class::Auto).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+
+        // A line the generator did not write: nothing moves.
+        let root = project("legacy2", &["config", "sessions"]);
+        let _ = std::fs::remove_dir_all(root.join("src/modules"));
+        std::fs::write(
+            root.join("src/flags.rs"),
+            "pub const WITH_CONFIG: bool = false;\npub const MINE: u8 = 1;\n",
+        )
+        .expect("write");
+        let before = tree(&root);
+        let refused = said(&super::plan(&root, None).err().expect("a line of theirs"));
+        assert!(refused.contains("pub const MINE: u8 = 1;"), "{refused}");
+        assert!(
+            refused
+                .contains("move these lines to src/modules/<module>.rs, then delete src/flags.rs"),
+            "{refused}"
+        );
+        assert_eq!(tree(&root), before);
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn an_edited_record_or_lock_and_a_newer_project_are_refused() {
+    fn an_edited_record_or_lock_force_and_a_newer_project_are_refused() {
         let root = project("refusals", &["config"]);
         let lock_text = read(&root, crate::lock::PATH);
         std::fs::write(
@@ -1331,6 +2018,22 @@ mod tests {
             "{refused}"
         );
         std::fs::write(root.join("brocanth.toml"), &record).expect("restore");
+
+        let refused = said(
+            &run(
+                &ui(),
+                Some(&root),
+                UpgradeArgs {
+                    apply: true,
+                    json: false,
+                    check: false,
+                    done: None,
+                    force: true,
+                },
+            )
+            .expect_err("no --force"),
+        );
+        assert!(refused.contains("never discards an edit"), "{refused}");
 
         // A newer brocanth wrote it.
         let body = owned::unstamp(&record).expect("stamped").0;
@@ -1356,17 +2059,18 @@ mod tests {
                 &ui(),
                 Some(root),
                 UpgradeArgs {
+                    apply: false,
                     json: false,
                     check: true,
+                    done: None,
+                    force: false,
                 },
             )
             .unwrap_or_else(|e| panic!("{}", said(&e)))
         };
         assert_eq!(check(&root), ExitCode::FAILURE);
-        // A project created by this brocanth: nothing behind.
-        let current = project("checkcurrent", &["config", "db"]);
-        assert_eq!(check(&current), ExitCode::SUCCESS);
-        let _ = std::fs::remove_dir_all(&current);
+        apply(&plan_of(&root)).unwrap_or_else(|e| panic!("{}", said(&e)));
+        assert_eq!(check(&root), ExitCode::SUCCESS);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1394,6 +2098,16 @@ mod tests {
         std::fs::remove_file(root.join("Cargo.lock")).expect("remove");
         assert!(cargo_lock_warning(&root, Some("ddf45a7a")).is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_kept_revision_is_written_into_its_own_table() {
+        let body = "[project]\nname = \"x\"\nrevision = 3\n\n[modules.db]\nrevision = 3\n\n[modules.config]\nrevision = 3\n";
+        let keep: BTreeMap<&str, u32> = [("core", 1), ("config", 0)].into();
+        assert_eq!(
+            with_revisions(body, &keep),
+            "[project]\nname = \"x\"\nrevision = 1\n\n[modules.db]\nrevision = 3\n\n[modules.config]\nrevision = 0\n"
+        );
     }
 
     #[test]
