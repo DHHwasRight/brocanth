@@ -1,0 +1,49 @@
+error[E0277]: `{integer}` is not a locale: a localized route helper takes the locale first
+  --> tests/ui/forgot_locale_with_a_parameter.rs:32:42
+   |
+32 |     let forgot = routes::users::id::path(7);
+   |                  ----------------------- ^ the locale goes here, before the route's parameters
+   |                  |
+   |                  required by a bound introduced by this call
+   |
+   = help: the trait `LocaleSegment` is not implemented for `{integer}`
+   = note: pass the request's locale as the first argument (`i18n::locale(ctx)` in a generated project), then the route's parameters: `path(locale, id)`
+help: the following other types implement trait `LocaleSegment`
+  --> tests/ui/forgot_locale_with_a_parameter.rs:19:1
+   |
+19 | impl brocanth::routing::LocaleSegment for Fr {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `Fr`
+   |
+  ::: $WORKSPACE/crates/brocanth/src/routing_codegen.rs
+   |
+   | impl<T: LocaleSegment + ?Sized> LocaleSegment for &T {
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `&T`
+note: required by a bound in `path`
+  --> tests/ui/forgot_locale_with_a_parameter.rs:25:1
+   |
+25 | / brocanth_routes::routes! {
+26 | |     localized;
+27 | |     get "/users/{id}" => show;
+28 | | }
+   | |_^ required by this bound in `path`
+   = note: this error originates in the macro `brocanth_routes::routes` (in Nightly builds, run with -Z macro-backtrace for more info)
+
+error[E0061]: this function takes 2 arguments but 1 argument was supplied
+  --> tests/ui/forgot_locale_with_a_parameter.rs:32:18
+   |
+32 |     let forgot = routes::users::id::path(7);
+   |                  ^^^^^^^^^^^^^^^^^^^^^^^--- argument #2 is missing
+   |
+note: function defined here
+  --> tests/ui/forgot_locale_with_a_parameter.rs:25:1
+   |
+25 | / brocanth_routes::routes! {
+26 | |     localized;
+27 | |     get "/users/{id}" => show;
+28 | | }
+   | |_^
+   = note: this error originates in the macro `brocanth_routes::routes` (in Nightly builds, run with -Z macro-backtrace for more info)
+help: provide the argument
+   |
+32 |     let forgot = routes::users::id::path(7, /* id */);
+   |                                           ++++++++++

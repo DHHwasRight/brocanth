@@ -100,6 +100,17 @@ const RESERVED_LOCALIZED: &[&str] = &["bare", "LOCALIZED"];
 /// assert_eq!(Locale::Fr.segment(), "fr");
 /// assert_eq!((&Locale::En).segment(), "en");
 /// ```
+///
+/// A call that forgets the locale on a route with parameters puts the
+/// first parameter where the locale goes. The compiler then reports this
+/// trait as missing for that parameter's type; the message below says why,
+/// instead of only "argument #2 is missing".
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a locale: a localized route helper takes the locale first",
+    label = "the locale goes here, before the route's parameters",
+    note = "pass the request's locale as the first argument (`i18n::locale(ctx)` in a \
+            generated project), then the route's parameters: `path(locale, id)`"
+)]
 pub trait LocaleSegment {
     /// The segment, as the URL carries it: the locale's tag.
     fn segment(&self) -> &str;

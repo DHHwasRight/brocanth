@@ -9,4 +9,7 @@
 fn a_link_that_forgets_the_locale_does_not_compile() {
     let t = trybuild::TestCases::new();
     t.compile_fail("tests/ui/forgot_locale.rs");
+    // With a parameter, the parameter lands where the locale goes: the
+    // trait's own message says so.
+    t.compile_fail("tests/ui/forgot_locale_with_a_parameter.rs");
 }
