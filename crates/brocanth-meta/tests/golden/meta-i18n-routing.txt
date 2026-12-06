@@ -3629,7 +3629,7 @@ generator = "0.1.0"
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
 "src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
-"src/modules/i18n.rs" = { hash = "90a50662b235a52d", by = ["i18n"] }
+"src/modules/i18n.rs" = { hash = "ceb4d7bae09891fd", by = ["i18n"] }
 "src/modules/i18n_routing.rs" = { hash = "ce17686d0dadc96b", by = ["i18n-routing"] }
 "src/modules/meta.rs" = { hash = "7e29618ba4befbb9", by = ["meta"] }
 "src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
@@ -3647,4 +3647,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: abfe3ab3ac446646
+# brocanth-digest: 139a302011f96ab9

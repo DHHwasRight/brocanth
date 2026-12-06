@@ -2898,7 +2898,7 @@ generator = "0.1.0"
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
 "src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
 "src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
-"src/modules/i18n.rs" = { hash = "90a50662b235a52d", by = ["i18n"] }
+"src/modules/i18n.rs" = { hash = "ceb4d7bae09891fd", by = ["i18n"] }
 "src/modules/jt.rs" = { hash = "ef30aafb7c8755eb", by = ["jt"] }
 "src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
 "src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
@@ -2910,4 +2910,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 5f7677d17851bbb8
+# brocanth-digest: 0d98a836b5123a71

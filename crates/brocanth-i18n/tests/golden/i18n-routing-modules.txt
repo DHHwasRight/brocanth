@@ -5124,7 +5124,7 @@ generator = "0.1.0"
 "src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
 "src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
 "src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
-"src/modules/i18n.rs" = { hash = "90a50662b235a52d", by = ["i18n"] }
+"src/modules/i18n.rs" = { hash = "ceb4d7bae09891fd", by = ["i18n"] }
 "src/modules/i18n_routing.rs" = { hash = "ce17686d0dadc96b", by = ["i18n-routing"] }
 "src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
 "src/modules/middleware_csrf.rs" = { hash = "51b1f56883733659", by = ["middleware-csrf"] }
@@ -5148,4 +5148,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: e1dcdf39a05bdb70
+# brocanth-digest: 332854b4522a14ed
