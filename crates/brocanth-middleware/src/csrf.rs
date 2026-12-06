@@ -58,6 +58,29 @@
 //!
 //! The token for this request is on the request state as a [`CsrfToken`],
 //! which is where a page reads it to write the hidden field.
+//!
+//! # A page that holds the token is for one visitor
+//!
+//! A page with the hidden field (or the meta tag) holds this visitor's
+//! token. Served to a second visitor from a cache, it hands that visitor
+//! the first one's token, and a page on another site can then post as the
+//! first visitor: the mask hides the token from a compression side
+//! channel, not from somebody who holds the page. So the response hook
+//! says `Cache-Control: private` on every response whose token a page
+//! read (through [`CsrfToken::hidden_field`], [`CsrfToken::masked`],
+//! [`CsrfToken::meta_tag`], [`CsrfToken::stamp_forms`] when it stamped a
+//! form, or [`CsrfToken::value`]). The route cache refuses such a response
+//! once every hook has run (`docs/cache.md` §2, decision C1), and so does
+//! any shared cache in front of the application. A page that never read
+//! the token stays cacheable: its bytes hold nothing of the visitor, and
+//! on a hit this hook sets the new visitor's own cookie.
+//!
+//! The mark is read when this hook runs, in `Guard` on the way out. A hook
+//! in `Identify` that writes the token into the body runs after it, so it
+//! says `Cache-Control: private` itself.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_body::Body;
@@ -80,10 +103,14 @@ const TOKEN_CHARS: usize = TOKEN_BYTES * 2;
 ///
 /// On the request state, so a page can write the hidden field and a
 /// handler can read what it checked against.
+///
+/// Each method that hands the token out marks the response as one for
+/// this visitor only (see [the module](self)).
 #[derive(Clone, Debug)]
 pub struct CsrfToken {
-    /// The value, and the same value is in the cookie.
-    pub value: String,
+    /// The value, and the same value is in the cookie. Private, so that
+    /// reading it goes through [`CsrfToken::value`] and marks the response.
+    value: String,
     /// The form field this token goes in.
     pub field: String,
     /// The header a script sends it back in, when the configuration takes
@@ -92,9 +119,31 @@ pub struct CsrfToken {
     /// Whether this request minted it, so the response must set the
     /// cookie. Private: a hook writes it and a hook reads it.
     fresh: bool,
+    /// Whether a page read the token, so the response holds it. Shared,
+    /// because the methods that read it take `&self`.
+    handed_out: Arc<AtomicBool>,
 }
 
 impl CsrfToken {
+    /// The token as it is, the same value the cookie holds.
+    ///
+    /// Marks the response as one for this visitor only. A page writes
+    /// [`hidden_field`](Self::hidden_field) instead, which masks it.
+    pub fn value(&self) -> &str {
+        self.hand_out();
+        &self.value
+    }
+
+    /// Records that the response holds the token.
+    fn hand_out(&self) {
+        self.handed_out.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether a page read the token.
+    fn was_handed_out(&self) -> bool {
+        self.handed_out.load(Ordering::Relaxed)
+    }
+
     /// The hidden input a form carries, with the token masked.
     ///
     /// Nothing here is escaped and nothing here needs to be: the value is
@@ -113,6 +162,7 @@ impl CsrfToken {
     /// back. The token as it is when the OS has no randomness to give,
     /// which the check accepts as well.
     pub fn masked(&self) -> String {
+        self.hand_out();
         mask(&self.value).unwrap_or_else(|| self.value.clone())
     }
 
@@ -125,11 +175,16 @@ impl CsrfToken {
     /// A form that already carries the field is left alone. A GET form
     /// gets nothing: it does not need the token and would leak it into a
     /// URL.
+    ///
+    /// Marks the response as one for this visitor only when it stamped a
+    /// form, and not for markup with no form that posts.
     pub fn stamp_forms(&self, html: &str) -> String {
-        let field = self.hidden_field();
+        // Made at the first form that needs it: making it marks the token
+        // as handed out.
+        let mut field: Option<String> = None;
         let marker = format!(r#"name="{}""#, self.field);
         let lower = html.to_ascii_lowercase();
-        let mut out = String::with_capacity(html.len() + field.len() * 2);
+        let mut out = String::with_capacity(html.len() + 256);
         let mut at = 0;
         while let Some(found) = lower[at..].find("<form") {
             let open = at + found;
@@ -142,7 +197,7 @@ impl CsrfToken {
             let body = &rest[..rest.find("</form").unwrap_or(rest.len())];
             out.push_str(&html[at..close]);
             if posts && !body.contains(&marker.to_ascii_lowercase()) {
-                out.push_str(&field);
+                out.push_str(field.get_or_insert_with(|| self.hidden_field()));
             }
             at = close;
         }
@@ -491,6 +546,7 @@ impl RequestHook for Hook {
             field: self.config.field.clone(),
             header: self.config.header.clone(),
             fresh: held.is_none(),
+            handed_out: Arc::default(),
         });
 
         if safe(request.method()) || self.exempt(request.uri().path()) {
@@ -542,6 +598,12 @@ impl ResponseHook for Hook {
         // shared cache that served it to the next visitor would hand out
         // somebody else's.
         crate::add_vary(&mut head.headers, "Cookie");
+        if token.was_handed_out() {
+            // `Vary: Cookie` does not keep this page from the next visitor
+            // who also has no cookie yet. `private` does, here and in the
+            // route cache, which judges it after every hook.
+            keep_private(&mut head.headers);
+        }
         if !token.fresh {
             // The client already has it. Setting it again on every
             // response would reset the cookie under a second tab that
@@ -569,6 +631,47 @@ impl ResponseHook for Hook {
         head.headers.append(http::header::SET_COOKIE, value);
         Ok(())
     }
+}
+
+/// Makes `Cache-Control` say `private`, so no shared cache keeps the
+/// response. A `no-store` or a plain `private` already there is enough
+/// and stays. `public` and `s-maxage` say the opposite, and a `private`
+/// that names fields keeps the rest shareable, so those go; every other
+/// directive (`max-age`, `must-revalidate`) stays.
+fn keep_private(headers: &mut http::HeaderMap) {
+    let directives: Vec<String> = headers
+        .get_all(http::header::CACHE_CONTROL)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .map(|directive| directive.trim().to_string())
+        .filter(|directive| !directive.is_empty())
+        .collect();
+    let name = |directive: &str| {
+        directive
+            .split('=')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase()
+    };
+    if directives
+        .iter()
+        .any(|d| d.eq_ignore_ascii_case("private") || name(d) == "no-store")
+    {
+        return;
+    }
+    let kept = directives
+        .iter()
+        .filter(|d| !matches!(name(d).as_str(), "public" | "s-maxage" | "private"))
+        .map(String::as_str);
+    let value = std::iter::once("private")
+        .chain(kept)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let value =
+        http::HeaderValue::from_str(&value).unwrap_or(http::HeaderValue::from_static("private"));
+    headers.insert(http::header::CACHE_CONTROL, value);
 }
 
 /// The verbs that change nothing, so nothing has to be proved to use one.
@@ -728,6 +831,7 @@ mod tests {
             field: "_csrf_token".into(),
             header: None,
             fresh: false,
+            handed_out: Arc::default(),
         }
     }
 
@@ -774,6 +878,7 @@ mod tests {
             field: "_csrf_token".into(),
             header: None,
             fresh: false,
+            handed_out: Arc::default(),
         };
         let (one, two) = (csrf.masked(), csrf.masked());
         assert_ne!(one, two, "a fixed secret in a compressed page leaks");
@@ -1120,6 +1225,72 @@ mod tests {
             .and_then(|rest| rest.strip_suffix(r#"">"#))
             .expect("the hidden input");
         assert_eq!(unmask(sent), token.value);
+    }
+
+    /// The `Cache-Control` the response hook leaves, over a response that
+    /// said `before`.
+    fn cache_control(
+        hook: &Hook,
+        state: &mut RequestState,
+        before: Option<&str>,
+    ) -> Option<String> {
+        let (mut head, _) = Response::new(Body::from(Vec::new())).into_parts();
+        if let Some(before) = before {
+            head.headers
+                .insert(http::header::CACHE_CONTROL, before.parse().unwrap());
+        }
+        hook.on_headers(
+            &request(http::Method::GET, "/", &[], ""),
+            &mut head,
+            BodyShape::Buffered { len: 0 },
+            state,
+        )
+        .expect("the hook answers");
+        head.headers
+            .get(http::header::CACHE_CONTROL)
+            .map(|v| v.to_str().unwrap().to_string())
+    }
+
+    #[test]
+    fn a_response_whose_page_read_the_token_is_private_and_another_is_not() {
+        let hook = hook();
+        let page = |read: fn(&CsrfToken)| {
+            let (_, mut state) = run(&hook, request(http::Method::GET, "/form", &[], ""));
+            read(state.get::<CsrfToken>().expect("a token"));
+            cache_control(&hook, &mut state, None)
+        };
+        assert_eq!(page(|_| {}), None, "a page with no form stays cacheable");
+        assert_eq!(page(|t| drop(t.stamp_forms("<p>no form</p>"))), None);
+        assert_eq!(
+            page(|t| drop(t.stamp_forms(r#"<form method="get"></form>"#))),
+            None
+        );
+        let private = Some("private".to_string());
+        assert_eq!(page(|t| drop(t.hidden_field())), private);
+        assert_eq!(page(|t| drop(t.meta_tag())), private);
+        assert_eq!(page(|t| drop(t.masked())), private);
+        assert_eq!(page(|t| drop(t.value().to_string())), private);
+        assert_eq!(
+            page(|t| drop(t.stamp_forms(r#"<form method="post"></form>"#))),
+            private
+        );
+    }
+
+    #[test]
+    fn private_replaces_what_says_shared_and_keeps_the_rest() {
+        let hook = hook();
+        let mark = |before: &str| {
+            let (_, mut state) = run(&hook, request(http::Method::GET, "/", &[], ""));
+            state.get::<CsrfToken>().unwrap().hidden_field();
+            cache_control(&hook, &mut state, Some(before)).unwrap()
+        };
+        assert_eq!(
+            mark("public, max-age=60, s-maxage=600"),
+            "private, max-age=60"
+        );
+        assert_eq!(mark("private=\"set-cookie\""), "private");
+        assert_eq!(mark("no-store"), "no-store");
+        assert_eq!(mark("Private, max-age=0"), "Private, max-age=0");
     }
 
     /// Every `Set-Cookie` the response hook writes for this request.

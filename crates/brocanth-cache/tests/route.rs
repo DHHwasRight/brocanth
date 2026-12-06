@@ -36,6 +36,15 @@ impl Map {
         self.0.lock().unwrap().len()
     }
 
+    fn values(&self) -> Vec<Vec<u8>> {
+        self.0
+            .lock()
+            .unwrap()
+            .values()
+            .map(|(value, _)| value.clone())
+            .collect()
+    }
+
     fn tags(&self) -> Vec<String> {
         let mut all: Vec<String> = self
             .0
@@ -602,4 +611,160 @@ async fn two_locales_of_one_page_are_two_entries() {
     assert_eq!(handler.runs(), 2);
     // The route tag is the page's: one invalidation drops every locale.
     assert_eq!(map.tags(), ["route:/about", "route:/about"]);
+}
+
+// ---------------------------------------------------------------------------
+// Behind the CSRF hook (docs/i18n-urls.md O2)
+// ---------------------------------------------------------------------------
+
+/// Like [`serve`], for a handler that reads what the request hooks wrote.
+async fn serve_reading<E, H: HookFamilies>(
+    app: &App<E, H>,
+    request: Request,
+    handler: &Handler,
+    respond: impl FnOnce(&RequestState) -> Response,
+) -> Response {
+    let mut request = request;
+    let mut state = RequestState::new();
+    let outcome = match app.begin_async(&mut request, &mut state).await {
+        Begin::Dispatch => {
+            *handler.runs.lock().unwrap() += 1;
+            Ok(respond(&state))
+        }
+        Begin::Answered(outcome) => outcome,
+    };
+    app.finish(&mut request, &mut state, outcome)
+}
+
+/// The CSRF cookie the response sets, as `name=value`.
+fn csrf_cookie(response: &Response) -> String {
+    let set = response
+        .headers()
+        .get("set-cookie")
+        .expect("a first visit is handed a CSRF cookie")
+        .to_str()
+        .unwrap();
+    set.split(';').next().unwrap().to_string()
+}
+
+/// The value of the hidden field in a page.
+fn csrf_field(response: &Response) -> String {
+    let body = std::str::from_utf8(response.body().buffered().unwrap()).unwrap();
+    let rest = body
+        .split(r#"name="_csrf_token" value=""#)
+        .nth(1)
+        .expect("the page holds the hidden field");
+    rest.split('"').next().unwrap().to_string()
+}
+
+fn post_form(cookie: &str, field: &str) -> Request {
+    http::Request::builder()
+        .method("POST")
+        .uri("/form")
+        .header("cookie", cookie)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(format!("_csrf_token={field}").into_bytes())
+        .unwrap()
+}
+
+fn csrf_app(map: &Arc<Map>) -> App<impl Sized, impl HookFamilies> {
+    use brocanth_middleware::{Csrf, CsrfConfig};
+    AppBuilder::new()
+        .plugin_hooking(Csrf::new(CsrfConfig::default()))
+        .plugin_hooking(RouteCache::new(
+            RouteCacheConfig::new(map.clone())
+                .rule(RouteRule::path("/form", MINUTE))
+                .rule(RouteRule::path("/", MINUTE)),
+        ))
+        .build()
+        .expect("an application")
+}
+
+/// A page with a form, as a generated page writes one.
+fn form_page(state: &RequestState) -> Response {
+    let field = state
+        .get::<brocanth_middleware::CsrfToken>()
+        .map(brocanth_middleware::CsrfToken::hidden_field)
+        .unwrap_or_default();
+    page(&format!(
+        r#"<form method="post">{field}<button>Go</button></form>"#
+    ))
+}
+
+/// Visitor A's page must never reach visitor B: it holds A's token, and B
+/// could then forge a post that A's browser sends with A's cookie.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_with_a_csrf_form_is_never_served_to_another_visitor() {
+    let map = Arc::new(Map::default());
+    let app = csrf_app(&map);
+    let handler = Handler::default();
+
+    let a = serve_reading(&app, get("/form"), &handler, form_page).await;
+    let a_cookie = csrf_cookie(&a);
+    settle().await;
+    assert_eq!(
+        map.len(),
+        0,
+        "a page that holds a visitor's token was stored"
+    );
+
+    let b = serve_reading(&app, get("/form"), &handler, form_page).await;
+    assert_eq!(handler.runs(), 2, "visitor B was served visitor A's page");
+    assert_ne!(status(&b), Some("hit"));
+    let b_cookie = csrf_cookie(&b);
+    assert_ne!(a_cookie, b_cookie);
+    let b_field = csrf_field(&b);
+
+    // B's own form posts with B's cookie...
+    let ok = serve_reading(&app, post_form(&b_cookie, &b_field), &handler, |_| {
+        page("saved")
+    })
+    .await;
+    assert_eq!(ok.status(), http::StatusCode::OK, "B's form does not post");
+    // ...and the token on B's page is not A's.
+    let forged = serve_reading(&app, post_form(&a_cookie, &b_field), &handler, |_| {
+        page("forged")
+    })
+    .await;
+    assert_eq!(
+        forged.status(),
+        http::StatusCode::FORBIDDEN,
+        "B's page carries A's token"
+    );
+
+    // A shared cache in front of the application must not keep it either.
+    for response in [&a, &b] {
+        let cc = header_values(response, "cache-control");
+        assert!(cc.iter().any(|v| v.contains("private")), "{cc:?}");
+    }
+}
+
+/// A page with no form still caches with the CSRF hook on, and the stored
+/// copy holds no visitor's cookie: a hit carries the new visitor's own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_without_a_form_caches_and_a_hit_carries_no_other_visitors_cookie() {
+    let map = Arc::new(Map::default());
+    let app = csrf_app(&map);
+    let handler = Handler::default();
+
+    let a = serve_reading(&app, get("/"), &handler, |_| page("hello")).await;
+    let a_cookie = csrf_cookie(&a);
+    assert_eq!(status(&a), Some("miss"));
+    stored(&map, 1).await;
+    for value in map.values() {
+        let text = String::from_utf8_lossy(&value).to_ascii_lowercase();
+        assert!(
+            !text.contains("set-cookie"),
+            "the stored copy holds a cookie"
+        );
+        assert!(!text.contains("csrf"), "the stored copy holds a token");
+    }
+
+    let b = serve_reading(&app, get("/"), &handler, |_| page("wrong")).await;
+    assert_eq!(status(&b), Some("hit"));
+    assert_eq!(b.body().buffered(), Some(&b"hello"[..]));
+    let b_cookie = csrf_cookie(&b);
+    assert_ne!(a_cookie, b_cookie, "the hit handed B visitor A's cookie");
+    assert_eq!(b.headers().get_all("set-cookie").iter().count(), 1);
+    assert_eq!(handler.runs(), 1);
 }

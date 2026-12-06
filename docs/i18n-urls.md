@@ -583,6 +583,10 @@ Open items found while building:
 - **O2. The same order hides other late headers from the store.** The
   CSRF `mint` hook (`Guard`) adds `Vary: Cookie` and a token cookie after
   the store ran, so a page with a CSRF form can be stored with one
-  visitor's token in its body. The route cache's module doc and
-  `docs/cache.md` now say that the store sees the handler's head. The fix
-  belongs with O1 and is outside this design.
+  visitor's token in its body. *Fixed 2026-12-06* (`docs/cache.md` §2,
+  decision C1): the route cache writes its copy in `after_dispatch` and
+  refuses a response that any hook marked `Cache-Control: private` or
+  `no-store`; the CSRF hook marks a page that read the token. A test
+  proved the leak before the fix. The fix judges `Cache-Control` only,
+  not a later `Vary`, so O1 stays open: the i18n hook's `Vary` is still
+  not judged.

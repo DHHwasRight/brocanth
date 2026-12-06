@@ -2,8 +2,9 @@
 //! running the handler.
 //!
 //! A plugin with two hooks. The request hook looks the response up and
-//! answers with it on a hit. The response hook stores what the handler
-//! produced, when it is safe to store.
+//! answers with it on a hit. The response hook takes a copy of what the
+//! handler produced, and the request hook's `after_dispatch` stores that
+//! copy when the finished response says it is safe to store.
 //!
 //! ```no_run
 //! # use std::sync::Arc;
@@ -40,8 +41,13 @@
 //! * the status is `200`;
 //! * the body is buffered. A stream is never stored: there is no body in hand
 //!   to store;
-//! * the response sets no cookie;
-//! * the response's `Cache-Control` does not say `no-store` or `private`;
+//! * the handler's response sets no cookie;
+//! * the response's `Cache-Control` does not say `no-store` or `private`,
+//!   as the handler wrote it **and** as it leaves after every hook (see
+//!   [Order](#order)). The CSRF hook says `private` on a page that holds a
+//!   token;
+//! * the final status is `200` (or the `304` that conditional GET made of
+//!   it): a response hook that failed leaves a `500`;
 //! * the response's `Vary`, as the handler wrote it (see [Order](#order)),
 //!   names only headers that are in the key: the host and the rule's
 //!   [`vary`](RouteRule::vary) headers. `Vary: *` and, for example,
@@ -89,10 +95,22 @@
 //! another. On a hit those hooks run again over the stored body, so the
 //! store must hold the handler's own bytes.
 //!
-//! The same order means the store judges the head the handler wrote: a
-//! header a hook in a later phase adds on the way out (the `i18n` hook's
-//! `Vary`, a cookie from `Guard` or `Identify`) is not there yet, and the
-//! store does not refuse the response for it.
+//! So the store takes its copy there: the handler's head and bytes, before
+//! any hook adds to them. A header that a hook in a later phase adds on
+//! the way out (the CSRF cookie, compression's `Vary`) is never in the
+//! copy, and on a hit the hook adds its own for the new visitor. A cached
+//! page cannot carry one visitor's `Set-Cookie` to another.
+//!
+//! What a later hook knows about the handler's page is another matter.
+//! The CSRF hook knows that the page holds this visitor's token, and the
+//! store cannot see that from the handler's head. So the copy is written
+//! only in `after_dispatch`, once the response is final, and only when no
+//! hook has said `Cache-Control: private` or `no-store` by then. That is
+//! the one signal a later hook gives the store: a page for one visitor
+//! only. A later `Vary` is not judged there: a hook's `Vary` most often
+//! names a header the hook itself sets again on a hit (`Origin`,
+//! `Accept-Encoding`), not a difference in the stored bytes. See
+//! `docs/cache.md` §2, decision C1.
 //!
 //! # What it does about failure
 //!
@@ -139,6 +157,10 @@ use crate::tag::Tag;
 pub const TAGS_HEADER: &str = "brocanth-cache-tags";
 
 /// The response header that says what the route cache did: `hit` or `miss`.
+///
+/// `miss` is set when the store takes its copy. A later hook that says
+/// `Cache-Control: private` still stops the write, so a `miss` is not
+/// always stored.
 pub const STATUS_HEADER: &str = "brocanth-cache";
 
 /// The default namespace for stored responses.
@@ -391,8 +413,9 @@ impl HookSource for RouteCache {
 
     fn install_hooks(&self, registrar: &mut HookRegistrar<'_>) -> Result<(), PluginError> {
         // `Cache` both ways: the lookup runs after every guard, and on the
-        // way out the store sees the handler's page before any other phase
-        // writes into it.
+        // way out the store copies the handler's page before any other
+        // phase writes into it. The lookup's `after_dispatch` writes the
+        // copy once every hook has had its say.
         registrar.request_async(
             "lookup",
             Phase::Cache,
@@ -415,6 +438,9 @@ struct Pending {
     ttl: Duration,
     tags: Vec<Tag>,
     vary: Vec<HeaderName>,
+    /// The handler's response in its stored form, once the store hook has
+    /// taken it. `after_dispatch` writes it, or drops it.
+    copy: Option<Vec<u8>>,
 }
 
 /// One running store. Gives its place back when the store ends.
@@ -603,9 +629,46 @@ impl AsyncRequestHook for Lookup {
                 ttl: rule.ttl,
                 tags,
                 vary: rule.vary.clone(),
+                copy: None,
             });
             Ok(Flow::Continue)
         })
+    }
+
+    /// Writes the copy the store hook took, when the finished response
+    /// still allows it. Here and not in the store hook, because a hook in
+    /// a later phase may have said by now that the page is for one visitor
+    /// only (see [Order](self#order)).
+    fn after_dispatch(&self, _request: &Request, response: &Response, state: &mut RequestState) {
+        let Some(Pending {
+            key,
+            ttl,
+            tags,
+            copy: Some(value),
+            ..
+        }) = state.take::<Pending>()
+        else {
+            return;
+        };
+        if !committable(response.status(), response.headers()) {
+            return;
+        }
+        let inner = &self.0;
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        // Every place taken: this response is not stored, rather than one
+        // more task holding one more copy of a response.
+        let Some(slot) = StoreSlot::take(&inner.pending_stores, inner.max_pending_stores) else {
+            return;
+        };
+        let cache = inner.cache.clone();
+        runtime.spawn(async move {
+            let _slot = slot;
+            // Best effort: the response has already gone, and a failed store
+            // is a later miss.
+            let _ = cache.set_tagged(&key, &value, ttl, &tags).await;
+        });
     }
 }
 
@@ -615,8 +678,9 @@ impl AsyncRequestHook for Lookup {
 
 struct Store(Arc<Inner>);
 
-/// Whether a response may be stored, judged on its head alone. `vary` is
-/// the rule's: the request headers the key holds besides the host.
+/// Whether the handler's response may be copied, judged on its head alone.
+/// `vary` is the rule's: the request headers the key holds besides the
+/// host.
 fn storable(head: &ResponseHead, vary: &[HeaderName]) -> bool {
     if head.status != http::StatusCode::OK {
         return false;
@@ -627,8 +691,24 @@ fn storable(head: &ResponseHead, vary: &[HeaderName]) -> bool {
     if !vary_is_in_the_key(&head.headers, vary) {
         return false;
     }
-    !head
-        .headers
+    !for_one_visitor(&head.headers)
+}
+
+/// Whether the copy may be written, judged on the response as it left,
+/// after every hook. The handler's head already passed [`storable`]; what
+/// is left to judge is what a later hook added.
+fn committable(status: http::StatusCode, headers: &HeaderMap) -> bool {
+    // A 304 is conditional GET answering the client that has the page;
+    // the copy holds the 200 the handler wrote. A 500 is a hook that
+    // failed after the copy was taken.
+    (status == http::StatusCode::OK || status == http::StatusCode::NOT_MODIFIED)
+        && !for_one_visitor(headers)
+}
+
+/// Whether `Cache-Control` says `no-store` or `private`, in any form: a
+/// `private` that names fields is read as `private` for the whole response.
+fn for_one_visitor(headers: &HeaderMap) -> bool {
+    headers
         .get_all(http::header::CACHE_CONTROL)
         .iter()
         .filter_map(|v| v.to_str().ok())
@@ -711,30 +791,20 @@ impl ResponseHook for Store {
         body: &mut Vec<u8>,
         state: &mut RequestState,
     ) -> Result<(), PluginError> {
-        let Some(pending) = state.take::<Pending>() else {
-            return Ok(());
-        };
-        let value = encode(&head.headers, body);
-        if value.len() > self.0.cache.max_value_bytes() {
+        // The copy is taken here, before a later hook rewrites the body or
+        // adds a header for this visitor. It is written, or dropped, in the
+        // lookup's `after_dispatch`.
+        if state.get::<Pending>().is_none() {
             return Ok(());
         }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        let value = encode(&head.headers, body);
+        if value.len() > self.0.cache.max_value_bytes() {
+            state.take::<Pending>();
             return Ok(());
-        };
-        // Every place taken: this response is not stored, rather than one
-        // more task holding one more copy of a response.
-        let Some(slot) = StoreSlot::take(&self.0.pending_stores, self.0.max_pending_stores) else {
-            return Ok(());
-        };
-        let cache = self.0.cache.clone();
-        runtime.spawn(async move {
-            let _slot = slot;
-            // Best effort: the response has already gone, and a failed store
-            // is a later miss.
-            let _ = cache
-                .set_tagged(&pending.key, &value, pending.ttl, &pending.tags)
-                .await;
-        });
+        }
+        if let Some(pending) = state.get_mut::<Pending>() {
+            pending.copy = Some(value);
+        }
         Ok(())
     }
 }
@@ -999,6 +1069,33 @@ mod tests {
         assert!(!storable(
             &head(200, &[("cache-control", "max-age=0, Private")]),
             &[]
+        ));
+    }
+
+    #[test]
+    fn a_hook_that_says_private_or_fails_after_the_copy_stops_the_write() {
+        let ok = http::StatusCode::OK;
+        assert!(committable(ok, &head(200, &[]).headers));
+        assert!(committable(
+            http::StatusCode::NOT_MODIFIED,
+            &head(304, &[]).headers
+        ));
+        // A hook's own `Vary` and cookie are not in the copy.
+        assert!(committable(
+            ok,
+            &head(200, &[("vary", "Cookie"), ("set-cookie", "a=b")]).headers
+        ));
+        assert!(!committable(
+            ok,
+            &head(200, &[("cache-control", "private")]).headers
+        ));
+        assert!(!committable(
+            ok,
+            &head(200, &[("cache-control", "max-age=0, no-store")]).headers
+        ));
+        assert!(!committable(
+            http::StatusCode::INTERNAL_SERVER_ERROR,
+            &head(500, &[]).headers
         ));
     }
 

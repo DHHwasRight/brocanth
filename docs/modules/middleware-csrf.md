@@ -33,7 +33,7 @@ An option is set at build time in `src/modules/middleware_csrf.rs`. A setting is
 | Contributes | `AgentsSection` `middleware-csrf`: every form carries the CSRF token |
 | Collects | none |
 | Exports | none |
-| Hooks | `check` (Guard, required): refuse an unsafe request that does not send the token back; `mint` (Guard, required): set the token cookie on a response |
+| Hooks | `check` (Guard, required): refuse an unsafe request that does not send the token back; `mint` (Guard, required): set the token cookie on a response, and mark a page that holds the token `Cache-Control: private` |
 | Options (build time) | none |
 | Settings (run time) | `[csrf]`: `cookie`, `field`, `header`, `exempt`, `secure` |
 <!-- end generated: capabilities -->

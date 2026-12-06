@@ -45,7 +45,9 @@ migration must paste the two new statements too.
 
 `brocanth_cache::route::RouteCache` is a plugin with two hooks. The request
 hook (`AsyncRequestHook`) answers a hit without running the handler. The
-response hook stores the handler's response when it is safe.
+response hook takes a copy of the handler's response, and the request
+hook's `after_dispatch` writes that copy when the finished response says
+it is safe (decision C1 below).
 
 ```rust
 let routes = RouteCacheConfig::new(cache.clone())
@@ -65,11 +67,11 @@ A response is stored only when every one of these is true:
 |---|---|
 | `GET`, and a rule matches the path (first rule wins) | nothing else is safe to replay |
 | no `Authorization`, no session cookie, unless `allow_authenticated()` | one user's page must not go to another |
-| status `200` | errors and redirects are not pages |
+| status `200`, and still `200` (or a `304` from conditional GET) when the response leaves | errors and redirects are not pages; a hook that failed leaves a `500` |
 | buffered body | a stream has no body to store |
-| no `Set-Cookie` | a cookie is for one client |
-| `Cache-Control` has no `no-store` or `private` | the handler's opt-out |
-| `Vary`, as the handler wrote it, names only the host and the rule's `vary` headers | `Vary: Cookie` or `*` differs between requests that share a key. The store runs first on the way out, so a `Vary` or a cookie that a later hook adds (i18n, CSRF) is not seen |
+| no `Set-Cookie` from the handler | a cookie is for one client. A cookie a later hook adds is never in the copy, and on a hit that hook sets the new visitor's own |
+| `Cache-Control` has no `no-store` or `private`, from the handler **or from any later hook** | the opt-out. The CSRF hook says `private` on a page that holds a token |
+| `Vary`, as the handler wrote it, names only the host and the rule's `vary` headers | `Vary: Cookie` or `*` differs between requests that share a key. A `Vary` that a later hook adds is not judged (decision C1): see open item O1 in `docs/i18n-urls.md` |
 | fits under `max_value_bytes` | the cap is an error elsewhere, a skip here |
 
 * **Key:** `GET`, path, query (unless `ignore_query()`; only the named
@@ -85,6 +87,8 @@ A response is stored only when every one of these is true:
   the handler sets in the `brocanth-cache-tags` response header. The hook
   removes that header from every response.
 * **`brocanth-cache: hit | miss`** on each response the cache looked at.
+  `miss` is set when the copy is taken; a later hook's `private` can
+  still stop the write, so a `miss` page is not always stored.
 * **Order:** declare the plugin so its response hook runs before any hook
   that rewrites the body (compression, `ETag`). On a hit those hooks run
   again over the stored body.
@@ -95,6 +99,66 @@ A response is stored only when every one of these is true:
   most 64 stores run at once (`max_pending_stores`); past that, a response
   is served and not stored.
 * **No single flight.** Concurrent misses on one path all run the handler.
+
+### Decision C1: the store commits after the response is final
+
+*2026-12-06. Fixes open item O2 of `docs/i18n-urls.md`.*
+
+**The bug.** Response hooks run `Cache` first, so the store judged the
+handler's head before the CSRF hook (`Guard`) ran. A page with a CSRF
+form holds the visitor's token in its body, masked. The mask is no
+secret: the pad is in the page. So visitor A's form page was stored, and
+visitor B got it from the cache. B's own form then failed (A's token, B's
+cookie), and B could forge a post that A's browser sends with A's cookie.
+A test in `crates/brocanth-cache/tests/route.rs` proved both before the
+fix.
+
+**The fix.** Two parts, each general.
+
+1. The route cache takes its copy in `Phase::Cache`, as before: the
+   handler's head and bytes, before a hook rewrites the body or adds a
+   header for this visitor. It writes the copy in the lookup's
+   `after_dispatch`, after every response hook, and only when the final
+   response has status `200` (or `304`) and its `Cache-Control` says
+   neither `private` nor `no-store`. So any hook, in any phase, can keep a
+   page out of the route cache with the header that HTTP already has for
+   it.
+2. The CSRF hook says `Cache-Control: private` on a response whose page
+   read the token (`hidden_field`, `masked`, `meta_tag`, `stamp_forms`
+   when it stamped a form, `value`). A page that did not read it stays
+   cacheable, so a project with CSRF on still caches its other pages.
+
+The reverse leak, A's `Set-Cookie` on B's hit, never happened and is now
+tested: the copy is taken before the CSRF hook sets its cookie, and on a
+hit the hook sets B's own.
+
+**Rejected.**
+
+- *Judge every header at the end (`Set-Cookie`, `Vary`, `Cache-Control`).*
+  A hook's `Set-Cookie` or `Vary` most often describes a header the hook
+  sets again on every hit: the CSRF cookie on a first visit, CORS's
+  `Vary: Origin`, compression's `Vary: Accept-Encoding`. Refusing those
+  would stop the route cache in every project with CSRF or compression
+  on, and would protect nothing: none of them is in the copy. RFC 9111
+  §7.3 agrees that `Set-Cookie` alone does not stop a cache; `private`
+  and `no-store` (§5.2.2.5, §5.2.2.7) do.
+- *Move the whole store to the end of the chain.* The copy must be the
+  handler's bytes: the flash message, the analytics tag and compression
+  rewrite the body on the way out, and on a hit they run again.
+- *Put the CSRF response hook before the store.* Only a hook in
+  `Phase::Cache` runs before the store on the way out, and ordering CSRF
+  there means naming `route_cache`, the coupling that phases exist to
+  remove (ADR 10). It would also fix CSRF alone.
+- *Special-case the CSRF token in the cache.* The cache would know about
+  one plugin, and the next hook that hands a page per-visitor data would
+  leak again.
+- *A token per page that is not the cookie's (a per-request token).*
+  With a double-submit cookie the field must match the cookie, so a
+  cached page with any fixed token fails for every other visitor. A
+  synchroniser token needs a per-session secret that the scaffolded
+  session does not have (`docs/middleware.md` §5). Filling the field
+  from the cookie with a script on a cached page would work, but it puts
+  a script on every form and breaks forms without JavaScript.
 
 ## 3. Fragments
 

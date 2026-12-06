@@ -248,7 +248,7 @@
       "phase": "Guard",
       "required": true,
       "on": true,
-      "what": "set the token cookie on a response"
+      "what": "set the token cookie on a response, and mark a page that holds the token `Cache-Control: private`"
     }
   ],
   "settings": [

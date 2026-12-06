@@ -216,7 +216,7 @@ impl Module for Csrf {
         )
         .hook(
             "mint",
-            "set the token cookie on a response",
+            "set the token cookie on a response, and mark a page that holds the token `Cache-Control: private`",
             Hook::required().phase(brocanth_scaffold::Phase::Guard),
         )
         .absent(
@@ -305,6 +305,11 @@ const CSRF_AGENTS: &str = "\n\
     write `token.hidden_field()` inside the `<form>`. For HTML this\n\
     project did not template, `token.stamp_forms(html)` adds the field to\n\
     every posting form; the admin uses it.\n\
+    \n\
+    A page that writes the token holds this visitor's secret. The hook\n\
+    then sends it with `Cache-Control: private`, so the route cache and\n\
+    a CDN do not serve it to another visitor. Do not remove that header\n\
+    or add `public` to such a page.\n\
     \n\
     A 403 from this hook is a form that lost its token, or a caller that\n\
     is not a browser. Add that path to `exempt`; do not remove the\n\

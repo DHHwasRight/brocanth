@@ -163,6 +163,22 @@ posting to it, not by reading. The dp-swap gap G2 is closed: `dp::SCRIPT`
 sends the token in the `x-csrf-token` header this hook reads, from
 `CsrfToken::meta_tag`. See `src/dp.rs`.
 
+**A page that holds the token is for one visitor.** The mask stops a
+compression side channel. It does not stop somebody who holds the page:
+the pad is in the page. So a page with the field, served to a second
+visitor from a cache, gives that visitor the first one's token, and a
+forged post then passes with the first visitor's cookie. Each
+`CsrfToken` method that hands the token out (`hidden_field`, `masked`,
+`meta_tag`, `stamp_forms` when it stamped a form, `value`) marks the
+response, and the response hook then says `Cache-Control: private`. The
+route cache refuses that response, because it judges `Cache-Control`
+after every hook (`docs/cache.md` §2, decision C1), and so does a shared
+cache in front of the application. A page that never read the token
+stays cacheable. The field `CsrfToken::value` is private for that
+reason: reading it goes through `value()`, which marks the response. A
+hook in `Identify` that writes the token on the way out runs after the
+mark is read, so it says `private` itself.
+
 ## 6. Security headers
 
 `brocanth_middleware::SecurityHeaders` is a `ResponseHook`. It sets six

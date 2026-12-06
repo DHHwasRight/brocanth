@@ -3518,7 +3518,8 @@ pub const MODULE: Module = Module { ..Module::DEFAULT };
 //! No field turns these hooks off, because the module needs them:
 //! - `csrf.check`: refuse an unsafe request that does not send the token
 //!   back.
-//! - `csrf.mint`: set the token cookie on a response.
+//! - `csrf.mint`: set the token cookie on a response, and mark a page that
+//!   holds the token `Cache-Control: private`.
 
 // `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
 #[allow(unused_imports)]
@@ -7313,6 +7314,11 @@ write `token.hidden_field()` inside the `<form>`. For HTML this
 project did not template, `token.stamp_forms(html)` adds the field to
 every posting form; the admin uses it.
 
+A page that writes the token holds this visitor's secret. The hook
+then sends it with `Cache-Control: private`, so the route cache and
+a CDN do not serve it to another visitor. Do not remove that header
+or add `public` to such a page.
+
 A 403 from this hook is a form that lost its token, or a caller that
 is not a browser. Add that path to `exempt`; do not remove the
 registration.
@@ -7410,7 +7416,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 69219fca2d29f7d5 -->
+<!-- brocanth-digest: 589bf3039b73fe68 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -7541,7 +7547,7 @@ generator = "0.1.0"
 "src/modules/input.rs" = { hash = "af3f314e83a52b15", by = ["input"] }
 "src/modules/mail.rs" = { hash = "f7f47c80531f38d0", by = ["mail"] }
 "src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
-"src/modules/middleware_csrf.rs" = { hash = "51b1f56883733659", by = ["middleware-csrf"] }
+"src/modules/middleware_csrf.rs" = { hash = "e89ae437d15b5e60", by = ["middleware-csrf"] }
 "src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
 "src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
 "src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
@@ -7575,4 +7581,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 8eaa536fd64f951e
+# brocanth-digest: 48e132511933629a
