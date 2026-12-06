@@ -70,9 +70,18 @@ config file cannot remove the entry. The `unprefixed` setting holds only
 the project's own prefixes. See [module-config.md](../module-config.md)
 §9 for the rule and the alternatives.
 
-`ctx.href("/about")` keeps the page's locale. With [`meta`](meta.md),
-every page lists its other locales with `hreflang`, and its canonical URL
-keeps the segment.
+`ctx.href("/about")` keeps the page's locale. It leaves alone a path that
+keeps no segment (an `unprefixed` prefix, a module's route, a file), a
+path that names a locale already and an absolute URL. With
+[`meta`](meta.md), every page lists its other locales with `hreflang`,
+and its canonical URL keeps the segment.
+
+A handler's redirect to a bare path (`303` to `/users/7`) leaves with the
+locale's segment (`/fr/users/7`), so it costs no second redirect. A page
+under a segment sends no `Vary: Accept-Language, Cookie`: its URL alone
+names the locale, so a shared cache and the route cache store one entry
+per URL. The redirect from a bare path drops the `?locale=` parameter
+that chose the locale. See [i18n-urls.md](../i18n-urls.md), phase 0.
 
 **Decision: a child of `i18n`, off by default.** It changes how that
 module's hook reads the locale and needs nothing else. A site may want one

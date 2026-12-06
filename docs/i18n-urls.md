@@ -1,8 +1,8 @@
 # Per-language URLs
 
 Status: **accepted** (2026-12-06): the owner took every recommendation in
-§9. Nothing below is built unless §2 says
-so. Code references are to `main` at `ddf45a7a`.
+§9. **Phase 0 is built** (2026-12-06, §10.1). Nothing else below is built
+unless §2 says so. Code references are to `main` at `ddf45a7a`.
 
 This design takes the per-language URLs that exist today (the
 `i18n-routing` module, §2) to a second version. Version 1 gave a page one
@@ -10,8 +10,9 @@ URL per locale. It left four things open: a link can lose its locale, the
 route table does not know which routes have a locale, a cache cannot store
 a localized page, and three modules (meta's `lang`, dp-swap partials, the
 static export) do not follow the prefix. This document closes the first
-three and decides the fourth. The decisions number U1 to U17. The owner
-questions are in §9, the phases in §10.
+three and decides the fourth. The decisions number U1 to U19; U18 and
+U19 were added when phase 0 met the code. The owner questions are in §9,
+the phases in §10.
 
 ## 1. Goals and non-goals
 
@@ -87,7 +88,7 @@ What version 1 leaves open, found by reading the code:
    writes `to` unchanged.
 2. **`href` ignores `unprefixed`.** `PathLocale::href("/admin")` gives
    `/fr/admin`. The hook then takes the segment off, so the admin answers,
-   at a second URL.
+   at a second URL. *Fixed in phase 0 (U6).*
 3. **The route table does not know about locales.** Whether a route has a
    segment is a prefix list read at run time. A page that a developer puts
    under `/api` in `src/pages` loses its locale with no message.
@@ -99,6 +100,12 @@ What version 1 leaves open, found by reading the code:
    hook took the segment off. If the `Vary` went away alone, `/fr/about`
    and `/en/about` would share one entry. The two changes must ship
    together (U9, U10).
+   *Corrected in phase 0 (U19):* the `Vary` never kept it safe. Response
+   hooks run `Cache` first, so the store judged the head before the
+   `Identify` hook added `Vary`. The route cache stored localized pages,
+   and `/fr/about` and `/en/about` shared one entry. A test proved it
+   before the fix. U10 is a fix of a live bug, not only a precondition of
+   U9.
 5. **dp-swap partials lose their layers.** `html!` fills a layout's
    `layout` parameter with `/users`. The script compares it with
    `location.pathname`, which is `/fr/users/7`, so a nested layout never
@@ -106,7 +113,8 @@ What version 1 leaves open, found by reading the code:
 6. **Without `meta`, `<html lang>` is `en`** on every page
    (`docs/i18n.md` §8, first item).
 7. **The redirect keeps `?locale=fr`** in the target, so `/about?locale=fr`
-   lands on `/fr/about?locale=fr`, a second URL for one page.
+   lands on `/fr/about?locale=fr`, a second URL for one page. *Fixed in
+   phase 0 (U16).*
 8. **Static export and per-language URLs conflict** (the module page). An
    exported site has one language.
 
@@ -149,6 +157,8 @@ takes no locale.
 | U14 | **No translated segments in this version.** | They double the URL surface to test, break the rule "the file path is the URL" that `AGENTS.md` teaches (`docs/llm-authoring.md`), and need a reverse map before dispatch. The search gain is small. U3 keeps one seam: every localized link goes through one emitted function. | A `[routes]` table in each catalog, checked by the build: the shape of a later version, if the owner asks (question 5). |
 | U15 | **No domain strategy in this version.** The design reserves `NegotiatorConfig::hosts` (a host to a tag) and `LocaleSegment` as the one place a URL gets its locale. | No user asks for it yet. It needs an absolute URL in every cross-locale link and a `base_url` per locale in `meta` and `sitemap`. The route cache keys on the host already (`route.rs:64`). | Build it now: cost with no user (question 6). |
 | U16 | **The redirect drops the query parameter that chose the locale.** `/about?locale=fr&page=2` goes to `/fr/about?page=2`. The cookie still records the choice. | One URL per page (§2 item 7). The parameter has done its work. | Keep it: a duplicate URL that a crawler can index. |
+| U18 | **Analytics counts the URL the client sent** (`ClientUri`): `/fr/pricing` and `/en/pricing` are two rows. An `exclude` entry matches the route, so `/admin` keeps every locale out. No hook order. Added 2026-12-06 in phase 0; replaces "pin the order and add a locale field" (§6). | The code made the old premise false: the count runs in `after_dispatch`, after every `before_dispatch`, so it always saw the bare path, whatever the order. One row per locale needs no new column, no migration of `brocanth_analytics_views` and no dependency on `brocanth-i18n`. It matches the beacon, which counts `location.pathname` (prefixed). | A `locale` column: a schema change and a migration in a phase meant to change no API. Pin the order: changes nothing. |
+| U19 | **The route cache keys on `ClientUri` because it must, today.** §2 item 4 was wrong: the store runs first on the way out (`Cache`, then `Guard`, `Identify`, `Encode`), so it never saw the i18n `Vary`. Added 2026-12-06 in phase 0. A page with no segment (i18n without `i18n-routing`, or a kept prefix) whose locale comes from the cookie or `Accept-Language` is still stored once for every locale: open item O1 (§10.1). | The fix the doc planned (U10) fixes the prefixed case. The other case needs the store to see what the hook decides on the way out, which is a new seam in the core and an owner decision. | Fix O1 in phase 0: it is not in the accepted design. |
 | U17 | **The static export writes one tree per offered locale** and a root `index.html` that links to each (question 7). The conflict with `static` goes. | The export runs each page through the hooks, so `/fr/about` renders French with no new code. The base path rewrite of ADR 4 already handles a prefix. A static host cannot negotiate, so the bare path is a plain chooser page, which is also a valid `x-default`. | Keep the conflict: a static site then has one language, as today. |
 
 ## 5. API sketches
@@ -357,12 +367,12 @@ routes that are not pages.
 | **auth `next`** | `next` holds a bare path. After sign-in, a 303 to it, then a 307. | U8 turns the 303 into the prefixed path. `next_path` (`crates/brocanth-auth/src/scaffold/screens.rs:455`) accepts a prefixed path already. |
 | **auth cookies with `Path=/account`** | Work, because the forms post to bare paths. | Rule written in `AGENTS.md` and `docs/modules/i18n-routing.md`: a cookie scoped to a page prefix only reaches bare-path requests. A module that scopes a cookie posts its forms to the bare path. A test in the `auth-screens` + `i18n-routing` shape checks the MFA step. |
 | **CSRF** | Checked on the stripped path; token cookie `Path=/`. | No change. A form may post to either path. |
-| **caching** | Every response varies on cookie and header; the route cache stores nothing localized. | U9 and U10. A prefixed page can be stored, keyed on `ClientUri`. A test proves `/fr/about` and `/en/about` are two entries. |
+| **caching** | Every response varies on cookie and header; the route cache stored localized pages under the bare path, one entry for every locale (U19). | Built in phase 0 (U9, U10). A prefixed page is stored, keyed on `ClientUri`. A test proves `/fr/about` and `/en/about` are two entries. An unprefixed localized page: O1. |
 | **conditional GET** | `Phase::Encode`, over the final body. | No change. An ETag is per URL. |
 | **storage-routes, OAuth, records API** | `MountRole::Machine`, unprefixed. | No change. |
 | **realtime** | Never redirected (socket or stream). | No change. |
 | **gtag** | Consent path kept unprefixed. | No change. |
-| **analytics** | Counts in `Phase::Identify`; the path it sees depends on hook order. | Phase 0 pins the order after `i18n.negotiate` and counts the bare path with the locale as a field, so one page is one row per locale. |
+| **analytics** | Counts in `after_dispatch`; it saw the bare path whatever the hook order, so the locales of a page were one row. | Built in phase 0 (U18): counts the path the client sent (`ClientUri`), so one page is one row per locale. An `exclude` entry names the route. |
 | **meta** | Canonical with segment, alternates, `lang`. | No change; U11 gives `lang` to projects without `meta`. |
 | **sitemap, robots** | One `<loc>` per locale. | U12 adds alternates. `robots.txt` stays a file. |
 | **content, feed, errors** | Read `PathLocale`. | Move to the typed helpers where they build a link to a page. A content link from Markdown keeps `ctx.href` (U6). |
@@ -490,7 +500,7 @@ Each with the recommendation first.
 
 | Phase | Work | Gate | Hours |
 |---|---|---|---|
-| 0 | Fixes with no API change: U6 (`href` respects `unprefixed`), U8 (`Location`), U9 with U10 (`ClientUri` in the core, the hook sets it, the route cache keys on it), U16 (drop the query parameter), analytics order. `docs/i18n.md` §8 updated. | `cargo nextest run -p brocanth-i18n -p brocanth-cache -p brocanth -p brocanth-analytics` green; a new cache test fails with U9 alone and passes with U10; goldens re-blessed and read. | 7-9 |
+| 0 (**built**, §10.1) | Fixes with no API change: U6 (`href` respects `unprefixed`), U8 (`Location`), U9 with U10 (`ClientUri` in the core, the hook sets it, the route cache keys on it), U16 (drop the query parameter), analytics (U18). `docs/i18n.md` §8 updated. | `cargo nextest run -p brocanth-i18n -p brocanth-cache -p brocanth -p brocanth-analytics` green; a new cache test fails with U9 alone and passes with U10; goldens re-blessed and read. | 7-9 |
 | 1 | Core and macros: `LocaleSegment`, `RouteHelper::localized`, the emitted form; `pages!` `localized` word, the `LOCALIZED` const, `LOCALIZED_TEMPLATES`; `routes!` `localized` and `unlocalized { }`; U7 check in the plugin. | Codegen and macro rows green; a trybuild-style test shows E0061 for a missing locale; `clippy -D warnings` clean. | 12-16 |
 | 2 | `brocanth-test`: `assert_links_resolve`, `alternates`. | Crate tests, including a page with a bare link that the assertion catches. | 3-4 |
 | 3 | Generated project: the module writes the impl, `Ctx::locale`, the `localized` word, the pages through helpers; `html!` fills `lang` (U11) and the prefixed `layout` (U13); the switcher; `AGENTS.md`; tests 3 to 9 of §8; the `i18n-routing-full` shape; goldens. Decide the switcher form (layout parameter or component). | `BROCANTH_BLESS=1` goldens read line by line; scoped `mise run generated` run of `i18n-routing` and `i18n-routing-full` green; `docs_check` green. | 10-14 |
@@ -504,3 +514,75 @@ Phase 0 ships alone: it fixes caching and the extra hops for every project
 that has `i18n-routing` today, with no signature change. Phase 1 needs no
 part of phase 0. Phase 3 needs 1 and 2. Phase 4 needs 1. Phase 5 needs 3.
 Translated segments and domains are not phased (questions 5 and 6).
+
+### 10.1 Phase 0 as built (2026-12-06)
+
+What now works, in a project with `i18n-routing`:
+
+- **U6.** `ctx.href` (`PathLocale::href`) leaves alone a path under
+  `unprefixed` (the admin and every other kept route), a file, a path that
+  names an offered locale already (`/en/about`, a language switcher), an
+  absolute or protocol-relative URL, and `#fragment` or `?query` links.
+  The hook hands a page a `PathLocale` with the configured prefixes;
+  `PathLocale::with_unprefixed` sets them by hand. Built beyond the text
+  of U6: the locale, URL and fragment cases. They follow the same reason
+  (a content link must not get a second URL) and U8 needs the same rule.
+- **U8.** The `content-language` hook rewrites a `Location` that is a bare
+  path of this site, by the `href` rule. Built as: only a 3xx (a
+  `201 Created` names a resource), and only a value that starts with `/`
+  (a relative reference resolves against the prefixed request path).
+- **U9 with U10, one commit.** `brocanth::plugin_hooks::ClientUri` is in
+  the core, with `ClientUri::record` (the first rewrite wins) and
+  `ClientUri::of`. The `negotiate` hook records it when it takes the
+  segment off. The route cache keys path, query and host on it; a rule
+  still matches, and `route:{path}` still tags, the route. A response
+  whose locale came from the path gets no `Vary` from the hook. `brocanth
+  explain` and the module page name both behaviours.
+- **U16.** The redirect drops every `query` parameter (`?locale=`),
+  whatever its value. The cookie still records a choice it made.
+- **U18.** Analytics counts the client's URL (see §4).
+
+Tests: `brocanth` (`ClientUri` record and read); `brocanth-i18n`
+(`href_leaves_alone_a_path_that_keeps_no_segment`,
+`a_handlers_redirect_to_a_bare_path_keeps_the_locale_with_no_extra_hop`,
+`a_page_under_a_locale_does_not_vary_on_the_cookie_or_the_browser`,
+`the_hook_keeps_the_uri_the_client_sent_for_a_cache`, the redirect test
+for U16); `brocanth-cache` (`two_locales_of_one_page_are_two_entries`
+with the real hook, and a key unit test); `brocanth-analytics`
+(`a_page_under_a_locale_counts_the_url_the_visitor_saw`). The cache test
+failed before the change and fails with U9 alone (the `ClientUri` record
+commented out): the French request got the English page.
+
+Gates: `cargo nextest run` of the four crates of the gate and the whole
+workspace green, doctests green, clippy clean (default and
+`--all-features`), goldens re-blessed and read (only the two hook
+descriptions and the module digest changed), the scaffold tests of the
+touched crates and the golden shapes built and green. A manual check in
+a generated project with `i18n-routing`, `cache` and a `RouteCache` added
+by hand: `/en/about` and `/fr/about` were two misses, then two hits with
+their own text ("Welcome", "Bienvenue") and their own
+`Content-Language`, and neither said `Vary`. A POST to `/fr/users/7` (the
+generated page answers 303 to the bare `/users/7`) left with
+`Location: /fr/users/7`, one request and no 307. `/about?locale=fr&x=1`
+went to `/fr/about?x=1`. The page still says `<html lang="en">`: that is
+U11, phase 3.
+
+Open items found while building:
+
+- **O1. A localized page with no segment shares one route-cache entry
+  across locales.** In a project with `i18n` and no `i18n-routing`, or a
+  GET under a kept prefix, the locale comes from the cookie or
+  `Accept-Language`. The hook adds `Vary` in `Identify`, after the store
+  judged the head (U19), so the route cache stores the first locale and
+  serves it to all. Today the default `session_cookies` setting skips any
+  request with a cookie, so only `Accept-Language` reaches it.
+  Recommended fix, for the owner: a core value in the request state
+  (`ResponseVary`, written by a request hook, read by the store), so the
+  store refuses what a later hook will vary on. Not built: it is a new
+  core seam and is not in the accepted design.
+- **O2. The same order hides other late headers from the store.** The
+  CSRF `mint` hook (`Guard`) adds `Vary: Cookie` and a token cookie after
+  the store ran, so a page with a CSRF form can be stored with one
+  visitor's token in its body. The route cache's module doc and
+  `docs/cache.md` now say that the store sees the handler's head. The fix
+  belongs with O1 and is outside this design.
