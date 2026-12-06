@@ -48,11 +48,14 @@
 //!   token;
 //! * the final status is `200` (or the `304` that conditional GET made of
 //!   it): a response hook that failed leaves a `500`;
-//! * the response's `Vary`, as the handler wrote it (see [Order](#order)),
-//!   names only headers that are in the key: the host and the rule's
-//!   [`vary`](RouteRule::vary) headers. `Vary: *` and, for example,
-//!   `Vary: Cookie` are never stored: the key cannot tell those requests
-//!   apart;
+//! * the response's `Vary`, as the handler wrote it, names only headers
+//!   that are in the key: the host, the rule's [`vary`](RouteRule::vary)
+//!   headers, and the headers a hook's [`Variance`] input read. `Vary: *`
+//!   and, for example, `Vary: Cookie` are never stored: the key cannot
+//!   tell those requests apart;
+//! * the response's `Vary`, as it leaves after every hook, names only those
+//!   headers or headers a hook declared [reapplied](Variance::reapplied)
+//!   (see [Order](#order));
 //! * the stored form fits under [`Cache::max_value_bytes`].
 //!
 //! A handler opts one response out with `Cache-Control: private`, and adds
@@ -64,9 +67,11 @@
 //! The method, the path, the query string (unless
 //! [`RouteRule::ignore_query`], or only some parameters with
 //! [`RouteRule::query_params`]), the host the request names, and the value of
-//! each header the rule [varies](RouteRule::vary) on. Every part is escaped,
-//! so a header value cannot impersonate another part. A key over
-//! [`MAX_KEY_BYTES`] is not cached.
+//! each header the rule [varies](RouteRule::vary) on, and each
+//! [`Variance`] input a hook declared before the lookup (`@locale=fr`,
+//! `@dp=1`). Every part is escaped, so a header value cannot impersonate
+//! another part. A key over [`MAX_KEY_BYTES`] is not cached, and nor is a
+//! request with an [unkeyed](Variance::unkeyed) input.
 //!
 //! The path, the query and the host are the ones the client sent: the
 //! [`ClientUri`] a hook recorded when it rewrote the URI. The `i18n` hook
@@ -107,10 +112,19 @@
 //! only in `after_dispatch`, once the response is final, and only when no
 //! hook has said `Cache-Control: private` or `no-store` by then. That is
 //! the one signal a later hook gives the store: a page for one visitor
-//! only. A later `Vary` is not judged there: a hook's `Vary` most often
-//! names a header the hook itself sets again on a hit (`Origin`,
-//! `Accept-Encoding`), not a difference in the stored bytes. See
-//! `docs/cache.md` §2, decision C1.
+//! only. See `docs/cache.md` §2, decision C1.
+//!
+//! A later `Vary` is judged there too, and a hook writes it for one of
+//! two reasons. Compression's `Accept-Encoding` and CORS's `Origin` name a
+//! change the hook makes on the way out, again on every hit: the stored
+//! bytes do not differ by them, and the hook declares them
+//! [reapplied](Variance::reapplied). The `i18n` hook's `Accept-Language`
+//! and dp-swap's `DP-Partial` name an input the handler read: the stored
+//! bytes differ by them. Those hooks declare what they read as a
+//! [`Variance`] input before the lookup, so the key holds it and a hit
+//! answers with the right variant. A late `Vary` that names any other
+//! header stops the write: a miss, never a wrong page. See
+//! `docs/cache.md` §2, decision C2.
 //!
 //! # What it does about failure
 //!
@@ -141,7 +155,7 @@ use brocanth::plugin_body::Body;
 use brocanth::plugin_context::NoContext;
 use brocanth::plugin_hooks::{
     AsyncRequestHook, BodyShape, Both, ClientUri, Flow, HookRegistrar, HookSource, OnAsyncRequest,
-    OnResponse, Request, RequestState, Response, ResponseHead, ResponseHook,
+    OnResponse, Request, RequestState, Response, ResponseHead, ResponseHook, Variance,
 };
 use brocanth::plugin_order::{Order, Phase};
 use brocanth::plugin_routes::BoxFuture;
@@ -437,7 +451,9 @@ struct Pending {
     key: Key,
     ttl: Duration,
     tags: Vec<Tag>,
-    vary: Vec<HeaderName>,
+    /// The request headers the key holds besides the host: the rule's
+    /// `vary` headers and those a hook's [`Variance`] input read.
+    keyed: Vec<HeaderName>,
     /// The handler's response in its stored form, once the store hook has
     /// taken it. `after_dispatch` writes it, or drops it.
     copy: Option<Vec<u8>>,
@@ -537,7 +553,28 @@ fn key_text(rule: &RouteRule, request: &Request, state: &RequestState) -> String
             escape_into(&mut out, value.as_bytes());
         }
     }
+    // What the hooks that ran before the lookup handed the handler, in the
+    // form they chose (`locale=fr`, not the whole `Accept-Language`). `@`
+    // is in no header name, so an input cannot pass for a `vary` header.
+    if let Some(inputs) = Variance::of(state).and_then(Variance::key) {
+        for (name, value) in inputs {
+            out.push_str(" | @");
+            escape_into(&mut out, name.as_bytes());
+            out.push('=');
+            escape_into(&mut out, value.as_bytes());
+        }
+    }
     out
+}
+
+/// The request headers a key under `rule` holds besides the host: the
+/// rule's `vary` headers, and every header a declared input read.
+fn keyed_headers(rule: &RouteRule, state: &RequestState) -> Vec<HeaderName> {
+    let mut keyed = rule.vary.clone();
+    if let Some(variance) = Variance::of(state) {
+        keyed.extend(variance.input_headers().cloned());
+    }
+    keyed
 }
 
 /// The host the request names: the client URI's authority (HTTP/2), else
@@ -590,6 +627,11 @@ impl AsyncRequestHook for Lookup {
             if !rule.authenticated && inner.is_authenticated(request.headers()) {
                 return Ok(Flow::Continue);
             }
+            // A hook said the answer depends on a header in a way no key
+            // can hold: neither looked up nor stored.
+            if Variance::of(state).is_some_and(|v| v.key().is_none()) {
+                return Ok(Flow::Continue);
+            }
             let text = key_text(rule, request, state);
             if text.len() > MAX_KEY_BYTES {
                 return Ok(Flow::Continue);
@@ -628,7 +670,7 @@ impl AsyncRequestHook for Lookup {
                 key,
                 ttl: rule.ttl,
                 tags,
-                vary: rule.vary.clone(),
+                keyed: keyed_headers(rule, state),
                 copy: None,
             });
             Ok(Flow::Continue)
@@ -638,19 +680,25 @@ impl AsyncRequestHook for Lookup {
     /// Writes the copy the store hook took, when the finished response
     /// still allows it. Here and not in the store hook, because a hook in
     /// a later phase may have said by now that the page is for one visitor
-    /// only (see [Order](self#order)).
+    /// only, or that it varies on a header the key does not hold (see
+    /// [Order](self#order)).
     fn after_dispatch(&self, _request: &Request, response: &Response, state: &mut RequestState) {
         let Some(Pending {
             key,
             ttl,
             tags,
+            keyed,
             copy: Some(value),
-            ..
         }) = state.take::<Pending>()
         else {
             return;
         };
-        if !committable(response.status(), response.headers()) {
+        if !committable(
+            response.status(),
+            response.headers(),
+            &keyed,
+            Variance::of(state),
+        ) {
             return;
         }
         let inner = &self.0;
@@ -679,16 +727,15 @@ impl AsyncRequestHook for Lookup {
 struct Store(Arc<Inner>);
 
 /// Whether the handler's response may be copied, judged on its head alone.
-/// `vary` is the rule's: the request headers the key holds besides the
-/// host.
-fn storable(head: &ResponseHead, vary: &[HeaderName]) -> bool {
+/// `keyed` is the request headers the key holds besides the host.
+fn storable(head: &ResponseHead, keyed: &[HeaderName]) -> bool {
     if head.status != http::StatusCode::OK {
         return false;
     }
     if head.headers.contains_key(http::header::SET_COOKIE) {
         return false;
     }
-    if !vary_is_in_the_key(&head.headers, vary) {
+    if !varies_only_on(&head.headers, |name| keyed.contains(name)) {
         return false;
     }
     !for_one_visitor(&head.headers)
@@ -697,12 +744,26 @@ fn storable(head: &ResponseHead, vary: &[HeaderName]) -> bool {
 /// Whether the copy may be written, judged on the response as it left,
 /// after every hook. The handler's head already passed [`storable`]; what
 /// is left to judge is what a later hook added.
-fn committable(status: http::StatusCode, headers: &HeaderMap) -> bool {
+///
+/// A later hook's `Vary` passes when it names a header the key holds
+/// (`keyed`, fixed at the lookup), or one a hook declared
+/// [reapplied](Variance::reapplied): a header whose change that hook makes
+/// again on every hit. Any other header may change the handler's bytes,
+/// and the key cannot tell those requests apart (decision C2).
+fn committable(
+    status: http::StatusCode,
+    headers: &HeaderMap,
+    keyed: &[HeaderName],
+    variance: Option<&Variance>,
+) -> bool {
     // A 304 is conditional GET answering the client that has the page;
     // the copy holds the 200 the handler wrote. A 500 is a hook that
     // failed after the copy was taken.
     (status == http::StatusCode::OK || status == http::StatusCode::NOT_MODIFIED)
         && !for_one_visitor(headers)
+        && varies_only_on(headers, |name| {
+            keyed.contains(name) || variance.is_some_and(|v| v.is_reapplied(name))
+        })
 }
 
 /// Whether `Cache-Control` says `no-store` or `private`, in any form: a
@@ -717,10 +778,10 @@ fn for_one_visitor(headers: &HeaderMap) -> bool {
         .any(|d| d.eq_ignore_ascii_case("no-store") || d.eq_ignore_ascii_case("private"))
 }
 
-/// Whether every header the response's `Vary` names is in the key. A
-/// response that varies on anything else (`*`, `Cookie`) differs between
-/// requests that share one key, so it cannot be stored.
-fn vary_is_in_the_key(headers: &HeaderMap, vary: &[HeaderName]) -> bool {
+/// Whether every header the response's `Vary` names is the host or passes
+/// `allowed`. A response that varies on anything else (`*`, `Cookie`)
+/// differs between requests that share one key, so it cannot be stored.
+fn varies_only_on(headers: &HeaderMap, allowed: impl Fn(&HeaderName) -> bool) -> bool {
     headers.get_all(http::header::VARY).iter().all(|value| {
         let Ok(text) = value.to_str() else {
             return false;
@@ -729,7 +790,7 @@ fn vary_is_in_the_key(headers: &HeaderMap, vary: &[HeaderName]) -> bool {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .all(|name| match HeaderName::from_bytes(name.as_bytes()) {
-                Ok(name) => name == http::header::HOST || vary.contains(&name),
+                Ok(name) => name == http::header::HOST || allowed(&name),
                 Err(_) => false,
             })
     })
@@ -771,7 +832,7 @@ impl ResponseHook for Store {
         // out. `on_body` finds nothing pending and does nothing.
         let head_ok = state
             .get::<Pending>()
-            .is_some_and(|pending| storable(head, &pending.vary));
+            .is_some_and(|pending| storable(head, &pending.keyed));
         if body.is_streaming() || !head_ok {
             state.take::<Pending>();
             return Ok(());
@@ -1075,28 +1136,82 @@ mod tests {
     #[test]
     fn a_hook_that_says_private_or_fails_after_the_copy_stops_the_write() {
         let ok = http::StatusCode::OK;
-        assert!(committable(ok, &head(200, &[]).headers));
+        let commits = |status, headers: &[(&str, &str)]| {
+            committable(status, &head(200, headers).headers, &[], None)
+        };
+        assert!(commits(ok, &[]));
+        assert!(commits(http::StatusCode::NOT_MODIFIED, &[]));
+        // A hook's own cookie is not in the copy.
+        assert!(commits(ok, &[("set-cookie", "a=b")]));
+        assert!(!commits(ok, &[("cache-control", "private")]));
+        assert!(!commits(ok, &[("cache-control", "max-age=0, no-store")]));
+        assert!(!commits(http::StatusCode::INTERNAL_SERVER_ERROR, &[]));
+    }
+
+    #[test]
+    fn a_late_vary_commits_only_when_the_key_holds_it_or_a_hook_reapplies_it() {
+        use http::header::{ACCEPT_ENCODING, ACCEPT_LANGUAGE};
+        let ok = http::StatusCode::OK;
+        let headers = |vary| head(200, &[("vary", vary)]).headers;
+        let mut state = RequestState::new();
+        Variance::reapplied(&mut state, [ACCEPT_ENCODING]);
+        let variance = Variance::of(&state);
+
+        // Undeclared: the handler's bytes may differ by it.
+        assert!(!committable(ok, &headers("Cookie"), &[], None));
+        assert!(!committable(
+            ok,
+            &headers("*"),
+            &[ACCEPT_LANGUAGE],
+            variance
+        ));
+        // In the key, or reapplied by the hook that wrote it.
         assert!(committable(
-            http::StatusCode::NOT_MODIFIED,
-            &head(304, &[]).headers
+            ok,
+            &headers("Accept-Language"),
+            &[ACCEPT_LANGUAGE],
+            None
         ));
-        // A hook's own `Vary` and cookie are not in the copy.
+        assert!(committable(ok, &headers("accept-encoding"), &[], variance));
         assert!(committable(
             ok,
-            &head(200, &[("vary", "Cookie"), ("set-cookie", "a=b")]).headers
+            &headers("Accept-Language, Accept-Encoding"),
+            &[ACCEPT_LANGUAGE],
+            variance
         ));
+        // One header outside both is enough to refuse.
         assert!(!committable(
             ok,
-            &head(200, &[("cache-control", "private")]).headers
+            &headers("Accept-Encoding, Cookie"),
+            &[ACCEPT_LANGUAGE],
+            variance
         ));
-        assert!(!committable(
-            ok,
-            &head(200, &[("cache-control", "max-age=0, no-store")]).headers
-        ));
-        assert!(!committable(
-            http::StatusCode::INTERNAL_SERVER_ERROR,
-            &head(500, &[]).headers
-        ));
+    }
+
+    #[test]
+    fn a_declared_input_is_in_the_key_and_an_unkeyed_one_has_no_key() {
+        let rule = RouteRule::path("/", Duration::from_secs(1));
+        let mut state = RequestState::new();
+        Variance::input(&mut state, "locale", "fr", [http::header::ACCEPT_LANGUAGE]);
+        Variance::input(
+            &mut state,
+            "dp",
+            "1",
+            [HeaderName::from_static("dp-partial")],
+        );
+        let r = request("/", &[("accept-language", "fr-CH, fr;q=0.9")]);
+        // The value the hook chose, not the header, and sorted by name.
+        assert_eq!(
+            key_text(&rule, &r, &state),
+            "GET / | host= | @dp=1 | @locale=fr"
+        );
+        assert_eq!(
+            keyed_headers(&rule, &state),
+            [
+                http::header::ACCEPT_LANGUAGE,
+                HeaderName::from_static("dp-partial")
+            ]
+        );
     }
 
     #[test]

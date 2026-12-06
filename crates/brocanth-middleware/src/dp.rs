@@ -25,7 +25,7 @@ use brocanth::plugin_api::{Plugin, PluginError};
 use brocanth::plugin_context::NoContext;
 use brocanth::plugin_hooks::{
     BodyShape, Both, Flow, HookRegistrar, HookSource, OnRequest, OnResponse, Request, RequestHook,
-    RequestState, ResponseHead, ResponseHook,
+    RequestState, ResponseHead, ResponseHook, Variance,
 };
 
 /// The client script, to inline in a `<script>` after dp-swap's or to
@@ -52,6 +52,11 @@ pub const REQUEST: &str = "dp-request";
 pub const PARTIAL: &str = "dp-partial";
 /// The id of the element the client will swap, when it has one.
 pub const TARGET: &str = "dp-target";
+
+/// The deepest `DP-Partial` a store of whole responses keys on. A deeper
+/// one is served and not stored: no layout nests this deep, and a key per
+/// number a client can send would let it fill the cache.
+pub const KEYED_DEPTH: u32 = 16;
 
 /// What a dp-swap request says about itself.
 ///
@@ -361,6 +366,12 @@ fn escape_attribute(raw: &str) -> String {
 /// forget: the same URL answers a whole document to a browser and a
 /// fragment to dp-swap, and a shared cache that does not know that serves
 /// one to the other.
+///
+/// The `Vary` goes on in `Identify`, after the route cache took its copy,
+/// so the request hook also declares what it read as a [`Variance`]
+/// input: `none`, or the partial depth. The route cache keys on it, so the
+/// whole page and each partial are separate entries (`docs/cache.md`,
+/// decision C2). A depth over [`KEYED_DEPTH`] is not stored.
 pub struct DpSwap;
 
 impl Plugin for DpSwap {
@@ -393,7 +404,19 @@ impl RequestHook for Hook {
         request: &mut Request,
         state: &mut RequestState,
     ) -> Result<Flow, PluginError> {
-        if let Some(dp) = DpRequest::from_headers(request.headers()) {
+        let dp = DpRequest::from_headers(request.headers());
+        let read = [
+            http::HeaderName::from_static(REQUEST),
+            http::HeaderName::from_static(PARTIAL),
+        ];
+        match &dp {
+            None => Variance::input(state, "dp", "none", read),
+            Some(dp) if dp.partial <= KEYED_DEPTH => {
+                Variance::input(state, "dp", dp.partial.to_string(), read);
+            }
+            Some(_) => Variance::unkeyed(state, "dp", read),
+        }
+        if let Some(dp) = dp {
             state.insert(dp);
         }
         Ok(Flow::Continue)

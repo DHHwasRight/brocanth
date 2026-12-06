@@ -193,6 +193,30 @@ fn add_vary(headers: &mut http::HeaderMap, add: &str) {
 }
 
 #[cfg(feature = "runtime")]
+/// [`add_vary`] for a hook that changes the response itself on the way out
+/// and does so again on every response, a stored one too: compression,
+/// CORS, CSRF, the flash message.
+///
+/// It also declares the tokens [reapplied](brocanth::plugin_hooks::Variance::reapplied),
+/// so the route cache knows the handler's bytes do not differ by them and
+/// still stores the page (`docs/cache.md`, decision C2). A hook whose
+/// `Vary` names a header the handler's bytes depend on uses
+/// [`Variance::input`](brocanth::plugin_hooks::Variance::input) in its
+/// request hook instead.
+fn add_reapplied_vary(
+    headers: &mut http::HeaderMap,
+    state: &mut brocanth::plugin_hooks::RequestState,
+    add: &str,
+) {
+    add_vary(headers, add);
+    brocanth::plugin_hooks::Variance::reapplied(
+        state,
+        add.split(',')
+            .filter_map(|t| http::HeaderName::from_bytes(t.trim().as_bytes()).ok()),
+    );
+}
+
+#[cfg(feature = "runtime")]
 /// The first comma-separated element of a header, trimmed.
 fn first(value: &str) -> &str {
     value.split(',').next().unwrap_or(value).trim()

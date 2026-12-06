@@ -71,12 +71,15 @@ A response is stored only when every one of these is true:
 | buffered body | a stream has no body to store |
 | no `Set-Cookie` from the handler | a cookie is for one client. A cookie a later hook adds is never in the copy, and on a hit that hook sets the new visitor's own |
 | `Cache-Control` has no `no-store` or `private`, from the handler **or from any later hook** | the opt-out. The CSRF hook says `private` on a page that holds a token |
-| `Vary`, as the handler wrote it, names only the host and the rule's `vary` headers | `Vary: Cookie` or `*` differs between requests that share a key. A `Vary` that a later hook adds is not judged (decision C1): see open item O1 in `docs/i18n-urls.md` |
+| `Vary`, as the handler wrote it, names only the host, the rule's `vary` headers and the headers a hook's `Variance` input read | `Vary: Cookie` or `*` differs between requests that share a key |
+| `Vary`, as it leaves after every hook, names only those headers or headers a hook declared reapplied | a later hook's `Vary` on an input nobody declared may change the handler's bytes (decision C2) |
 | fits under `max_value_bytes` | the cap is an error elsewhere, a skip here |
 
 * **Key:** `GET`, path, query (unless `ignore_query()`; only the named
-  parameters with `query_params([..])`), the host, and each `vary` header's
-  value, escaped so one part cannot impersonate another. The path, query
+  parameters with `query_params([..])`), the host, each `vary` header's
+  value, and each `Variance` input a hook declared before the lookup
+  (`@locale=fr`, `@dp=1`; decision C2), escaped so one part cannot
+  impersonate another. The path, query
   and host are the ones the client sent (`brocanth::plugin_hooks::ClientUri`):
   the `i18n` hook takes `/fr` off `/fr/about`, and `/fr/about` and
   `/en/about` are two entries all the same. A rule matches, and
@@ -159,6 +162,107 @@ hit the hook sets B's own.
   session does not have (`docs/middleware.md` §5). Filling the field
   from the cookie with a script on a cached page would work, but it puts
   a script on every form and breaks forms without JavaScript.
+
+### Decision C2: a hook that varies declares why, before the lookup
+
+*2026-12-06. Fixes open item O1 of `docs/i18n-urls.md`, and the same bug
+in dp-swap.*
+
+**The bug.** C1 judged a later hook's `Cache-Control`, not its `Vary`.
+Two hooks write `Vary` in `Identify`, after the copy, for a request
+header whose value the handler read:
+
+- `DpSwap` (`brocanth-middleware`) adds `Vary: DP-Request, DP-Partial`.
+  The whole page and the partial of one URL shared one key, so dp-swap
+  got the whole document from the cache, or a browser got the fragment.
+- The `i18n` hook adds `Vary: Accept-Language, Cookie` on a page whose
+  locale the URL does not name (`i18n` without `i18n-routing`, or a kept
+  prefix). The first locale was stored and served to every visitor, with
+  the visitor's own `Content-Language` on the wrong text.
+
+Tests in `crates/brocanth-cache/tests/route.rs` proved both before the
+fix, with the real hooks and the real route cache.
+
+**The cause.** A hook writes `Vary` for one of two reasons, and the store
+could not tell which:
+
+- **An input.** The hook reads a request header and hands what it read to
+  the handler (the locale, the partial depth). The handler's bytes, so
+  the copy, differ by that header.
+- **A rewrite.** The hook changes the response on the way out and does so
+  again on every hit: compression (`Accept-Encoding`), CORS (`Origin`),
+  CSRF and the flash message (`Cookie`), `gtag` (`Sec-GPC`, `DNT`). The
+  copy does not differ by that header. C1 rightly lets these through.
+
+**The fix.** `brocanth::plugin_hooks::Variance`, a core value in the
+request state, says which is which.
+
+1. A hook that hands the handler an input declares it in its request
+   hook, before the lookup: `Variance::input(state, "locale", "fr",
+   [ACCEPT_LANGUAGE, COOKIE])`. The value is the one the hook chose, in a
+   small, normal form. The route cache puts every input in the key
+   (`@locale=fr`), so the lookup and the store build the same key, and a
+   hit answers with the right variant. The `i18n` hook declares the
+   locale when the URL did not name it. `DpSwap` declares `none` or the
+   partial depth.
+2. A hook that rewrites declares its `Vary` reapplied in its response
+   hook: `Variance::reapplied(state, [ACCEPT_ENCODING])`. In
+   `brocanth-middleware`, `add_reapplied_vary` writes the header and the
+   declaration together.
+3. In `after_dispatch`, beside C1's `Cache-Control`, the route cache
+   judges the final `Vary`: each header must be the host, a rule `vary`
+   header, a header an input read (as declared at the lookup), or
+   reapplied. Anything else stops the write. A hook that declares
+   nothing costs a miss, never a wrong page.
+
+**Both dp-swap variants cache.** The whole page and each partial depth
+are separate entries. A partial is as stable as the page, dp-swap fetches
+it on every navigation and prefetch, and the key space is small. A depth
+over `dp::KEYED_DEPTH` (16) is declared `Variance::unkeyed`: no layout
+nests that deep, and a key per number a client can send would let it
+fill the cache. Such a request is served and not stored.
+
+**Two `Accept-Language` values.** The key holds the locale the hook
+chose, not the header: `fr-CH, fr;q=0.9` and `fr` share the French entry,
+and a header for a locale with no catalog shares the default's. The
+locale cookie is an input as well; with the default `session_cookies`
+any cookie still skips the cache.
+
+**Rejected.**
+
+- *Key on the raw values of the headers the final `Vary` names, as an
+  RFC 9111 §4.1 secondary key.* The lookup runs before the response
+  exists, so it would need a second read: first the `Vary` stored for
+  the URL, then the variant. Raw `Accept-Language` and `Cookie` values
+  are near unique per visitor, so the key space explodes and the hit
+  rate drops to zero. The hook knows the small, normal form; the cache
+  does not.
+- *Refuse every response with a late `Vary` the key does not hold.*
+  Correct for dp-swap and i18n, but it stops caching in every project
+  with compression, CORS or CSRF on, the case C1 kept. It also gives up
+  caching localized pages and dp-swap partials, which can be keyed
+  safely.
+- *A list of "harmless" headers in the cache (`Accept-Encoding`,
+  `Origin`).* `Cookie` is harmless from CSRF and flash and an input from
+  i18n, so a list by name is wrong both ways. Only the hook that writes
+  it knows.
+- *Declare the input headers only, and key on their raw values.* The same
+  explosion as the secondary key, and the cookie header holds the
+  session.
+- *Per-hook fixes in the cache (know `DpSwap`, know `Negotiated`).* The
+  cache would depend on the crates it serves, and the next hook that
+  hands the handler an input would leak again.
+- *Move the store to the end of the chain.* C1 rejected it: the copy must
+  be the handler's bytes.
+
+**Limits.** A reapplied declaration covers a header name for the whole
+response: if one hook declares `Cookie` reapplied and another hook reads
+the cookie into the page and declares nothing, the page is stored. A
+hook that reads a request header into the page must declare an input.
+An input declared after the lookup (a hook ordered after it in `Cache`,
+or the handler) is not in the key, and its `Vary` stops the write. A
+handler that reads a header itself still writes its own `Vary`, judged
+as before.
 
 ## 3. Fragments
 

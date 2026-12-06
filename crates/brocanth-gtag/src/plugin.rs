@@ -442,12 +442,22 @@ impl ResponseHook for Insert {
         _request: &Request,
         head: &mut ResponseHead,
         _body: BodyShape<'_>,
-        _state: &mut RequestState,
+        state: &mut RequestState,
     ) -> Result<(), PluginError> {
         if self.config.enabled && self.config.respect_gpc {
             head.headers.append(
                 http::header::VARY,
                 http::HeaderValue::from_static("Sec-GPC, DNT"),
+            );
+            // Reapplied: the tag goes into the page on the way out, a
+            // stored page too, so the route cache may keep the page
+            // without it (`docs/cache.md`, decision C2).
+            brocanth::plugin_hooks::Variance::reapplied(
+                state,
+                [
+                    http::HeaderName::from_static("sec-gpc"),
+                    http::HeaderName::from_static("dnt"),
+                ],
             );
         }
         Ok(())

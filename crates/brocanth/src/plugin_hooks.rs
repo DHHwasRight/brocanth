@@ -332,6 +332,152 @@ impl ClientUri {
     }
 }
 
+/// What a response depends on besides its URL, as the hooks that know say.
+///
+/// A hook that writes `Vary` writes it for one of two reasons, and a store
+/// of whole responses (the route cache) must tell them apart:
+///
+/// - **An input.** The hook reads a request header and hands what it read
+///   to the handler: the `i18n` hook's locale, dp-swap's partial depth.
+///   The handler's bytes then differ by that header. The hook declares the
+///   value it read with [`Variance::input`] **before the handler runs**, in
+///   a small, normal form (`fr`, not the whole `Accept-Language`). A store
+///   keys on it, and a lookup that runs after the hook builds the same key.
+/// - **A rewrite.** The hook changes the response on the way out and does
+///   so again on every response, a stored one too: compression
+///   (`Accept-Encoding`), CORS (`Origin`), the flash message (`Cookie`).
+///   The handler's bytes do not differ by that header. The hook says so
+///   with [`Variance::reapplied`].
+///
+/// A store refuses a response whose `Vary` names a header that is neither
+/// an input it keyed on nor reapplied: it cannot know what the header
+/// changes. A hook that does neither costs a cache miss, never a wrong
+/// page. See `docs/cache.md`, decision C2.
+///
+/// ```
+/// use brocanth::plugin_hooks::{RequestState, Variance};
+/// use http::header::{ACCEPT_ENCODING, ACCEPT_LANGUAGE};
+///
+/// let mut state = RequestState::new();
+/// // A request hook, before the handler: the locale it chose.
+/// Variance::input(&mut state, "locale", "fr", [ACCEPT_LANGUAGE]);
+/// // A response hook: compression varies, and compresses a hit again.
+/// Variance::reapplied(&mut state, [ACCEPT_ENCODING]);
+///
+/// let variance = Variance::of(&state).unwrap();
+/// assert_eq!(variance.key(), Some(vec![("locale", "fr")]));
+/// assert!(variance.input_headers().any(|h| h == ACCEPT_LANGUAGE));
+/// assert!(variance.is_reapplied(&ACCEPT_ENCODING));
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct Variance {
+    inputs: Vec<VaryInput>,
+    reapplied: Vec<http::HeaderName>,
+}
+
+#[derive(Clone, Debug)]
+struct VaryInput {
+    name: &'static str,
+    /// `None`: the answer depends on the headers in a way no small value
+    /// holds ([`Variance::unkeyed`]).
+    value: Option<String>,
+    headers: Vec<http::HeaderName>,
+}
+
+impl Variance {
+    /// Declares that the handler's answer depends on `value`, which the
+    /// hook read from the request headers `headers`. `name` names the
+    /// input (`locale`); a second declaration of one name replaces the
+    /// first.
+    pub fn input(
+        state: &mut RequestState,
+        name: &'static str,
+        value: impl Into<String>,
+        headers: impl IntoIterator<Item = http::HeaderName>,
+    ) {
+        Self::declare(state, name, Some(value.into()), headers);
+    }
+
+    /// Declares that the handler's answer depends on `headers` in a way no
+    /// small value holds. A store keeps nothing for this request.
+    pub fn unkeyed(
+        state: &mut RequestState,
+        name: &'static str,
+        headers: impl IntoIterator<Item = http::HeaderName>,
+    ) {
+        Self::declare(state, name, None, headers);
+    }
+
+    /// Declares that the hook's own `Vary: headers` describes a change it
+    /// makes on the way out, on every response. The handler's bytes do not
+    /// differ by these headers.
+    pub fn reapplied(
+        state: &mut RequestState,
+        headers: impl IntoIterator<Item = http::HeaderName>,
+    ) {
+        let variance = Self::get_or_insert(state);
+        for header in headers {
+            if !variance.reapplied.contains(&header) {
+                variance.reapplied.push(header);
+            }
+        }
+    }
+
+    /// What the hooks declared for this request, if anything.
+    pub fn of(state: &RequestState) -> Option<&Variance> {
+        state.get::<Variance>()
+    }
+
+    /// The inputs as `(name, value)`, sorted by name, so two requests with
+    /// the same inputs give the same list. `None` when an input is
+    /// [`unkeyed`](Self::unkeyed).
+    pub fn key(&self) -> Option<Vec<(&'static str, &str)>> {
+        let mut key = self
+            .inputs
+            .iter()
+            .map(|input| Some((input.name, input.value.as_deref()?)))
+            .collect::<Option<Vec<_>>>()?;
+        key.sort_unstable_by_key(|(name, _)| *name);
+        Some(key)
+    }
+
+    /// Every header an input read. A store whose key holds the inputs may
+    /// answer a response that varies on these.
+    pub fn input_headers(&self) -> impl Iterator<Item = &http::HeaderName> {
+        self.inputs.iter().flat_map(|i| i.headers.iter())
+    }
+
+    /// Whether a hook declared its `Vary` on `header` reapplied.
+    pub fn is_reapplied(&self, header: &http::HeaderName) -> bool {
+        self.reapplied.contains(header)
+    }
+
+    fn declare(
+        state: &mut RequestState,
+        name: &'static str,
+        value: Option<String>,
+        headers: impl IntoIterator<Item = http::HeaderName>,
+    ) {
+        let input = VaryInput {
+            name,
+            value,
+            headers: headers.into_iter().collect(),
+        };
+        let variance = Self::get_or_insert(state);
+        variance.inputs.retain(|i| i.name != name);
+        variance.inputs.push(input);
+    }
+
+    fn get_or_insert(state: &mut RequestState) -> &mut Variance {
+        if state.get::<Variance>().is_none() {
+            state.insert(Variance::default());
+        }
+        state
+            .get_mut::<Variance>()
+            .expect("inserted on the line above")
+    }
+}
+
 // ---------------------------------------------------------------------------
 // The error a handler can fail with
 // ---------------------------------------------------------------------------
@@ -1731,6 +1877,28 @@ mod tests {
         *request.uri_mut() = "/intro?page=2".parse().unwrap();
         assert_eq!(ClientUri::of(&request, &state), "/fr/docs/intro?page=2");
         assert_eq!(request.uri(), "/intro?page=2");
+    }
+
+    #[test]
+    fn variance_keys_on_sorted_inputs_and_an_unkeyed_input_has_no_key() {
+        use http::header::{ACCEPT_LANGUAGE, COOKIE, ORIGIN};
+        let mut state = RequestState::new();
+        assert!(Variance::of(&state).is_none());
+        Variance::input(&mut state, "locale", "en", [ACCEPT_LANGUAGE]);
+        Variance::input(&mut state, "dp", "1", []);
+        // A second declaration of one name replaces the first.
+        Variance::input(&mut state, "locale", "fr", [ACCEPT_LANGUAGE, COOKIE]);
+        Variance::reapplied(&mut state, [ORIGIN]);
+        Variance::reapplied(&mut state, [ORIGIN]);
+        let variance = Variance::of(&state).unwrap();
+        assert_eq!(variance.key(), Some(vec![("dp", "1"), ("locale", "fr")]));
+        let read: Vec<_> = variance.input_headers().collect();
+        assert_eq!(read, [ACCEPT_LANGUAGE, COOKIE]);
+        assert!(variance.is_reapplied(&ORIGIN));
+        assert!(!variance.is_reapplied(&COOKIE));
+
+        Variance::unkeyed(&mut state, "dp", []);
+        assert_eq!(Variance::of(&state).unwrap().key(), None);
     }
 
     #[test]

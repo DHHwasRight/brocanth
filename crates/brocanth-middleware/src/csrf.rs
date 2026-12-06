@@ -588,7 +588,7 @@ impl ResponseHook for Hook {
         _body: BodyShape<'_>,
         state: &mut RequestState,
     ) -> Result<(), PluginError> {
-        let Some(token) = state.get::<CsrfToken>() else {
+        let Some(token) = state.get::<CsrfToken>().cloned() else {
             // The request hook did not run, so this response belongs to
             // no token and must not carry one.
             return Ok(());
@@ -596,8 +596,10 @@ impl ResponseHook for Hook {
         // Merged rather than inserted, because a handler may already
         // vary by something. A page holds this request's token, and a
         // shared cache that served it to the next visitor would hand out
-        // somebody else's.
-        crate::add_vary(&mut head.headers, "Cookie");
+        // somebody else's. Reapplied: the token is in the page only when
+        // it was handed out, and then the page is `private` (below); this
+        // hook sets the cookie again on a stored page.
+        crate::add_reapplied_vary(&mut head.headers, state, "Cookie");
         if token.was_handed_out() {
             // `Vary: Cookie` does not keep this page from the next visitor
             // who also has no cookie yet. `private` does, here and in the

@@ -2677,9 +2677,10 @@ pub const MODULE: Module = Module { ..Module::DEFAULT };
 //! the config file, an environment variable, or a flag.
 //!
 //! No field turns this hook off, because the module needs it:
-//! - `i18n.negotiate`: choose the request's locale before the page runs; with
-//!   `i18n-routing`, take the locale segment off the path and keep the
-//!   client's URI (`ClientUri`) for the route cache.
+//! - `i18n.negotiate`: choose the request's locale before the page runs and
+//!   declare it for the route cache key (`Variance`); with `i18n-routing`,
+//!   take the locale segment off the path and keep the client's URI
+//!   (`ClientUri`) for the route cache.
 
 // `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
 #[allow(unused_imports)]
@@ -3786,7 +3787,7 @@ generator = "0.1.0"
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
 "src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
 "src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
-"src/modules/i18n.rs" = { hash = "ceb4d7bae09891fd", by = ["i18n"] }
+"src/modules/i18n.rs" = { hash = "6bd9d60f97e3aece", by = ["i18n"] }
 "src/modules/i18n_routing.rs" = { hash = "ce17686d0dadc96b", by = ["i18n-routing"] }
 "src/modules/robots.rs" = { hash = "48cb79f9dd29d926", by = ["robots"] }
 "src/modules/sitemap.rs" = { hash = "2ab49ce072e5672e", by = ["sitemap"] }
@@ -3802,4 +3803,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: abbd881b70705356
+# brocanth-digest: 9d01f2026b08218b

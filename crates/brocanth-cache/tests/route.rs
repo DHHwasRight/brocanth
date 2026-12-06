@@ -768,3 +768,364 @@ async fn a_page_without_a_form_caches_and_a_hit_carries_no_other_visitors_cookie
     assert_eq!(b.headers().get_all("set-cookie").iter().count(), 1);
     assert_eq!(handler.runs(), 1);
 }
+
+// ---------------------------------------------------------------------------
+// Behind a hook that adds `Vary` after the copy (docs/cache.md C2)
+// ---------------------------------------------------------------------------
+
+fn with_headers(uri: &str, headers: &[(&str, &str)]) -> Request {
+    let mut request = get(uri);
+    for (name, value) in headers {
+        request.headers_mut().insert(
+            http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+            value.parse().unwrap(),
+        );
+    }
+    request
+}
+
+/// What a dp-swap page answers: the whole document to a browser, the
+/// section alone to dp-swap when it holds the layout.
+fn dp_page(state: &RequestState) -> Response {
+    match state.get::<brocanth_middleware::DpRequest>() {
+        Some(dp) if dp.partial > 0 => page(&format!("<section>part {}</section>", dp.partial)),
+        _ => page("<html><body><section>part</section></body></html>"),
+    }
+}
+
+const DP: &[(&str, &str)] = &[("dp-request", "true"), ("dp-partial", "1")];
+
+/// `DpSwap` says `Vary: DP-Request, DP-Partial` in `Identify`, after the
+/// copy. The partial and the whole page are two entries, whichever comes
+/// first, and a hit answers each request with its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dp_swap_partial_and_the_whole_page_are_two_entries() {
+    use brocanth_middleware::DpSwap;
+
+    let map = Arc::new(Map::default());
+    let app = AppBuilder::new()
+        .plugin_hooking(DpSwap::new(()))
+        .plugin_hooking(RouteCache::new(
+            RouteCacheConfig::new(map.clone()).rule(RouteRule::prefix("/", MINUTE)),
+        ))
+        .build()
+        .expect("an application");
+    let handler = Handler::default();
+    let whole = "<html><body><section>part</section></body></html>";
+    let part = "<section>part 1</section>";
+
+    // The whole page first, then the partial; on `/b` the other way round.
+    let a = serve_reading(&app, get("/a"), &handler, dp_page).await;
+    assert_eq!(a.body().buffered(), Some(whole.as_bytes()));
+    stored(&map, 1).await;
+    let a_dp = serve_reading(&app, with_headers("/a", DP), &handler, dp_page).await;
+    assert_eq!(
+        a_dp.body().buffered(),
+        Some(part.as_bytes()),
+        "dp-swap got the whole page from the cache"
+    );
+    stored(&map, 2).await;
+
+    let b_dp = serve_reading(&app, with_headers("/b", DP), &handler, dp_page).await;
+    assert_eq!(b_dp.body().buffered(), Some(part.as_bytes()));
+    stored(&map, 3).await;
+    let b = serve_reading(&app, get("/b"), &handler, dp_page).await;
+    assert_eq!(
+        b.body().buffered(),
+        Some(whole.as_bytes()),
+        "a browser got the partial from the cache"
+    );
+    stored(&map, 4).await;
+
+    // Each variant is stored, and a hit answers with its own.
+    for (request, body) in [
+        (get("/a"), whole),
+        (with_headers("/a", DP), part),
+        (get("/b"), whole),
+        (with_headers("/b", DP), part),
+    ] {
+        let hit = serve_reading(&app, request, &handler, |_| page("wrong")).await;
+        assert_eq!(status(&hit), Some("hit"));
+        assert_eq!(hit.body().buffered(), Some(body.as_bytes()));
+        assert_eq!(header_values(&hit, "vary"), ["dp-request, dp-partial"]);
+    }
+    assert_eq!(handler.runs(), 4);
+}
+
+/// A localized page with no locale segment: the i18n hook chooses from
+/// `Accept-Language` and says `Vary` in `Identify`, after the copy. Two
+/// locales are two entries; two ways to ask for one locale share one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_without_a_locale_segment_is_one_entry_per_locale() {
+    use brocanth_i18n::{I18nHook, Negotiated, NegotiatorConfig};
+
+    let map = Arc::new(Map::default());
+    let app = AppBuilder::new()
+        .plugin_hooking(I18nHook::<Lang>::new(NegotiatorConfig::default()))
+        .plugin_hooking(RouteCache::new(
+            RouteCacheConfig::new(map.clone()).rule(RouteRule::path("/about", MINUTE)),
+        ))
+        .build()
+        .expect("an application");
+    let handler = Handler::default();
+    let localized = |state: &RequestState| match state.get::<Negotiated<Lang>>() {
+        Some(n) if n.locale == Lang::Fr => page("bonjour"),
+        _ => page("hello"),
+    };
+    let asking = |lang: &str| with_headers("/about", &[("accept-language", lang)]);
+
+    let en = serve_reading(&app, asking("en"), &handler, localized).await;
+    assert_eq!(en.body().buffered(), Some(&b"hello"[..]));
+    stored(&map, 1).await;
+    let fr = serve_reading(&app, asking("fr"), &handler, localized).await;
+    assert_eq!(
+        fr.body().buffered(),
+        Some(&b"bonjour"[..]),
+        "the French visitor got the English page from the cache"
+    );
+    assert_eq!(fr.headers()["content-language"], "fr");
+    stored(&map, 2).await;
+
+    for (lang, body) in [
+        ("en", "hello"),
+        ("fr", "bonjour"),
+        ("fr-CH, fr;q=0.9", "bonjour"),
+        ("de, en;q=0.5", "hello"),
+    ] {
+        let hit = serve_reading(&app, asking(lang), &handler, |_| page("wrong")).await;
+        assert_eq!(status(&hit), Some("hit"), "{lang}");
+        assert_eq!(hit.body().buffered(), Some(body.as_bytes()), "{lang}");
+        assert_eq!(hit.headers()["content-language"], body_lang(body), "{lang}");
+    }
+    assert_eq!(handler.runs(), 2, "one entry per locale, not per header");
+    assert_eq!(map.len(), 2);
+}
+
+fn body_lang(body: &str) -> &'static str {
+    if body == "bonjour" {
+        "fr"
+    } else {
+        "en"
+    }
+}
+
+/// A hook that says `Vary` on the way out, as a hook outside brocanth
+/// might, and declares nothing.
+struct LateVary;
+
+impl Plugin for LateVary {
+    type Config = ();
+    type Provides = brocanth::plugin_context::NoContext;
+    const NAME: &'static str = "late-vary";
+    const INSTALLS_HOOKS: bool = true;
+    fn new(_: ()) -> Self {
+        LateVary
+    }
+}
+
+impl brocanth::plugin_hooks::HookSource for LateVary {
+    type Families = brocanth::plugin_hooks::OnResponse;
+    fn install_hooks(
+        &self,
+        registrar: &mut brocanth::plugin_hooks::HookRegistrar<'_>,
+    ) -> std::result::Result<(), brocanth::plugin_api::PluginError> {
+        registrar.response(
+            "vary",
+            brocanth::plugin_order::Phase::Identify,
+            brocanth::plugin_order::Order::new(),
+            LateVary,
+        );
+        Ok(())
+    }
+}
+
+impl brocanth::plugin_hooks::ResponseHook for LateVary {
+    fn on_headers(
+        &self,
+        _: &Request,
+        head: &mut brocanth::plugin_hooks::ResponseHead,
+        _: brocanth::plugin_hooks::BodyShape<'_>,
+        _: &mut RequestState,
+    ) -> std::result::Result<(), brocanth::plugin_api::PluginError> {
+        head.headers.append("vary", "X-Theme".parse().unwrap());
+        Ok(())
+    }
+}
+
+/// The cache cannot tell whether the handler's page differs by a header
+/// that a later hook names and nobody declared, so it does not store it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_vary_that_no_hook_declared_is_not_stored() {
+    let map = Arc::new(Map::default());
+    let app = AppBuilder::new()
+        .plugin_hooking(LateVary)
+        .plugin_hooking(RouteCache::new(
+            RouteCacheConfig::new(map.clone()).rule(RouteRule::path("/", MINUTE)),
+        ))
+        .build()
+        .expect("an application");
+    let handler = Handler::default();
+
+    for theme in ["dark", "light"] {
+        let request = with_headers("/", &[("x-theme", theme)]);
+        let r = serve(&app, request, &handler, || page(theme)).await;
+        assert_eq!(r.body().buffered(), Some(theme.as_bytes()));
+    }
+    settle().await;
+    assert_eq!(map.len(), 0, "a page that varies on X-Theme was stored");
+    assert_eq!(handler.runs(), 2);
+}
+
+/// A partial deeper than any layout is served and not stored: a key per
+/// number a client can send would let it fill the cache.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_partial_deeper_than_the_keyed_depth_is_not_stored() {
+    use brocanth_middleware::DpSwap;
+
+    let map = Arc::new(Map::default());
+    let app = AppBuilder::new()
+        .plugin_hooking(DpSwap::new(()))
+        .plugin_hooking(RouteCache::new(
+            RouteCacheConfig::new(map.clone()).rule(RouteRule::path("/", MINUTE)),
+        ))
+        .build()
+        .expect("an application");
+    let handler = Handler::default();
+    let deep = [("dp-request", "true"), ("dp-partial", "4000000")];
+    for _ in 0..2 {
+        let r = serve_reading(&app, with_headers("/", &deep), &handler, dp_page).await;
+        assert_eq!(status(&r), None);
+        assert_eq!(
+            r.body().buffered(),
+            Some(&b"<section>part 4000000</section>"[..])
+        );
+    }
+    settle().await;
+    assert_eq!(map.len(), 0);
+    assert_eq!(handler.runs(), 2);
+}
+
+/// The locale cookie is an input as well: with the session cookie named, a
+/// visitor who chose French by cookie and one whose browser asks for it
+/// share the French entry, and an English cookie wins over a French
+/// browser.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_locale_chosen_by_cookie_keys_on_the_locale() {
+    use brocanth_i18n::{I18nHook, Negotiated, NegotiatorConfig};
+
+    let map = Arc::new(Map::default());
+    let app = AppBuilder::new()
+        .plugin_hooking(I18nHook::<Lang>::new(NegotiatorConfig::default()))
+        .plugin_hooking(RouteCache::new(
+            RouteCacheConfig::new(map.clone())
+                .session_cookies(["sid"])
+                .rule(RouteRule::path("/", MINUTE)),
+        ))
+        .build()
+        .expect("an application");
+    let handler = Handler::default();
+    let localized = |state: &RequestState| match state.get::<Negotiated<Lang>>() {
+        Some(n) if n.locale == Lang::Fr => page("bonjour"),
+        _ => page("hello"),
+    };
+
+    let fr = serve_reading(
+        &app,
+        with_headers("/", &[("cookie", "locale=fr")]),
+        &handler,
+        localized,
+    )
+    .await;
+    assert_eq!(fr.body().buffered(), Some(&b"bonjour"[..]));
+    stored(&map, 1).await;
+    let browser = with_headers("/", &[("accept-language", "fr")]);
+    let hit = serve_reading(&app, browser, &handler, localized).await;
+    assert_eq!(status(&hit), Some("hit"));
+    assert_eq!(hit.body().buffered(), Some(&b"bonjour"[..]));
+
+    let en = with_headers("/", &[("cookie", "locale=en"), ("accept-language", "fr")]);
+    let en = serve_reading(&app, en, &handler, localized).await;
+    assert_eq!(en.body().buffered(), Some(&b"hello"[..]));
+    assert_eq!(handler.runs(), 2);
+}
+
+/// Every brocanth hook that says `Vary` on the way out, at once. The hooks
+/// that rewrite the response on each hit (compression, CORS, CSRF, flash)
+/// do not stop the store; the hooks that hand the handler an input (dp-swap,
+/// i18n) split the entries. Each request gets its own variant from the
+/// cache.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rewriting_hooks_still_cache_and_input_hooks_split_the_entries() {
+    use brocanth_i18n::{I18nHook, Negotiated, NegotiatorConfig};
+    use brocanth_middleware::{
+        Compression, CompressionConfig, Cors, CorsConfig, Csrf, CsrfConfig, DpSwap, FlashConfig,
+        FlashPlugin,
+    };
+
+    let map = Arc::new(Map::default());
+    let app = AppBuilder::new()
+        .plugin_hooking(I18nHook::<Lang>::new(NegotiatorConfig::default()))
+        .plugin_hooking(DpSwap::new(()))
+        .plugin_hooking(FlashPlugin::new(FlashConfig::default()))
+        .plugin_hooking(Csrf::new(CsrfConfig::default()))
+        .plugin_hooking(Cors::new(CorsConfig::from(["https://a.example"])))
+        .plugin_hooking(RouteCache::new(
+            RouteCacheConfig::new(map.clone()).rule(RouteRule::path("/", MINUTE)),
+        ))
+        .plugin_hooking(Compression::new(CompressionConfig::default()))
+        .build()
+        .expect("an application");
+    let handler = Handler::default();
+    let render = |state: &RequestState| {
+        let fr = state
+            .get::<Negotiated<Lang>>()
+            .is_some_and(|n| n.locale == Lang::Fr);
+        let words = if fr { "bonjour " } else { "hello " }.repeat(400);
+        match state.get::<brocanth_middleware::DpRequest>() {
+            Some(dp) if dp.partial > 0 => page(&format!("<section>{words}</section>")),
+            _ => page(&format!(
+                "<html><body><section>{words}</section></body></html>"
+            )),
+        }
+    };
+    let ask = |lang: &'static str, dp: bool| {
+        let mut headers = vec![
+            ("accept-language", lang),
+            ("origin", "https://a.example"),
+            ("accept-encoding", "identity"),
+        ];
+        if dp {
+            headers.extend_from_slice(DP);
+        }
+        with_headers("/", &headers)
+    };
+
+    let variants = [("en", false), ("fr", false), ("en", true), ("fr", true)];
+    for (lang, dp) in variants {
+        let r = serve_reading(&app, ask(lang, dp), &handler, render).await;
+        assert_eq!(status(&r), Some("miss"), "{lang} {dp}");
+        let vary = header_values(&r, "vary").join(", ");
+        for name in [
+            "accept-encoding",
+            "origin",
+            "cookie",
+            "dp-partial",
+            "accept-language",
+        ] {
+            assert!(vary.contains(name), "{vary}");
+        }
+    }
+    stored(&map, 4).await;
+    for (lang, dp) in variants {
+        let hit = serve_reading(&app, ask(lang, dp), &handler, |_| page("wrong")).await;
+        assert_eq!(status(&hit), Some("hit"), "{lang} {dp}");
+        let body = std::str::from_utf8(hit.body().buffered().unwrap()).unwrap();
+        assert_eq!(body.starts_with("<html>"), !dp, "{lang} {dp}: {body}");
+        assert_eq!(body.contains("bonjour"), lang == "fr", "{lang} {dp}");
+        assert_eq!(
+            hit.headers()["access-control-allow-origin"],
+            "https://a.example"
+        );
+    }
+    assert_eq!(handler.runs(), 4);
+}

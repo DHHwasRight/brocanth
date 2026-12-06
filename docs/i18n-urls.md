@@ -158,7 +158,7 @@ takes no locale.
 | U15 | **No domain strategy in this version.** The design reserves `NegotiatorConfig::hosts` (a host to a tag) and `LocaleSegment` as the one place a URL gets its locale. | No user asks for it yet. It needs an absolute URL in every cross-locale link and a `base_url` per locale in `meta` and `sitemap`. The route cache keys on the host already (`route.rs:64`). | Build it now: cost with no user (question 6). |
 | U16 | **The redirect drops the query parameter that chose the locale.** `/about?locale=fr&page=2` goes to `/fr/about?page=2`. The cookie still records the choice. | One URL per page (§2 item 7). The parameter has done its work. | Keep it: a duplicate URL that a crawler can index. |
 | U18 | **Analytics counts the URL the client sent** (`ClientUri`): `/fr/pricing` and `/en/pricing` are two rows. An `exclude` entry matches the route, so `/admin` keeps every locale out. No hook order. Added 2026-12-06 in phase 0; replaces "pin the order and add a locale field" (§6). | The code made the old premise false: the count runs in `after_dispatch`, after every `before_dispatch`, so it always saw the bare path, whatever the order. One row per locale needs no new column, no migration of `brocanth_analytics_views` and no dependency on `brocanth-i18n`. It matches the beacon, which counts `location.pathname` (prefixed). | A `locale` column: a schema change and a migration in a phase meant to change no API. Pin the order: changes nothing. |
-| U19 | **The route cache keys on `ClientUri` because it must, today.** §2 item 4 was wrong: the store runs first on the way out (`Cache`, then `Guard`, `Identify`, `Encode`), so it never saw the i18n `Vary`. Added 2026-12-06 in phase 0. A page with no segment (i18n without `i18n-routing`, or a kept prefix) whose locale comes from the cookie or `Accept-Language` is still stored once for every locale: open item O1 (§10.1). | The fix the doc planned (U10) fixes the prefixed case. The other case needs the store to see what the hook decides on the way out, which is a new seam in the core and an owner decision. | Fix O1 in phase 0: it is not in the accepted design. |
+| U19 | **The route cache keys on `ClientUri` because it must, today.** §2 item 4 was wrong: the store runs first on the way out (`Cache`, then `Guard`, `Identify`, `Encode`), so it never saw the i18n `Vary`. Added 2026-12-06 in phase 0. A page with no segment (i18n without `i18n-routing`, or a kept prefix) whose locale comes from the cookie or `Accept-Language` was still stored once for every locale: open item O1 (§10.1), fixed 2026-12-06 by `docs/cache.md` decision C2 (the hook declares the locale as a `Variance` input, and the cache keys on it). | The fix the doc planned (U10) fixes the prefixed case. The other case needs the store to see what the hook decides on the way out, which is a new seam in the core and an owner decision. | Fix O1 in phase 0: it is not in the accepted design. |
 | U17 | **The static export writes one tree per offered locale** and a root `index.html` that links to each (question 7). The conflict with `static` goes. | The export runs each page through the hooks, so `/fr/about` renders French with no new code. The base path rewrite of ADR 4 already handles a prefix. A static host cannot negotiate, so the bare path is a plain chooser page, which is also a valid `x-default`. | Keep the conflict: a static site then has one language, as today. |
 
 ## 5. API sketches
@@ -367,7 +367,7 @@ routes that are not pages.
 | **auth `next`** | `next` holds a bare path. After sign-in, a 303 to it, then a 307. | U8 turns the 303 into the prefixed path. `next_path` (`crates/brocanth-auth/src/scaffold/screens.rs:455`) accepts a prefixed path already. |
 | **auth cookies with `Path=/account`** | Work, because the forms post to bare paths. | Rule written in `AGENTS.md` and `docs/modules/i18n-routing.md`: a cookie scoped to a page prefix only reaches bare-path requests. A module that scopes a cookie posts its forms to the bare path. A test in the `auth-screens` + `i18n-routing` shape checks the MFA step. |
 | **CSRF** | Checked on the stripped path; token cookie `Path=/`. | No change. A form may post to either path. |
-| **caching** | Every response varies on cookie and header; the route cache stored localized pages under the bare path, one entry for every locale (U19). | Built in phase 0 (U9, U10). A prefixed page is stored, keyed on `ClientUri`. A test proves `/fr/about` and `/en/about` are two entries. An unprefixed localized page: O1. |
+| **caching** | Every response varies on cookie and header; the route cache stored localized pages under the bare path, one entry for every locale (U19). | Built in phase 0 (U9, U10). A prefixed page is stored, keyed on `ClientUri`. A test proves `/fr/about` and `/en/about` are two entries. An unprefixed localized page is keyed on the locale the hook declares (O1, fixed by `docs/cache.md` C2). |
 | **conditional GET** | `Phase::Encode`, over the final body. | No change. An ETag is per URL. |
 | **storage-routes, OAuth, records API** | `MountRole::Machine`, unprefixed. | No change. |
 | **realtime** | Never redirected (socket or stream). | No change. |
@@ -576,10 +576,14 @@ Open items found while building:
   judged the head (U19), so the route cache stores the first locale and
   serves it to all. Today the default `session_cookies` setting skips any
   request with a cookie, so only `Accept-Language` reaches it.
-  Recommended fix, for the owner: a core value in the request state
-  (`ResponseVary`, written by a request hook, read by the store), so the
-  store refuses what a later hook will vary on. Not built: it is a new
-  core seam and is not in the accepted design.
+  *Fixed 2026-12-06* (`docs/cache.md` §2, decision C2): the core has
+  `brocanth::plugin_hooks::Variance`. The `negotiate` hook declares the
+  locale it chose as an input before the lookup, and the route cache
+  keys on it (`@locale=fr`), so each locale is one entry, and
+  `fr-CH, fr;q=0.9` shares the `fr` entry. The cache also judges the
+  final `Vary` now: a header no hook declared stops the write. A test
+  proved the leak before the fix. dp-swap had the same bug and has the
+  same fix.
 - **O2. The same order hides other late headers from the store.** The
   CSRF `mint` hook (`Guard`) adds `Vary: Cookie` and a token cookie after
   the store ran, so a page with a CSRF form can be stored with one
@@ -588,5 +592,4 @@ Open items found while building:
   refuses a response that any hook marked `Cache-Control: private` or
   `no-store`; the CSRF hook marks a page that read the token. A test
   proved the leak before the fix. The fix judges `Cache-Control` only,
-  not a later `Vary`, so O1 stays open: the i18n hook's `Vary` is still
-  not judged.
+  not a later `Vary`; O1 was fixed after it (decision C2).

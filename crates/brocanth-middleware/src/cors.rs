@@ -49,7 +49,7 @@ use brocanth::routing::{Allow, Verb};
 
 use std::sync::Arc;
 
-use crate::{add_vary, text};
+use crate::{add_reapplied_vary, add_vary, text};
 
 /// The wildcard, as a borrow that outlives the call.
 const ANY: &str = "*";
@@ -358,7 +358,7 @@ impl ResponseHook for Hook {
         request: &Request,
         head: &mut ResponseHead,
         _body: BodyShape<'_>,
-        _state: &mut RequestState,
+        state: &mut RequestState,
     ) -> Result<(), PluginError> {
         let Some(origin) = text(request.headers(), http::header::ORIGIN) else {
             // Not a cross-origin request. Adding the headers anyway would
@@ -368,8 +368,9 @@ impl ResponseHook for Hook {
         // Merged rather than inserted: a handler may already vary by
         // something, and replacing that would poison its cache. Merged
         // rather than appended: a preflight already carries `Origin`, and
-        // a second line would name it twice.
-        add_vary(&mut head.headers, "Origin");
+        // a second line would name it twice. Reapplied: this hook writes
+        // the `Access-Control-*` headers again on a stored page.
+        add_reapplied_vary(&mut head.headers, state, "Origin");
         if is_preflight(request) {
             // The preflight hook wrote every header this answer carries.
             // Marking it again would put `Access-Control-Allow-Origin` on a

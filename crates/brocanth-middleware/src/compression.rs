@@ -334,12 +334,13 @@ impl ResponseHook for Encode {
         request: &Request,
         head: &mut ResponseHead,
         body: &mut Vec<u8>,
-        _state: &mut RequestState,
+        state: &mut RequestState,
     ) -> Result<(), PluginError> {
         if !self.eligible(head, body.len()) {
             return Ok(());
         }
-        crate::add_vary(&mut head.headers, "Accept-Encoding");
+        // Reapplied: a stored page is compressed again for each client.
+        crate::add_reapplied_vary(&mut head.headers, state, "Accept-Encoding");
         let Some(coding) = self.chosen(request) else {
             return Ok(());
         };

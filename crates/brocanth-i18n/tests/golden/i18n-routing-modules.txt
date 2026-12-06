@@ -3503,9 +3503,10 @@ pub const MODULE: Module = Module {
 //! the config file, an environment variable, or a flag.
 //!
 //! No field turns this hook off, because the module needs it:
-//! - `i18n.negotiate`: choose the request's locale before the page runs; with
-//!   `i18n-routing`, take the locale segment off the path and keep the
-//!   client's URI (`ClientUri`) for the route cache.
+//! - `i18n.negotiate`: choose the request's locale before the page runs and
+//!   declare it for the route cache key (`Variance`); with `i18n-routing`,
+//!   take the locale segment off the path and keep the client's URI
+//!   (`ClientUri`) for the route cache.
 
 // `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
 #[allow(unused_imports)]
@@ -5130,7 +5131,7 @@ generator = "0.1.0"
 "src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
 "src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
 "src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
-"src/modules/i18n.rs" = { hash = "ceb4d7bae09891fd", by = ["i18n"] }
+"src/modules/i18n.rs" = { hash = "6bd9d60f97e3aece", by = ["i18n"] }
 "src/modules/i18n_routing.rs" = { hash = "ce17686d0dadc96b", by = ["i18n-routing"] }
 "src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
 "src/modules/middleware_csrf.rs" = { hash = "e89ae437d15b5e60", by = ["middleware-csrf"] }
@@ -5154,4 +5155,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: b289902a4480fd5d
+# brocanth-digest: efd1956f75187158

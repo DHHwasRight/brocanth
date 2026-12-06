@@ -73,8 +73,9 @@ impl Module for I18n {
         )
         .hook(
             "negotiate",
-            "choose the request's locale before the page runs; with `i18n-routing`, take the \
-             locale segment off the path and keep the client's URI (`ClientUri`) for the route cache",
+            "choose the request's locale before the page runs and declare it for the route cache \
+             key (`Variance`); with `i18n-routing`, take the locale segment off the path and keep \
+             the client's URI (`ClientUri`) for the route cache",
             Hook::required().phase(brocanth_scaffold::Phase::Identify),
         )
         .hook(

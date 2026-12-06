@@ -23,7 +23,7 @@ use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
 use brocanth::plugin_hooks::{
     BodyShape, Both, ClientUri, Flow, HookRegistrar, HookSource, OnRequest, OnResponse, Request,
-    RequestHook, RequestState, ResponseHead, ResponseHook,
+    RequestHook, RequestState, ResponseHead, ResponseHook, Variance,
 };
 use brocanth::plugin_order::{Order, Phase};
 use http::header::{
@@ -193,11 +193,29 @@ impl<L: Locales> RequestHook for Negotiate<L> {
         }
         let negotiated = self.negotiator.negotiate_request(request);
         record(request, state, negotiated);
+        self.declare(state, negotiated);
         Ok(Flow::Continue)
     }
 }
 
 impl<L: Locales> Negotiate<L> {
+    /// Declares the locale as a [`Variance`] input, for a locale the URL
+    /// did not name. The `content-language` hook says `Vary` for it on the
+    /// way out, after the route cache took its copy; this tells the cache
+    /// before the lookup, so it keys on the locale (`fr`), not on the
+    /// whole `Accept-Language` (`docs/cache.md`, decision C2). The headers
+    /// are the ones that hook names in `Vary`.
+    fn declare(&self, state: &mut RequestState, negotiated: Negotiated<L>) {
+        if negotiated.source == Source::Path {
+            return;
+        }
+        let mut read = vec![http::header::ACCEPT_LANGUAGE];
+        if self.negotiator.config().cookie.is_some() {
+            read.push(COOKIE);
+        }
+        Variance::input(state, "locale", negotiated.locale.tag(), read);
+    }
+
     /// With `paths`: the locale segment decides, and comes off the path. A
     /// GET with no segment is sent to the negotiated locale's, with a 307,
     /// because which locale it gets depends on who asks.
@@ -236,6 +254,7 @@ impl<L: Locales> Negotiate<L> {
         }
         let negotiated = self.negotiator.negotiate_request(request);
         record(request, state, negotiated);
+        self.declare(state, negotiated);
         let read = matches!(*request.method(), Method::GET | Method::HEAD);
         if !(read && !socket_or_stream(request) && self.negotiator.redirects(&path)) {
             // A form posts where it was told to: with no segment, the

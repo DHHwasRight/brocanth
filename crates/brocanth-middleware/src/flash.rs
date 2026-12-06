@@ -430,6 +430,7 @@ impl ResponseHook for Hook {
         let Some(flash) = state.get_mut::<Flash>() else {
             return Ok(());
         };
+        let mut shown = false;
         let shows = !flash.shown
             && flash.messages().next().is_some()
             && head.status.is_success()
@@ -439,10 +440,15 @@ impl ResponseHook for Hook {
                 let messages = flash.take();
                 let html = (self.config.render.unwrap_or(default_render))(&messages);
                 body.splice(at..at, html.into_bytes());
-                crate::add_vary(&mut head.headers, "Cookie");
+                shown = true;
             }
         }
-        self.write_cookie(head, flash)
+        self.write_cookie(head, flash)?;
+        if shown {
+            // Reapplied: the message goes into a stored page again.
+            crate::add_reapplied_vary(&mut head.headers, state, "Cookie");
+        }
+        Ok(())
     }
 }
 
