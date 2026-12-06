@@ -185,6 +185,10 @@ incomplete copy is removed and extracted again.
 
 ## 6. Deferred
 
+The first three items have a proposed design:
+[`embedded-postgres-operations.md`](embedded-postgres-operations.md)
+(2026-12-06).
+
 - Replication, a standby, failover.
 - Point-in-time recovery (WAL archiving, base backups).
 - `pg_upgrade` in place.

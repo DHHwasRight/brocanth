@@ -1,0 +1,840 @@
+# Embedded Postgres operations: PITR, replicas, major upgrades
+
+**Status:** proposed (2026-12-06). Nothing here is built. It answers the
+three items deferred in
+[`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
+point-in-time recovery, replication and `pg_upgrade` in place.
+**Touches (when built):** `brocanth-db` (feature `embedded`, new feature
+`embedded-ops`), `brocanth-storage` (`NamedStore` gains a `Bucket`), two
+new modules (`db-embedded-backup`, `db-embedded-replica`), the
+`db-embedded-prod` commands, `brocanth check --deploy`, the backoffice.
+**Needs:** an ADR (proposed ADR 18) that amends `PLAN.md` §12. §12 says
+that backups are the operator's job, and that shipping a dump to an object
+store "stays the operator's job". This design moves WAL and base backups
+into the binary for `db-embedded-prod` only. Question 1 asks the owner.
+
+Read first: `crates/brocanth-db/src/embedded.rs` (`install`, `verify`,
+`start_server`, `check_major`, `backup`, `restore`),
+`crates/brocanth-db/src/embedded_pins.rs`,
+[`docs/modules/db-embedded-prod.md`](modules/db-embedded-prod.md),
+[`docs/object-storage.md`](object-storage.md) §2.1 (`Bucket`), §9 (named
+stores) and §13 (streaming).
+
+## 0. Decisions, one line each
+
+| # | Decision | Reason |
+|---|---|---|
+| E1 | Build on the Postgres tools in the pinned archive (`pg_basebackup`, `pg_verifybackup`, `pg_upgrade`, `pg_rewind`, `pg_controldata`), with orchestration in Rust. Ship no pgBackRest, WAL-G or Barman. | The archive already holds these tools, pinned by SHA-256 (§1.3). A second tool means a second binary per target to pin, bundle and verify, and a second config file. That breaks the one-binary shape. |
+| E2 | Postgres reads and writes local directories only. The application process moves files between those directories and the store. | `archive_command` and `restore_command` run through a shell. A shell that calls a cloud client needs the credentials in the server's environment and a binary per call. A local copy needs neither, and the application already holds the store. |
+| E3 | WAL archiving uses `archive_library = 'basic_archive'` into `<dir>/wal-spool/`. An uploader task in the application ships each file to the store and then deletes it. | `basic_archive` ships in the archive (§1.3). It copies with `fsync` and a rename, and runs no shell. Postgres marks a segment done only after the copy is durable. |
+| E4 | `archive_timeout` defaults to 60 s. | It bounds the RPO of a quiet application. A busy one fills 16 MiB segments sooner. |
+| E5 | Base backups use `pg_basebackup --format=tar --wal-method=none --pgdata=-`, streamed through zstd and encryption into a multipart put. No local copy. | Memory stays at about 15 MiB (object-storage D77). No disk the size of the database. `--wal-method=none` is allowed with stdout, and the archive holds the WAL. |
+| E6 | A base backup counts only when the store holds every WAL segment from its start LSN to its stop LSN. `backup.json` is written last, as the commit marker. | A base backup without its WAL cannot reach a consistent state. A reader ignores a directory with no `backup.json`. |
+| E7 | Backups go to a **named store** of the `ObjectStore` Kind, by default `backups` (`brocanth add storage-s3@backups`). `NamedStore` gains `bucket: Option<Arc<dyn Bucket>>`. `storage-db` is refused. | One copy of the S3, GCS, Azure and disk code, with its secrets, probes and `help:` lines (object-storage §5, §9). A backup inside the database it backs up is no backup. |
+| E8 | Encryption with `age` (X25519 recipients), on by default. The application holds the public recipients only. Restore needs the identity (the private key). `encryption = "none"` must be typed. | A leaked store credential then reads nothing. A compromised host cannot read old backups with what it holds. `age` is a small, audited format with streaming, and the crate is MIT OR Apache-2.0. |
+| E9 | Compression with zstd (level 3) before encryption, for base backups and WAL. | Encrypted bytes do not compress. A WAL segment that a timeout closed early has a large unused tail. |
+| E10 | Store layout: `<prefix>/pg<major>-<system identifier>/` holds `base/<id>/` and `wal/`. Each object records the SHA-256 of its ciphertext. | Two clusters never mix, even on one prefix: a `db_restore` or `pg_upgrade` makes a new cluster, and so a new chain. The hash catches a truncated or swapped object. |
+| E11 | Each WAL put is create-only. An `Exists` answer with the same hash is success. An `Exists` with another hash stops the uploader with an error. | A retry after a crash is safe. Two servers that write one chain (split brain) are found at the first common segment name. |
+| E12 | Retention: keep every base backup younger than `retain_days` (7), and at least `retain_min` (2). Delete WAL older than the start of the oldest base backup kept. Keep every `.history` file. | The recovery window is then a fixed number of days. The minimum keeps a usable chain after a long outage. History files are tiny, and a timeline switch needs them. |
+| E13 | Scheduled base backups run in the serving process, every `base_backup_every` (24 h), and at once when the chain has none. No `brocanth-jobs` dependency. | WAL without a base backup restores nothing. A job queue may be in memory or absent, and a standby cannot write one. A timer in the plugin needs neither. |
+| E14 | Restore to a point in time is a command, `db_recover`, with the application stopped. It writes a new `data.restore/`, recovers it, and swaps it in. The old `data/` stays as `data.before-<time>/`. | A restore that fails halfway leaves the old cluster as it was, as `db_restore` does today (production §5). A deletion is the operator's choice. |
+| E15 | `db_recover` downloads every WAL segment it needs before it starts Postgres. `restore_command` copies from that local directory. | During recovery, a missing file means "end of the archive": Postgres stops early and promotes with less data. A full local set makes that impossible. |
+| E16 | After the recovery, `db_recover` sets the current superuser password in single-user mode. | The restored cluster holds the password of the backup's day. The single-user step is the recovery path production §8 documents and tests already. |
+| E17 | Verification is a command, `db_backup_verify`. It restores the latest chain into a temporary directory, runs `pg_verifybackup`, starts the server, and runs a check query. The operator schedules it where the identity is. | A backup is proven only by a restore. The identity should not live on the serving host (E8). |
+| E18 | The archiver never fails `/readyz`. Its lag shows in the log (an error each minute past `max_archive_lag`), in metrics and in the backoffice. | A single instance taken out of the load balancer for a store outage is a full outage for a risk that has not happened yet. |
+| E19 | Replication v1 is an **archive-fed standby**: another instance restores WAL from the store in standby mode. No port opens on the primary. | It reuses E2 to E15 completely. The primary keeps "localhost only" (production §4). The lag is the archive lag (E4). |
+| E20 | Replication v2 adds **streaming**: the primary opens one address for the `replication` database only, over TLS, for one role with `REPLICATION` and nothing else. The standby keeps the store as its fallback. | Streaming gives a lag under one second. `pg_hba.conf` limits the network to replication. The fallback means an invalidated slot costs lag, not a re-clone. |
+| E21 | A streaming slot has a cap: `max_slot_wal_keep_size` (default 2 GB) and `idle_replication_slot_timeout` (default 1 d). | A slot of a dead standby otherwise holds WAL until the disk is full, and Postgres stops at `PANIC`. |
+| E22 | Failover is manual: `db_promote` on the standby. No automatic failover. | Automatic failover needs a quorum to tell "the primary is dead" from "I cannot see it". Two instances cannot form one. brocanth will not ship a split-brain generator. |
+| E23 | A **store fence**: a server that finds a timeline in its own chain higher than its own stops archiving, stops its database and fails `/readyz`. | A promote or a PITR writes a new `.history` file. An old primary that can still reach the store then stops taking writes that would be lost. It is best effort: a primary that cannot reach the store is not fenced (§7). |
+| E24 | A standby serves no requests in v1 (`/readyz` answers 503 with `standby`). Read routing is a later design. | A brocanth request writes on many GETs: sessions, rate limits, CSRF, the files index. On a read-only database those fail in ways a user sees. |
+| E25 | Major upgrade is a command, `db_upgrade`, with the application stopped. `upgrade = "on-start"` runs it at start, opt-in. | An upgrade is the one step that cannot undo itself. An explicit step keeps it out of a routine restart. The opt-in covers a single-binary deploy that has no shell. |
+| E26 | The old binaries come from `server/<old major>.*/` on the volume. When that copy is missing, an archive file named by `--db_embedded.upgrade_archive` is checked against `PREVIOUS_ARCHIVE_SHA256`, one previous major pinned in `embedded_pins.rs`. Production never downloads. | Every start since the cluster's creation left the old binaries there. The pin keeps the verify-every-download rule for the one case that needs an archive. |
+| E27 | Upgrade mode: `--clone` when the filesystem supports it, else `--copy` when the free space is enough, else a refusal. `--link` and `--swap` only with `--mode=link` or `--mode=swap` typed, and a fresh base backup or dump first. | Clone and copy leave the old cluster intact, so a rollback is a rename. Link and swap change or move the old files, so the only rollback is a restore. |
+| E28 | `db_upgrade` always runs `pg_upgrade --check` first, then takes a base backup (with the backup module) or a `pg_dump` (without it), then upgrades. | The check finds a missing library or a bad setting with nothing changed. The backup is the rollback for every mode. |
+| E29 | After the upgrade: `ALTER EXTENSION … UPDATE` for each extension, and `vacuumdb --all --analyze-in-stages --missing-stats-only` in the background. A new backup chain starts. | The archive ships contrib only, and both majors ship it, so an update is enough. Postgres 18 keeps the statistics, so only the missing ones need a pass. The new cluster's WAL is a new history. |
+| E30 | Minor upgrades stay as built (production §5). New: the start keeps one previous `server/<version>/` and deletes older ones after a clean start. | A minor version keeps the file format, so the previous binary is a rollback. More copies cost 100 MB each. |
+| E31 | Two modules: `db-embedded-backup` (requires `db-embedded-prod` and the `ObjectStore[backups]` binding) and `db-embedded-replica` (requires `db-embedded-backup`). `db_upgrade` is a command of `db-embedded-prod`. | Nothing ships unless asked (PLAN §8). An upgrade concerns every embedded production project, with or without backups. |
+| E32 | Unix only in v1 (Linux and macOS). Windows is refused at start with a `help:` line. | Production on Windows is untested (production §6). `restore_command` needs a copy command, and the shell differs. |
+
+## 1. What exists today
+
+### 1.1 In the code
+
+| What | Where | Fit for this design |
+|---|---|---|
+| `db_backup <file>` | `embedded::backup`: `pg_dump --format=custom` of the application's database, from the running server or one it starts | Logical. Portable across majors. Not point in time. Stays as the cross-major and small-database tool. |
+| `db_restore <file>` | `embedded::restore`: restores into a new database in one transaction, then swaps the names | Stays. E14 copies its swap rule. |
+| WAL settings | none. `wal_level` is the Postgres default (`replica`), `archive_mode` is off, `max_wal_senders` is 10 | `replica` is enough for archiving, base backups and streaming. No `initdb` change is needed. |
+| `pg_hba.conf` | `initdb`'s default with `password` replaced by `scram-sha-256` (`scram_only`). It holds `local replication all` and `host replication all` for `127.0.0.1/32` and `::1/128` | `pg_basebackup` connects over the socket or localhost as the superuser with no edit. |
+| Server settings | `-c name=value` on the command line at each start (`ServerSettings::options`, production §11). `OWNED_SETTINGS` lists what a user may not set | E3's settings go the same way. The backup module adds `archive_mode`, `archive_library`, `basic_archive.archive_directory`, `archive_timeout` and `restore_command` to the owned list when it is on. |
+| An operator's own archiver | Today `server_settings` may set `archive_mode` and `archive_command` | An operator can run pgBackRest or WAL-G now, if the image holds it. This stays possible without the backup module (§9). |
+| Major version check | `check_major` refuses a `data/` of another major, and its `help:` line gives the dump-and-restore steps | E25 changes the `help:` line to name `db_upgrade`. |
+| Install check | `REQUIRED_BINARIES` (`postgres`, `pg_ctl`, `initdb`, `pg_dump`, `pg_restore`) | The modules add `pg_basebackup`, `pg_verifybackup`, `pg_controldata`, `pg_upgrade`, `pg_rewind`. An older copy without them is extracted again. |
+| Superuser password | `superuser_password`, `superuser_password_previous`, the single-user recovery (production §8) | E16 reuses the single-user step. |
+| Port retry | `start_server` picks again when a picked port is taken (production §12) | Every temporary server here (recover, verify, upgrade) starts with `port = 0` on a Unix socket and gets the retry for free. |
+| Archive verification | `verify` checks every archive against `ARCHIVE_SHA256` before extraction, in every mode and from every source | E26 adds one more table for one previous major, under the same rule. |
+
+### 1.2 In the docs
+
+- `PLAN.md` §12 declines backups as a feature. It makes one exception:
+  `db_backup` and `db_restore` for `db-embedded-prod`. Shipping a dump to
+  a store stays the operator's job. This design asks to widen that
+  exception (question 1).
+- Production §6 defers replication, PITR and `pg_upgrade`. The object
+  storage design gives the store (§9 named stores) and bounded streaming
+  puts (§13).
+- `framework-gaps.md` R17 (Rails multiple databases, GET to a replica)
+  and P30 (PocketBase backups API, cron, `cronMaxKeep`) are the closest
+  rows. This design answers P30 for the embedded case. It does not answer
+  R17 (E24).
+
+### 1.3 In the archive (checked 2026-12-06)
+
+Listed from the cached `postgresql-18.7.0-aarch64-apple-darwin.tar.gz`
+(no download). The Linux archives come from the same build; phase 0
+confirms them.
+
+- **Binaries:** `pg_basebackup`, `pg_receivewal`, `pg_verifybackup`,
+  `pg_combinebackup`, `pg_walsummary`, `pg_archivecleanup`, `pg_rewind`,
+  `pg_upgrade`, `pg_controldata`, `pg_checksums`, `pg_waldump`,
+  `pg_resetwal`, `pg_createsubscriber`, and the usual clients.
+- **Modules:** `basic_archive` (E3), `basebackup_to_shell`,
+  `pg_stat_statements`, `auto_explain`, and the rest of contrib.
+- **Extensions:** contrib only (`pgcrypto`, `pg_trgm`, `citext`,
+  `hstore`, `postgres_fdw`, …). No PostGIS, no pgvector.
+- **Libraries:** `libzstd`, `liblz4`, OpenSSL 3, ICU 79. So server-side
+  TLS (E20) and `wal_compression = zstd` work.
+
+## 2. Goals and non-goals
+
+Goals:
+
+1. **PITR.** A `db-embedded-prod` project with the backup module can
+   restore its cluster to any second inside the last `retain_days`, with
+   one command.
+2. **RPO** of 60 s or less for the loss of the whole volume, while the
+   store is reachable. RPO 0 for a process or host crash with the volume
+   intact (Postgres's own WAL, as today).
+3. **RTO** under 15 minutes for a 10 GB database on a cloud host (§6).
+4. **Encrypted at rest** by default, with a key the serving host does not
+   need to hold.
+5. **Proven backups.** One command restores the latest chain into a
+   temporary directory and checks it.
+6. **A standby** on a second instance, promoted by hand, with a fence
+   against the old primary.
+7. **A major upgrade** in place, with a pre-check, a backup first, and a
+   rollback for the default mode.
+8. **Nothing ships unless asked.** A project without the modules gets no
+   new file, setting or dependency.
+
+Non-goals:
+
+- **Automatic failover, consensus, a witness.** E22. Use a managed
+  Postgres or Patroni with etcd when the SLA needs them.
+- **Multi-primary, logical replication between writers, sharding.**
+  Conflict resolution is an application design, not a framework default.
+- **Synchronous replication.** With one standby, a down standby blocks
+  every commit. It stays a `server_settings` choice for an operator who
+  accepts that.
+- **Read routing** (R17). E24.
+- **A restore from the web.** The backoffice tab shows and starts a base
+  backup. A restore stops the application, so it cannot run inside it.
+- **Incremental base backups** (`pg_basebackup --incremental`,
+  `pg_combinebackup`, Postgres 17+). A later item (§10, phase 9). Daily
+  full backups of a PocketBase-sized database are cheap.
+- **Backups of an external Postgres** (`db` without an embedded module).
+  The operator or the provider owns that server.
+- **Windows** (E32).
+
+## 3. Backups and PITR
+
+### 3.1 The flow
+
+```text
+           Postgres (local only)                 application process
+  ┌─────────────────────────────────┐   ┌───────────────────────────────────┐
+  │ WAL segment full or 60 s passed │   │ uploader: for each file, oldest   │
+  │ basic_archive: copy + fsync ────┼──▶│ first: zstd → age → put (create-  │
+  │   into <dir>/wal-spool/         │   │ only) → delete the spool file     │
+  │                                 │   │                                   │
+  │ pg_basebackup -Ft -Xnone -D - ──┼──▶│ scheduler: zstd → age → multipart │
+  │   (a child of the app)          │   │ put; wait for the WAL range;      │
+  │                                 │   │ write backup.json last            │
+  └─────────────────────────────────┘   └──────────────┬────────────────────┘
+                                                       ▼
+                               named store `backups` (disk, S3, GCS, Azure)
+```
+
+### 3.2 The store layout
+
+```text
+<prefix>/pg18-7441892203011542817/
+  base/20261206T020000Z/base.tar.zst.age     one object, the whole cluster
+  base/20261206T020000Z/backup.json          written last (E6)
+  wal/000000010000000000000041.zst.age
+  wal/000000010000000000000042.zst.age
+  wal/00000002.history.zst.age
+```
+
+`backup.json` holds: the start and stop LSN, the timeline, the start and
+stop times, the Postgres version, the system identifier, the plaintext
+and ciphertext sizes, the SHA-256 of the ciphertext, and the fingerprint
+of each `age` recipient. It is plain JSON, not encrypted: it holds no row
+data, and a listing must read it without the identity.
+
+Each WAL object carries its ciphertext SHA-256 as object metadata.
+`ObjectPath` (object-storage §2.1) accepts every name above.
+
+### 3.3 Base backups
+
+1. The scheduler checks the chain: no base backup, or the newest is older
+   than `base_backup_every`.
+2. It runs `pg_basebackup --format=tar --pgdata=- --wal-method=none
+   --checkpoint=spread --manifest-checksums=SHA256 --label=brocanth-<id>`
+   as the superuser, over the socket or localhost, with the password in
+   `PGPASSWORD`. Postgres 13+ adds the `backup_manifest` to the tar
+   stream (phase 0 confirms it).
+3. The stdout stream goes through zstd and `age`, into
+   `Bucket::put` as a stream (`base/<id>/base.tar.zst.age`).
+4. It reads the start and stop LSN from the manifest, and waits until the
+   uploader has stored every segment in that range (E6). It forces the
+   last segment with `pg_switch_wal()`.
+5. It writes `backup.json`. Then it runs retention (E12).
+
+At most one base backup runs at a time. A stop (SIGTERM) kills the
+child, and the multipart put aborts (object-storage D78). The directory
+without `backup.json` is deleted at the next run.
+
+### 3.4 WAL archiving
+
+- **Settings** at each start, on the command line: `archive_mode = on`,
+  `archive_library = basic_archive`,
+  `basic_archive.archive_directory = <dir>/wal-spool`,
+  `archive_timeout = <archive_timeout>`.
+- **The uploader** wakes on a file-system watch of the spool, and every
+  second as a fallback. It sends the oldest file first. A put that fails
+  waits with a backoff (1 s to 60 s) and tries again. The spool file goes
+  only after the put returns.
+- **The spool can grow** while the store is down. `spool_warn` (default
+  2 GB) logs an error. The spool and `pg_wal` share the volume, so the
+  operator sizes the volume for one day of WAL.
+- **Idle segments.** A segment that `archive_timeout` closes is still
+  16 MiB. Phase 0 measures its compressed size. If recycled segments keep
+  old bytes in the tail, the module also sets `wal_recycle = off` (new
+  segments are zero-filled, so the tail compresses to almost nothing).
+
+### 3.5 Restore to a point in time
+
+```text
+my-app db_recover --to "2026-12-06T10:15:00Z" \
+    --identity-file /secure/backup.key --db_embedded.dir=/var/lib/my-app
+my-app db_recover --latest  --identity-file …    # after the loss of a volume
+my-app db_recover --lsn 0/4A000060 --identity-file …
+my-app db_backups                                # the chain and the window; no identity needed
+```
+
+1. Refuse when a process holds `users.lock` (the application runs).
+2. Read the chain. Choose the newest base backup whose stop time is
+   before the target. Refuse a target outside the window, with the window
+   in the `help:` line.
+3. Download, decrypt and decompress the base backup into
+   `<dir>/data.restore/`. Check the ciphertext SHA-256 against
+   `backup.json`. Run `pg_verifybackup --no-parse-wal` on the files.
+4. Download every WAL segment from the base's start to the segment that
+   holds the target (all of them for `--latest`), and every `.history`
+   file, into `<dir>/restore-wal/` (E15). Check each hash.
+5. Start Postgres on `data.restore/` with `port = 0`, a Unix socket in
+   `<dir>`, `recovery.signal`, and on the command line:
+   `restore_command = 'cp "<dir>/restore-wal/%f" "%p"'`,
+   `recovery_target_time` (or `_lsn`), `recovery_target_timeline =
+   latest`, `recovery_target_action = promote`. A target past the end of
+   the WAL fails the recovery (Postgres 13+ refuses it), and the command
+   reports it.
+6. Wait for the promote, stop the server, set the current superuser
+   password in single-user mode (E16).
+7. Rename `data/` to `data.before-<time>/` (when it exists), and
+   `data.restore/` to `data/`. Delete `restore-wal/`. Print the path and
+   size of the old directory.
+8. The next start sees a new timeline with no base backup, and takes one
+   at once (E13).
+
+### 3.6 Encryption
+
+- **Recipients** (`recipients = ["age1…"]`) are public keys. They are not
+  secrets, and they may sit in the config file.
+- **The identity** (`identity`, a secret: `--db_embedded_backup.identity_file`
+  or `_env`) is needed only by `db_recover`, `db_backup_verify` and an
+  archive-fed standby. The serving primary does not need it.
+- **Several recipients** let two people or a key escrow each restore.
+  A key rotation adds a recipient; the old one stays until the retention
+  drops the last backup made for it. `backup.json` names the recipients
+  of each backup.
+- **Refusals at start:** no recipient and no `encryption = "none"`; an
+  identity given with a cloud store on the serving primary prints a
+  warning (it is allowed, for a self-verifying setup).
+- **The store's own encryption** (SSE-S3, CMEK, Azure SSE) is
+  complementary. The AGENTS section says to keep it on.
+
+### 3.7 Who runs what
+
+| brocanth runs, in the serving process | The operator runs or owns |
+|---|---|
+| WAL upload, scheduled base backups, retention, the fence check (E23), status for logs, metrics and the tab | The bucket, its region, its lifecycle and object-lock rules, and its credentials |
+| `db_backups`, `db_recover`, `db_backup_verify`, `db_promote`, `db_upgrade` as commands of the same binary | When to run each command, with the application stopped where it says so |
+| | The `age` identity, kept off the serving host; the schedule of `db_backup_verify` (a CI job, a cron on another host) |
+| | Stopping the old primary before a promote; the DNS or load balancer switch |
+| | Alerts on the metrics of §5.5 |
+
+### 3.8 Verification
+
+`db_backup_verify --identity-file … [--backup <id>]` does steps 2 to 6
+of §3.5 in a temporary directory, with `--latest` as the target. Then it
+connects and runs `SELECT count(*) FROM pg_class` and, for each database,
+`amcheck`'s `bt_index_check` on the ten largest indexes. It prints the
+restored LSN, the time it took, and the size. It deletes the directory.
+It exits non-zero on any failure. A CI schedule runs it daily and
+alerts on a failure.
+
+## 4. Replication
+
+### 4.1 v1: a standby fed from the store
+
+```text
+primary instance                         standby instance
+my-app serve                             my-app serve --db_embedded_replica.role=standby
+  └─ archives WAL to the store ─────▶       └─ prefetches WAL into <dir>/restore-wal/
+                                               Postgres: standby.signal,
+                                               restore_command = cp …
+```
+
+- **Clone.** The first start of a standby on an empty `dir` restores the
+  latest base backup (as `db_recover --latest`, without the promote),
+  writes `standby.signal`, and starts Postgres with `hot_standby = on`.
+- **Follow.** A prefetch task lists `wal/` and downloads each new segment
+  into `restore-wal/`. Postgres in standby mode retries a missing file
+  every 5 s (`wal_retrieve_retry_interval`), so a missing file only means
+  "not yet". Replayed segments are deleted from `restore-wal/`.
+- **Lag** = archive lag + prefetch interval: about 60 s with the
+  defaults.
+- **Needs the identity** on the standby, to decrypt. The standby holds a
+  full copy of the data anyway, so it is as trusted as the primary.
+- **Serves nothing** (E24). `/readyz` answers 503 with the reason
+  `standby`, so a load balancer sends no traffic. `dbshell` works for
+  read-only reports.
+
+### 4.2 v2: streaming
+
+- **The primary** opens one more address:
+  `--db_embedded_replica.listen=10.0.0.5` adds it to `listen_addresses`
+  on the same port. brocanth writes these `pg_hba.conf` lines at each
+  start, and refuses any other non-local line:
+
+  ```text
+  hostssl replication brocanth_replicator <allow CIDR> scram-sha-256
+  ```
+
+  `ssl = on` with `tls_cert_file` and `tls_key_file` given by the
+  operator. No non-local line names a database other than `replication`.
+- **The role** `brocanth_replicator` has `LOGIN REPLICATION` only. Its
+  password is a secret (`replication_password`, `_file`/`_env`). The
+  primary sets it at each start, as for `app_password` (production §10).
+- **The standby** clones with `pg_basebackup -C -S <slot>` over TLS
+  (`sslmode=verify-full`, `tls_ca_file`), or from the store when the
+  primary is not reachable. `primary_conninfo` names a `passfile` in
+  `<dir>/replication.pgpass` (mode `0600`), written at each start.
+  **Reason:** a password on the command line shows in `ps`. libpq reads a
+  passfile. This is the one copy of a secret on the volume this design
+  adds; the standby removes it at stop.
+- **The slot** `brocanth_<standby name>` keeps the WAL the standby has
+  not received. E21 caps it. An invalidated slot sends the standby to the
+  store (`restore_command` stays set), and it catches up from there.
+- **Lag** under one second on a LAN, asynchronous.
+
+### 4.3 Failover
+
+```text
+# 1. Stop the old primary, or make sure it is gone (the operator's job).
+# 2. On the standby:
+my-app db_promote --db_embedded.dir=/var/lib/my-app
+# 3. Point DNS or the load balancer at the standby instance.
+# 4. Rebuild a new standby from the store, on the old host or another.
+```
+
+`db_promote` connects to the standby's server and calls `pg_promote()`.
+The server takes a new timeline, writes `0000000N.history`, and archives
+it. The instance then serves (`/readyz` goes green) and starts its own
+base backup (E13). It refuses when the primary still answers on its
+replication address, unless `--force` is typed.
+
+**The fence (E23).** Every 30 s, and before each base backup, the
+uploader lists `wal/*.history`. A timeline higher than the server's own
+means another server took over this chain. The old primary then stops
+the uploader, stops Postgres (`pg_ctl stop -m fast`), fails `/readyz`
+with `fenced`, and logs the `help:` line: rebuild this instance as a
+standby. Writes after the promote and before the fence are lost; the
+window is at most 30 s plus the archive lag.
+
+**Rejoin.** v1 re-clones the old primary from the store. `pg_rewind` is
+faster for a large cluster, but needs data checksums or `wal_log_hints`
+(Postgres 18's `initdb` turns checksums on by default; phase 0 confirms
+that `postgresql_embedded` keeps them). It is a later item.
+
+### 4.4 Why no automatic failover
+
+A standby that promotes itself when it cannot see the primary promotes
+on a network split too. Then two primaries take writes, and one set is
+lost. The fix is a quorum: three voters (Patroni with etcd, or a
+consensus library) and a fence that does not depend on the network that
+failed. A one-binary deploy has none of that. A managed Postgres has it.
+E23 is a cheap guard for the common case (a promoted standby and an old
+primary that comes back), not a quorum.
+
+## 5. Major and minor upgrades
+
+### 5.1 The command
+
+```text
+# The new binary (Postgres 19) is deployed; the application is stopped.
+my-app db_upgrade --db_embedded.dir=/var/lib/my-app            # check, back up, clone or copy
+my-app db_upgrade --check                                       # the check alone
+my-app db_upgrade --mode=link                                   # explicit: no rollback but a restore
+my-app db_upgrade --rollback                                    # back to the old cluster (clone, copy)
+my-app db_upgrade --forget-old                                  # delete the old cluster and binaries
+```
+
+With `[db_embedded] upgrade = "on-start"`, `serve` runs the same steps
+when it finds an older `PG_VERSION`, and serves after. Without it, the
+start refuses as today, and the `help:` line names `db_upgrade`.
+
+### 5.2 The steps
+
+1. **Find the old binaries.** A complete `server/<old major>.*/` on the
+   volume (any minor of the old major). Else the archive that
+   `--db_embedded.upgrade_archive` names, checked against
+   `PREVIOUS_ARCHIVE_SHA256` (E26). Else refuse.
+2. **Read the old cluster.** Start it on a socket, read the encoding,
+   the locale and the locale provider of `template0`, and the checksum
+   state (`pg_controldata`). Stop it cleanly.
+3. **Make the new cluster.** `initdb` into `data.next/` with the same
+   encoding, locale, provider and checksum state, and the same superuser.
+   Apply `scram_only` to its `pg_hba.conf`.
+4. **Check.** `pg_upgrade --check` with both binary directories, picked
+   ports, the socket directory and `PGPASSWORD`. It reports a missing
+   library, an incompatible type, or a prepared transaction. Nothing has
+   changed yet.
+5. **Back up.** With `db-embedded-backup`: a base backup of the old
+   cluster, waited on (E6). Without it: `db_backup` to
+   `<dir>/pre-upgrade-<old major>.dump`.
+6. **Upgrade.** `pg_upgrade` in the chosen mode (E27). Its logs stay in
+   `data.next/pg_upgrade_output.d/` on failure.
+7. **Swap.** `data/` becomes `data.pg<old major>/`, `data.next/` becomes
+   `data/`.
+8. **Finish.** Start the new server. Run `ALTER EXTENSION … UPDATE` in
+   each database for each extension whose installed version is not the
+   default. Start `vacuumdb --all --analyze-in-stages --missing-stats-only`
+   in the background. The backup module starts a new chain (E10).
+
+### 5.3 Modes and rollback
+
+| Mode | When | Disk | Time | Rollback |
+|---|---|---|---|---|
+| `--clone` (default when possible) | XFS or Btrfs with reflink, APFS | almost none | schema-bound: seconds to a minute | `db_upgrade --rollback`: rename back. Writes on the new cluster are lost |
+| `--copy` (default fallback) | any filesystem with free space ≥ 1.1 × `data/` | the size of `data/` | plus size ÷ disk speed (10 GB at 300 MB/s: 35 s) | as clone |
+| `--link` (typed) | one filesystem | none | as clone | restore from step 5 only: the old cluster is unsafe once the new one starts |
+| `--swap` (typed, Postgres 18+) | one filesystem | none | as clone | restore from step 5 only |
+
+`--rollback` works until `--forget-old`. It refuses after a `--link` or
+`--swap` upgrade and names the backup from step 5.
+
+### 5.4 Downtime
+
+The application is down from the stop to the first serve after step 8.
+For a typical brocanth database (under 10 GB, a few hundred tables) in
+clone or link mode: about 1 to 3 minutes, most of it the backup of step 5
+and two server starts. `pg_upgrade` itself is bound by the number of
+schema objects, not by the data. Copy mode adds the copy time. The
+statistics pass runs after the start and does not block it.
+
+### 5.5 Extensions
+
+The archive ships contrib only, and each major ships its own contrib.
+`pg_upgrade --check` fails when a library the old cluster uses is
+missing from the new binaries; the `help:` line names it. A project that
+adds an extension from elsewhere (not possible with the pinned archive
+today) owns its compatibility.
+
+### 5.6 A standby and an upgrade
+
+A standby cannot follow a major upgrade. After `db_upgrade` on the
+primary, rebuild each standby from the new chain. Order for a minor
+upgrade: the standby first, then the primary (the Postgres rule).
+
+### 5.7 Minor upgrades
+
+Unchanged (production §5): bump `POSTGRES_VERSION` and the pins
+together, and the next start extracts the new binaries. New (E30): after
+a clean start on the new minor, the start deletes every
+`server/<version>/` of the same major but the current and one previous.
+A rollback to the previous minor is a deploy of the previous binary.
+
+### 5.8 The supply chain
+
+- `embedded_pins.rs` gains `PREVIOUS_VERSION` and
+  `PREVIOUS_ARCHIVE_SHA256`: one release of the previous major, eight
+  hashes, with the same "bump together" note and the same rule (take each
+  hash from the release's `.sha256` file and confirm it against your own
+  download).
+- `verify` takes the table to check against. An upgrade archive is
+  extracted only after its pin matches.
+- The generated Dockerfile does not change. The old binaries are on the
+  volume. An image that needs the archive (a volume restored without
+  `server/`) adds one `ADD --checksum=sha256:<previous pin>` line by
+  hand; the module's page shows it.
+- The nightly test downloads the previous archive with its pin checked
+  before use (§8.3).
+
+## 6. RPO and RTO
+
+**RPO**, by event:
+
+| Event | Data lost |
+|---|---|
+| Process crash, host reboot, volume intact | none: Postgres replays its own WAL |
+| Volume lost, store reachable until the loss | up to `archive_timeout` (60 s) plus the upload lag (seconds) |
+| Volume lost while the store was down for T | T plus the above |
+| Failover to a v1 standby | about the archive lag (60 s) |
+| Failover to a v2 streaming standby | under 1 s, asynchronous |
+| A bad write (a dropped table) | none: `db_recover --to` a second before it |
+
+**RTO** for `db_recover --latest`, assuming 100 MB/s from the store,
+decryption and decompression faster than that, and WAL replay at
+30 MB/s on a small host:
+
+| Database | Base download | WAL to replay (up to 1 day, `base_backup_every = 24h`) | Total |
+|---|---|---|---|
+| 1 GB (zstd: ~300 MB) | 3 s | 0.5 GB: 20 s | under 2 min with the starts |
+| 10 GB (~3 GB) | 30 s | 5 GB: 3 min | 5 to 10 min |
+| 50 GB (~15 GB) | 150 s | 20 GB: 11 min | 15 to 20 min |
+
+The WAL replay dominates. A shorter `base_backup_every` cuts it. A v1
+standby promotes in seconds: its RTO is the DNS or load balancer switch.
+
+## 7. Failure modes
+
+| Event | What happens | What stays |
+|---|---|---|
+| Store down | Puts retry with backoff. The spool grows. An error each minute past `max_archive_lag` (15 min) and past `spool_warn` | WAL in the spool. RPO grows with the outage |
+| Volume full (spool, `pg_wal`) | Postgres stops with `PANIC` | the data on disk. Free space, start again; the spool resumes |
+| Crash during a WAL put | The spool file stays. The next start puts it again; create-only and the same hash give success (E11) | nothing lost |
+| Crash during a base backup | The multipart put is aborted, or the store's lifecycle rule takes it. No `backup.json` | an incomplete `base/<id>/`, deleted at the next run |
+| `Exists` with another hash on a WAL put | The uploader stops with an error: two servers write one chain | the first writer's segment. The operator fences one server |
+| A higher timeline in the chain | The fence (E23): stop, `/readyz` fails with `fenced` | the data on disk, for a rebuild or an inspection |
+| Old primary cut from the network and from the store | Not fenced. It takes writes nobody will see | lost writes after the promote. The reason E22 forbids automatic failover |
+| Standby slot past `max_slot_wal_keep_size` | Postgres invalidates the slot. The standby reads from the store | a larger lag until it catches up |
+| Standby with no store and an invalid slot | It cannot catch up | a re-clone |
+| `db_recover` target after the last WAL | Postgres refuses to promote short of the target. The command fails | `data/` as it was; `data.restore/` deleted |
+| `db_recover` with a wrong identity | Decryption fails at the first chunk | `data/` as it was |
+| A WAL object hash mismatch during a restore | The command fails and names the segment | `data/` as it was. Use an older target or another chain |
+| Restored cluster with an old superuser password | E16 sets the current one in single-user mode | nothing to do |
+| `pg_upgrade --check` fails | Nothing changed. The `help:` line quotes the check | `data/` as it was |
+| `pg_upgrade` fails after the check | `data/` is intact in clone and copy mode. `data.next/` keeps the logs | the old cluster; the backup of step 5 |
+| Crash between the two renames of a swap | The next start finds `data.next/` or `data.restore/` and no `data/`. It refuses with a `help:` line that names the rename to finish | both directories |
+| Old binaries missing for an upgrade | Refused, with the archive name and the previous pin in the `help:` line | `data/` as it was |
+
+## 8. Code, config, modules, tests
+
+### 8.1 Modules and config
+
+```
+brocanth add storage-s3@backups          # the store (object-storage §9)
+brocanth add db-embedded-backup
+brocanth add db-embedded-replica         # later; needs db-embedded-backup
+```
+
+```toml
+[db_embedded]
+upgrade = "command"            # or "on-start" (E25)
+upgrade_archive = ""           # only when server/<old>/ is gone (E26)
+
+[db_embedded_backup]
+store = "backups"              # a named ObjectStore binding
+prefix = ""                    # inside the store
+archive_timeout = "60s"
+base_backup_every = "24h"
+retain_days = 7
+retain_min = 2
+encryption = "age"             # or "none", typed
+recipients = ["age1…"]         # public keys: not secrets
+# identity: a secret, never a value flag
+max_archive_lag = "15m"
+spool_warn = "2GB"
+
+[db_embedded_replica]
+role = "primary"               # or "standby"
+source = "store"               # or "stream" (v2)
+listen = ""                    # primary, v2: one address for replication
+allow = []                     # primary, v2: CIDRs for the hba line
+primary = ""                   # standby, v2: host:port
+tls_cert_file = ""
+tls_key_file = ""
+tls_ca_file = ""
+max_slot_wal_keep_size = "2GB"
+idle_replication_slot_timeout = "1d"
+# replication_password: a secret
+```
+
+Every key is also `$<APP>_DB_EMBEDDED_BACKUP__<KEY>` and
+`--db_embedded_backup.<key>=…` (the layer order of every setting). The
+secrets `identity` and `replication_password` have the `_file` and `_env`
+flags only, as `superuser_password` has (production §8).
+
+### 8.2 Library and generated code
+
+- `brocanth_db::embedded::ops` (feature `embedded-ops`, which pulls
+  `brocanth-storage` without features, `age` and `zstd`):
+  `Archiver`, `BaseBackups`, `Chain` (list, plan a restore, plan
+  retention, pure functions over a listing), `recover`, `verify`,
+  `promote`, `upgrade`. Each blocks on its own runtime, as `backup` and
+  `restore` do.
+- `brocanth-storage`: `NamedStore::bucket`, `Some` for `storage-s3`,
+  `storage-gcs`, `storage-azure` (the inner `CloudBucket`) and for
+  `storage-fs` (an `FsBucket` on the binding's root), `None` for
+  `storage-db`.
+- Generated: `src/plugins/db_embedded_backup/mod.rs` starts the archiver
+  and the scheduler in `configure`, after `db_embedded` and the storage
+  plugin; it stops them in `shutdown` before the server stops. With
+  `commands`: `db_backups`, `db_recover`, `db_backup_verify`; with the
+  replica module, `db_promote`. `db_upgrade` comes with
+  `db-embedded-prod` and `commands`.
+- The AGENTS section says: the identity stays off the host; set the
+  bucket's lifecycle rule (abort incomplete multipart uploads after one
+  day); an object lock shorter than `retain_days`; schedule
+  `db_backup_verify`.
+
+### 8.3 `brocanth check --deploy`
+
+| Rule | Level | When |
+|---|---|---|
+| `deploy/backup-unencrypted` | warning | `encryption = "none"` |
+| `deploy/backup-store-local` | warning | the `backups` binding is `storage-fs`: the backups may share the volume they protect |
+| `deploy/backup-identity-on-host` | warning | an `identity` is set in a production config without `role = "standby"` |
+| `deploy/replica-plain` | error | `listen` set without `tls_cert_file` and `tls_key_file` |
+
+### 8.4 Backoffice: the `backups` tab
+
+A panel in `brocanth-db` (feature `admin`), with a data contract
+`BackupsData` (backoffice §7.6, P1 to P7):
+
+| Call | Level | Shows or does |
+|---|---|---|
+| `overview` | `read` | the recovery window, the newest base backup and its age, the archiver (last segment, lag, spool size, last error), the fence state |
+| `chain` | `read` | a page of base backups: time, duration, sizes, LSN range, recipients' fingerprints |
+| `replicas` | `read` | on the primary: each slot, its retained WAL, its standby's replay lag |
+| `backup_now` | `edit` | queue one base backup (refused while one runs) |
+
+No restore, no delete, no key and no store credential crosses (P7). A
+restore and an upgrade stay commands.
+
+### 8.5 Metrics
+
+With `metrics`: `brocanth_db_archive_lag_seconds`,
+`brocanth_db_archive_spool_bytes`, `brocanth_db_archive_failures_total`,
+`brocanth_db_base_backup_age_seconds`,
+`brocanth_db_base_backup_duration_seconds`,
+`brocanth_db_replica_lag_bytes` (per slot), `brocanth_db_fenced` (0 or
+1). The AGENTS section gives two alerts: the archive lag past 15 min, and
+the newest base backup older than twice `base_backup_every`.
+
+### 8.6 Tests
+
+**Each pull request** (`mise run test`, no archive, no network):
+
+- `Chain`: the restore planner (target before, inside and after the
+  window, a timeline switch, a missing segment), the retention planner,
+  the WAL name parser.
+- The uploader against `FsBucket` with synthetic spool files: order,
+  retry, create-only with the same and another hash, a crash between put
+  and delete.
+- `age` and zstd round trips, streamed, with the memory bound of
+  object-storage §13.8.
+- Settings: each refusal and its `help:` line.
+- `pg_upgrade` argument builder and mode choice; the swap recovery on
+  restart.
+- Module goldens (`BROCANTH_BLESS=1 cargo test -p brocanth-cli --bin
+  brocanth -- generator_writes`), `docs_check`, `check --deploy` rules.
+
+**Each pull request, database job** (MinIO, fake-gcs-server, Azurite
+already run there): the uploader and the chain over each cloud
+`Bucket`, with synthetic files. No Postgres server is needed.
+
+**Nightly** (`mise run embedded`, which already downloads the pinned
+archive; add the MinIO service to the nightly `embedded` job):
+
+- A real server with archiving into `FsBucket` and MinIO; a base backup;
+  rows written before and after a noted time; `db_recover --to` that
+  time; the rows match. A target past the end fails and leaves `data/`.
+- `kill -9` during a WAL put and during a base backup; the next start
+  resumes, and the chain is whole.
+- `db_backup_verify` on the chain.
+- An archive-fed standby on a second `dir`: it catches up, `db_promote`
+  promotes it, and the old primary fences itself.
+- v2: a streaming standby over TLS (a test CA made in the test), a slot
+  that passes `max_slot_wal_keep_size`, the fallback to the store.
+- `db_upgrade` from the previous major: the job downloads
+  `PREVIOUS_VERSION`'s archive to a file, checks it against its pin with
+  `sha256sum -c` before use, and runs `--check`, copy and link modes
+  (the Linux runner's ext4 has no reflink; clone runs on a macOS laptop
+  by hand before a merge), `--rollback`, and `ALTER EXTENSION … UPDATE`
+  on `pg_trgm`.
+
+**Generated** (scoped runs): one shape `db-embedded-backup` with
+`storage-s3@backups` and `commands`, built and tested.
+
+## 9. Build or reuse
+
+| Tool | Licence | What it gives | Why not here |
+|---|---|---|---|
+| **pgBackRest** | MIT | The reference: parallel, incremental, encryption, S3/GCS/Azure, verify, PITR, standby restore | A C binary per target to pin and bundle, not in the theseus archive; no official musl, macOS or Windows builds; its own config file and repository. It fits a server you run, not one binary |
+| **WAL-G** | Apache-2.0 | One Go binary, delta backups, S3/GCS/Azure, libsodium encryption | The same shipping cost; it calls back into the store with its own credentials and config |
+| **Barman** | GPL-3.0 | A backup server for many Postgres servers | A separate Python service. The licence is fine for an operator's tool, but nothing to link |
+| **Litestream** | Apache-2.0 | SQLite WAL streamed to object storage from beside the app | SQLite only. Its shape (the app ships its own WAL to a bucket, restore is one command) is the model E2 and E3 copy |
+| **pg_basebackup, pg_verifybackup, pg_upgrade, pg_rewind, basic_archive** | PostgreSQL | Everything this design runs | Reused: already in the pinned archive |
+| **`age` crate** | MIT OR Apache-2.0 | Streaming encryption to X25519 recipients | Reused |
+| **`zstd` crate** | MIT (libzstd BSD) | Streaming compression | Reused |
+| **`object_store`** (through `Bucket`) | Apache-2.0 | S3, GCS, Azure, multipart | Reused, already linked |
+
+**Recommendation: build the orchestration, reuse every tool.** The Rust
+part is a spool uploader, a scheduler, a chain planner and four
+commands: about the size of the streaming work (§10). The hard parts
+(consistent base backups, WAL replay, `pg_upgrade`) stay in Postgres's
+own tools. An operator who outgrows this (several servers, a
+compliance-grade backup server) drops the backup module and sets
+`archive_command` for pgBackRest or WAL-G through `server_settings`, as
+today. The AGENTS section says so.
+
+## 10. Phases
+
+| Phase | Work | Gate | Hours |
+|---|---|---|---|
+| 0 | Spikes on the real archive: the manifest in the stdout tar; `pg_verifybackup` on a decrypted `.tar.zst`; the size of an idle zstd segment with and without `wal_recycle = off`; data checksums after `postgresql_embedded`'s `initdb`; `pg_upgrade` over a socket with `PGPASSWORD` and `scram-sha-256`; the system identifier after `pg_upgrade`; the Linux archives hold the §1.3 binaries | a note per spike in this doc; each answer changes a decision or confirms it | 5-7 |
+| 1 | Archiver: settings on the command line, owned settings, the spool uploader, the layout, zstd, `age`, create-only with hash, the fence check, status | PR tests on `FsBucket` and the clouds; nightly: a real server archives and a restart resumes | 16-20 |
+| 2 | Base backups: the streamed `pg_basebackup`, the WAL range wait, `backup.json`, the scheduler, retention, `db_backups` | nightly: a chain with two base backups and retention that drops the first | 12-16 |
+| 3 | Restore: `db_recover` (time, LSN, latest), the single-user password, the swap and its recovery; `db_backup_verify` | nightly: the PITR row test; a target past the end; a wrong identity | 16-20 |
+| 4 | Modules: `db-embedded-backup` manifest, settings, secrets, plugin file, commands, `NamedStore::bucket`, `check --deploy` rules, AGENTS text, `docs/modules/db-embedded-backup.md`, goldens | `mise run scaffold`, goldens, `docs_check`, the generated shape builds and its tests pass | 10-14 |
+| 5 | Backoffice `backups` tab and metrics | panel tests over `Loopback`; the tab in the standalone run (`mise run standalone`) | 8-10 |
+| 6 | Major upgrade: `PREVIOUS_*` pins, `verify` over a table, `db_upgrade` (check, backup, modes, swap, rollback, forget), `upgrade = "on-start"`, extensions, stats pass; minor cleanup (E30) | nightly: the upgrade test from the previous major with the pinned download; a wrong hash fails the step | 18-24 |
+| 7 | Archive-fed standby: clone from the store, prefetch, `standby.signal`, `/readyz` reason, `db_promote`, the fence end to end; `db-embedded-replica` module (store source) | nightly: standby catch-up, promote, old primary fenced | 12-16 |
+| 8 | Streaming: the extra listen address, the hba lines, TLS, the role and its secret, the slot and its caps, the passfile, the store fallback; `replicas` in the tab | nightly: TLS standby, slot invalidation and fallback; `deploy/replica-plain` | 16-22 |
+| 9 | Later, not in this total: incremental base backups (`pg_combinebackup`), `pg_rewind` rejoin, a standby that takes the base backups, read routing (its own design) | | — |
+| 10 | Docs: ADR 18 in `PLAN.md` (amends §12), production §6 marked answered, `docs/modules/db-embedded-prod.md`, this doc to "accepted" with "Built" notes | `docs_check` | 3-4 |
+| | Total (phases 0 to 8 and 10) | | 116-153 |
+
+Phases 1 to 5 give PITR and ship first. Phase 6 does not depend on 1 to
+5 (it uses `db_backup` when the backup module is absent), so it can run
+in parallel. Phase 7 needs 1 to 3. Phase 8 needs 7.
+
+## 11. Options considered
+
+**How WAL leaves the server.**
+
+| Option | For | Against |
+|---|---|---|
+| **`basic_archive` to a local spool, the app uploads (E3)** | No shell, no credentials in Postgres; durable before "done"; uploads batch and retry in one place | The spool uses the volume; RPO includes the upload lag |
+| `archive_command` that runs the app binary per segment | No spool | A process start per 16 MiB; the binary must load its config and secrets in a child of Postgres; a shell |
+| `pg_receivewal` as a child, streaming partial segments | Sub-second local RPO | A local copy on the same volume protects nothing; uploading `.partial` files again and again costs requests; a slot to manage |
+| The replication protocol in Rust | No child process | A protocol client to write and keep correct, for what `basic_archive` does |
+
+**Where the backups go.**
+
+| Option | For | Against |
+|---|---|---|
+| **A named binding of `ObjectStore` (E7)** | One copy of the cloud code, secrets, probes; `explain` and `check --deploy` see it | A project needs the `storage` module; `NamedStore` gains a `Bucket` |
+| A URL in `[db_embedded_backup]` with its own credentials | No storage module | A second copy of every backend's settings and secrets |
+| A local directory only, the operator syncs it | Smallest | The volume loss case is the operator's again; that is today |
+
+**Encryption.**
+
+| Option | For | Against |
+|---|---|---|
+| **`age` recipients (E8)** | The host holds no decryption key; several recipients; streaming | A key to keep safe off the host; an archive-fed standby needs it |
+| A passphrase (`age` scrypt, or AES-GCM from a secret) | One secret | The secret sits on the host; scrypt per WAL segment costs about a second |
+| The store's encryption only (SSE) | Nothing to build | A leaked bucket credential reads everything |
+
+**Replication.**
+
+| Option | For | Against |
+|---|---|---|
+| **Store-fed first, streaming second (E19, E20)** | v1 opens no port and reuses PITR; v2 adds lag under a second with a fallback | v1 lag of about 60 s |
+| Streaming only | Lowest lag | A network listener and TLS from day one; a slot to cap; no fallback |
+| Logical replication | Per-table, across majors | Not a standby: no DDL, sequences lag, no failover state |
+
+**The upgrade trigger.**
+
+| Option | For | Against |
+|---|---|---|
+| **A command, with `on-start` opt-in (E25)** | A deliberate step; the opt-in covers a platform with no shell | Two paths to test (they share the steps) |
+| Always at start | No step to forget | A routine restart runs the riskiest operation |
+| Dump and restore only (today) | Simplest, works across any majors | Downtime grows with the data; needs a second directory |
+
+**The default upgrade mode.**
+
+| Option | For | Against |
+|---|---|---|
+| **Clone, then copy, link or swap typed (E27)** | The default can always roll back by a rename | Copy needs free space equal to `data/` |
+| Link by default | Fast, no space | No rollback but a restore |
+
+## 12. Questions for the owner
+
+Each question has the recommended answer first.
+
+1. **Amend `PLAN.md` §12 for `db-embedded-prod`?** Recommended: yes,
+   with ADR 18. The binary ships WAL and base backups to a store the
+   operator names. Trade-off: §12 called a backup wrapper "negative
+   value". The reason holds for an operator-run Postgres. With an
+   embedded one, there is no operator-run server to attach pgBackRest to,
+   and "ship the dump yourself" leaves an RPO of a day.
+2. **Build on Postgres's tools, or ship pgBackRest or WAL-G?**
+   Recommended: build the orchestration, reuse the tools (§9).
+   Trade-off: about 120 to 150 hours, and brocanth owns the correctness
+   of the chain planner. The other path ships a second binary per target
+   with its own config.
+3. **Backups through a named store binding?** Recommended: yes,
+   `ObjectStore[backups]` (E7). Trade-off: a project needs the `storage`
+   module. Its own URL setting would avoid that, and duplicate every
+   backend's settings and secrets.
+4. **Encryption on by default with `age` recipients?** Recommended: yes,
+   and `encryption = "none"` must be typed (E8). Trade-off: a lost
+   identity makes every backup unreadable; the AGENTS text and the
+   module page say to keep two recipients.
+5. **Defaults: `archive_timeout` 60 s, `base_backup_every` 24 h,
+   `retain_days` 7, `retain_min` 2?** Recommended: yes. Trade-off: a
+   quiet application archives 1,440 segments a day (small after zstd);
+   seven days of WAL and base backups fill the store.
+6. **The archiver never fails `/readyz`?** Recommended: yes (E18).
+   Trade-off: a store outage is silent to a load balancer; it shows in
+   logs, metrics and the tab only.
+7. **`db_recover` downloads all WAL first?** Recommended: yes (E15).
+   Trade-off: local disk for the WAL in range (up to `base_backup_every`
+   of WAL). Streaming it as Postgres asks needs a waiting
+   `restore_command`, which `cp` cannot be.
+8. **Replication v1 fed from the store, streaming as v2?** Recommended:
+   yes (E19, E20). Trade-off: v1 lag of about 60 s.
+9. **A standby serves no requests in v1?** Recommended: yes (E24).
+   Trade-off: the second instance is idle until a failover. Read routing
+   needs its own design (which writes a GET makes, sessions, CSRF).
+10. **Manual failover only, with the store fence?** Recommended: yes
+    (E22, E23). Trade-off: a person must act at failover time; RTO
+    includes their response time.
+11. **Upgrade by command, with `upgrade = "on-start"` as an opt-in?**
+    Recommended: yes (E25). Trade-off: a deploy of a new major on a
+    platform with no shell needs the opt-in; without it, the start
+    refuses as today.
+12. **Clone or copy by default, link and swap only when typed?**
+    Recommended: yes (E27). Trade-off: copy mode needs free space equal
+    to `data/` on a filesystem without reflink (ext4).
+13. **Pin one previous major in `embedded_pins.rs`?** Recommended: yes
+    (E26). Trade-off: eight more hashes to bump with each major; they
+    are used only when `server/<old>/` is gone.
+14. **Unix only in v1?** Recommended: yes (E32). Trade-off: none today,
+    as production on Windows is untested.
