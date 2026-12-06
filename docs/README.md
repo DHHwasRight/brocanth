@@ -55,6 +55,7 @@ map.
 |---|---|
 | [migrations.md](migrations.md) | The `migrate` command a project with `model` gets, stable field ids, and why a rename stays a rename. |
 | [cache.md](cache.md) | Tags, the route cache, fragments and invalidation. |
+| [image-variants.md](image-variants.md) | Proposed: resized and re-encoded images for uploads and `assets/`, presets, AVIF, the DoS guards. |
 | [auth-store.md](auth-store.md) | Where accounts live: `MemoryStore`, `PgStore`, the conformance suite. |
 
 ## Operations
