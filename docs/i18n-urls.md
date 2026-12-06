@@ -1,8 +1,10 @@
 # Per-language URLs
 
 Status: **accepted** (2026-12-06): the owner took every recommendation in
-§9. **Phase 0 is built** (2026-12-06, §10.1). Nothing else below is built
-unless §2 says so. Code references are to `main` at `ddf45a7a`.
+§9. **Phase 0 is built** (2026-12-06, §10.1). **Phase 1 is built**
+(2026-12-06, §10.2): the core and the macros; no generated project uses
+them yet (phase 3). Nothing else below is built unless §2 says so. Code
+references are to `main` at `ddf45a7a`.
 
 This design takes the per-language URLs that exist today (the
 `i18n-routing` module, §2) to a second version. Version 1 gave a page one
@@ -10,8 +12,8 @@ URL per locale. It left four things open: a link can lose its locale, the
 route table does not know which routes have a locale, a cache cannot store
 a localized page, and three modules (meta's `lang`, dp-swap partials, the
 static export) do not follow the prefix. This document closes the first
-three and decides the fourth. The decisions number U1 to U19; U18 and
-U19 were added when phase 0 met the code. The owner questions are in §9,
+three and decides the fourth. The decisions number U1 to U24; U18 and
+U19 were added when phase 0 met the code, U20 to U24 when phase 1 did. The owner questions are in §9,
 the phases in §10.
 
 ## 1. Goals and non-goals
@@ -159,6 +161,11 @@ takes no locale.
 | U16 | **The redirect drops the query parameter that chose the locale.** `/about?locale=fr&page=2` goes to `/fr/about?page=2`. The cookie still records the choice. | One URL per page (§2 item 7). The parameter has done its work. | Keep it: a duplicate URL that a crawler can index. |
 | U18 | **Analytics counts the URL the client sent** (`ClientUri`): `/fr/pricing` and `/en/pricing` are two rows. An `exclude` entry matches the route, so `/admin` keeps every locale out. No hook order. Added 2026-12-06 in phase 0; replaces "pin the order and add a locale field" (§6). | The code made the old premise false: the count runs in `after_dispatch`, after every `before_dispatch`, so it always saw the bare path, whatever the order. One row per locale needs no new column, no migration of `brocanth_analytics_views` and no dependency on `brocanth-i18n`. It matches the beacon, which counts `location.pathname` (prefixed). | A `locale` column: a schema change and a migration in a phase meant to change no API. Pin the order: changes nothing. |
 | U19 | **The route cache keys on `ClientUri` because it must, today.** §2 item 4 was wrong: the store runs first on the way out (`Cache`, then `Guard`, `Identify`, `Encode`), so it never saw the i18n `Vary`. Added 2026-12-06 in phase 0. A page with no segment (i18n without `i18n-routing`, or a kept prefix) whose locale comes from the cookie or `Accept-Language` was still stored once for every locale: open item O1 (§10.1), fixed 2026-12-06 by `docs/cache.md` decision C2 (the hook declares the locale as a `Variance` input, and the cache keys on it). | The fix the doc planned (U10) fixes the prefixed case. The other case needs the store to see what the hook decides on the way out, which is a new seam in the core and an owner decision. | Fix O1 in phase 0: it is not in the accepted design. |
+| U20 | **A file route keeps no segment.** A route whose last segment has a `.` (`robots.txt.rs`, `sitemap.xml.rs`, `feed.xml.rs`, `openapi.json.rs`) is not localized under `localized`; its helper keeps `path()`. `pub const LOCALIZED: bool = true;` on one is a build error. `routes!` follows the same rule. Added 2026-12-06 in phase 1. | The hook never redirects a file and never gives one a segment (`keeps_no_segment`, `negotiate.rs`). U2's "localized by default" would give `robots.txt` a helper that writes `/fr/robots.txt`, a second URL the hook does not treat as localized, and four generated pages would need an opt-out const each. | Localized by default with no exception: four opt-outs to remember, and the opt-out restates a rule the hook already applies. |
+| U21 | **Localized routes with `paths` off stop the start.** `NegotiatorConfig::check` refuses a non-empty `with_localized` list when `paths` is false, with a `help:` line. Added 2026-12-06 in phase 1. | `paths` is a field a file can set. With it off, every localized helper writes `/fr/about`, which no route answers: the same class of contradiction as U7, found at start rather than as a 404 on every link. | Let it run: every link 404s. |
+| U22 | **U7 checks every kept prefix, not only the setting.** A prefix from `keep_unprefixed` (a module's mount) that covers a localized page stops the start the same way. The match is segment by segment: `{id}` matches any segment, `{*rest}` the rest, so `/users/7` covers `/users/{id}`. `with_localized` adds up, so `pages!` and `routes!` tables both feed it. Added 2026-12-06 in phase 1. | The hook applies the whole list, whatever wrote each entry, so the page loses its locale either way. The segment rule is `redirects`' rule applied to the URLs a template answers. | Check only `[i18n] unprefixed`: a mount over a page would pass in silence. |
+| U23 | **`routes!` refuses what it cannot mean.** `unlocalized { .. }` in a table without `localized;` is an error; `localized;` anywhere but the first line is an error; a path localized for one verb and not another is an error. `routes!`'s `LOCALIZED_TEMPLATES` are relative to the mount prefix, as its helpers are. Added 2026-12-06 in phase 1. | A line that reads as a rule and is not one is the failure the macro exists to stop (its `only:` rule). The hook decides by path, so one path has one answer for every verb. | Accept and ignore: a route table that lies. |
+| U24 | **The hook learns which pages opted out.** `pages!` and `routes!` with `localized` also emit `UNLOCALIZED_TEMPLATES` (the pages that say `LOCALIZED = false`, the routes in `unlocalized { }`; files need no row). `NegotiatorConfig::with_unlocalized` hands them to the hook: a path whose route is one of them gets no redirect, and `href` leaves it alone. The more specific route wins when both lists match a path (`/users/me` over `/users/{id}`), as in the router. Added 2026-12-06 in phase 1. | The design gave the hook only `LOCALIZED_TEMPLATES` (U7). The manual check showed the gap: an opted-out `/healthz` still got a 307 to `/en/healthz`, so its helper's one URL was a redirect. Goal 2 says "the hook reads the same answer the helpers use"; this is that answer. A prefix in `unprefixed` per page would be U2's rejected option. | Redirect only paths that match a localized template: it would also stop the redirect for module routes and 404s, a behaviour change outside phase 1. |
 | U17 | **The static export writes one tree per offered locale** and a root `index.html` that links to each (question 7). The conflict with `static` goes. | The export runs each page through the hooks, so `/fr/about` renders French with no new code. The base path rewrite of ADR 4 already handles a prefix. A static host cannot negotiate, so the bare path is a plain chooser page, which is also a valid `x-default`. | Keep the conflict: a static site then has one language, as today. |
 
 ## 5. API sketches
@@ -254,6 +261,10 @@ impl NegotiatorConfig {
     /// The localized templates `pages!` emitted. The plugin refuses a
     /// prefix in `unprefixed` that covers one of them (U7).
     pub fn with_localized(self, templates: &'static [&'static str]) -> Self;
+
+    /// The opted-out pages `pages!` emitted (`UNLOCALIZED_TEMPLATES`): the
+    /// hook does not redirect them (U24, added in phase 1).
+    pub fn with_unlocalized(self, templates: &'static [&'static str]) -> Self;
 }
 
 impl PathLocale {
@@ -390,7 +401,7 @@ What the module writes, after this design:
 
 | Slot | Content | Change |
 |---|---|---|
-| `Slot::PluginsMod` chain | `.with_paths(true)`, `.keep_unprefixed(..)` per mount, `.with_localized(pages::LOCALIZED_TEMPLATES)` | adds the last call |
+| `Slot::PluginsMod` chain | `.with_paths(true)`, `.keep_unprefixed(..)` per mount, `.with_localized(pages::LOCALIZED_TEMPLATES)`, `.with_unlocalized(pages::UNLOCALIZED_TEMPLATES)` (U24) | adds the last two calls |
 | `src/plugins/i18n/mod.rs` | `impl LocaleSegment for Locale` | new |
 | `Slot::PagesItems` | `Ctx::href`, `Ctx::locale`, the tests | adds `locale` and tests |
 | `src/pages/mod.rs` | `pages!("src/pages", localized)` | new word; the generator owns this line |
@@ -501,7 +512,7 @@ Each with the recommendation first.
 | Phase | Work | Gate | Hours |
 |---|---|---|---|
 | 0 (**built**, §10.1) | Fixes with no API change: U6 (`href` respects `unprefixed`), U8 (`Location`), U9 with U10 (`ClientUri` in the core, the hook sets it, the route cache keys on it), U16 (drop the query parameter), analytics (U18). `docs/i18n.md` §8 updated. | `cargo nextest run -p brocanth-i18n -p brocanth-cache -p brocanth -p brocanth-analytics` green; a new cache test fails with U9 alone and passes with U10; goldens re-blessed and read. | 7-9 |
-| 1 | Core and macros: `LocaleSegment`, `RouteHelper::localized`, the emitted form; `pages!` `localized` word, the `LOCALIZED` const, `LOCALIZED_TEMPLATES`; `routes!` `localized` and `unlocalized { }`; U7 check in the plugin. | Codegen and macro rows green; a trybuild-style test shows E0061 for a missing locale; `clippy -D warnings` clean. | 12-16 |
+| 1 (**built**, §10.2) | Core and macros: `LocaleSegment`, `RouteHelper::localized`, the emitted form; `pages!` `localized` word, the `LOCALIZED` const, `LOCALIZED_TEMPLATES`; `routes!` `localized` and `unlocalized { }`; U7 check in the plugin. | Codegen and macro rows green; a trybuild-style test shows E0061 for a missing locale; `clippy -D warnings` clean. | 12-16 |
 | 2 | `brocanth-test`: `assert_links_resolve`, `alternates`. | Crate tests, including a page with a bare link that the assertion catches. | 3-4 |
 | 3 | Generated project: the module writes the impl, `Ctx::locale`, the `localized` word, the pages through helpers; `html!` fills `lang` (U11) and the prefixed `layout` (U13); the switcher; `AGENTS.md`; tests 3 to 9 of §8; the `i18n-routing-full` shape; goldens. Decide the switcher form (layout parameter or component). | `BROCANTH_BLESS=1` goldens read line by line; scoped `mise run generated` run of `i18n-routing` and `i18n-routing-full` green; `docs_check` green. | 10-14 |
 | 4 | Sitemap alternates (U12); `content`, `feed`, `errors` on the typed helpers. | Their crate tests and goldens; the `sitemap` + `i18n-routing` shape green. | 4-6 |
@@ -593,3 +604,81 @@ Open items found while building:
   `no-store`; the CSRF hook marks a page that read the token. A test
   proved the leak before the fix. The fix judges `Cache-Control` only,
   not a later `Vary`; O1 was fixed after it (decision C2).
+
+### 10.2 Phase 1 as built (2026-12-06)
+
+What now works, for a project that opts in. No generated project opts in
+yet: the `i18n-routing` module writes none of this until phase 3, so a
+generated project, with or without `i18n-routing`, compiles as before
+and the goldens did not change.
+
+- **The core.** `brocanth::routing::LocaleSegment` (`segment(&self) ->
+  &str`), with an impl for `&T`. `RouteHelper::localized(true)` emits
+  `LOCALIZED = true`, `bare(..)` (the path with no segment),
+  `path(locale, ..)` and `url(base, locale, ..)`. The root in a locale is
+  `/fr`, as `PathLocale::href("/")` gives. A helper without it is byte for
+  byte what it was and names no crate. The trait carries
+  `#[diagnostic::on_unimplemented]`: on a route with parameters, a
+  forgotten locale puts the first parameter in the locale slot, and
+  rustc's own help then suggests `path(id, /* id */)`; the trait's message
+  says "`u64` is not a locale: a localized route helper takes the locale
+  first" and names the fix. A route parameter called `locale` keeps its
+  name; the locale argument becomes `in_locale`. `bare` and `LOCALIZED`
+  are reserved module names only beside a localized route.
+- **`pages!("src/pages", localized)`.** Each page is localized unless its
+  file says `pub const LOCALIZED: bool = false;` (a private const, or a
+  value that is not a `bool` literal, is a build error with `help:`), or
+  its route is a file (U20). It emits `LOCALIZED_TEMPLATES` and
+  `UNLOCALIZED_TEMPLATES` (U24), and names each declared const once so a
+  binary crate does not warn that it is never used.
+- **`routes! { localized; .. }`** and `unlocalized { .. }`, with the
+  refusals of U23. Its two lists are relative to the mount prefix.
+- **The start-up check (U7, U21, U22).** `NegotiatorConfig::with_localized`
+  and `with_unlocalized` (both add up, both are `serde(skip)`: code sets
+  them, never a file). `check` refuses a kept prefix that covers a
+  localized route, and localized routes with `paths` off.
+
+Tests: `brocanth` (`routing_codegen` rows: the plain form unchanged, the
+localized form, no parameter, a `locale` parameter, a catch-all, the
+reserved name); `brocanth-pages` (expansion rows for the word, the
+opt-out, a non-literal or private const, a file route, the const named
+once; `tests/localized.rs` compiles a localized tree and runs it);
+`brocanth-routes` (expansion rows, `tests/mount.rs` with a localized
+table, and `tests/trybuild.rs`: `forgot_locale.rs` records the E0061 of a
+helper with no parameter, `forgot_locale_with_a_parameter.rs` the
+trait's message); `brocanth-i18n` (`tests/plugin.rs`: the start refused
+with `help:` for the setting and for a mount, a prefix inside a
+parameter, `paths` off, a kept prefix beside the pages that starts, an
+opted-out page with no redirect and its `href`, the more specific route
+winning).
+
+The compile-fail cases use `routes!`, not `pages!`: trybuild builds each
+case in its own package, where `CARGO_MANIFEST_DIR` is not this crate,
+so `pages!` cannot find a page tree from there. Both macros hand their
+routes to the same `generate_helpers`, and the manual check below shows
+the same error through `pages!`.
+
+Gates: `cargo fmt --check`; `mise run lint` and clippy with
+`--all-features`; `mise run test` (the workspace and the doctests); the
+goldens re-blessed (CLI and every scaffold binary) with no change; the
+`brocanth-i18n` scaffold tests and the golden shapes built and green.
+
+Manual check, in a generated project with `config, rsx, i18n,
+i18n-routing`, changed by hand as phase 3 will: `pages!("src/pages",
+localized)`, the `LocaleSegment` impl for `Locale`, both `with_*` calls
+on the plugin, a `links.rs` page and a `healthz.rs` that opts out.
+
+- The generated `users/[id].rs` (`routes::users::id::path(id)`) stopped
+  the build with the trait's message and E0061 at that line. With
+  `i18n::locale(ctx)` first, it built with no warning.
+- `GET /fr/links` answered `/fr/about /fr/users/7 /healthz`; `/en/links`
+  the same in `en`. `/fr/about` and `/fr/users/7` answered 200, no
+  redirect. A POST to `/fr/users/7` answered 303 to `/fr/users/7`, built
+  by the helper.
+- `/healthz` answered 200 with no redirect (before U24 it got a 307 to
+  `/en/healthz`). `/about` still got its 307.
+- `--i18n.unprefixed=/users`, then `unprefixed = ["/api", "/about"]` in
+  `config/development.toml`, stopped the start: "plugin `i18n` failed
+  during `configure`: [i18n] unprefixed names "/about", which covers the
+  localized route `/about` ..." and a `help:` line naming the const and
+  `unlocalized { .. }`.
