@@ -1,7 +1,7 @@
 # Embedded Postgres operations: PITR, replicas, major upgrades
 
 **Status:** accepted (2026-12-07): the owner took every recommendation in
-§12, including ADR 18. Nothing here is built. It answers the
+§12, including ADR 18. Phase 0 is done (§1.4). It answers the
 three items deferred in
 [`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
 point-in-time recovery, replication and `pg_upgrade` in place.
@@ -57,6 +57,7 @@ stores) and §13 (streaming).
 | E30 | Minor upgrades stay as built (production §5). New: the start keeps one previous `server/<version>/` and deletes older ones after a clean start. | A minor version keeps the file format, so the previous binary is a rollback. More copies cost 100 MB each. |
 | E31 | Two modules: `db-embedded-backup` (requires `db-embedded-prod` and the `ObjectStore[backups]` binding) and `db-embedded-replica` (requires `db-embedded-backup`). `db_upgrade` is a command of `db-embedded-prod`. | Nothing ships unless asked (PLAN §8). An upgrade concerns every embedded production project, with or without backups. |
 | E32 | Unix only in v1 (Linux and macOS). Windows is refused at start with a `help:` line. | Production on Windows is untested (production §6). `restore_command` needs a copy command, and the shell differs. |
+| E33 | The module does not set `wal_recycle = off`. (Phase 0, 2026-12-07.) | Measured (§1.4): Postgres fills the rest of a switched segment with zeros, so an idle segment is about 1.2 KB after zstd with recycling on or off. Recycling saves a file creation per segment. |
 
 ## 1. What exists today
 
@@ -93,8 +94,7 @@ stores) and §13 (streaming).
 ### 1.3 In the archive (checked 2026-12-06)
 
 Listed from the cached `postgresql-18.7.0-aarch64-apple-darwin.tar.gz`
-(no download). The Linux archives come from the same build; phase 0
-confirms them.
+(no download). The Linux archives hold the same tools (§1.4).
 
 - **Binaries:** `pg_basebackup`, `pg_receivewal`, `pg_verifybackup`,
   `pg_combinebackup`, `pg_walsummary`, `pg_archivecleanup`, `pg_rewind`,
@@ -106,6 +106,33 @@ confirms them.
   `hstore`, `postgres_fdw`, …). No PostGIS, no pgvector.
 - **Libraries:** `libzstd`, `liblz4`, OpenSSL 3, ICU 79. So server-side
   TLS (E20) and `wal_compression = zstd` work.
+
+### 1.4 Phase 0: checked on the real archive (2026-12-07)
+
+Each fact above that came from memory, run against the pinned 18.7.0
+archive. The macOS archive came from the cache, checked against its pin
+first. The four Linux archives were downloaded to files: each upstream
+`.sha256` file was compared with the pin in `embedded_pins.rs`, and each
+download was checked with `shasum -a 256 -c` before `tar` listed it. A
+wrong hash fails that step. Nothing from a Linux archive ran.
+
+| Fact | Result | Evidence |
+|---|---|---|
+| `initdb` with `postgresql_embedded`'s arguments turns data checksums on | **Confirmed** | `postgresql_embedded` 0.22 runs `initdb -U postgres --auth=password --pwfile=… -E UTF8`, with no `--no-data-checksums`. `pg_controldata`: `Data page checksum version: 1`. So `pg_rewind` (§4.3) needs no `wal_log_hints` |
+| `basic_archive` copies into a local directory | **Confirmed** | `archive_library = basic_archive`, `basic_archive.archive_directory = <dir>`: `pg_stat_archiver` counts 14 archived, 0 failed, and the files appear in the directory with their segment names |
+| The size of an idle segment after zstd | **Measured: 1.1 to 1.3 KB** | A segment closed by `pg_switch_wal()` after one row is 16 MiB raw and 1,149 to 1,256 bytes at zstd level 3. The same with recycled segments (a checkpoint after 14 full segments) and with `wal_recycle = off`: Postgres fills the rest of a switched segment with zeros. E33 |
+| `pg_basebackup --format=tar --pgdata=- --wal-method=none` writes the manifest into the stdout tar | **Confirmed** | `backup_manifest` is the last member of the stream (manifest version 2). It holds `System-Identifier` and `WAL-Ranges` (timeline, `Start-LSN`, `End-LSN`), the values `backup.json` needs |
+| The end of a base backup waits for its WAL | **Found** | With `--wal-method=none` and archiving on, `pg_backup_stop` switches the segment and waits until the archiver has archived it: `NOTICE: all required WAL segments have been archived`. "Archived" means "in the spool" here, so §3.3 step 4 still waits for the store, and needs no `pg_switch_wal()`. A broken spool makes `pg_basebackup` wait without end: phase 2 gives it a timeout |
+| `pg_verifybackup` checks a tar backup (Postgres 18) | **Confirmed, with two conditions** | A directory with `backup_manifest` and `base.tar` or `base.tar.zst` verifies (`backup successfully verified`). A changed byte fails it (`checksum mismatch for file "postgresql.conf" in archive "base.tar"`). Conditions: the manifest must sit beside the tar as its own file, and a tar backup needs `--no-parse-wal` (`pg_waldump cannot read tar files`) |
+| `pg_upgrade` over a socket with `PGPASSWORD` and `scram-sha-256` | **Confirmed** | `pg_upgrade -b … -B … -d … -D … -s <socket dir> -p … -P … -U postgres` with `PGPASSWORD`: `--check` says `Clusters are compatible`; a wrong password fails the check (`password authentication failed`). It writes its scripts into the working directory, so `db_upgrade` runs it in `<dir>`. Run 18 to 18: one major is on the machine |
+| `pg_upgrade --clone` (APFS) and `--swap` | **Confirmed** | Both upgrade, and the rows and `pg_trgm` 1.6 are there. After `--clone` the old cluster starts again with its rows: the rollback by rename of E27 works |
+| Statistics survive, `vacuumdb --missing-stats-only` | **Confirmed** | `pg_stats` has the table's rows after the upgrade. `vacuumdb --all --analyze-in-stages --missing-stats-only` exits 0. `pg_upgrade` prints the same command |
+| The system identifier after `pg_upgrade` | **Found: the new cluster's** | It is the identifier `initdb` gave the new cluster, not the old one. E10 holds: an upgrade always starts a new chain, even within one major |
+| The Linux archives hold the same tools | **Confirmed** | `x86_64` and `aarch64`, glibc and musl: each holds `pg_basebackup`, `pg_verifybackup`, `pg_upgrade`, `pg_rewind`, `pg_combinebackup`, `pg_controldata`, `pg_receivewal`, `pg_archivecleanup`, and `lib/basic_archive.so` and `lib/amcheck.so` |
+
+No fact was wrong. Two notes change the design text: E33 (no
+`wal_recycle = off`) and §3.3 step 4 (Postgres already switches the last
+segment).
 
 ## 2. Goals and non-goals
 
@@ -194,13 +221,14 @@ Each WAL object carries its ciphertext SHA-256 as object metadata.
 2. It runs `pg_basebackup --format=tar --pgdata=- --wal-method=none
    --checkpoint=spread --manifest-checksums=SHA256 --label=brocanth-<id>`
    as the superuser, over the socket or localhost, with the password in
-   `PGPASSWORD`. Postgres 13+ adds the `backup_manifest` to the tar
-   stream (phase 0 confirms it).
+   `PGPASSWORD`. The `backup_manifest` is the last member of the tar
+   stream (confirmed, §1.4).
 3. The stdout stream goes through zstd and `age`, into
    `Bucket::put` as a stream (`base/<id>/base.tar.zst.age`).
 4. It reads the start and stop LSN from the manifest, and waits until the
-   uploader has stored every segment in that range (E6). It forces the
-   last segment with `pg_switch_wal()`.
+   uploader has stored every segment in that range (E6). Postgres
+   switches the last segment itself and waits until it is in the spool
+   before `pg_basebackup` ends (§1.4), so no `pg_switch_wal()` is needed.
 5. It writes `backup.json`. Then it runs retention (E12).
 
 At most one base backup runs at a time. A stop (SIGTERM) kills the
@@ -221,9 +249,9 @@ without `backup.json` is deleted at the next run.
   2 GB) logs an error. The spool and `pg_wal` share the volume, so the
   operator sizes the volume for one day of WAL.
 - **Idle segments.** A segment that `archive_timeout` closes is still
-  16 MiB. Phase 0 measures its compressed size. If recycled segments keep
-  old bytes in the tail, the module also sets `wal_recycle = off` (new
-  segments are zero-filled, so the tail compresses to almost nothing).
+  16 MiB, and about 1.2 KB after zstd: Postgres fills its tail with
+  zeros, recycled or not (§1.4, E33). A quiet day is 1,440 segments, about
+  2 MB in the store.
 
 ### 3.5 Restore to a point in time
 
@@ -378,8 +406,8 @@ window is at most 30 s plus the archive lag.
 
 **Rejoin.** v1 re-clones the old primary from the store. `pg_rewind` is
 faster for a large cluster, but needs data checksums or `wal_log_hints`
-(Postgres 18's `initdb` turns checksums on by default; phase 0 confirms
-that `postgresql_embedded` keeps them). It is a later item.
+(Postgres 18's `initdb` turns checksums on by default, and
+`postgresql_embedded` keeps them: §1.4). It is a later item.
 
 ### 4.4 Why no automatic failover
 
@@ -718,7 +746,7 @@ today. The AGENTS section says so.
 
 | Phase | Work | Gate | Hours |
 |---|---|---|---|
-| 0 | Spikes on the real archive: the manifest in the stdout tar; `pg_verifybackup` on a decrypted `.tar.zst`; the size of an idle zstd segment with and without `wal_recycle = off`; data checksums after `postgresql_embedded`'s `initdb`; `pg_upgrade` over a socket with `PGPASSWORD` and `scram-sha-256`; the system identifier after `pg_upgrade`; the Linux archives hold the §1.3 binaries | a note per spike in this doc; each answer changes a decision or confirms it | 5-7 |
+| 0 (**built** 2026-12-07, §1.4) | Spikes on the real archive: the manifest in the stdout tar; `pg_verifybackup` on a decrypted `.tar.zst`; the size of an idle zstd segment with and without `wal_recycle = off`; data checksums after `postgresql_embedded`'s `initdb`; `pg_upgrade` over a socket with `PGPASSWORD` and `scram-sha-256`; the system identifier after `pg_upgrade`; the Linux archives hold the §1.3 binaries | a note per spike in this doc; each answer changes a decision or confirms it | 5-7 |
 | 1 | Archiver: settings on the command line, owned settings, the spool uploader, the layout, zstd, `age`, create-only with hash, the fence check, status | PR tests on `FsBucket` and the clouds; nightly: a real server archives and a restart resumes | 16-20 |
 | 2 | Base backups: the streamed `pg_basebackup`, the WAL range wait, `backup.json`, the scheduler, retention, `db_backups` | nightly: a chain with two base backups and retention that drops the first | 12-16 |
 | 3 | Restore: `db_recover` (time, LSN, latest), the single-user password, the swap and its recovery; `db_backup_verify` | nightly: the PITR row test; a target past the end; a wrong identity | 16-20 |
