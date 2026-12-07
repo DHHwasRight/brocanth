@@ -6,7 +6,7 @@ The wizard calls it: *Images: presets, a <picture> helper, thumbnails in WebP or
 
 | | |
 |---|---|
-| Categories | **Renderer** |
+| Categories | **Renderer**, Enhancer |
 | Wizard question | Data |
 | Default | off |
 | Presets | none |
@@ -28,7 +28,7 @@ An option is set at build time in `src/modules/image.rs`. A setting is read at r
 | Provides | none |
 | Requires | none |
 | Uses | `ObjectStore` (an object store): the test that stores a PNG runs on `storage-fs` only: Postgres, S3 and GCS are services the tests do not have |
-| Adapts to | [`rsx`](rsx.md): `src/components/picture.rsx` renders a `<picture>` of a preset; [`image-avif`](image-avif.md): `avif_speed` under [image], and `avif` first in the sample presets |
+| Adapts to | [`rsx`](rsx.md): `src/components/picture.rsx` renders a `<picture>` of a preset; [`image-avif`](image-avif.md): `avif_speed` under [image], and `avif` first in the sample presets; [`commands`](commands.md): `cargo run -- image-sweep`: report the variants no route serves, `--apply` to drop them |
 | Contributes | `AgentsSection` `image`: how a page shows an image in a preset, a size and a format |
 | Collects | none |
 | Exports | none |
