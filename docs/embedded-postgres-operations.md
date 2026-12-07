@@ -1,6 +1,7 @@
 # Embedded Postgres operations: PITR, replicas, major upgrades
 
-**Status:** proposed (2026-12-06). Nothing here is built. It answers the
+**Status:** accepted (2026-12-07): the owner took every recommendation in
+§12, including ADR 18. Nothing here is built. It answers the
 three items deferred in
 [`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
 point-in-time recovery, replication and `pg_upgrade` in place.
