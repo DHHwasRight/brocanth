@@ -45,6 +45,7 @@ use brocanth::plugin_hooks::{Begin, HandlerError, HookFamilies, Request, Request
 use brocanth::plugin_routes::{AnyHandler, Handler, RouteCx, RoutePlan};
 use brocanth::routing::Router;
 
+use crate::links::LinkCheck;
 use crate::request::{resolve, CookieJar, TestRequest};
 use crate::response::TestResponse;
 use crate::rt::block_on;
@@ -265,6 +266,39 @@ impl<E: 'static, H: HookFamilies, R: TestRoute<E>> TestClient<E, H, R> {
     /// As [`TestClient::send`].
     pub fn post(&self, target: &str, form: &[(&str, &str)]) -> TestResponse {
         self.send(TestRequest::post(target).form(form))
+    }
+
+    /// Every link on these pages lands in one request.
+    ///
+    /// GETs each start page, collects every same-site `a[href]`,
+    /// `link[href]` and `form[action]` of a GET form, GETs each target once
+    /// with no redirect followed, and fails on a target that answers 307 or
+    /// 404. With per-language URLs, a link that forgot its locale fails here
+    /// because it costs a redirect, whatever wrote it. [`LinkCheck`] says
+    /// what is left out, and drives the same check for an application this
+    /// client does not serve.
+    ///
+    /// ```ignore
+    /// client.assert_links_resolve(&["/en", "/fr"]);
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// When a start page does not answer 2xx, or a target answers 307 or
+    /// 404. The message names each page and each link.
+    pub fn assert_links_resolve(&self, start: &[&str]) -> &Self {
+        let mut check = LinkCheck::new(start);
+        while let Some(target) = check.next_target() {
+            let response = self.get(&target);
+            check.record(
+                &target,
+                response.status(),
+                response.location(),
+                response.body(),
+            );
+        }
+        check.assert_resolve();
+        self
     }
 
     /// One request, on this thread.

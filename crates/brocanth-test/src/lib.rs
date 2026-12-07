@@ -58,6 +58,7 @@
 //! | `assertContains` | [`Html::assert_text`], and [`TestResponse::assert_contains`] for raw bytes |
 //! | `response.forms[0]` (WebTest), `fill_in`/`click_button` (Capybara) | [`TestResponse::form`], [`Form::fill`], [`Form::submit`] |
 //! | *(no equivalent)* | [`Html::assert_link_to`], [`Html::assert_form_posts_to`], [`Html::assert_field`], [`Html::within`] |
+//! | *(no equivalent)* | [`TestClient::assert_links_resolve`], [`TestResponse::alternates`] |
 //!
 //! # What it costs
 //!
@@ -81,6 +82,7 @@
 pub mod client;
 pub mod form;
 pub mod html;
+pub mod links;
 pub mod request;
 pub mod response;
 pub mod rt;
@@ -88,5 +90,6 @@ pub mod rt;
 pub use client::{Planned, TestClient, TestFuture, TestRoute};
 pub use form::{Form, FormError};
 pub use html::{Element, Html};
+pub use links::LinkCheck;
 pub use request::TestRequest;
 pub use response::TestResponse;

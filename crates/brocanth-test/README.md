@@ -298,6 +298,37 @@ It does not run scripts or constraint validation (`required`,
 prove it. It does not read a field outside the form (`form="id"`) or a
 `<fieldset disabled>`.
 
+### Every link lands: `assert_links_resolve`, `alternates`
+
+For per-language URLs (`docs/i18n-urls.md`). A link that forgets its locale
+still works, through a 307, so a test that follows it passes.
+`assert_links_resolve` does not follow. It asks for each start page, then
+for each same-site `a[href]`, `link[href]` and GET `form[action]` on it,
+once each, and fails on a target that answers 307 or 404. The message
+names the page and the link.
+
+```rust,no_run
+# use brocanth::plugin_app::AppBuilder;
+# use brocanth::plugin_routes::Handler;
+# use brocanth::plugin_context::Base;
+# use brocanth::routing::Router;
+# use brocanth_test::TestClient;
+# let app = AppBuilder::new().build().unwrap();
+# let router: Router<Handler<Base>> = Router::builder().build().unwrap();
+# let client = TestClient::serving(app, router);
+client.assert_links_resolve(&["/en", "/fr"]);
+
+// The `hreflang` alternates of a page, in document order.
+let page = client.get("/fr/about");
+assert_eq!(page.alternates()[0], ("en".to_string(), "/en/about".to_string()));
+```
+
+It reads one level: the targets are asked for, not read for more links.
+It skips an absolute URL, another scheme, a fragment of the same page and
+a form that posts. A generated project tests through its own
+`crate::app::handle`, which is not a `TestClient`: it drives `LinkCheck`,
+the same check as a loop (`next_target`, `record`, `assert_resolve`).
+
 ## Sync or async
 
 `client.get` and `client.send` run on the test thread. A route that waits
@@ -320,7 +351,8 @@ No environment variable is needed. `tests/pipeline.rs` checks the pipeline:
 hooks, router, 404, 405, redirects, sync and async routes.
 `tests/panels.rs` drives the real admin panels. `tests/form.rs` fills in
 and submits forms; `brocanth-middleware/tests/form.rs` sends them through
-the real CSRF check and method override.
+the real CSRF check and method override. `tests/links.rs` checks the link
+check: a bare link that costs a redirect fails.
 
 ## Why no HTML parser
 

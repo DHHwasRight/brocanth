@@ -166,6 +166,33 @@ impl TestResponse {
         Html::new(self.text())
     }
 
+    /// The `hreflang` alternates of the page, in document order: each
+    /// `<link rel="alternate" hreflang>` as `(hreflang, href)`.
+    ///
+    /// The page's head as a search engine reads it: `("en", "/en/about")`,
+    /// `("fr", "/fr/about")`, `("x-default", "/about")`. A `rel` that names
+    /// more than one type (`rel="alternate nofollow"`) counts. A feed's
+    /// `<link rel="alternate" type="application/atom+xml">` has no
+    /// `hreflang` and is not one.
+    ///
+    /// # Panics
+    ///
+    /// As [`TestResponse::text`].
+    #[must_use]
+    pub fn alternates(&self) -> Vec<(String, String)> {
+        self.html()
+            .tags("link")
+            .into_iter()
+            .filter(|link| {
+                link.attr("rel").is_some_and(|rel| {
+                    rel.split_ascii_whitespace()
+                        .any(|kind| kind.eq_ignore_ascii_case("alternate"))
+                })
+            })
+            .filter_map(|link| Some((link.attr("hreflang")?.to_string(), link.href()?.to_string())))
+            .collect()
+    }
+
     /// Whether this is a redirect a browser would follow.
     #[must_use]
     pub fn is_redirect(&self) -> bool {

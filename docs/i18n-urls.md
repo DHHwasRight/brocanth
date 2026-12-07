@@ -2,8 +2,8 @@
 
 Status: **accepted** (2026-12-06): the owner took every recommendation in
 §9. **Phase 0 is built** (2026-12-06, §10.1). **Phase 1 is built**
-(2026-12-06, §10.2): the core and the macros; no generated project uses
-them yet (phase 3). Nothing else below is built unless §2 says so. Code
+(2026-12-06, §10.2): the core and the macros. **Phase 2 is built**
+(2026-12-07, §10.3): the link check in `brocanth-test`. Nothing else below is built unless §2 says so. Code
 references are to `main` at `ddf45a7a`.
 
 This design takes the per-language URLs that exist today (the
@@ -513,7 +513,7 @@ Each with the recommendation first.
 |---|---|---|---|
 | 0 (**built**, §10.1) | Fixes with no API change: U6 (`href` respects `unprefixed`), U8 (`Location`), U9 with U10 (`ClientUri` in the core, the hook sets it, the route cache keys on it), U16 (drop the query parameter), analytics (U18). `docs/i18n.md` §8 updated. | `cargo nextest run -p brocanth-i18n -p brocanth-cache -p brocanth -p brocanth-analytics` green; a new cache test fails with U9 alone and passes with U10; goldens re-blessed and read. | 7-9 |
 | 1 (**built**, §10.2) | Core and macros: `LocaleSegment`, `RouteHelper::localized`, the emitted form; `pages!` `localized` word, the `LOCALIZED` const, `LOCALIZED_TEMPLATES`; `routes!` `localized` and `unlocalized { }`; U7 check in the plugin. | Codegen and macro rows green; a trybuild-style test shows E0061 for a missing locale; `clippy -D warnings` clean. | 12-16 |
-| 2 | `brocanth-test`: `assert_links_resolve`, `alternates`. | Crate tests, including a page with a bare link that the assertion catches. | 3-4 |
+| 2 (**built**, §10.3) | `brocanth-test`: `assert_links_resolve`, `alternates`. | Crate tests, including a page with a bare link that the assertion catches. | 3-4 |
 | 3 | Generated project: the module writes the impl, `Ctx::locale`, the `localized` word, the pages through helpers; `html!` fills `lang` (U11) and the prefixed `layout` (U13); the switcher; `AGENTS.md`; tests 3 to 9 of §8; the `i18n-routing-full` shape; goldens. Decide the switcher form (layout parameter or component). | `BROCANTH_BLESS=1` goldens read line by line; scoped `mise run generated` run of `i18n-routing` and `i18n-routing-full` green; `docs_check` green. | 10-14 |
 | 4 | Sitemap alternates (U12); `content`, `feed`, `errors` on the typed helpers. | Their crate tests and goldens; the `sitemap` + `i18n-routing` shape green. | 4-6 |
 | 5 | Static export per locale (U17), only if question 7 is yes: one tree per locale, root chooser, conflict removed. | `brocanth-static` tests; a `static` + `i18n-routing` shape exports both trees and a link check passes on the files. | 6-8 |
@@ -682,3 +682,27 @@ on the plugin, a `links.rs` page and a `healthz.rs` that opts out.
   during `configure`: [i18n] unprefixed names "/about", which covers the
   localized route `/about` ..." and a `help:` line naming the const and
   `unlocalized { .. }`.
+
+### 10.3 Phase 2 as built (2026-12-07)
+
+- **`TestClient::assert_links_resolve(&self, start)`.** It asks for each
+  start page (which must answer 2xx), collects every same-site `a[href]`,
+  `link[href]` and the `action` of a form a browser sends with a GET, asks
+  for each target once with no redirect followed, and fails on a 307 or a
+  404. One panic lists every failure: "`/en` links to `/about` (a href),
+  which answers 307 to `/en/about`: the link costs a redirect", then a
+  `help:` line that names the route helper and `ctx.href`. It reads one
+  level, and skips an absolute URL, another scheme, a fragment of the
+  same page and a form that posts (a POST gets no locale redirect, §6).
+- **`LinkCheck`**, the same check as a loop (`next_target`, `record`,
+  `assert_resolve`). Built beyond §8: a generated project tests through
+  its own `crate::app::handle`, which is `async` and is not a
+  `TestClient`, so it drives the check itself (phase 3).
+- **`TestResponse::alternates()`**: each `<link rel="alternate"
+  hreflang>` as `(hreflang, href)`, in document order. A feed's
+  `rel="alternate"` with no `hreflang` is not one.
+
+Tests: `brocanth-test` (`links::tests` for the targets, the dedup, the
+messages and a start page that redirects; `tests/links.rs` through a
+served table: links with the locale pass, a bare link is caught because
+it answers 307, a link to nothing is caught, the alternates in order).
