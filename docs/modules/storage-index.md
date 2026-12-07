@@ -74,21 +74,15 @@ An option is set at build time in `src/modules/storage_index.rs`. A setting is r
   rows. A backfilled row and a row from before the sweep are never swept.
   Turn it on only once every record that takes a file claims it.
 
+<!-- generated: upgrading -->
 ## Upgrading
 
-- **With [`rls`](rls.md): run `brocanth rls make <name>` before you set
-  `sweep_after`.** The sweep, the claim and the change of owner write as
-  the `storage_index` role, which now needs `UPDATE` on `brocanth_files`
-  (D68, D69). A project made before that holds its old policies, and
-  `brocanth add` does not rewrite them. Run `rls make`, then `migrate up`
-  (`rls make` applies nothing). Until then, a put works as before while
-  `sweep_after` is 0; a claim, a change of owner, a sweep, and with
-  `sweep_after` set a second put of the same bytes, fail with the
-  database's permission error. A project without `rls` needs no step.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done storage-index@<revision>`. This module writes revision 1; revision 1 covers a project from before revisions.
 
-  Why here: the config comment of `sweep_after` reaches only a new
-  project, which already has the new policies, because `brocanth add`
-  never rewrites a key that a config file holds.
+- **Revision 1**: claims, the change of owner and the unclaimed-upload sweep.
+  - **Run** `brocanth rls make <name>` (only with [`rls`](rls.md)). Why: the claim, the change of owner and the sweep write as the `storage_index` role, which now needs UPDATE on brocanth_files (D68, D69): run it before you set `[storage_index] sweep_after`; until then they fail with the database's permission error, and so does a second put of the same bytes once `sweep_after` is set.
+  - **Run** `migrate up` (only with [`rls`](rls.md)). Why: `rls make` writes the new policies and applies nothing.
+<!-- end generated: upgrading -->
 
 ## Decisions
 

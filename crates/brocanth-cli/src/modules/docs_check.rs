@@ -149,6 +149,7 @@ fn page_problems(
     text: &str,
     rows: &[(&'static str, String)],
     block: &str,
+    upgrading: Option<&str>,
 ) -> (Vec<String>, String) {
     use crate::explain::page::{BEGIN, END, REPLACED_ROWS};
     let page = format!("docs/modules/{key}.md");
@@ -228,11 +229,96 @@ fn page_problems(
             lines.splice(at..at, insert);
         }
     }
+    upgrading_problems(&page, &mut lines, upgrading, &mut wrong);
     let mut out = lines.join("\n");
     if text.ends_with('\n') {
         out.push('\n');
     }
     (wrong, out)
+}
+
+/// The generated `Upgrading` section against the manifest's `Upgrade`
+/// declarations (MV22): there, and equal, when the module declares one;
+/// absent when it declares none. A hand-written `## Upgrading` heading is
+/// a second source, so it is wrong too; a bless puts the generated section
+/// in its place, or above `## Decisions`, or at the end.
+fn upgrading_problems(
+    page: &str,
+    lines: &mut Vec<String>,
+    want: Option<&str>,
+    wrong: &mut Vec<String>,
+) {
+    use crate::explain::page::{UPGRADING_BEGIN, UPGRADING_END};
+    let begin = lines.iter().position(|l| l == UPGRADING_BEGIN);
+    let end = lines.iter().position(|l| l == UPGRADING_END);
+    let block = match (begin, end) {
+        (Some(b), Some(e)) if b < e => Some(b..e + 1),
+        _ => None,
+    };
+    // A heading outside the generated block: written by hand.
+    let hand = lines
+        .iter()
+        .enumerate()
+        .position(|(i, l)| l == "## Upgrading" && block.as_ref().is_none_or(|r| !r.contains(&i)));
+    let want_lines: Option<Vec<String>> = want.map(|w| w.lines().map(str::to_string).collect());
+    match (block, want_lines) {
+        (Some(range), Some(want)) => {
+            if lines[range.clone()] != want[..] {
+                wrong.push(format!(
+                    "{page}: the generated `Upgrading` section does not match the manifest's \
+                     `Upgrade` declarations"
+                ));
+                lines.splice(range, want);
+            }
+        }
+        (Some(range), None) => {
+            wrong.push(format!(
+                "{page} has a generated `Upgrading` section, and the manifest declares no upgrade"
+            ));
+            let end = if lines.get(range.end).is_some_and(String::is_empty) {
+                range.end + 1
+            } else {
+                range.end
+            };
+            lines.drain(range.start..end);
+        }
+        (None, Some(want)) => {
+            wrong.push(format!(
+                "{page} has no generated `Upgrading` section for its `Upgrade` declarations"
+            ));
+            let mut insert = want;
+            insert.push(String::new());
+            if let Some(at) = hand {
+                // The hand section, to the next heading of its level.
+                let to = lines[at + 1..]
+                    .iter()
+                    .position(|l| l.starts_with("## "))
+                    .map_or(lines.len(), |n| at + 1 + n);
+                lines.splice(at..to, insert);
+                return;
+            }
+            let at = ["## Decisions", "## Read more"]
+                .iter()
+                .find_map(|h| lines.iter().position(|l| l == h))
+                .unwrap_or(lines.len());
+            if at == lines.len() {
+                // At the end: a blank line above, none below.
+                insert.pop();
+                if lines.last().is_some_and(|l| !l.is_empty()) {
+                    insert.insert(0, String::new());
+                }
+            }
+            lines.splice(at..at, insert);
+            return;
+        }
+        (None, None) => {}
+    }
+    if hand.is_some() {
+        wrong.push(format!(
+            "{page} has a hand-written `## Upgrading` section: declare each step with \
+             `.upgrade(Upgrade::to(n, ..))` on the manifest, and the page is generated from it"
+        ));
+    }
 }
 
 /// The generated table of one module's page.
@@ -256,7 +342,14 @@ fn each_page_states_the_categories_conflicts_and_capabilities_of_its_manifest() 
         let path = pages_dir().join(format!("{}.md", m.key));
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-        let (problems, fixed) = page_problems(m.key, &text, &expected_rows(&m), &block_of(*module));
+        let upgrading = crate::explain::page::upgrading_block(&m);
+        let (problems, fixed) = page_problems(
+            m.key,
+            &text,
+            &expected_rows(&m),
+            &block_of(*module),
+            upgrading.as_deref(),
+        );
         if problems.is_empty() {
             tables += 1;
         } else if bless {
@@ -292,7 +385,7 @@ fn a_manifest_change_without_a_bless_fails() {
     let settings = crate::explain::page::settings_alone(module);
     let block = crate::explain::page::page_block(&m, &settings);
     let text = format!("# `jobs`\n\n| | |\n|---|---|\n| Categories | x |\n\n{block}\n");
-    let (problems, _) = page_problems("jobs", &text, &[], &block);
+    let (problems, _) = page_problems("jobs", &text, &[], &block, None);
     assert!(problems.is_empty(), "{problems:?}");
 
     let edited = m.uses::<brocanth_scaffold::CacheStore>("keeps the dead letter in the cache");
@@ -301,6 +394,7 @@ fn a_manifest_change_without_a_bless_fails() {
         &text,
         &[],
         &crate::explain::page::page_block(&edited, &settings),
+        None,
     );
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert!(
@@ -321,11 +415,52 @@ fn a_bless_moves_the_hand_rows_into_the_generated_table() {
     let text = "# `x`\n\nGist.\n\n| | |\n|---|---|\n| Categories | **Enhancer** |\n\
                 | Needs | none |\n| Adapts to | none |\n| Crates | none |\n\n## What it writes\n";
     let block = "<!-- generated: capabilities -->\nT\n<!-- end generated: capabilities -->";
-    let (problems, fixed) = page_problems("x", text, &[], block);
+    let (problems, fixed) = page_problems("x", text, &[], block, None);
     assert_eq!(problems.len(), 3, "{problems:?}");
     assert_eq!(
         fixed,
         "# `x`\n\nGist.\n\n| | |\n|---|---|\n| Categories | **Enhancer** |\n| Crates | none |\n\n\
          <!-- generated: capabilities -->\nT\n<!-- end generated: capabilities -->\n\n## What it writes\n"
+    );
+}
+
+/// A declared upgrade puts its section where the hand-written one was; a
+/// page whose manifest declares none must have none.
+#[test]
+fn a_declared_upgrade_replaces_the_hand_written_section() {
+    use brocanth_scaffold::{Manifest, Upgrade};
+    let block = "<!-- generated: capabilities -->\nT\n<!-- end generated: capabilities -->";
+    let text = format!(
+        "# `x`\n\n| | |\n|---|---|\n\n{block}\n\n## Upgrading\n\nBy hand.\n\n## Decisions\n\n- One.\n"
+    );
+    let m = Manifest::new("x", "x").adapts_to("rls", "r").upgrade(
+        Upgrade::to(1, "before")
+            .run("make it", "a reason")
+            .only_with("rls"),
+    );
+    let upgrading = crate::explain::page::upgrading_block(&m).expect("declared");
+    let (problems, fixed) = page_problems("x", &text, &[], block, Some(&upgrading));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(!fixed.contains("By hand."), "{fixed}");
+    assert!(
+        fixed.contains("- **Revision 1**: before.\n  - **Run** `make it` (only with [`rls`](rls.md)). Why: a reason.\n"),
+        "{fixed}"
+    );
+    assert!(
+        fixed.contains("<!-- end generated: upgrading -->\n\n## Decisions"),
+        "{fixed}"
+    );
+    let (problems, again) = page_problems("x", &fixed, &[], block, Some(&upgrading));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(again, fixed);
+
+    // No declaration: the generated section goes; a hand one is wrong.
+    let (problems, bare) = page_problems("x", &fixed, &[], block, None);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(!bare.contains("Upgrading"), "{bare}");
+    let (problems, _) = page_problems("x", &text, &[], block, None);
+    assert!(
+        problems[0].contains("hand-written `## Upgrading`"),
+        "{problems:?}"
     );
 }

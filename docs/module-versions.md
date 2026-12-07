@@ -1,11 +1,12 @@
 # Module versions and `brocanth upgrade`
 
 Status: **accepted** (2026-12-06): the owner took every recommendation in
-section 10. Written against `main` at `ddf45a7a`. **Phases 1 to 4 are
+section 10. Written against `main` at `ddf45a7a`. **Phases 1 to 5 are
 built** (section 11): the revisions, `brocanth.lock`, one "unedited"
-test for `add` and `remove`, the `brocanth upgrade` report, and
-`--apply` with `[pending]` and `--done`. The decisions number MV1 to
-MV22, and MV23 on are the changes the build made. Section 10 holds the
+test for `add` and `remove`, the `brocanth upgrade` report, `--apply`
+with `[pending]` and `--done`, and the declared steps with the revision
+fingerprint test. The decisions number MV1 to MV22, and MV23 on are the
+changes the build made. Section 10 holds the
 questions for the owner, each with a recommendation first.
 
 A generated project records which modules it has and which revision of
@@ -28,7 +29,7 @@ Read these before you change this design. The design keeps each of them.
 | "Unedited" | `commands/add.rs`, `commands/remove.rs` | A theirs file is unedited when it holds, byte for byte, what the **installed** generator writes for the recorded modules. |
 | The known hole | `docs/modules.md` §7, last paragraphs | After a brocanth bump that changed a template, an untouched file reads as edited. `add` and `remove` then refuse with a diff. Safe, but the developer does the upgrade by hand. **Closed by phase 2.** |
 | Record upgrades | `resolve::upgrade_record`; the `src/flags.rs` move, now in `commands/upgrade.rs` | Two one-off migrations of an old project: `storage` without a backend becomes `storage-db` or `storage-fs`; `src/flags.rs` moves into `src/modules/<key>.rs`. **Since phase 4** `brocanth upgrade` runs them, and `add` and `remove` refuse a project that needs one (MV19, MV35). |
-| Upgrade notes | `docs/modules/storage-index.md` "Upgrading"; `docs/object-storage.md` §12 (D68, D69), D102 | Prose only. Example: with `rls`, run `brocanth rls make <name>` before you set `sweep_after`. The note lives on the module page because "a config comment reaches only a new project, because `brocanth add` never rewrites a key". |
+| Upgrade notes | `docs/modules/storage-index.md` "Upgrading"; `docs/object-storage.md` §12 (D68, D69), D102 | Prose only. Example: with `rls`, run `brocanth rls make <name>` before you set `sweep_after`. The note lives on the module page because "a config comment reaches only a new project, because `brocanth add` never rewrites a key". **Since phase 5** both notes are `Upgrade` declarations (`storage-index`, `storage-routes`), and the "Upgrading" section of each page is generated from them (MV22). |
 | Module tables | `brocanth-storage/src/index.rs`, `brocanth-jobs/src/schedule.rs` | A capability crate creates its own tables at run time (`CREATE TABLE IF NOT EXISTS`). The project's `migrations/` holds the developer's history: `model` migrations and `rls make` policies. |
 | Goldens | `crates/brocanth-cli/tests/golden/*.txt`, `brocanth_scaffold::testing::golden` | A whole project as one text, `===== <path> =====` per file. Blessed with `BROCANTH_BLESS=1`. Old goldens stay in git history. |
 
@@ -228,13 +229,19 @@ Manifest::new("storage-index", "a files index in Postgres")
     )
     .upgrade(
         Upgrade::to(3, "claims and the unclaimed-upload sweep")
-            .run_when(
-                "rls",
-                "brocanth rls make <name>, then migrate up, before you set `[storage_index] sweep_after`",
+            .run(
+                "brocanth rls make <name>",
                 "the storage_index role needs UPDATE on brocanth_files (D68, D69)",
             )
+            .only_with("rls")
+            .run("migrate up", "`rls make` writes the policies and applies nothing")
+            .only_with("rls")
     )
 ```
+
+As built, the `_when` twins are one modifier, `only_with(key)`, on the
+step before it (MV38). The real declarations are at revision 1, for a
+project from before revisions (MV37).
 
 ```rust
 // brocanth-scaffold
@@ -265,7 +272,8 @@ impl Upgrade {
                            was: &'static str, now: &'static str, why: &'static str) -> Self;
     pub fn moved(self, from: &'static str, to: &'static str) -> Self;
     pub fn manual(self, what: &'static str, why: &'static str) -> Self;
-    pub fn manual_when(self, key: &'static str, what: &'static str, why: &'static str) -> Self;
+    /// As built (MV38): the step before it applies only with `key`.
+    pub fn only_with(self, key: &'static str) -> Self;
 }
 
 impl Manifest {
@@ -275,10 +283,14 @@ impl Manifest {
 ```
 
 - `when` names a module key. The step applies only to a project that has
-  it, as `rls` above. It reads `Project::has`, as `adapts_to` does.
+  it, as `rls` above. It reads `Project::has`, as `adapts_to` does. The
+  key must be one the manifest names with `adapts_to`, `needs` or
+  `parent`; `testing::check_module` fails another.
 - `Upgrade::to(n)` for each `n` from 2 to the module's revision must
   exist, even with no steps: its `why` line is the report's header for
-  that revision. `testing::check_module` fails a missing one.
+  that revision. `testing::check_module` fails a missing one
+  (`testing::upgrade_declarations`), a second one for the same `n`, and
+  one past the revision.
 - The core's steps live in the CLI, in one list beside
   `create::module_version`.
 - A module page's "Upgrading" section is generated from the declarations,
@@ -484,7 +496,7 @@ the prose.
 | An edit survives | The same fixture with one edited theirs file and one edited owned file. The edited theirs file is unchanged and reported; the owned one is refused with the diff. | same |
 | A deleted file stays deleted | The fixture without `src/pages/about.rs`. The upgrade does not write it back. | same |
 | A merge | A temporary git repository holds the fixture in one commit, then an edit. `--merge` writes the clean merge; a conflicting edit gets markers and stays `manual`; with no git, a `manual` row. | same |
-| The revision moves with the output | `tests/revisions.toml` holds, per module and for the core, the revision and a fingerprint: the hash of the files the module writes in its alone shape (its `needs` and itself) and in each golden shape that holds it. A changed fingerprint at the same revision fails with `help: bump .revision() and add Upgrade::to(n, ..)`. `BROCANTH_BLESS=1` writes the new fingerprint only after the bump. | `crates/brocanth-cli/tests/revisions.toml`; a module crate gets the same through `brocanth_scaffold::testing::revisions` |
+| The revision moves with the output | `tests/revisions.toml` holds, per module and for the core, the revision and a fingerprint: the hash of the files the module writes in its alone shape (its `needs` and itself) and in each golden shape that holds it. A changed fingerprint at the same revision fails with `help: bump .revision() and add Upgrade::to(n, ..)`. `BROCANTH_BLESS=1` writes the new fingerprint only after the bump. As built, the shapes are the alone shape and the alone shape plus each `adapts_to` module, not the golden shapes (MV39). | `crates/brocanth-cli/tests/revisions.toml`; a module crate gets the same through `brocanth_scaffold::testing::revisions` |
 | Each declared step applies | Per module with steps: a project at the old revision lists the step; with the `when` module absent, it does not. | the module's scaffold tests |
 | The report | The golden of the text and of the JSON for one fixture. | `tests/golden/upgrade.txt`, `upgrade.json` |
 | `add` after a template change | A file written by the old text, recorded in the lock, is unedited for `add`. | `commands/add.rs` |
@@ -532,6 +544,12 @@ upgrade missed a change, or a change needs a declared step.
 | MV34 | `--apply` settles a `manual` row on a file of the developer's: the module's revision moves, and `[pending]` gets one row per `<module>@<rev>`, its steps joined by `; `. The lock keeps the file's old row, so the report shows the row and its diff until `--done <module>@<rev>`, which moves the row to the new generator's text (or drops it, for a file brocanth no longer writes). An edited **owned** file does not settle: the core keeps its revision. | Without a base (phase 6, or no git) a manual row never settles. MV15 would then hold the module behind forever, and MV18 would refuse every `add` and `remove`. `[pending]` keeps the step visible, which is MV15's reason. An owned file is different: `add` and `remove` refuse its edit too, so the developer must move the edit out either way. `[pending]` holds one string per key in format 1, so several steps share it. | Hold the revision until the file equals the new text: the developer loses their edit or stays stuck. Move the lock row on `--apply`: the diff is lost after one run. |
 | MV35 | The MV18 refusal also covers a record upgrade that is due: a `storage` with no backend, an old `src/flags.rs`. `add` and `remove` no longer run them. With the refusal, MV23 needs no change: every module is at the CLI's revision when `add` runs, so "the others unchanged" holds. | MV19: one place for upgrades. A record upgrade inside an add is the mixed diff MV18 refuses. | Keep the record upgrades in `add` and `remove`: two paths for one change. |
 | MV36 | `--apply` rewrites the receipt in `Cargo.toml` (the `# Not here, because nothing asked for it:` block above `[dependencies]`, one line per capability the project lacks) to the generator's lines, as an `auto` row: replaced where it is, put in above `[dependencies]` where the project has none, taken out where the generation has none. Every other byte of the file stays add-only (MV12, MV29). | The receipt follows from the module list alone, like an owned file: it is the generator's text, not the developer's. Each new brocanth module adds a line to it, so an add-only upgrade left every old project unequal to a fresh generation (`image-avif` did, for the `db` fixture). It is the only generator-written region of a shared file: a config comment arrives with the key it documents, which add-only already handles. | Leave the receipt alone: every new module breaks the fixture contract of §8. Rewrite all of `Cargo.toml`: discards the developer's dependencies and pins. |
+| MV37 | `Upgrade::to(1, ..)` is allowed: it holds the steps for a project at revision 0, from before revisions. The `storage-index` (`rls make`) and `storage-routes` (`server_max_body`) notes are declared there. | Both changes came before revisions (2026-12-05, revisions 2026-12-06), so a project at revision 1 already has them. Bumping the two modules to 2 for an output that did not change would ask every new project to run steps it does not need. | Bump to 2 and declare there: a step for projects that already hold the change. |
+| MV38 | "Only with module X" is one modifier, `.only_with(key)`, on the step before it, for every kind of step. `run_when` and `manual_when` are not built. | One method instead of a twin per step kind, and `default_changed` and `moved` get it too. | A `_when` twin of each builder: four more methods. |
+| MV39 | The fingerprint is the multiset of lines the module adds and takes away, per file, in its alone shape and in that shape plus each module it `adapts_to`; not in the golden shapes. A child the module cannot stand without (`storage-fs` of `storage`) goes with it, so in the alone shape its lines count as the parent's; a pair whose removal also takes the adapted module is skipped. The core's fingerprint is a project with no module, without the `Cargo.toml` receipt. | In a golden shape, removing `config` or `commands` changes every other module's settings code, so their fingerprints would move on every change of any module, and a revision bump would land on a module nobody touched. A multiset does not move when the core or a neighbour moves the module's lines. The receipt grows with each new module (MV36). The goldens still hold the whole output. | The golden shapes of §8: false failures on unrelated modules. A positional diff: a core change moves every module. |
+| MV40 | The fingerprint test is `revisions::tests::revision_fingerprints_generator_writes_one_output_per_revision`: its name holds `generator_writes`, so the CLI's bless records a bumped revision with the goldens. A bless never records a changed output at the same revision. | One bless command after a generator change, as today. A bless that recorded any change would make MV3 a formality. | Its own bless command: one more step to forget. |
+| MV41 | A declared `Run` step is a `run` row, and a `Manual` or `DefaultChanged` step a `manual` row with no path; each carries `step = <module>@<n>` of the revision that declared it, and `why`, and `--apply` records it in `[pending]` under that key. A `Moved` step is no row of its own: it names the new path on the old file's row, which belongs to the module that moved it. | The pending key says which revision asked for the step, as `storage-index@3` in §6.3. An unedited old file is deleted and the new one written by the computed rows; only an edit needs words. | A `moved` class: a row that says what the file rows already show. |
+| MV42 | The generated "Upgrading" section is a block of its own, `<!-- generated: upgrading -->`, above `## Decisions` or `## Read more`, only on a page whose manifest declares an upgrade. A hand-written `## Upgrading` heading fails `docs_check`. | A page without declarations stays as it is, and the capabilities table does not grow a row on every page. | A row in the capabilities table: 99 pages change, and a revision bump touches the table. |
 
 ## 10. Questions for the owner
 
@@ -576,7 +594,7 @@ upgrade missed a change, or a change needs a declared step.
 | 2 | **Built.** One "unedited" test (`lock::unedited`, MV27). `add` and `remove` read the lock first and fall back to the installed generator for a file with no row. | A test changes a template between two runs: the file written by the old text is unedited for `add` and `remove` (`remove::tests::a_file_an_older_template_wrote_is_unedited_for_add_and_remove`). The `docs/modules.md` §7 hole is closed in its text. | 4-6 |
 | 3 | **Built.** The report. `commands/upgrade.rs`: generation, the classes of §6.2, declared steps (empty for now), `Cargo.lock` commit check, text and `--json`, `--check`. Adoption of a project with no lock. | Unit tests per class (`upgrade::tests::each_class_is_found_and_only_the_auto_rows_are_written`); the report golden for the `ddf45a7a` `db` fixture (`tests/golden/upgrade.txt`, `upgrade.json`); no file written. | 8-10 |
 | 4 | **Built.** `--apply`. Writes the auto rows through `add`'s writers (owned, theirs, shared), updates the lock, bumps settled modules, `[pending]` and `--done`. MV18 refusal in `add` and `remove`. Record upgrades move in (MV19). `check/upgrade-pending`. | The three fixtures of §8 upgrade to a fresh generation, byte for byte (`upgrade::tests::the_*_upgrades_to_a_fresh_generation`); the edit, delete and refusal tests; the full CLI test suite. | 8-10 |
-| 5 | Steps. `Upgrade` and `Step` in `brocanth-scaffold`; `check_module` checks the `to` chain. Port today's notes: `storage-index` (rls), `storage-routes` (`server_max_body`, D102). Generated "Upgrading" sections (MV22). The fingerprint test and `testing::revisions` for module crates. | An unbumped output change fails the fingerprint test; each ported step shows with its `when` module and hides without it; `docs_check` passes. | 6-8 |
+| 5 | **Built.** Steps. `Upgrade` and `Step` in `brocanth-scaffold`; `check_module` checks the `to` chain (`testing::upgrade_declarations`). Port today's notes: `storage-index` (rls), `storage-routes` (`server_max_body`, D102), both at revision 1 (MV37). Generated "Upgrading" sections (MV22, MV42). The fingerprint test (`crates/brocanth-cli/tests/revisions.toml`, MV39, MV40) and, for a module crate, `brocanth_cli::testing::fingerprints` with `brocanth_scaffold::testing::revisions`. | An unbumped output change fails the fingerprint test (`testing::tests::an_output_change_without_a_bump_fails_even_with_a_bless`, and by hand on `storage-index`); each ported step shows with its `when` module and hides without it (`upgrade::tests::a_declared_step_shows_with_its_module_and_hides_without_it`, `a_moved_file_and_a_changed_default_are_reported`); `docs_check` passes. | 6-8 |
 | 6 | `--merge`. Base search in git, proof by hash, `git merge-file`, conflict reporting. | Tests in a temporary git repository: a clean merge, a conflict, no git, a commit whose text does not match the hash. | 5-7 |
 | 7 | Docs. `AGENTS.md` section, `docs/llm-authoring.md`, `docs/module-authoring.md` (`revision`, `upgrade`), `docs/tooling.md` check table, `docs/modules.md` §7 rewritten to point here, a row in `docs/framework-gaps.md`, this page to "accepted and built". | `docs_check`; the readme test; a scoped `mise run generated` on the golden shapes. | 2-3 |
 | | Total | | 39-52 |

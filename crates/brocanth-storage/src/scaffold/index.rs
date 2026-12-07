@@ -23,7 +23,7 @@
 use brocanth_scaffold::snippet::{configurable, integration, settings_derive};
 use brocanth_scaffold::{
     AdminPanel, AgentsSection, Category, ConfigCheck, Contribution, Dep, Manifest, Module, PgPool,
-    Project, Scaffold, Setting, Slot, Tab,
+    Project, Scaffold, Setting, Slot, Tab, Upgrade,
 };
 
 use super::named::{self, Named};
@@ -99,6 +99,22 @@ impl Module for StorageIndex {
         .added(
             "help: files stored before the index have no row; run `cargo run -- storage-reconcile` \
              to see them, then `--apply` to add their rows (owner unknown)",
+        )
+        // Claims, the change of owner and the sweep (D66 to D69) came
+        // before revisions: a project at revision 0 may hold the old
+        // policies, which `brocanth upgrade` never rewrites (MV14).
+        .upgrade(
+            Upgrade::to(1, "claims, the change of owner and the unclaimed-upload sweep")
+                .run(
+                    "brocanth rls make <name>",
+                    "the claim, the change of owner and the sweep write as the `storage_index` role, \
+                     which now needs UPDATE on brocanth_files (D68, D69): run it before you set \
+                     `[storage_index] sweep_after`; until then they fail with the database's permission \
+                     error, and so does a second put of the same bytes once `sweep_after` is set",
+                )
+                .only_with("rls")
+                .run("migrate up", "`rls make` writes the new policies and applies nothing")
+                .only_with("rls"),
         )
     }
 

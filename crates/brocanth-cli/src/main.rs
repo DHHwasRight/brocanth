@@ -14,6 +14,8 @@ mod modules;
 mod owned;
 mod questions;
 mod resolve;
+#[cfg(test)]
+mod revisions;
 mod tui;
 mod ui;
 mod wizard;

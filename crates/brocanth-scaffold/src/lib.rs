@@ -256,6 +256,16 @@ pub struct Manifest {
     /// does not move between two commits of one repository
     /// (`docs/module-versions.md`, MV1).
     pub revision: u32,
+    /// What a project at an older revision must do that a regeneration
+    /// cannot find, one [`Upgrade`] per revision. Set with
+    /// [`Manifest::upgrade`].
+    ///
+    /// `brocanth upgrade` computes the file and config changes itself; a
+    /// module declares only the commands to run, the defaults that changed,
+    /// the files that moved and the prose (`docs/module-versions.md`, §5).
+    /// Every revision from 2 to [`revision`](Manifest::revision) has one,
+    /// even with no step: its `why` heads the report.
+    pub upgrades: Vec<Upgrade>,
     /// The hooks this module's plugin registers, each with one line on what
     /// it does and whether a project may turn it off. Set with
     /// [`Manifest::hook`].
@@ -343,6 +353,167 @@ pub struct Manifest {
     pub added: Option<&'static str>,
 }
 
+/// What a project must do to reach one revision of a module, beyond the
+/// changes `brocanth upgrade` computes. See [`Manifest::upgrade`].
+///
+/// ```
+/// use brocanth_scaffold::Upgrade;
+///
+/// let u = Upgrade::to(3, "claims and the unclaimed-upload sweep")
+///     .run(
+///         "brocanth rls make <name>, then `migrate up`",
+///         "the storage_index role needs UPDATE on brocanth_files",
+///     )
+///     .only_with("rls");
+/// assert_eq!(u.steps[0].when(), Some("rls"));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upgrade {
+    /// The revision this upgrade brings.
+    pub to: u32,
+    /// One line on what changed, for the report's header.
+    pub why: &'static str,
+    /// What the developer does, in order.
+    pub steps: Vec<Step>,
+}
+
+/// One thing a regeneration cannot find. `when` names a module key: the
+/// step applies only to a project that has that module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    /// A command the developer runs. The CLI never runs it (MV14).
+    Run {
+        command: &'static str,
+        why: &'static str,
+        when: Option<&'static str>,
+    },
+    /// A default the generator writes changed. The key in the project keeps
+    /// its value (MV12); the report shows both values.
+    DefaultChanged {
+        section: &'static str,
+        key: &'static str,
+        was: &'static str,
+        now: &'static str,
+        why: &'static str,
+        when: Option<&'static str>,
+    },
+    /// A file the module wrote moved. An unedited old file is deleted and
+    /// the new one written; an edited one is a manual row that names the
+    /// new path.
+    Moved {
+        from: &'static str,
+        to: &'static str,
+        when: Option<&'static str>,
+    },
+    /// Anything else, as prose.
+    Manual {
+        what: &'static str,
+        why: &'static str,
+        when: Option<&'static str>,
+    },
+}
+
+impl Step {
+    /// The module the step needs in the project, if any.
+    pub fn when(&self) -> Option<&'static str> {
+        match self {
+            Step::Run { when, .. }
+            | Step::DefaultChanged { when, .. }
+            | Step::Moved { when, .. }
+            | Step::Manual { when, .. } => *when,
+        }
+    }
+
+    /// Whether the step applies to a project, asked through `has`.
+    pub fn applies(&self, has: impl Fn(&str) -> bool) -> bool {
+        self.when().is_none_or(has)
+    }
+
+    fn set_when(&mut self, key: &'static str) {
+        match self {
+            Step::Run { when, .. }
+            | Step::DefaultChanged { when, .. }
+            | Step::Moved { when, .. }
+            | Step::Manual { when, .. } => *when = Some(key),
+        }
+    }
+}
+
+impl Upgrade {
+    /// The upgrade to `revision`, with one line on what changed.
+    pub fn to(revision: u32, why: &'static str) -> Self {
+        Self {
+            to: revision,
+            why,
+            steps: Vec::new(),
+        }
+    }
+
+    /// A command the developer runs, and why.
+    pub fn run(mut self, command: &'static str, why: &'static str) -> Self {
+        self.steps.push(Step::Run {
+            command,
+            why,
+            when: None,
+        });
+        self
+    }
+
+    /// A default that changed: `[section] key` was `was` and is `now`.
+    pub fn default_changed(
+        mut self,
+        section: &'static str,
+        key: &'static str,
+        was: &'static str,
+        now: &'static str,
+        why: &'static str,
+    ) -> Self {
+        self.steps.push(Step::DefaultChanged {
+            section,
+            key,
+            was,
+            now,
+            why,
+            when: None,
+        });
+        self
+    }
+
+    /// A file the module wrote at `from` now lives at `to`.
+    pub fn moved(mut self, from: &'static str, to: &'static str) -> Self {
+        self.steps.push(Step::Moved {
+            from,
+            to,
+            when: None,
+        });
+        self
+    }
+
+    /// Anything else the developer does, as prose, and why.
+    pub fn manual(mut self, what: &'static str, why: &'static str) -> Self {
+        self.steps.push(Step::Manual {
+            what,
+            why,
+            when: None,
+        });
+        self
+    }
+
+    /// The step declared just before applies only to a project with the
+    /// module `key`. Declare `key` with `adapts_to`, `needs` or `parent`.
+    ///
+    /// # Panics
+    ///
+    /// With no step before it: the call names no step.
+    pub fn only_with(mut self, key: &'static str) -> Self {
+        self.steps
+            .last_mut()
+            .expect("`only_with` follows a step: `.run(..)`, `.manual(..)`, ...")
+            .set_when(key);
+        self
+    }
+}
+
 /// A fact a module gives other modules to read: a name, the values and what
 /// they are. See [`Manifest::exports`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,6 +550,7 @@ impl Manifest {
             recommends: Vec::new(),
             version: None,
             revision: 1,
+            upgrades: Vec::new(),
             hooks: Vec::new(),
             integrations: Vec::new(),
             options: Vec::new(),
@@ -598,6 +770,28 @@ impl Manifest {
     pub fn revision(mut self, revision: u32) -> Self {
         self.revision = revision;
         self
+    }
+
+    /// What a project at an older revision must do to reach `upgrade.to`,
+    /// beyond the files and config keys `brocanth upgrade` computes.
+    /// Declare one per revision from 2 on, with or without steps
+    /// (`docs/module-versions.md`, §5). `Upgrade::to(1, ..)` is for a
+    /// project written before revisions (MV37).
+    pub fn upgrade(mut self, upgrade: Upgrade) -> Self {
+        self.upgrades.push(upgrade);
+        self
+    }
+
+    /// The upgrades a project at revision `from` passes on its way to
+    /// `to`: each declared revision in `(from, to]`, oldest first.
+    pub fn upgrades_between(&self, from: u32, to: u32) -> Vec<&Upgrade> {
+        let mut out: Vec<&Upgrade> = self
+            .upgrades
+            .iter()
+            .filter(|u| u.to > from && u.to <= to)
+            .collect();
+        out.sort_by_key(|u| u.to);
+        out
     }
 
     /// The database tables this module alone creates. `brocanth remove`

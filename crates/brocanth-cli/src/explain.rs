@@ -867,6 +867,68 @@ pub mod page {
         ]
     }
 
+    /// The first line of the generated `Upgrading` section of a module page.
+    pub const UPGRADING_BEGIN: &str = "<!-- generated: upgrading -->";
+    /// The last line of the generated `Upgrading` section.
+    pub const UPGRADING_END: &str = "<!-- end generated: upgrading -->";
+
+    /// The generated `Upgrading` section of a module page, from
+    /// [`UPGRADING_BEGIN`] to [`UPGRADING_END`] with no newline after it:
+    /// one item per declared revision, newest first, with its steps
+    /// (MV22). `None` for a module that declares no upgrade.
+    pub fn upgrading_block(m: &Manifest) -> Option<String> {
+        if m.upgrades.is_empty() {
+            return None;
+        }
+        let mut upgrades: Vec<&brocanth_scaffold::Upgrade> = m.upgrades.iter().collect();
+        upgrades.sort_by_key(|u| std::cmp::Reverse(u.to));
+        let mut out = format!(
+            "{UPGRADING_BEGIN}\n## Upgrading\n\n\
+             Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth \
+             upgrade` prints these steps for a project at an older revision, and records them \
+             in `brocanth.lock` until `brocanth upgrade --done {key}@<revision>`. This module \
+             writes revision {rev}; revision 1 covers a project from before revisions.\n\n",
+            key = m.key,
+            rev = m.revision
+        );
+        for u in upgrades {
+            out.push_str(&format!("- **Revision {}**: {}.\n", u.to, cell(u.why)));
+            for step in &u.steps {
+                out.push_str(&format!("  - {}\n", step_markdown(step)));
+            }
+        }
+        out.push_str(UPGRADING_END);
+        Some(out)
+    }
+
+    /// One declared step, as a list item on a module page.
+    fn step_markdown(step: &brocanth_scaffold::Step) -> String {
+        use brocanth_scaffold::Step;
+        let when = step
+            .when()
+            .map(|key| format!(" (only with {})", link(key)))
+            .unwrap_or_default();
+        match step {
+            Step::Run { command, why, .. } => format!("**Run** `{command}`{when}. Why: {why}."),
+            Step::Manual { what, why, .. } => format!("**By hand**{when}: {what}. Why: {why}."),
+            Step::DefaultChanged {
+                section,
+                key,
+                was,
+                now,
+                why,
+                ..
+            } => format!(
+                "**Default changed**{when}: `[{section}] {key}` was `{was}` and is `{now}`; \
+                 your config keeps its value. Why: {why}."
+            ),
+            Step::Moved { from, to, .. } => format!(
+                "**Moved**{when}: `{from}` is now `{to}`; an unedited file moves, an edited one \
+                 is yours to move."
+            ),
+        }
+    }
+
     /// The generated block of a module page, from [`BEGIN`] to [`END`], with
     /// no newline after the last line.
     pub fn page_block(m: &Manifest, settings: &[Declared]) -> String {

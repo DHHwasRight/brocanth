@@ -1275,7 +1275,7 @@ pub fn scaffold(a: &Answers) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
 /// Split out because `brocanth.toml` records which paths each module is
 /// responsible for, and it works that out by generating the project again
 /// without the module. A record that recorded itself would not terminate.
-fn scaffold_files(a: &Answers) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
+pub(crate) fn scaffold_files(a: &Answers) -> Result<Vec<(String, String)>, Vec<Diagnostic>> {
     let built = contributions(a)?;
     let mut files = vec![
         ("Cargo.toml".to_string(), cargo_toml(a, &built)),
@@ -1657,6 +1657,24 @@ pub fn module_version(key: &str) -> &'static str {
 /// ...). Add one each time that output changes, as a module adds one to
 /// its `Manifest::revision` (`docs/module-versions.md`, MV2).
 pub const CORE_REVISION: u32 = 1;
+
+/// What a project at an older core revision must do that a regeneration
+/// cannot find: the core's [`Upgrade`](brocanth_scaffold::Upgrade)s, as a
+/// module declares its own on its manifest (`docs/module-versions.md`, §5).
+/// One per revision from 2 to [`CORE_REVISION`].
+pub fn core_upgrades() -> Vec<brocanth_scaffold::Upgrade> {
+    Vec::new()
+}
+
+/// The upgrades `key` declares (`core` for the core), with its revision.
+pub fn upgrades_of(key: &str) -> (u32, Vec<brocanth_scaffold::Upgrade>) {
+    if key == "core" {
+        (CORE_REVISION, core_upgrades())
+    } else {
+        let m = about(key);
+        (m.revision, m.upgrades)
+    }
+}
 
 /// Which output of `key` this CLI writes (`Manifest::revision`).
 pub fn module_revision(key: &str) -> u32 {

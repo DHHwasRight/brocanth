@@ -46,7 +46,7 @@ use brocanth_scaffold::snippet::{
 };
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Hook, Manifest, Module, MountRole, ObjectStore,
-    Opt, PgPool, Project, Scaffold, Setting, Slot,
+    Opt, PgPool, Project, Scaffold, Setting, Slot, Upgrade,
 };
 
 mod index;
@@ -1240,6 +1240,16 @@ impl Module for StorageRoutes {
         // `image-sweep` (`docs/image-variants.md` phase 5).
         .revision(2)
         .contributes::<AgentsSection>(Contribution::new("storage-routes", "which file routes exist, and how a file is served"), true)
+        // The upload streams under its own body plan (D102), before
+        // revisions: the generated plugin no longer sets the field, and a
+        // project's own code may.
+        .upgrade(
+            Upgrade::to(1, "uploads stream to the store under their own body plan (D102)").manual(
+                "delete each `server_max_body` your code sets on `RoutesConfig`: it is deprecated and no longer read",
+                "the upload streams under its own body plan; `src/main.rs` now calls \
+                 `.with_body_plans(..)` on the server, which `brocanth upgrade` writes into an unedited main",
+            ),
+        )
         .category(Category::Middleware)
         .part_of_but_off("storage")
         .because("it is the HTTP edge of `brocanth-storage`, which the parent brings")

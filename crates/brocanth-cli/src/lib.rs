@@ -21,6 +21,7 @@ mod modules;
 mod owned;
 mod questions;
 mod resolve;
+mod revisions;
 mod tui;
 mod ui;
 mod wizard;
@@ -86,6 +87,28 @@ pub mod testing {
                 )
             })?;
         generated(name, picks, extra, Some(checkout.display().to_string()))
+    }
+
+    /// The revision and the fingerprint of what it writes, for each module
+    /// in `extra`: what `brocanth_scaffold::testing::revisions` compares
+    /// with the module crate's `tests/revisions.toml`
+    /// (`docs/module-versions.md`, MV3). A module that writes nothing (a
+    /// blocked one) is left out.
+    ///
+    /// ```ignore
+    /// brocanth_scaffold::testing::revisions(
+    ///     concat!(env!("CARGO_MANIFEST_DIR"), "/tests/revisions.toml"),
+    ///     &brocanth_cli::testing::fingerprints(&[&brocanth_robots::scaffold::Robots]),
+    /// );
+    /// ```
+    pub fn fingerprints(extra: &[&'static dyn Module]) -> Vec<(&'static str, u32, String)> {
+        crate::modules::with_extra(extra, || {
+            extra
+                .iter()
+                .map(|module| module.manifest())
+                .filter_map(|m| crate::revisions::module(m.key).map(|fp| (m.key, m.revision, fp)))
+                .collect()
+        })
     }
 
     /// Moves the admin of generated `files` to `to`, as a person does: the

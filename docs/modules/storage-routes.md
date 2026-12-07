@@ -217,6 +217,15 @@ Section `[storage_routes]`, the plugin's instance name, not the module key. Envi
 | `downloads` | text | `"proxy"` | `--storage_routes.downloads` | With [`storage-s3`](storage-s3.md), [`storage-gcs`](storage-gcs.md) or [`storage-azure`](storage-azure.md) only. `"proxy"` sends the bytes from this process; `"redirect"` answers 307 to a signed URL of the bucket. |
 | `signed_ttl` | integer | `300` | `--storage_routes.signed_ttl` | With a bucket only. Seconds a signed URL of a redirect lives, from 1 to 604800. It cannot be revoked, so this is the leak window. |
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done storage-routes@<revision>`. This module writes revision 1; revision 1 covers a project from before revisions.
+
+- **Revision 1**: uploads stream to the store under their own body plan (D102).
+  - **By hand**: delete each `server_max_body` your code sets on `RoutesConfig`: it is deprecated and no longer read. Why: the upload streams under its own body plan; `src/main.rs` now calls `.with_body_plans(..)` on the server, which `brocanth upgrade` writes into an unedited main.
+<!-- end generated: upgrading -->
+
 ## Read more
 
 - [`storage`](storage.md)

@@ -112,6 +112,7 @@ pub fn check_module(module: &dyn crate::Module, known: &[&str]) -> Vec<String> {
             m.key
         ));
     }
+    wrong.extend(upgrade_declarations(&m));
     if m.blocked.is_some() {
         return wrong;
     }
@@ -277,6 +278,74 @@ pub fn check_module(module: &dyn crate::Module, known: &[&str]) -> Vec<String> {
 /// The rules on a manifest's Kinds that need no run: each reason is
 /// written, a Kind is declared once per module, and a requirement is lifted
 /// only by a key that exists.
+/// The `Upgrade` declarations of `m` against its revision
+/// (`docs/module-versions.md`, §5): one per revision from 2 to
+/// `m.revision`, none past it or twice, a `why` on each, and each
+/// `only_with` key declared with `adapts_to`, `needs` or `parent`.
+pub fn upgrade_declarations(m: &crate::Manifest) -> Vec<String> {
+    let mut wrong = Vec::new();
+    let key = m.key;
+    for n in 2..=m.revision {
+        if !m.upgrades.iter().any(|u| u.to == n) {
+            wrong.push(format!(
+                "`{key}` is at revision {} and declares no upgrade to {n}: add \
+                 `.upgrade(Upgrade::to({n}, \"<what changed>\"))` to its manifest; its \
+                 `why` heads `brocanth upgrade`'s report for that revision",
+                m.revision
+            ));
+        }
+    }
+    let mut seen: Vec<u32> = Vec::new();
+    for u in &m.upgrades {
+        if u.to == 0 || u.to > m.revision {
+            wrong.push(format!(
+                "`{key}` declares `Upgrade::to({})` and is at revision {}: an upgrade \
+                 brings a revision from 1 to the module's own; bump `.revision()` or \
+                 fix the number",
+                u.to, m.revision
+            ));
+        }
+        if seen.contains(&u.to) {
+            wrong.push(format!(
+                "`{key}` declares `Upgrade::to({})` twice: put every step of one \
+                 revision in one upgrade",
+                u.to
+            ));
+        }
+        seen.push(u.to);
+        if u.why.trim().is_empty() {
+            wrong.push(format!(
+                "`{key}`'s `Upgrade::to({})` has no `why`: say in one line what changed",
+                u.to
+            ));
+        }
+        for step in &u.steps {
+            if let Some(with) = step.when() {
+                let declared = m.adapts_to.iter().any(|(k, _)| *k == with)
+                    || m.needs.iter().any(|(k, _)| *k == with)
+                    || m.parent == Some(with);
+                if !declared {
+                    wrong.push(format!(
+                        "`{key}`'s `Upgrade::to({})` has a step only with `{with}`, which \
+                         its manifest does not name: add `.adapts_to(\"{with}\", ..)`",
+                        u.to
+                    ));
+                }
+            }
+            if let crate::Step::Moved { from, to, .. } = step {
+                if from == to || from.starts_with('/') || to.starts_with('/') {
+                    wrong.push(format!(
+                        "`{key}`'s `Upgrade::to({})` moves `{from}` to `{to}`: name two \
+                         different paths relative to the project",
+                        u.to
+                    ));
+                }
+            }
+        }
+    }
+    wrong
+}
+
 fn kind_declarations(m: &crate::Manifest, known: &[&str]) -> Vec<String> {
     let mut wrong = Vec::new();
     let mut named: Vec<(&str, &str)> = Vec::new();
@@ -451,6 +520,131 @@ pub fn golden(path: impl AsRef<Path>, actual: &str) {
         return;
     }
     panic!("{}", mismatch(path, &expected, actual));
+}
+
+/// Hold each module's revision to its output (`docs/module-versions.md`,
+/// MV3): compare `have`, one `(key, revision, fingerprint)` per module
+/// from `brocanth_cli::testing::fingerprints`, with the file at `path`
+/// (`tests/revisions.toml`).
+///
+/// A fingerprint that changed at the same revision fails, bless or not:
+/// the output changed, so a project at that revision no longer holds what
+/// the generator writes. Bump `.revision()`, add `Upgrade::to(n, ..)`, then
+/// run the test with `BROCANTH_BLESS=1`, which writes the new fingerprint
+/// of each module whose revision moved, and of each new module.
+///
+/// # Panics
+///
+/// On each module whose output changed without a bump, whose revision went
+/// back, or, without a bless, that the file does not hold as it is.
+pub fn revisions(path: impl AsRef<Path>, have: &[(&str, u32, String)]) {
+    let path = path.as_ref();
+    let recorded = std::fs::read_to_string(path).unwrap_or_default();
+    let (wrong, text) = revision_problems(&recorded, have, blessing());
+    if blessing() && text != recorded {
+        std::fs::write(path, &text)
+            .unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
+    }
+    assert!(
+        wrong.is_empty(),
+        "{}:\n{}",
+        path.display(),
+        wrong.join("\n")
+    );
+}
+
+/// The header of a `tests/revisions.toml`.
+const REVISIONS_HEADER: &str = "\
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+";
+
+/// What [`revisions`] finds wrong, and the file a bless writes. With
+/// `bless`, a moved revision or a new module is written and not wrong; an
+/// unbumped change and a revision that went back stay wrong, and keep
+/// their recorded line.
+pub fn revision_problems(
+    recorded: &str,
+    have: &[(&str, u32, String)],
+    bless: bool,
+) -> (Vec<String>, String) {
+    let mut old: Vec<(String, u32, String)> = Vec::new();
+    for line in recorded.lines() {
+        let Some((key, rest)) = line.split_once(" = { revision = ") else {
+            continue;
+        };
+        let Some((rev, rest)) = rest.split_once(", fingerprint = \"") else {
+            continue;
+        };
+        let (Ok(rev), Some(fp)) = (rev.parse::<u32>(), rest.strip_suffix("\" }")) else {
+            continue;
+        };
+        old.push((key.trim_matches('"').to_string(), rev, fp.to_string()));
+    }
+    let bless_help = "run the test again with BROCANTH_BLESS=1 to record it";
+    let mut wrong = Vec::new();
+    let mut next: Vec<(String, u32, String)> = Vec::new();
+    for (key, revision, fingerprint) in have {
+        let was = old.iter().find(|(k, _, _)| k == key);
+        let keep = match was {
+            None => {
+                if !bless {
+                    wrong.push(format!("`{key}` has no fingerprint\n  help: {bless_help}"));
+                }
+                false
+            }
+            Some((_, rev, fp)) if rev == revision && fp == fingerprint => false,
+            Some((_, rev, _)) if rev == revision => {
+                wrong.push(format!(
+                    "`{key}` writes other output at revision {revision}\n  help: bump \
+                     `.revision({})` and add `Upgrade::to({}, \"<what changed>\")` (with a \
+                     step for what a regeneration cannot do), then {bless_help}",
+                    revision + 1,
+                    revision + 1
+                ));
+                true
+            }
+            Some((_, rev, _)) if rev > revision => {
+                wrong.push(format!(
+                    "`{key}` went back from revision {rev} to {revision}\n  help: a revision \
+                     only goes up; set `.revision()` to {} or more",
+                    rev + 1
+                ));
+                true
+            }
+            Some((_, rev, _)) => {
+                if !bless {
+                    wrong.push(format!(
+                        "`{key}` moved from revision {rev} to {revision}\n  help: {bless_help}"
+                    ));
+                }
+                false
+            }
+        };
+        next.push(match (keep, was) {
+            (true, Some(was)) => was.clone(),
+            _ => (key.to_string(), *revision, fingerprint.clone()),
+        });
+    }
+    for (key, _, _) in &old {
+        if !have.iter().any(|(k, _, _)| k == key) && !bless {
+            wrong.push(format!(
+                "`{key}` is in the file and writes nothing now\n  help: {bless_help}, \
+                 which drops its line"
+            ));
+        }
+    }
+    next.sort();
+    let mut text = REVISIONS_HEADER.to_string();
+    text.push('\n');
+    for (key, revision, fingerprint) in next {
+        text.push_str(&format!(
+            "{key} = {{ revision = {revision}, fingerprint = \"{fingerprint}\" }}\n"
+        ));
+    }
+    (wrong, text)
 }
 
 /// The message for a golden file that differs from what was generated.
@@ -695,6 +889,74 @@ pub fn build(files: &Files) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::{Category, Manifest, Module, PgPool, Project, Scaffold};
+
+    #[test]
+    fn an_upgrade_chain_with_a_hole_a_stray_or_an_undeclared_module_is_wrong() {
+        use crate::Upgrade;
+        let m = Manifest::new("x", "x")
+            .revision(3)
+            .adapts_to("rls", "with rls")
+            .upgrade(Upgrade::to(3, "three").run("make", "why").only_with("rls"));
+        let wrong = upgrade_declarations(&m);
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
+        assert!(wrong[0].contains("declares no upgrade to 2"), "{wrong:?}");
+
+        let m = m.upgrade(Upgrade::to(2, "two"));
+        assert!(upgrade_declarations(&m).is_empty());
+
+        let m = m
+            .upgrade(Upgrade::to(4, "four"))
+            .upgrade(Upgrade::to(2, "again").manual("x", "y").only_with("auth"));
+        let wrong = upgrade_declarations(&m).join("\n");
+        assert!(
+            wrong.contains("`Upgrade::to(4)` and is at revision 3"),
+            "{wrong}"
+        );
+        assert!(wrong.contains("`Upgrade::to(2)` twice"), "{wrong}");
+        assert!(wrong.contains("only with `auth`"), "{wrong}");
+        // A step to 1, for a project from before revisions, is allowed.
+        let one = Manifest::new("y", "y").upgrade(Upgrade::to(1, "before revisions"));
+        assert!(upgrade_declarations(&one).is_empty());
+    }
+
+    #[test]
+    fn an_output_change_without_a_bump_fails_even_with_a_bless() {
+        let have = [("a", 1, "1111".to_string()), ("b", 2, "2222".to_string())];
+        let (wrong, text) = revision_problems("", &have, true);
+        assert!(wrong.is_empty(), "{wrong:?}");
+        let (wrong, again) = revision_problems(&text, &have, false);
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert_eq!(again, text);
+        assert!(text.contains("a = { revision = 1, fingerprint = \"1111\" }\n"));
+
+        // `a` changed its output and kept its revision: wrong, and a bless
+        // keeps the old line.
+        let changed = [("a", 1, "9999".to_string()), ("b", 2, "2222".to_string())];
+        for bless in [false, true] {
+            let (wrong, out) = revision_problems(&text, &changed, bless);
+            assert_eq!(wrong.len(), 1, "{wrong:?}");
+            assert!(wrong[0].contains("bump `.revision(2)`"), "{}", wrong[0]);
+            assert!(wrong[0].contains("Upgrade::to(2,"), "{}", wrong[0]);
+            assert!(out.contains("fingerprint = \"1111\""));
+        }
+
+        // Bumped: wrong until a bless records it.
+        let bumped = [("a", 2, "9999".to_string()), ("b", 2, "2222".to_string())];
+        let (wrong, _) = revision_problems(&text, &bumped, false);
+        assert!(wrong[0].contains("moved from revision 1 to 2"), "{wrong:?}");
+        let (wrong, out) = revision_problems(&text, &bumped, true);
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert!(out.contains("a = { revision = 2, fingerprint = \"9999\" }"));
+
+        // Back down, or gone.
+        let (wrong, _) = revision_problems(&out, &[("a", 1, "9999".to_string())], false);
+        let wrong = wrong.join("\n");
+        assert!(wrong.contains("went back from revision 2 to 1"), "{wrong}");
+        assert!(
+            wrong.contains("`b` is in the file and writes nothing now"),
+            "{wrong}"
+        );
+    }
 
     /// A module for the Kind rules: a manifest, and a `contribute` that asks
     /// for the pool or not.

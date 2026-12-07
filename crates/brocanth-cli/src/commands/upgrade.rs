@@ -35,6 +35,8 @@ use clap::Args;
 use serde::Serialize;
 use toml_edit::{DocumentMut, Item};
 
+use brocanth_scaffold::Step;
+
 use crate::commands::add::{self, read_error, toml_error, Record};
 use crate::commands::create::{self, Answers};
 use crate::commands::{remove, Outcome};
@@ -133,6 +135,9 @@ pub enum Class {
     Auto,
     /// The developer does it; `--apply` records it in `[pending]`.
     Manual,
+    /// A command the developer runs, declared by the module; `--apply`
+    /// records it in `[pending]`. The CLI never runs it (MV14).
+    Run,
     /// The developer changed it, and brocanth did not: nothing to do.
     Yours,
     /// The developer deleted it: not written again.
@@ -146,6 +151,7 @@ impl Class {
         match self {
             Class::Auto => "auto",
             Class::Manual => "manual",
+            Class::Run => "run",
             Class::Yours => "yours",
             Class::KeptDeleted => "kept",
             Class::Pending => "pending",
@@ -165,11 +171,18 @@ pub struct Row {
     pub class: Class,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
-    /// `<module>@<rev>`, on a pending row.
+    /// The command to run, on a `run` row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// `<module>@<rev>`: on a pending row, and on a step the module
+    /// declared, where `--apply` records it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<String>,
     /// What the row is, in a few words.
     pub what: String,
+    /// Why the step is needed, on a step the module declared.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
     /// The change brocanth would make, on a manual row.
@@ -184,6 +197,10 @@ pub struct Behind {
     pub module: String,
     pub from: u32,
     pub to: u32,
+    /// The `why` of each revision it passes that the module declares,
+    /// oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub why: Vec<String>,
 }
 
 /// Something wrong around the project that no `--apply` fixes.
@@ -218,10 +235,12 @@ impl Report {
     /// or a pending step (MV30).
     pub fn behind_or_pending(&self) -> bool {
         !self.behind.is_empty()
-            || self
-                .rows
-                .iter()
-                .any(|r| matches!(r.class, Class::Auto | Class::Manual | Class::Pending))
+            || self.rows.iter().any(|r| {
+                matches!(
+                    r.class,
+                    Class::Auto | Class::Manual | Class::Run | Class::Pending
+                )
+            })
     }
 }
 
@@ -237,7 +256,7 @@ pub fn text(report: &Report) -> String {
     let differ = report
         .rows
         .iter()
-        .any(|r| matches!(r.class, Class::Auto | Class::Manual));
+        .any(|r| matches!(r.class, Class::Auto | Class::Manual | Class::Run));
     let gen = &report.generator;
     let name = &report.project;
     let plural = |n: usize| if n == 1 { "module" } else { "modules" };
@@ -281,15 +300,30 @@ pub fn text(report: &Report) -> String {
         if from == to {
             out.push_str(&format!("{group} {to}\n"));
         } else {
-            out.push_str(&format!("{group} {from} -> {to}\n"));
+            out.push_str(&format!("{group} {from} -> {to}"));
+            let why = report
+                .behind
+                .iter()
+                .find(|b| b.module == *group)
+                .map(|b| b.why.join("; "))
+                .unwrap_or_default();
+            if !why.is_empty() {
+                out.push_str(&format!(": {why}"));
+            }
+            out.push('\n');
         }
         for row in rows {
-            let path = row.path.as_deref().unwrap_or_default();
-            out.push_str(&format!(
-                "  {:<8} {path:<width$}  {}\n",
-                row.class.word(),
-                row.what
-            ));
+            match row.path.as_deref() {
+                Some(path) => out.push_str(&format!(
+                    "  {:<8} {path:<width$}  {}\n",
+                    row.class.word(),
+                    row.what
+                )),
+                None => out.push_str(&format!("  {:<8} {}\n", row.class.word(), row.what)),
+            }
+            if let Some(why) = &row.why {
+                out.push_str(&format!("           why: {why}\n"));
+            }
             if let Some(help) = &row.help {
                 out.push_str(&format!("           help: {help}\n"));
             }
@@ -307,7 +341,13 @@ pub fn text(report: &Report) -> String {
         .behind
         .iter()
         .filter(|b| !groups.contains(&b.module.as_str()))
-        .map(|b| format!("{} {} -> {}", b.module, b.from, b.to))
+        .map(|b| {
+            if b.why.is_empty() {
+                format!("{} {} -> {}", b.module, b.from, b.to)
+            } else {
+                format!("{} {} -> {} ({})", b.module, b.from, b.to, b.why.join("; "))
+            }
+        })
         .collect();
     if !quiet.is_empty() {
         out.push_str(&format!("\nrevision only: {}\n", quiet.join(", ")));
@@ -344,12 +384,18 @@ pub fn text(report: &Report) -> String {
         report.count(Class::Manual),
         report.count(Class::Pending),
     );
+    let run = report.count(Class::Run);
+    let runs = if run > 0 {
+        format!(", {run} run")
+    } else {
+        String::new()
+    };
     out.push('\n');
     if report.written {
         out.push_str(&format!(
-            "{auto} auto written. {manual} manual, {pending} pending.\n"
+            "{auto} auto written. {manual} manual{runs}, {pending} pending.\n"
         ));
-        if manual > 0 {
+        if manual + run > 0 {
             out.push_str(
                 "help: make each manual change by hand, then run \
                  `brocanth upgrade --done <module>@<rev>`; `[pending]` in brocanth.lock lists them\n",
@@ -357,7 +403,7 @@ pub fn text(report: &Report) -> String {
         }
     } else {
         out.push_str(&format!(
-            "{auto} auto, {manual} manual, {pending} pending. Nothing written.\n"
+            "{auto} auto, {manual} manual{runs}, {pending} pending. Nothing written.\n"
         ));
         if auto > 0 {
             out.push_str(&format!(
@@ -372,10 +418,11 @@ pub fn text(report: &Report) -> String {
         } else if !report.behind.is_empty() {
             out.push_str("help: run `brocanth upgrade --apply` to record the revisions\n");
         }
-        if manual > 0 {
+        if manual + run > 0 {
             out.push_str(
-                "help: `--apply` writes none of the manual rows: it records them in `[pending]` \
-                 until you make the change and run `brocanth upgrade --done <module>@<rev>`\n",
+                "help: `--apply` writes none of the manual rows and runs no command: it records \
+                 them in `[pending]` until you make the change and run `brocanth upgrade --done \
+                 <module>@<rev>`\n",
             );
         }
     }
@@ -480,8 +527,10 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
             module,
             class,
             path: Some(path.to_string()),
+            command: None,
             step: None,
             what: what.to_string(),
+            why: None,
             help: None,
             diff: None,
         }
@@ -493,6 +542,22 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
             revisions.to(module)
         )
     };
+
+    // The steps the modules behind declare (`Manifest::upgrade`), for the
+    // modules this project has.
+    let declared = revisions.steps(|key| record.enabled.contains(&key));
+    let moves: BTreeMap<&str, (&str, &str)> = declared
+        .iter()
+        .filter_map(|(module, _, step)| match step {
+            Step::Moved { from, to, .. } => Some((*from, (*to, module.as_str()))),
+            _ => None,
+        })
+        .collect();
+    let moved_away: Vec<String> = moves
+        .keys()
+        .filter(|from| root.join(from).is_file())
+        .map(|from| from.to_string())
+        .collect();
 
     // A project from before the `ObjectStore` Kind: its backend comes in.
     if let Some(key) = record.upgraded {
@@ -507,6 +572,7 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
     let paths: BTreeSet<&String> = fresh
         .keys()
         .chain(rows_of.into_iter().flat_map(|l| l.files.keys()))
+        .chain(&moved_away)
         .collect();
     for path in paths {
         if path == "brocanth.toml" || path == crate::lock::PATH || path == owned::MIGRATOR {
@@ -521,23 +587,43 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
             if path.starts_with("migrations/") {
                 continue;
             }
+            let moved = moves.get(path.as_str()).map(|(to, _)| *to);
+            // A moved file is the row of the module that moved it.
+            let row = |path: &str, class: Class, what: &str| {
+                let mut r = row(path, class, what);
+                if let Some((_, module)) = moves.get(path) {
+                    r.module = module.to_string();
+                    r.from = revisions.from(module);
+                    r.to = revisions.to(module);
+                }
+                r
+            };
             if recorded_row.is_some_and(|r| r.hash == crate::lock::hash(&current)) {
-                let r = row(
-                    path,
-                    Class::Auto,
-                    "brocanth no longer writes it; unedited, deleted",
-                );
-                planned.push((r, Action::Delete));
+                let what = match moved {
+                    Some(to) => format!("moved to {to}; unedited, deleted"),
+                    None => "brocanth no longer writes it; unedited, deleted".to_string(),
+                };
+                planned.push((row(path, Class::Auto, &what), Action::Delete));
             } else {
-                let mut r = row(
-                    path,
-                    Class::Manual,
-                    "brocanth no longer writes it, and you edited it",
-                );
-                r.help = Some(format!(
-                    "delete it or keep it, then run `brocanth upgrade --done {}@{}`",
-                    r.module, r.to
-                ));
+                let what = match (moved, recorded_row) {
+                    (Some(to), Some(_)) => format!("moved to {to}, and you edited it"),
+                    (Some(to), None) => {
+                        format!("moved to {to}; no record of what brocanth wrote")
+                    }
+                    (None, _) => "brocanth no longer writes it, and you edited it".to_string(),
+                };
+                let mut r = row(path, Class::Manual, &what);
+                r.help = Some(match moved {
+                    Some(to) => format!(
+                        "move your lines into {to}, delete {path}, then run \
+                         `brocanth upgrade --done {}@{}`",
+                        r.module, r.to
+                    ),
+                    None => format!(
+                        "delete it or keep it, then run `brocanth upgrade --done {}@{}`",
+                        r.module, r.to
+                    ),
+                });
                 planned.push((r, Action::Nothing));
             }
             continue;
@@ -696,6 +782,61 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
             }
         }
     }
+    for (module, step, declared) in declared {
+        let (class, what, why, command, help) = match declared {
+            Step::Run { command, why, .. } => (
+                Class::Run,
+                command.to_string(),
+                why,
+                Some(command.to_string()),
+                format!(
+                    "run it yourself when it is safe: `brocanth upgrade` runs no command; \
+                     then run `brocanth upgrade --done {step}`"
+                ),
+            ),
+            Step::Manual { what, why, .. } => (
+                Class::Manual,
+                what.to_string(),
+                why,
+                None,
+                format!("make this change by hand, then run `brocanth upgrade --done {step}`"),
+            ),
+            Step::DefaultChanged {
+                section,
+                key,
+                was,
+                now,
+                why,
+                ..
+            } => (
+                Class::Manual,
+                format!("`[{section}] {key}` now defaults to {now}, was {was}; your config keeps its value"),
+                why,
+                None,
+                format!(
+                    "set `{key} = {now}` under `[{section}]` in config/<env>.toml if you want it, \
+                     then run `brocanth upgrade --done {step}`"
+                ),
+            ),
+            Step::Moved { .. } => continue,
+        };
+        planned.push((
+            Row {
+                from: revisions.from(&module),
+                to: revisions.to(&module),
+                module,
+                class,
+                path: None,
+                command,
+                step: Some(step),
+                what,
+                why: Some(why.to_string()),
+                help: Some(help),
+                diff: None,
+            },
+            Action::Nothing,
+        ));
+    }
     if !refusals.is_empty() {
         refusals.push(
             Diagnostic::warning("nothing written", "the project is exactly as it was")
@@ -744,8 +885,10 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
                 to: rev,
                 class: Class::Pending,
                 path: None,
+                command: None,
                 step: Some(step.clone()),
                 what,
+                why: None,
                 help: Some(format!(
                     "run `brocanth upgrade --done {step}` once it is done"
                 )),
@@ -889,7 +1032,7 @@ fn receipt_lines(lines: &[&str]) -> Option<std::ops::Range<usize>> {
 /// module list, and a new module adds a line to it. It replaces the
 /// receipt `current` holds, or goes in right above `[dependencies]`, where
 /// `create` writes it; a generation with none takes it out.
-fn with_receipt(current: &str, generated: &str) -> String {
+pub(crate) fn with_receipt(current: &str, generated: &str) -> String {
     let lines: Vec<&str> = current.split_inclusive('\n').collect();
     let fresh: Vec<&str> = generated.split_inclusive('\n').collect();
     let want: &[&str] = match receipt_lines(&fresh) {
@@ -1079,22 +1222,56 @@ impl Revisions {
     }
 
     fn behind(&self) -> Vec<Behind> {
-        let mut out: Vec<Behind> = self
+        self.passing()
+            .into_iter()
+            .map(|(module, from, to)| Behind {
+                why: create::upgrades_of(&module)
+                    .1
+                    .iter()
+                    .filter(|u| u.to > from && u.to <= to)
+                    .map(|u| (u.to, u.why.to_string()))
+                    .collect::<BTreeMap<u32, String>>()
+                    .into_values()
+                    .collect(),
+                module,
+                from,
+                to,
+            })
+            .collect()
+    }
+
+    /// Each module, then the core, whose recorded revision is behind, with
+    /// the two revisions.
+    fn passing(&self) -> Vec<(String, u32, u32)> {
+        let mut out: Vec<(String, u32, u32)> = self
             .modules
             .iter()
             .filter(|(_, from, to)| from < to)
-            .map(|(k, from, to)| Behind {
-                module: k.to_string(),
-                from: *from,
-                to: *to,
-            })
+            .map(|(k, from, to)| (k.to_string(), *from, *to))
             .collect();
         if self.core < create::CORE_REVISION {
-            out.push(Behind {
-                module: CORE.to_string(),
-                from: self.core,
-                to: create::CORE_REVISION,
-            });
+            out.push((CORE.to_string(), self.core, create::CORE_REVISION));
+        }
+        out
+    }
+
+    /// The steps the modules behind declare for the revisions they pass,
+    /// those whose `only_with` module the project has: each with its
+    /// module and `<module>@<rev>`, oldest revision first.
+    fn steps(&self, has: impl Fn(&str) -> bool) -> Vec<(String, String, brocanth_scaffold::Step)> {
+        let mut out = Vec::new();
+        for (module, from, to) in self.passing() {
+            let (_, upgrades) = create::upgrades_of(&module);
+            let mut passed: Vec<&brocanth_scaffold::Upgrade> = upgrades
+                .iter()
+                .filter(|u| u.to > from && u.to <= to)
+                .collect();
+            passed.sort_by_key(|u| u.to);
+            for u in passed {
+                for step in u.steps.iter().filter(|s| s.applies(&has)) {
+                    out.push((module.clone(), format!("{module}@{}", u.to), step.clone()));
+                }
+            }
         }
         out
     }
@@ -1173,7 +1350,13 @@ pub(crate) fn apply(plan: &Plan) -> Result<(), Vec<Diagnostic>> {
             Action::Delete => deletes.push(root.join(path)),
             Action::Nothing => {}
         }
-        if row.class == Class::Manual {
+        if matches!(row.class, Class::Manual | Class::Run) && row.path.is_none() {
+            // A step the module declared: one `[pending]` row per revision.
+            manual
+                .entry(row.step.clone().unwrap_or_default())
+                .or_default()
+                .push(step_of(row));
+        } else if row.class == Class::Manual {
             if owned::kind(path) == Kind::Owned {
                 unsettled.insert(&row.module);
             } else {
@@ -1238,8 +1421,12 @@ pub(crate) fn apply(plan: &Plan) -> Result<(), Vec<Diagnostic>> {
 
 /// The `[pending]` text of a manual row.
 fn step_of(row: &Row) -> String {
-    let path = row.path.as_deref().unwrap_or_default();
-    if row.what.starts_with("brocanth no longer writes") {
+    let Some(path) = row.path.as_deref() else {
+        return row.what.clone();
+    };
+    if row.what.starts_with("moved to") {
+        format!("move your lines from {path} into its new file, then delete {path}")
+    } else if row.what.starts_with("brocanth no longer writes") {
         format!("delete {path} or keep it: brocanth no longer writes it")
     } else if path.starts_with("migrations/") {
         format!("write brocanth's change to {path} as a new migration")
@@ -2198,6 +2385,229 @@ mod tests {
         std::fs::remove_file(root.join("Cargo.lock")).expect("remove");
         assert!(cargo_lock_warning(&root, Some("ddf45a7a")).is_none());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The project at `root` as an older brocanth recorded it: each module
+    /// of `keep` at its revision there.
+    fn record_revisions(root: &Path, keep: &[(&str, u32)]) {
+        let record = read(root, "brocanth.toml");
+        let body = owned::unstamp(&record).expect("stamped").0;
+        let keep: BTreeMap<&str, u32> = keep.iter().copied().collect();
+        std::fs::write(
+            root.join("brocanth.toml"),
+            owned::stamp("brocanth.toml", &with_revisions(&body, &keep)),
+        )
+        .expect("write");
+    }
+
+    /// The steps a module declares (`Manifest::upgrade`) show for a project
+    /// at an older revision, with their `only_with` module, and hide
+    /// without it; `--apply` moves them into `[pending]`, and `--done`
+    /// clears them.
+    #[test]
+    fn a_declared_step_shows_with_its_module_and_hides_without_it() {
+        let picks = [
+            "config",
+            "db",
+            "commands",
+            "policy",
+            "rls",
+            "storage",
+            "storage-fs",
+            "storage-index",
+            "storage-routes",
+            "middleware",
+            "middleware-csrf",
+        ];
+        let root = project("steps", &picks);
+        record_revisions(&root, &[("storage-index", 0), ("storage-routes", 0)]);
+        let plan = plan_of(&root);
+        let report = text(&plan.report);
+        let runs: Vec<&Row> = plan
+            .report
+            .rows
+            .iter()
+            .filter(|r| r.class == Class::Run)
+            .collect();
+        assert_eq!(runs.len(), 2, "{report}");
+        assert_eq!(runs[0].command.as_deref(), Some("brocanth rls make <name>"));
+        assert_eq!(runs[0].step.as_deref(), Some("storage-index@1"));
+        assert!(runs[0].why.as_deref().unwrap_or("").contains("D68, D69"));
+        assert_eq!(runs[1].command.as_deref(), Some("migrate up"));
+        assert!(
+            report.contains("storage-index 0 -> 1: claims, the change of owner"),
+            "{report}"
+        );
+        assert!(
+            report.contains("  run      brocanth rls make <name>\n"),
+            "{report}"
+        );
+        let manual = plan
+            .report
+            .rows
+            .iter()
+            .find(|r| r.module == "storage-routes" && r.class == Class::Manual)
+            .expect("the storage-routes step");
+        assert!(manual.what.contains("server_max_body"), "{report}");
+        assert_eq!(manual.step.as_deref(), Some("storage-routes@1"));
+        let json = json(&plan.report);
+        assert!(
+            json.contains("\"command\": \"brocanth rls make <name>\""),
+            "{json}"
+        );
+        assert!(plan.report.behind_or_pending());
+
+        apply(&plan).unwrap_or_else(|e| panic!("{}", said(&e)));
+        let l = lock(&root);
+        assert!(
+            l.pending["storage-index@1"].contains("brocanth rls make <name>; migrate up"),
+            "{:?}",
+            l.pending
+        );
+        assert!(l.pending["storage-routes@1"].contains("server_max_body"));
+        let again = plan_of(&root);
+        assert!(again.report.behind.is_empty(), "{}", text(&again.report));
+        assert_eq!(rows(&again, Class::Run), Vec::<&str>::new());
+        assert_eq!(
+            again
+                .report
+                .rows
+                .iter()
+                .filter(|r| r.class == Class::Pending)
+                .count(),
+            2
+        );
+        let cleared = done(&again, "storage-index@1").unwrap_or_else(|e| panic!("{}", said(&e)));
+        assert!(!cleared.contains("storage-index@1"));
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Without `rls`: the run steps of storage-index do not apply.
+        let picks: Vec<&'static str> = picks.iter().copied().filter(|k| *k != "rls").collect();
+        let root = project("steps-no-rls", &picks);
+        record_revisions(&root, &[("storage-index", 0)]);
+        let plan = plan_of(&root);
+        assert!(
+            !plan.report.rows.iter().any(|r| r.class == Class::Run),
+            "{}",
+            text(&plan.report)
+        );
+        assert_eq!(plan.report.behind.len(), 1);
+        assert_eq!(
+            plan.report.behind[0].why,
+            ["claims, the change of owner and the unclaimed-upload sweep"]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `db` at revision 2, where an older `src/db_old.rs` moved into its
+    /// plugin, and a changed default.
+    struct MovedDb;
+
+    impl brocanth_scaffold::Module for MovedDb {
+        fn manifest(&self) -> brocanth_scaffold::Manifest {
+            brocanth_db::scaffold::Database
+                .manifest()
+                .revision(2)
+                .upgrade(
+                    brocanth_scaffold::Upgrade::to(2, "the pool moved into its plugin")
+                        .moved("src/db_old.rs", "src/plugins/db/mod.rs")
+                        .default_changed("db", "max_connections", "5", "10", "a busier default"),
+                )
+        }
+        fn contribute(
+            &self,
+            project: &brocanth_scaffold::Project,
+            s: &mut brocanth_scaffold::Scaffold,
+        ) {
+            brocanth_db::scaffold::Database.contribute(project, s);
+        }
+    }
+
+    /// A `Moved` step: the old file, unedited, is deleted; edited, it is a
+    /// manual row that names the new path. A `DefaultChanged` step is a
+    /// manual row with both values, and the config keeps its value.
+    #[test]
+    fn a_moved_file_and_a_changed_default_are_reported() {
+        crate::modules::with_extra(&[&MovedDb], || {
+            let root = project("moved", &["config", "db"]);
+            record_revisions(&root, &[("db", 1)]);
+            let old = "// the pool, as an older brocanth wrote it\n";
+            std::fs::write(root.join("src/db_old.rs"), old).expect("write");
+            let mut l = lock(&root);
+            l.files.insert(
+                "src/db_old.rs".to_string(),
+                crate::lock::Row {
+                    hash: crate::lock::hash(old),
+                    by: vec!["db".into()],
+                },
+            );
+            std::fs::write(
+                root.join(crate::lock::PATH),
+                owned::stamp(crate::lock::PATH, &l.render()),
+            )
+            .expect("write the lock");
+
+            let plan = plan_of(&root);
+            let report = text(&plan.report);
+            let moved = plan
+                .report
+                .rows
+                .iter()
+                .find(|r| r.path.as_deref() == Some("src/db_old.rs"))
+                .expect("a row for the old file");
+            assert_eq!(moved.class, Class::Auto, "{report}");
+            assert_eq!(
+                moved.what,
+                "moved to src/plugins/db/mod.rs; unedited, deleted"
+            );
+            let default = plan
+                .report
+                .rows
+                .iter()
+                .find(|r| r.what.contains("max_connections"))
+                .expect("the default row");
+            assert_eq!(default.class, Class::Manual);
+            assert!(
+                default.what.contains("now defaults to 10, was 5"),
+                "{report}"
+            );
+            assert!(
+                report.contains("db 1 -> 2: the pool moved into its plugin"),
+                "{report}"
+            );
+
+            // Edited: a manual row that says where the lines go.
+            std::fs::write(root.join("src/db_old.rs"), format!("{old}// mine\n")).expect("edit");
+            let plan = plan_of(&root);
+            let moved = plan
+                .report
+                .rows
+                .iter()
+                .find(|r| r.path.as_deref() == Some("src/db_old.rs"))
+                .expect("a row for the old file");
+            assert_eq!(moved.class, Class::Manual);
+            assert_eq!(
+                moved.what,
+                "moved to src/plugins/db/mod.rs, and you edited it"
+            );
+            assert!(
+                moved
+                    .help
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("move your lines into src/plugins/db/mod.rs"),
+                "{moved:?}"
+            );
+            apply(&plan).unwrap_or_else(|e| panic!("{}", said(&e)));
+            assert!(root.join("src/db_old.rs").exists());
+            let pending = &lock(&root).pending["db@2"];
+            assert!(
+                pending.contains("move your lines from src/db_old.rs"),
+                "{pending}"
+            );
+            assert!(pending.contains("max_connections"), "{pending}");
+            let _ = std::fs::remove_dir_all(&root);
+        });
     }
 
     #[test]
