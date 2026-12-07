@@ -63,7 +63,7 @@ fn the_pool_on_a_production_embedded_server_without_a_config_file() {
 }
 
 /// The production opt-in with a config file and a command line: the
-/// `db_backup` and `db_restore` commands.
+/// `db-backup` and `db-restore` commands.
 #[test]
 fn the_pool_on_a_production_embedded_server_with_commands() {
     shape(

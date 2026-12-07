@@ -22,9 +22,9 @@ fn every_task_in_the_project_is_listed() {
         .arg("--help")
         .assert()
         .success()
-        .stdout(contains("seed_demo"))
+        .stdout(contains("seed-demo"))
         .stdout(contains("cache:clear"))
-        .stdout(contains("seed_demo"));
+        .stdout(contains("seed-demo"));
 }
 
 #[test]
@@ -34,12 +34,21 @@ fn the_listing_is_alphabetical_rather_than_whatever_the_linker_chose() {
     let out = manage().arg("--help").output().expect("ran");
     let help = String::from_utf8(out.stdout).expect("utf-8");
     let cache = help.find("cache:clear").expect("cache:clear is listed");
-    let seed = help.find("seed_demo").expect("seed_demo is listed");
+    let seed = help.find("seed-demo").expect("seed-demo is listed");
     assert!(cache < seed, "out of order:\n{help}");
 }
 
 #[test]
 fn a_command_runs_with_its_arguments_parsed() {
+    manage()
+        .args(["seed-demo", "--count", "5"])
+        .assert()
+        .success()
+        .stdout(contains("5 rows"));
+}
+
+#[test]
+fn the_snake_case_spelling_of_before_still_runs() {
     manage()
         .args(["seed_demo", "--count", "5"])
         .assert()
@@ -50,7 +59,7 @@ fn a_command_runs_with_its_arguments_parsed() {
 #[test]
 fn an_argument_has_the_default_its_struct_declared() {
     manage()
-        .arg("seed_demo")
+        .arg("seed-demo")
         .assert()
         .success()
         .stdout(contains("100 rows"));
@@ -62,7 +71,7 @@ fn help_for_a_task_shows_the_doc_comment_from_its_struct() {
     // command, so the help text is the one written above the struct rather
     // than a second description kept in step by hand.
     manage()
-        .args(["seed_demo", "--help"])
+        .args(["seed-demo", "--help"])
         .assert()
         .success()
         .stdout(contains("Fill the demo database with sample rows"))
@@ -95,7 +104,7 @@ fn an_unknown_subcommand_fails_rather_than_doing_nothing_quietly() {
 
 #[test]
 fn an_unknown_argument_to_a_real_task_fails() {
-    manage().args(["seed_demo", "--nope"]).assert().failure();
+    manage().args(["seed-demo", "--nope"]).assert().failure();
 }
 
 #[test]
@@ -103,5 +112,5 @@ fn no_subcommand_prints_help_rather_than_succeeding_silently() {
     manage()
         .assert()
         .failure()
-        .stderr(contains("seed_demo").or(contains("Usage")));
+        .stderr(contains("seed-demo").or(contains("Usage")));
 }

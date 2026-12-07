@@ -74,6 +74,9 @@ impl Module for DbEmbeddedProd {
             "db-embedded-prod",
             "a Postgres server started from the binary, in production too: one binary, one data directory, an archive pinned by hash",
         )
+        // 2: the commands are named `db-backup` and `db-restore` in the
+        // files it writes, the names `#[cmd]` derives.
+        .revision(2)
         .contributes::<AgentsSection>(Contribution::new("db-embedded-prod", "the database runs in the binary, in production too"), true)
         .category(Category::Enhancer)
         .part_of_but_off("db")
@@ -85,7 +88,7 @@ impl Module for DbEmbeddedProd {
         )
         .adapts_to(
             "commands",
-            "`db_backup` and `db_restore` commands dump and restore the database with the server's own pg_dump and pg_restore",
+            "`db-backup` and `db-restore` commands dump and restore the database with the server's own pg_dump and pg_restore",
         )
         .krate(
             Dep::brocanth("brocanth-db")
@@ -179,7 +182,7 @@ fn settings(project: &Project, production: bool) -> Vec<Setting> {
                 "tcp",
                 "`tcp`: localhost on `port`. `socket`: a Unix socket only, no TCP port.",
             )
-            .note("The pool, db_backup and db_restore connect through the socket."),
+            .note("The pool, db-backup and db-restore connect through the socket."),
         );
         settings.push(
             Setting::text(
@@ -328,18 +331,18 @@ defaults. `log_rotation_age` or `log_rotation_size` turns on Postgres's
 logging collector: the log goes to `<dir>/data/log/`, a file per rotation,
 and nothing deletes the old files.
 
-Back up with `db_backup <file>` (it reads the running server) and restore
-with `db_restore <file>` (the application stopped). Do not run as root:
+Back up with `db-backup <file>` (it reads the running server) and restore
+with `db-restore <file>` (the application stopped). Do not run as root:
 Postgres refuses it. See `docs/modules/db-embedded-prod.md` in brocanth.
 "#;
 
 /// `src/commands/db_backup.rs`.
-const DB_BACKUP_RS: &str = r#"//! `db_backup` -- a `pg_dump` of the embedded database, to a file.
+const DB_BACKUP_RS: &str = r#"//! `db-backup` -- a `pg_dump` of the embedded database, to a file.
 //!
 //! Reads `[db_embedded]` the way the server does. When the application
 //! runs, the dump connects to its server; otherwise it starts the server
 //! for the dump and stops it. The file is in pg_dump's custom format, for
-//! `db_restore`.
+//! `db-restore`.
 //!
 //! Ordinary project code: rename it or delete it, and delete its line in
 //! `src/commands/mod.rs`.
@@ -363,14 +366,14 @@ impl Command for DbBackup {
         std::env::set_current_dir(ctx.root())?;
         let config = crate::plugins::db_embedded::config_from_layers()?;
         brocanth_db::embedded::backup(&config, &file)?;
-        println!("db_backup: wrote {}", file.display());
+        println!("db-backup: wrote {}", file.display());
         Ok(())
     }
 }
 "#;
 
 /// `src/commands/db_restore.rs`.
-const DB_RESTORE_RS: &str = r#"//! `db_restore` -- the embedded database replaced by a backup file.
+const DB_RESTORE_RS: &str = r#"//! `db-restore` -- the embedded database replaced by a backup file.
 //!
 //! Stop the application first: the command refuses a running server. It
 //! restores into a new database in one transaction and swaps the names
@@ -387,7 +390,7 @@ use brocanth_command::{anyhow, clap, cmd, Command, Context};
 #[cmd]
 #[derive(clap::Args)]
 pub struct DbRestore {
-    /// A file `db_backup` wrote
+    /// A file `db-backup` wrote
     file: PathBuf,
 }
 
@@ -398,7 +401,7 @@ impl Command for DbRestore {
         std::env::set_current_dir(ctx.root())?;
         let config = crate::plugins::db_embedded::config_from_layers()?;
         brocanth_db::embedded::restore(&config, &file)?;
-        println!("db_restore: restored {}", file.display());
+        println!("db-restore: restored {}", file.display());
         Ok(())
     }
 }
@@ -548,8 +551,8 @@ fn plugin_prod_rs(project: &Project) -> String {
     // Only the commands read the settings outside the plugin.
     let from_layers = if project.has("commands") {
         r#"
-/// The server's config from every settings layer, for `db_backup` and
-/// `db_restore`.
+/// The server's config from every settings layer, for `db-backup` and
+/// `db-restore`.
 pub fn config_from_layers() -> anyhow::Result<EmbeddedConfig> {
     let layers = crate::plugins::layers().map_err(anyhow::Error::msg)?;
     let settings = crate::plugins::db_embedded_settings(&layers).map_err(anyhow::Error::msg)?;

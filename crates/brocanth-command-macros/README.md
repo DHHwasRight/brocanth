@@ -40,14 +40,15 @@ impl Command for SeedDemo {
     }
 }
 
-assert_eq!(<SeedDemo as Registered>::NAME, "seed_demo");
-assert!(brocanth_command::COMMANDS.iter().any(|e| e.name == "seed_demo"));
+assert_eq!(<SeedDemo as Registered>::NAME, "seed-demo");
+assert!(brocanth_command::COMMANDS.iter().any(|e| e.name == "seed-demo"));
 ```
 
 the macro keeps the struct and adds two items:
 
-1. `impl Registered for SeedDemo { const NAME: &'static str = "seed_demo"; }`.
-   The name is the struct name in `snake_case`.
+1. `impl Registered for SeedDemo { const NAME: &'static str = "seed-demo"; }`.
+   The name is the struct name in `kebab-case`. The runner also answers
+   the `snake_case` spelling, `seed_demo`, as a hidden alias.
 2. A `static` element of the distributed slice `brocanth_command::COMMANDS`,
    built by `brocanth_command::entry::<SeedDemo>()`. It carries
    `#[linkme(crate = ::brocanth_command::linkme)]`, so the project does not

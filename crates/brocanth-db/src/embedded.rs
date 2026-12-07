@@ -984,7 +984,7 @@ fn owned(dir: &Path, who: &str) -> EmbeddedError {
             "{who} runs the server of {} in production mode, and one process owns it",
             dir.display()
         ),
-        help: "stop the other process first, or give this one its own `dir`; `db_backup` \
+        help: "stop the other process first, or give this one its own `dir`; `db-backup` \
                reads a running server without owning it"
             .to_string(),
     }
@@ -1318,7 +1318,7 @@ fn check_wal_archiving(config: &EmbeddedConfig) -> Result<(), EmbeddedError> {
     if cfg!(not(unix)) {
         return Err(EmbeddedError::Config {
             message: "WAL archiving runs on Linux and macOS only".to_string(),
-            help: "turn the backup module off on this system, and back up with `db_backup`"
+            help: "turn the backup module off on this system, and back up with `db-backup`"
                 .to_string(),
         });
     }
@@ -1709,8 +1709,8 @@ fn check_major(data: &Path) -> Result<(), EmbeddedError> {
         ),
         help: format!(
             "Postgres cannot read the files of another major version, and the start does not \
-             upgrade them: with the binary that runs Postgres {found}, run `db_backup <file>`; \
-             start this one once on an empty `dir`, stop it, and run `db_restore <file>`"
+             upgrade them: with the binary that runs Postgres {found}, run `db-backup <file>`; \
+             start this one once on an empty `dir`, stop it, and run `db-restore <file>`"
         ),
     })
 }
@@ -2269,7 +2269,7 @@ pub fn restore(config: &EmbeddedConfig, file: &Path) -> Result<(), EmbeddedError
     if !file.is_file() {
         return Err(EmbeddedError::Config {
             message: format!("{} is not a file", file.display()),
-            help: "pass the path of a file `db_backup` wrote".to_string(),
+            help: "pass the path of a file `db-backup` wrote".to_string(),
         });
     }
     let dir = existing_cluster(config)?;
@@ -2638,7 +2638,7 @@ mod tests {
         let text = check_major(&dir).expect_err("17").to_string();
         assert!(text.contains("Postgres 17 cluster"), "{text}");
         assert!(
-            text.contains("help:") && text.contains("db_restore"),
+            text.contains("help:") && text.contains("db-restore"),
             "{text}"
         );
         std::fs::remove_dir_all(&dir).expect("removed");

@@ -31,7 +31,7 @@ An option is set at build time in `src/modules/db_embedded_prod.rs`. A setting i
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`commands`](commands.md): `db_backup` and `db_restore` commands dump and restore the database with the server's own pg_dump and pg_restore |
+| Adapts to | [`commands`](commands.md): `db-backup` and `db-restore` commands dump and restore the database with the server's own pg_dump and pg_restore |
 | Contributes | `AgentsSection` `db-embedded-prod`: the database runs in the binary, in production too |
 | Collects | none |
 | Exports | none |
@@ -182,8 +182,8 @@ and Ctrl-D. Type the statement: it stays out of the shell history.
 
 `listen = "socket"` (`--db_embedded.listen=socket`) opens no TCP port:
 `listen_addresses` is empty, and the server listens on a Unix socket in
-`socket_dir`, by default `dir` itself. The pool, `/readyz`, `db_backup` and
-`db_restore` connect through it. `port` still names the socket file,
+`socket_dir`, by default `dir` itself. The pool, `/readyz`, `db-backup` and
+`db-restore` connect through it. `port` still names the socket file,
 `.s.PGSQL.<port>`.
 
 The socket's path must fit the system's limit: 103 bytes on macOS, 107 on
@@ -202,14 +202,14 @@ With `commands`, the project gets two commands. Both read `[db_embedded]`
 the way the server does:
 
 ```
-MY_APP_ENV=production ./my-app db_backup /backups/app.dump --db_embedded.dir=/var/lib/my-app
-MY_APP_ENV=production ./my-app db_restore /backups/app.dump --db_embedded.dir=/var/lib/my-app
+MY_APP_ENV=production ./my-app db-backup /backups/app.dump --db_embedded.dir=/var/lib/my-app
+MY_APP_ENV=production ./my-app db-restore /backups/app.dump --db_embedded.dir=/var/lib/my-app
 ```
 
-- `db_backup` writes a `pg_dump --format=custom` file (mode `0600`). It
+- `db-backup` writes a `pg_dump --format=custom` file (mode `0600`). It
   connects to the running server, so the application keeps serving; with
   no server running, it starts one for the dump.
-- `db_restore` needs the application stopped. It restores into a new
+- `db-restore` needs the application stopped. It restores into a new
   database in one transaction, then swaps the names: a failed restore
   changes nothing. The roles the dump names must exist: restore into the
   directory the dump came from, or start the application once on the new
@@ -257,7 +257,7 @@ server_settings = ["log_filename = postgresql-%a.log", "log_truncate_on_rotation
 | Path | What |
 |---|---|
 | `server/<version>/` | the binaries, extracted at the first start (about 100 MB on Linux) |
-| `data/` | the cluster. A copy while the server runs is not a backup: use `db_backup` |
+| `data/` | the cluster. A copy while the server runs is not a backup: use `db-backup` |
 | `password`, `app_password` | the two passwords, mode `0600`; no `password` with `superuser_password`, no `app_password` with `app_password` given |
 | `.s.PGSQL.<port>` | the Unix socket, with `listen = "socket"` and no `socket_dir` |
 | `setup.lock`, `users.lock` | the locks; `users.lock` is held exclusive by the owner |
@@ -269,8 +269,8 @@ server_settings = ["log_filename = postgresql-%a.log", "log_truncate_on_rotation
   extracts `server/18.8.0/` and runs it on the same `data/`. Delete the old
   `server/<version>/` by hand.
 - **Major** (18 to 19): the start refuses the old `data/`. With the old
-  binary run `db_backup`; start the new one once on an empty `dir`, stop
-  it, and run `db_restore`.
+  binary run `db-backup`; start the new one once on an empty `dir`, stop
+  it, and run `db-restore`.
 
 ## Shutdown and crashes
 

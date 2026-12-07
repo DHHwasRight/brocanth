@@ -21,7 +21,7 @@
 //! }
 //!
 //! // Written by the macro, never by hand:
-//! // impl Registered for SeedDemo { const NAME: &'static str = "seed_demo"; }
+//! // impl Registered for SeedDemo { const NAME: &'static str = "seed-demo"; }
 //! ```
 //!
 //! Every path the macro emits is absolute (`::brocanth_command::...`), so a local
@@ -30,15 +30,17 @@
 //! lets the registration work through a re-export: a project never names
 //! `linkme` in its own manifest.
 
-use heck::ToSnakeCase;
+use heck::ToKebabCase;
 use proc_macro::TokenStream;
 use quote::{format_ident, quote};
 use syn::{parse_macro_input, Item, ItemStruct, LitStr};
 
 /// Registers a `clap::Args` struct as a command.
 ///
-/// The command name defaults to the struct name in `snake_case`
-/// (`SeedDemo` becomes `seed_demo`) and `name = "..."` overrides it, which is
+/// The command name defaults to the struct name in `kebab-case`
+/// (`SeedDemo` becomes `seed-demo`), the spelling of a command on a command
+/// line. The runner also answers the `snake_case` spelling (`seed_demo`) as a
+/// hidden alias, the name of before. `name = "..."` overrides it, which is
 /// how a name no Rust identifier can spell -- `cache:clear` -- is reached.
 #[proc_macro_attribute]
 pub fn cmd(args: TokenStream, input: TokenStream) -> TokenStream {
@@ -113,7 +115,7 @@ fn expand(strukt: &ItemStruct, override_name: &Option<String>) -> proc_macro2::T
 
     let name = match override_name {
         Some(name) => name.clone(),
-        None => ident.to_string().to_snake_case(),
+        None => ident.to_string().to_kebab_case(),
     };
 
     // Prefixed so it cannot collide with anything the author wrote, and

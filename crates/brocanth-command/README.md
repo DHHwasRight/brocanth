@@ -35,8 +35,9 @@ goes before or after the subcommand name. See
 
 ## Examples
 
-Define a command. The name is the struct name in `snake_case`:
-`seed_demo`. The doc comment is the help text, because
+Define a command. The name is the struct name in `kebab-case`:
+`seed-demo`. The `snake_case` spelling, `seed_demo`, also runs it, as a
+hidden alias, unless another command owns that name. The doc comment is the help text, because
 `clap::Args::augment_args` copies it.
 
 ```rust
@@ -58,7 +59,7 @@ impl Command for SeedDemo {
     }
 }
 
-assert_eq!(<SeedDemo as Registered>::NAME, "seed_demo");
+assert_eq!(<SeedDemo as Registered>::NAME, "seed-demo");
 ```
 
 Give a name that no Rust identifier can spell:
@@ -164,7 +165,7 @@ to the project, the way `rails` hands off to `bin/rails`:
    exit code.
 
 ```text
-$ brocanth seed_demo --count 3
+$ brocanth seed-demo --count 3
 /path/to/my-app (brocanth.toml)
 seeding 3 rows into development
 ```
@@ -185,8 +186,8 @@ cargo test -p brocanth-command
 No database and no environment variable is needed.
 
 - Unit tests in `src/lib.rs` cover duplicate detection, the alphabetical
-  order of `--help`, the derived name, the runner, and a global flag with
-  dots after the subcommand.
+  order of `--help`, the derived name, the `snake_case` alias, the runner,
+  and a global flag with dots after the subcommand.
 - `tests/trybuild.rs` compiles `tests/ui/*.rs` and compares the
   compiler's output with the `.stderr` snapshots. It checks the macro's
   errors: `#[cmd]` on an enum, and an unknown argument.

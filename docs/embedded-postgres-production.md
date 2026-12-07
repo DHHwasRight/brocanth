@@ -119,7 +119,7 @@ incomplete copy is removed and extracted again.
   in the same process) is refused with a `help:` line. **Reason:** sharing
   exists for `cargo test` and a second terminal. In production, a second
   process means a second deploy on the same volume, and its stop would
-  stop the server under the first one. `db_backup` still reads a running
+  stop the server under the first one. `db-backup` still reads a running
   server: it connects, and owns nothing.
 
 ## 4. Security
@@ -154,18 +154,18 @@ incomplete copy is removed and extracted again.
 
 ## 5. Operations
 
-- **Backup:** `my-app db_backup <file>` (with `commands`): `pg_dump
+- **Backup:** `my-app db-backup <file>` (with `commands`): `pg_dump
   --format=custom` of the application's database, from the binaries in
   `<dir>/server`. It connects to the running server (port from
   `postmaster.pid`), or starts the server for the dump when nothing runs.
   The file is written aside and renamed.
-- **Restore:** `my-app db_restore <file>`, with the application stopped
+- **Restore:** `my-app db-restore <file>`, with the application stopped
   (refused otherwise). It restores into a new database in one transaction,
   then swaps the names. **Reason:** a failed restore leaves the old
   database as it was.
 - **The volume:** `<dir>` holds everything: `data/`, `server/`, the two
   password files and the locks. Mount one volume there. Back it up with
-  `db_backup`; a copy of `data/` while the server runs is not a backup.
+  `db-backup`; a copy of `data/` while the server runs is not a backup.
 - **Memory:** Postgres defaults (`shared_buffers` 128 MB,
   `max_connections` 100). They run on a 512 MB box; the pool opens 10
   connections. Server settings change them: §11.
@@ -180,8 +180,8 @@ incomplete copy is removed and extracted again.
   `server/18.8.0/` and starts them on the same `data/`. Delete the old
   `server/<version>/` by hand.
 - **Major upgrade** (18 to 19): the start refuses the old `data/`. With the
-  old binary, run `db_backup`; deploy the new binary on an empty `dir`,
-  start it once, stop it, and run `db_restore`.
+  old binary, run `db-backup`; deploy the new binary on an empty `dir`,
+  start it once, stop it, and run `db-restore`.
 
 ## 6. Deferred
 
@@ -202,7 +202,7 @@ The first three items have a proposed design:
 before) and `socket`. With `socket`, `listen_addresses` is empty on the
 command line, so no TCP port is open, and the server listens on a Unix
 socket in `socket_dir`. The pool URL names the socket (`?host=<dir>`), and
-`db_backup` and `db_restore` pass it to `pg_dump` and `pg_restore` as
+`db-backup` and `db-restore` pass it to `pg_dump` and `pg_restore` as
 `--host <dir>`. `/readyz` goes through the pool, so it checks the socket.
 `port` still names the socket file, `.s.PGSQL.<port>`.
 

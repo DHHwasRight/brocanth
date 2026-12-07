@@ -221,7 +221,11 @@ where
         .subcommand_required(true)
         .arg_required_else_help(true);
     for entry in &sorted {
-        command = command.subcommand((entry.augment)(ClapCommand::new(entry.name)));
+        let mut sub = ClapCommand::new(entry.name);
+        if let Some(alias) = old_spelling(entry.name, &sorted) {
+            sub = sub.alias(alias);
+        }
+        command = command.subcommand((entry.augment)(sub));
     }
     let command = global(command)?;
 
@@ -234,6 +238,16 @@ where
         .find(|entry| entry.name == name)
         .expect("clap matched a subcommand this loop just registered");
     (entry.run)(sub, &mut ctx)
+}
+
+/// The `snake_case` spelling of a `kebab-case` name, answered as a hidden
+/// alias: `#[cmd]` derived `seed_demo` before it derived `seed-demo`, and a
+/// script or a cron line may still say the old name. `None` when the name
+/// has no `-`, or when another command already owns the spelling: a name
+/// wins over an alias.
+fn old_spelling(name: &str, entries: &[&CommandEntry]) -> Option<String> {
+    let snake = name.replace('-', "_");
+    (snake != name && entries.iter().all(|e| e.name != snake)).then_some(snake)
 }
 
 /// The entries by name, or an error naming every collision.
@@ -395,7 +409,7 @@ mod tests {
         // that fails first -- and nothing else would, because a command that
         // never registers is simply absent rather than wrong.
         assert!(
-            COMMANDS.iter().any(|e| e.name == "proves_registration"),
+            COMMANDS.iter().any(|e| e.name == "proves-registration"),
             "a `#[cmd]` struct is missing from the registry"
         );
     }
@@ -435,27 +449,59 @@ mod tests {
     }
 
     #[test]
-    fn the_derived_name_is_the_struct_name_in_snake_case() {
+    fn the_derived_name_is_the_struct_name_in_kebab_case() {
         assert_eq!(
             <ProvesRegistration as Registered>::NAME,
-            "proves_registration"
+            "proves-registration"
         );
+    }
+
+    #[test]
+    fn the_snake_case_spelling_still_runs_and_is_hidden() {
+        static ONE: [CommandEntry; 1] = [entry::<ProvesRegistration>()];
+        run_with(&ONE, ctx(), ["app", "proves-registration", "--flag"]).expect("kebab");
+        run_with(&ONE, ctx(), ["app", "proves_registration", "--flag"]).expect("snake alias");
+        let help = run_with(&ONE, ctx(), ["app", "--help"])
+            .expect_err("help")
+            .to_string();
+        assert!(help.contains("proves-registration"), "{help}");
+        assert!(!help.contains("proves_registration"), "{help}");
+    }
+
+    #[test]
+    fn a_name_wins_over_the_alias_of_another() {
+        // `cache-clear` would alias `cache_clear`, which is a command of its
+        // own: clap would panic on the clash, so the alias is left out.
+        static TWO: [CommandEntry; 2] = [
+            CommandEntry {
+                name: "cache-clear",
+                augment: |c| c,
+                run: |_, _| anyhow::bail!("the dash command ran"),
+            },
+            CommandEntry {
+                name: "cache_clear",
+                augment: |c| c,
+                run: |_, _| Ok(()),
+            },
+        ];
+        run_with(&TWO, ctx(), ["app", "cache_clear"]).expect("the snake command ran");
+        assert!(run_with(&TWO, ctx(), ["app", "cache-clear"]).is_err());
     }
 
     #[test]
     fn a_command_runs_through_the_runner() {
         static ONE: [CommandEntry; 1] = [CommandEntry {
-            name: "proves_registration",
+            name: "proves-registration",
             augment: augment_of::<ProvesRegistration>,
             run: run_of::<ProvesRegistration>,
         }];
-        run_with(&ONE, ctx(), ["app", "proves_registration", "--flag"]).expect("it ran");
+        run_with(&ONE, ctx(), ["app", "proves-registration", "--flag"]).expect("it ran");
     }
 
     #[test]
     fn an_unknown_subcommand_is_an_error_rather_than_a_silent_success() {
         static ONE: [CommandEntry; 1] = [CommandEntry {
-            name: "proves_registration",
+            name: "proves-registration",
             augment: augment_of::<ProvesRegistration>,
             run: run_of::<ProvesRegistration>,
         }];
@@ -465,7 +511,7 @@ mod tests {
     #[test]
     fn a_global_flag_with_dots_is_accepted_after_the_subcommand() {
         static ONE: [CommandEntry; 1] = [CommandEntry {
-            name: "proves_registration",
+            name: "proves-registration",
             augment: augment_of::<ProvesRegistration>,
             run: run_of::<ProvesRegistration>,
         }];
@@ -476,7 +522,7 @@ mod tests {
                     .global(true),
             ))
         }
-        let line = ["app", "proves_registration", "--sessions.cookie=x"];
+        let line = ["app", "proves-registration", "--sessions.cookie=x"];
         run_with_global(&ONE, ctx(), line, sessions).expect("clap took the flag");
         // And without it, the same line is refused: a flag the binary did
         // not declare is not quietly ignored.

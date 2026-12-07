@@ -50,6 +50,8 @@ impl Module for Docker {
             "docker",
             "a cargo-chef Dockerfile: slim Debian, a user that is not root, a HEALTHCHECK on /up",
         )
+        // 2: the volume comment names `db-backup`, the name `#[cmd]` derives.
+        .revision(2)
         .category(Category::External)
         .asked_in("operations", "A container image")
         .recommends(
@@ -188,7 +190,7 @@ ENV BROCANTH_POSTGRES_BUNDLE=/postgres/postgresql.tar.gz
 const POSTGRES_VOLUME: &str =
     "# The embedded database's directory: the extracted binaries, the cluster and
 # the passwords. A volume, so a new container finds the data. Back it up with
-# `@NAME@ db_backup`, not with a copy of the files.
+# `@NAME@ db-backup`, not with a copy of the files.
 RUN mkdir -p /var/lib/@NAME@ && chown 10001 /var/lib/@NAME@
 VOLUME /var/lib/@NAME@
 ";

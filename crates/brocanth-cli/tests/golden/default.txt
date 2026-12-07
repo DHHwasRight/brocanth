@@ -3869,7 +3869,7 @@ adapted_to = []
 
 [modules.docker]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["external"]
 files = ["src/modules/docker.rs", ".dockerignore", "Dockerfile"]
 config = []
@@ -3912,7 +3912,7 @@ config = ["security_headers", "security_headers.hsts", "security_headers.csp"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: a75bc4d83a2b482a
+# brocanth-digest: f99b5c14960d0163
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

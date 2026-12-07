@@ -31,6 +31,6 @@ impl Command for CacheClear {
 
 fn main() {
     // The macro derived one name and took the other verbatim.
-    assert_eq!(<SeedDemo as Registered>::NAME, "seed_demo");
+    assert_eq!(<SeedDemo as Registered>::NAME, "seed-demo");
     assert_eq!(<CacheClear as Registered>::NAME, "cache:clear");
 }

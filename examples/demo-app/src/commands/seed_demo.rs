@@ -1,4 +1,4 @@
-//! `seed_demo` -- the name derived from the struct, in snake_case.
+//! `seed-demo` -- the name derived from the struct, in kebab-case.
 
 use brocanth_command::{anyhow, clap, cmd, Command, Context};
 

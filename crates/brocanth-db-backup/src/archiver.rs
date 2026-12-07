@@ -463,7 +463,7 @@ impl Uploader {
         self.log(&format!(
             "db_embedded_backup: the store holds timeline {timeline} of {}, and this server is on \
              timeline {}: another server took over this chain\nhelp: this server stops archiving \
-             and serving; rebuild it as a standby from the store, or restore it with db_recover",
+             and serving; rebuild it as a standby from the store, or restore it with db-recover",
             self.config.chain.root(),
             status.timeline
         ));

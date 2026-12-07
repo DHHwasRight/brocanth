@@ -2866,7 +2866,7 @@ timeout = 60
 # Production never downloads: bundle the archive at build time, name it here, or install it once.
 archive = ""
 # `tcp`: localhost on `port`. `socket`: a Unix socket only, no TCP port.
-# The pool, db_backup and db_restore connect through the socket.
+# The pool, db-backup and db-restore connect through the socket.
 listen = "tcp"
 # The Unix socket's directory with listen = "socket". Empty: `dir`.
 # The socket's path must fit the system's limit (103 bytes on macOS, 107 on Linux):
@@ -3039,12 +3039,12 @@ impl Command for Check {
     }
 }
 ===== src/commands/db_backup.rs =====
-//! `db_backup` -- a `pg_dump` of the embedded database, to a file.
+//! `db-backup` -- a `pg_dump` of the embedded database, to a file.
 //!
 //! Reads `[db_embedded]` the way the server does. When the application
 //! runs, the dump connects to its server; otherwise it starts the server
 //! for the dump and stops it. The file is in pg_dump's custom format, for
-//! `db_restore`.
+//! `db-restore`.
 //!
 //! Ordinary project code: rename it or delete it, and delete its line in
 //! `src/commands/mod.rs`.
@@ -3068,12 +3068,12 @@ impl Command for DbBackup {
         std::env::set_current_dir(ctx.root())?;
         let config = crate::plugins::db_embedded::config_from_layers()?;
         brocanth_db::embedded::backup(&config, &file)?;
-        println!("db_backup: wrote {}", file.display());
+        println!("db-backup: wrote {}", file.display());
         Ok(())
     }
 }
 ===== src/commands/db_restore.rs =====
-//! `db_restore` -- the embedded database replaced by a backup file.
+//! `db-restore` -- the embedded database replaced by a backup file.
 //!
 //! Stop the application first: the command refuses a running server. It
 //! restores into a new database in one transaction and swaps the names
@@ -3090,7 +3090,7 @@ use brocanth_command::{anyhow, clap, cmd, Command, Context};
 #[cmd]
 #[derive(clap::Args)]
 pub struct DbRestore {
-    /// A file `db_backup` wrote
+    /// A file `db-backup` wrote
     file: PathBuf,
 }
 
@@ -3101,7 +3101,7 @@ impl Command for DbRestore {
         std::env::set_current_dir(ctx.root())?;
         let config = crate::plugins::db_embedded::config_from_layers()?;
         brocanth_db::embedded::restore(&config, &file)?;
-        println!("db_restore: restored {}", file.display());
+        println!("db-restore: restored {}", file.display());
         Ok(())
     }
 }
@@ -3841,8 +3841,8 @@ fn config(settings: Settings, environment: &str) -> Result<EmbeddedConfig, Embed
     Ok(config)
 }
 
-/// The server's config from every settings layer, for `db_backup` and
-/// `db_restore`.
+/// The server's config from every settings layer, for `db-backup` and
+/// `db-restore`.
 pub fn config_from_layers() -> anyhow::Result<EmbeddedConfig> {
     let layers = crate::plugins::layers().map_err(anyhow::Error::msg)?;
     let settings = crate::plugins::db_embedded_settings(&layers).map_err(anyhow::Error::msg)?;
@@ -4068,8 +4068,8 @@ defaults. `log_rotation_age` or `log_rotation_size` turns on Postgres's
 logging collector: the log goes to `<dir>/data/log/`, a file per rotation,
 and nothing deletes the old files.
 
-Back up with `db_backup <file>` (it reads the running server) and restore
-with `db_restore <file>` (the application stopped). Do not run as root:
+Back up with `db-backup <file>` (it reads the running server) and restore
+with `db-restore <file>` (the application stopped). Do not run as root:
 Postgres refuses it. See `docs/modules/db-embedded-prod.md` in brocanth.
 
 ## Tasks
@@ -4179,7 +4179,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 0f47f85bea13639c -->
+<!-- brocanth-digest: 3f03ce28ee885d1c -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -4218,7 +4218,7 @@ adapted_to = ["commands", "db-embedded-prod", "config"]
 
 [modules.db-embedded-prod]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer"]
 files = ["src/modules/db_embedded_prod.rs", "src/commands/db_backup.rs", "src/commands/db_restore.rs", "src/plugins/db_embedded/"]
 config = ["db_embedded"]
@@ -4234,7 +4234,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: 2e5b552ab8f43623
+# brocanth-digest: 7b3c21f12fcbb186
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -4248,8 +4248,8 @@ generator = "0.1.0"
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
 "src/commands/check.rs" = { hash = "b1af39e88884286c", by = ["config", "commands"] }
-"src/commands/db_backup.rs" = { hash = "58a8ca106b4dfd1b", by = ["db-embedded-prod", "commands"] }
-"src/commands/db_restore.rs" = { hash = "cae04e92c9a3b956", by = ["db-embedded-prod", "commands"] }
+"src/commands/db_backup.rs" = { hash = "c2cca2384b4b7cad", by = ["db-embedded-prod", "commands"] }
+"src/commands/db_restore.rs" = { hash = "cd88724f0b2c35ac", by = ["db-embedded-prod", "commands"] }
 "src/commands/dbshell.rs" = { hash = "31a8e5bfdadfd5e6", by = ["db", "commands"] }
 "src/commands/migrate.rs" = { hash = "9dc34327f128b87e", by = ["db", "commands"] }
 "src/commands/routes.rs" = { hash = "14a760ba3a7edda8", by = ["commands"] }
@@ -4265,8 +4265,8 @@ generator = "0.1.0"
 "src/pages/mod.rs" = { hash = "30f38d7fd4d664bd", by = ["brocanth", "db", "commands"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/db/mod.rs" = { hash = "7834a132300a2ef6", by = ["config", "db", "db-embedded-prod"] }
-"src/plugins/db_embedded/mod.rs" = { hash = "41d794504f1f1c1b", by = ["config", "db-embedded-prod", "commands"] }
+"src/plugins/db_embedded/mod.rs" = { hash = "2ae944e229d57b47", by = ["config", "db-embedded-prod", "commands"] }
 
 [pending]
 
-# brocanth-digest: 0144fbe156fa5567
+# brocanth-digest: 3e31e5c64b1ab41f

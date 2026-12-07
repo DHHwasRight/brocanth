@@ -420,7 +420,7 @@ eject command in its help line) and a `--shipped` directory with no
 ### A project's own commands
 
 Inside a project, every other subcommand belongs to the project:
-`brocanth seed_demo --count 3`. `brocanth` finds `brocanth.toml`, runs
+`brocanth seed-demo --count 3`. `brocanth` finds `brocanth.toml`, runs
 `cargo build`, asks `cargo metadata` for the binary, and runs it (`exec`
 on Unix). A built project's commands are listed in `brocanth --help`. A
 project without the `commands` module has no command line, and
