@@ -992,6 +992,47 @@ pub async fn bucket(b: Arc<dyn Bucket>, base: &str, can: Can<'_>) {
         Err(StorageError::InvalidRange)
     ));
 
+    // Metadata keys (D151): the framework's own keys and a portable key
+    // round-trip; a key Azure cannot store is refused on every backend,
+    // before anything is stored.
+    let m = path(base, "one/metadata");
+    let options = PutOptions::new()
+        .with_metadata(crate::objects::FILENAME, "a.png")
+        .with_metadata("plainsha256", "0f");
+    b.put(&m, b"m".as_slice().into(), options)
+        .await
+        .expect("put with portable metadata keys");
+    let head = b.head(&m).await.expect("head");
+    assert_eq!(
+        head.metadata
+            .get(crate::objects::FILENAME)
+            .map(String::as_str),
+        Some("a.png")
+    );
+    assert_eq!(
+        head.metadata.get("plainsha256").map(String::as_str),
+        Some("0f")
+    );
+    let refused = path(base, "one/refused-metadata");
+    for key in ["plain-sha256", "plain_sha256", "1st", "Filename"] {
+        match b
+            .put(
+                &refused,
+                b"r".as_slice().into(),
+                PutOptions::new().with_metadata(key, "x"),
+            )
+            .await
+        {
+            Err(StorageError::Backend(why)) => assert!(why.contains("help:"), "{key}: {why}"),
+            other => panic!("{key}: a key Azure cannot store was not refused: {other:?}"),
+        }
+    }
+    assert!(matches!(
+        b.head(&refused).await,
+        Err(StorageError::NotFound)
+    ));
+    b.delete(&m).await.expect("delete");
+
     // A stream, in chunks.
     let s = path(base, "one/streamed");
     let head = b

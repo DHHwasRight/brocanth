@@ -68,7 +68,8 @@ use crate::sweep::VariantInventory;
 /// amount whatever the size.
 pub const DEFAULT_MAX_OBJECT_BYTES: u64 = 64 * 1024 * 1024;
 
-const FILENAME: &str = "filename";
+/// The metadata key that holds the original name.
+pub(crate) const FILENAME: &str = "filename";
 
 /// [`Storage`] on a [`Bucket`]. Cheap to clone: a clone is the same store.
 #[derive(Clone)]

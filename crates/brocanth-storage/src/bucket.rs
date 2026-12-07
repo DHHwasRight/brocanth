@@ -229,8 +229,9 @@ pub struct PutOptions {
     /// read of the object, a signed URL's included. A disk serves nothing
     /// by URL, so [`FsBucket`](crate::FsBucket) does not keep it.
     pub content_disposition: Option<String>,
-    /// User metadata. Keys are `a-z 0-9 -`; values are text with no control
-    /// character. Each backend encodes them as its headers need.
+    /// User metadata. A key is a lowercase letter, then lowercase letters
+    /// and digits ([`PutOptions::check`]); a value is text with no control
+    /// character. Each backend encodes the values as its headers need.
     pub metadata: BTreeMap<String, String>,
     /// The most bytes to store. Past it the put stops with
     /// [`StorageError::TooLarge`] and nothing is stored.
@@ -288,21 +289,20 @@ impl PutOptions {
 
     /// Refuses a metadata key or value no backend can carry.
     ///
+    /// A key is `[a-z][a-z0-9]*` on every backend: Azure takes only a C#
+    /// identifier (no `-`, no leading digit), and a proxy such as nginx
+    /// drops a header with `_` by default. `docs/object-storage.md` D151.
+    ///
     /// # Errors
     /// [`StorageError::Backend`] with a `help:` line.
     pub fn check(&self) -> Result<(), StorageError> {
         for (key, value) in &self.metadata {
-            let key_ok = !key.is_empty()
-                && key != "content-type"
-                && key
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
-            if !key_ok {
-                return Err(StorageError::backend(
-                    "a metadata key is not `a-z 0-9 -`, or is `content-type`\n\
-                     help: name metadata with lowercase letters, digits and `-`; \
-                     set the media type with `content_type`",
-                ));
+            if !metadata_key_ok(key) {
+                return Err(StorageError::backend(format!(
+                    "the metadata key {key:?} is not a lowercase letter, then lowercase letters and digits\n\
+                     help: write the key with no `-`, `_` or capital, such as `plainsha256`; \
+                     set the media type with `content_type`"
+                )));
             }
             if value.chars().any(char::is_control) {
                 return Err(StorageError::backend(
@@ -329,6 +329,13 @@ impl PutOptions {
         }
         Ok(())
     }
+}
+
+/// A metadata key every backend stores: `[a-z][a-z0-9]*`.
+fn metadata_key_ok(key: &str) -> bool {
+    let mut bytes = key.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// What a bucket knows about one object, without its body.
@@ -765,6 +772,17 @@ mod tests {
             .with_metadata("content-type", "x")
             .check()
             .is_err());
+        assert!(PutOptions::new()
+            .with_metadata("plainsha256", "x")
+            .check()
+            .is_ok());
+        for refused in ["plain-sha256", "plain_sha256", "1st", "", "naïve"] {
+            let err = PutOptions::new()
+                .with_metadata(refused, "x")
+                .check()
+                .expect_err(refused);
+            assert!(err.to_string().contains("help:"), "{err}");
+        }
         assert!(PutOptions::new()
             .with_metadata("filename", "a\nb")
             .check()
