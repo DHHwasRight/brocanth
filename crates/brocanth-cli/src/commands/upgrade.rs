@@ -591,9 +591,22 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
                     } else {
                         add::merge_config(path, &current, new)?
                     };
-                    if merged != current {
-                        let what = format!("adds {}", additions(&current, &merged).join(", "));
-                        planned.push((row(path, Class::Auto, &what), Action::Write(merged)));
+                    // The receipt is the generator's text, not the
+                    // developer's: it takes brocanth's lines (MV36).
+                    let written = with_receipt(&merged, new);
+                    if written != current {
+                        let mut what: Vec<String> = Vec::new();
+                        let added = additions(&current, &merged);
+                        if !added.is_empty() {
+                            what.push(format!("adds {}", added.join(", ")));
+                        }
+                        if written != merged {
+                            what.push(format!("rewrites the `{RECEIPT}` list"));
+                        }
+                        planned.push((
+                            row(path, Class::Auto, &what.join("; ")),
+                            Action::Write(written),
+                        ));
                     }
                 }
             },
@@ -847,6 +860,55 @@ fn lines_diff(before: &str, after: &str) -> String {
     let mut text = out.join("\n");
     text.push('\n');
     text
+}
+
+/// The first line of the receipt `create` writes above `[dependencies]`:
+/// one line per capability the project does not have.
+const RECEIPT: &str = "# Not here";
+
+/// The receipt's lines in `text`: the bare `#` line above it, its first
+/// line, and each `#   ` line after it. `None` when `text` has none.
+fn receipt_lines(lines: &[&str]) -> Option<std::ops::Range<usize>> {
+    let first = lines.iter().position(|l| l.starts_with(RECEIPT))?;
+    let start = if first > 0 && lines[first - 1].trim_end() == "#" {
+        first - 1
+    } else {
+        first
+    };
+    let end = first
+        + 1
+        + lines[first + 1..]
+            .iter()
+            .take_while(|l| l.starts_with("#   "))
+            .count();
+    Some(start..end)
+}
+
+/// `current` with the receipt `generated` holds, every other line where
+/// it was (MV36). The receipt is the generator's text: it follows from the
+/// module list, and a new module adds a line to it. It replaces the
+/// receipt `current` holds, or goes in right above `[dependencies]`, where
+/// `create` writes it; a generation with none takes it out.
+fn with_receipt(current: &str, generated: &str) -> String {
+    let lines: Vec<&str> = current.split_inclusive('\n').collect();
+    let fresh: Vec<&str> = generated.split_inclusive('\n').collect();
+    let want: &[&str] = match receipt_lines(&fresh) {
+        Some(range) => &fresh[range],
+        None => &[],
+    };
+    let at = match receipt_lines(&lines) {
+        Some(range) => range,
+        None if want.is_empty() => return current.to_string(),
+        None => match lines.iter().position(|l| l.trim_end() == "[dependencies]") {
+            Some(at) => at..at,
+            None => return current.to_string(),
+        },
+    };
+    let mut out = String::with_capacity(current.len());
+    for line in lines[..at.start].iter().chain(want).chain(&lines[at.end..]) {
+        out.push_str(line);
+    }
+    out
 }
 
 /// What `merged` holds that `current` does not: each new key, table and
@@ -1552,7 +1614,12 @@ mod tests {
             let have = tree(&root);
             let want = fresh_of(&root);
             for (path, text) in &want {
-                assert_eq!(have.get(path), Some(text), "{name}: {path}");
+                let got = have.get(path).map_or("", String::as_str);
+                assert!(
+                    got == text,
+                    "{name}: {path} differs from a fresh generation:\n{}",
+                    lines_diff(got, text)
+                );
             }
             assert_eq!(have.len(), want.len(), "{name}: other files on disk");
 
@@ -1591,67 +1658,100 @@ mod tests {
     fn a_project_without_a_lock_treats_each_changed_file_as_edited() {
         let root = fixture("everything");
         std::fs::remove_file(root.join(crate::lock::PATH)).expect("no lock");
-        // In the record's order: `middleware-csrf` before `i18n`.
-        let changed = ["src/modules/middleware_csrf.rs", "src/modules/i18n.rs"];
+        // Each file of the developer's that brocanth changed since: two
+        // module files at least, and whatever later work changed.
+        let fresh = fresh_of(&root);
+        let disk = tree(&root);
+        let changed: Vec<&str> = fresh
+            .iter()
+            .filter(|(path, text)| {
+                owned::kind(path) == Kind::Theirs
+                    && disk.get(*path).is_some_and(|have| have != *text)
+            })
+            .map(|(path, _)| path.as_str())
+            .collect();
+        for path in ["src/modules/middleware_csrf.rs", "src/modules/i18n.rs"] {
+            assert!(changed.contains(&path), "{path}: {changed:?}");
+        }
         let old: Vec<String> = changed.iter().map(|p| read(&root, p)).collect();
         let plan = plan_of(&root);
-        assert_eq!(rows(&plan, Class::Manual), changed.to_vec());
-        let manual: Vec<&Row> = plan
+        let mut manual = rows(&plan, Class::Manual);
+        manual.sort_unstable();
+        assert_eq!(manual, changed);
+        let i18n = plan
+            .report
+            .rows
+            .iter()
+            .find(|r| r.path.as_deref() == Some("src/modules/i18n.rs"))
+            .expect("a row for i18n.rs");
+        assert_eq!(i18n.module, "i18n");
+        assert!(i18n.what.contains("no record"), "{i18n:?}");
+        assert!(i18n.diff.as_deref().unwrap_or("").contains("Variance"));
+        assert!(rows(&plan, Class::Auto).contains(&"AGENTS.md"));
+        assert!(rows(&plan, Class::Auto).contains(&crate::lock::PATH));
+        // One pending step per module with a manual row.
+        let steps: BTreeSet<String> = plan
             .report
             .rows
             .iter()
             .filter(|r| r.class == Class::Manual)
+            .map(|r| format!("{}@{}", r.module, r.to))
             .collect();
-        assert_eq!(manual[1].module, "i18n");
-        assert!(manual[1].what.contains("no record"), "{:?}", manual[1]);
-        assert!(manual[1].diff.as_deref().unwrap_or("").contains("Variance"));
-        assert!(rows(&plan, Class::Auto).contains(&"AGENTS.md"));
-        assert!(rows(&plan, Class::Auto).contains(&crate::lock::PATH));
         apply(&plan).unwrap_or_else(|e| panic!("{}", said(&e)));
         for (path, was) in changed.iter().zip(&old) {
             assert_eq!(&read(&root, path), was, "{path} was written");
         }
         let written = lock(&root);
         assert_eq!(
-            written.pending.keys().collect::<Vec<_>>(),
-            ["i18n@1", "middleware-csrf@1"]
+            written.pending.keys().cloned().collect::<BTreeSet<_>>(),
+            steps
         );
         assert!(written.pending["i18n@1"].contains("src/modules/i18n.rs"));
-        let want = fresh_of(&root);
         for (path, text) in tree(&root) {
             if path == crate::lock::PATH || changed.contains(&path.as_str()) {
                 continue;
             }
-            assert_eq!(Some(&text), want.get(&path), "{path}");
+            assert_eq!(Some(&text), fresh.get(&path), "{path}");
         }
 
-        // The report still shows both, with their diff, and both steps.
+        // The report still shows each row, with its diff, and each step.
         let again = plan_of(&root);
-        assert_eq!(rows(&again, Class::Manual), changed.to_vec());
+        let mut manual = rows(&again, Class::Manual);
+        manual.sort_unstable();
+        assert_eq!(manual, changed);
         let pending = again
             .report
             .rows
             .iter()
             .filter(|r| r.class == Class::Pending)
             .count();
-        assert_eq!(pending, 2);
+        assert_eq!(pending, steps.len());
         assert!(again.report.behind_or_pending());
 
         // `--done` clears one step, and its file reads as yours.
         let done_lock = done(&again, "i18n@1").unwrap_or_else(|e| panic!("{}", said(&e)));
         std::fs::write(root.join(crate::lock::PATH), done_lock).expect("write");
         let after = plan_of(&root);
-        assert_eq!(rows(&after, Class::Manual), vec![changed[0]]);
-        let pending: Vec<&str> = after
+        let mut manual = rows(&after, Class::Manual);
+        manual.sort_unstable();
+        let left: Vec<&str> = changed
+            .iter()
+            .copied()
+            .filter(|p| *p != "src/modules/i18n.rs")
+            .collect();
+        assert_eq!(manual, left);
+        let pending: BTreeSet<String> = after
             .report
             .rows
             .iter()
-            .filter_map(|r| r.step.as_deref())
+            .filter_map(|r| r.step.clone())
             .collect();
-        assert_eq!(pending, ["middleware-csrf@1"]);
+        let mut want = steps.clone();
+        want.remove("i18n@1");
+        assert_eq!(pending, want);
         assert_eq!(
             lock(&root).files["src/modules/i18n.rs"].hash,
-            crate::lock::hash(&want["src/modules/i18n.rs"])
+            crate::lock::hash(&fresh["src/modules/i18n.rs"])
         );
 
         // A step that is not pending is refused, with the ones that are.
@@ -2117,6 +2217,27 @@ mod tests {
         assert_eq!(
             lines_diff(before, after),
             "  b\n  c\n- d\n+ D\n  e\n  f\n  ..\n  h\n  i\n- mine\n"
+        );
+    }
+
+    #[test]
+    fn the_receipt_takes_the_generators_lines_and_nothing_else_moves() {
+        let current = "[package]\n# mine\n#\n# Not here, because nothing asked for it:\n#   a  no a\n#   b  no b\n[dependencies]\nx = 1\n";
+        let generated = "[package]\n#\n# Not here, because nothing asked for it:\n#   a  no a\n#   c  no c\n#   b  no b\n[dependencies]\n";
+        assert_eq!(
+            with_receipt(current, generated),
+            "[package]\n# mine\n#\n# Not here, because nothing asked for it:\n#   a  no a\n#   c  no c\n#   b  no b\n[dependencies]\nx = 1\n"
+        );
+        // No receipt in the generation: it goes, with its `#` line.
+        assert_eq!(
+            with_receipt(current, "[dependencies]\n"),
+            "[package]\n# mine\n[dependencies]\nx = 1\n"
+        );
+        // None in the project, which had every module: it comes in above
+        // `[dependencies]`.
+        assert_eq!(
+            with_receipt("# mine\n[dependencies]\nx = 1\n", generated),
+            "# mine\n#\n# Not here, because nothing asked for it:\n#   a  no a\n#   c  no c\n#   b  no b\n[dependencies]\nx = 1\n"
         );
     }
 

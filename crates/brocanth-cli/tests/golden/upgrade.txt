@@ -1,9 +1,11 @@
 my-blog: 2 modules and the core are behind this brocanth (0.1.0)
 
 core 0 -> 1
+  auto     AGENTS.md      owned; rewritten
+  auto     Cargo.toml     rewrites the `# Not here` list
   auto     brocanth.lock  written: the record of what brocanth wrote into each file
 
 revision only: config 0 -> 1, db 0 -> 1
 
-1 auto, 0 manual, 0 pending. Nothing written.
-help: run `brocanth upgrade --apply` to write the 1 auto change and record the revisions
+3 auto, 0 manual, 0 pending. Nothing written.
+help: run `brocanth upgrade --apply` to write the 3 auto changes and record the revisions

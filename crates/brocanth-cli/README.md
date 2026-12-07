@@ -229,7 +229,9 @@ you changed or deleted that brocanth did not change. `pending`: a manual
 step an earlier `--apply` recorded.
 
 - `--apply` writes the auto rows and records the revisions. It never
-  rewrites an edit or a config key, and has no `--force`. Each manual row
+  rewrites an edit or a config key, and has no `--force`. The list of what
+  the project lacks, above `[dependencies]` in `Cargo.toml`, is brocanth's
+  text: `--apply` rewrites it. Each manual row
   goes into `[pending]` in `brocanth.lock`.
 - `--done <module>@<rev>` marks the manual steps of that module done,
   once you made them: the file then reads as yours.

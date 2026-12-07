@@ -25,6 +25,22 @@
       "from": 0,
       "to": 1,
       "class": "auto",
+      "path": "AGENTS.md",
+      "what": "owned; rewritten"
+    },
+    {
+      "module": "core",
+      "from": 0,
+      "to": 1,
+      "class": "auto",
+      "path": "Cargo.toml",
+      "what": "rewrites the `# Not here` list"
+    },
+    {
+      "module": "core",
+      "from": 0,
+      "to": 1,
+      "class": "auto",
       "path": "brocanth.lock",
       "what": "written: the record of what brocanth wrote into each file"
     }
