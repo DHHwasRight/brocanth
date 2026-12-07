@@ -22,6 +22,7 @@ use crate::key::ObjectKey;
 use crate::meta::{ContentType, ObjectInfo};
 use crate::spec::VariantSpec;
 use crate::storage::Storage;
+use crate::sweep::{sweep_variants, ServedVariants, VariantInventory};
 
 /// Reads and writes a signed URL, for the backends that sign. A test
 /// passes one built on `reqwest`; the disk passes none.
@@ -310,8 +311,48 @@ pub async fn storage(store: Arc<dyn Storage>, can: Can<'_>) {
         store.get_variant(&key, spec).await.unwrap().unwrap(),
         b"small"
     );
+    // The listing: each variant by cache name, with its size, sorted
+    // (`docs/image-variants.md` D121).
+    let listed = store.variants(&key).await.expect("variants");
+    let mut want = vec![
+        (spec.cache_name(), 5),
+        (other.cache_name(), 7),
+        (q70.cache_name(), 3),
+    ];
+    want.sort();
+    let got: Vec<(String, u64)> = listed.into_iter().map(|v| (v.name, v.size)).collect();
+    assert_eq!(got, want);
+    assert!(store.variants(&missing).await.unwrap().is_empty());
+    // The drop keeps what `keep` accepts, and the object stays.
+    let q70_name = q70.cache_name();
+    assert_eq!(
+        store
+            .drop_variants(&key, &|name| name == q70_name)
+            .await
+            .expect("drop variants"),
+        2
+    );
+    assert_eq!(store.get_variant(&key, spec).await.unwrap(), None);
+    assert_eq!(store.get_variant(&key, other).await.unwrap(), None);
+    assert_eq!(store.get_variant(&key, q70).await.unwrap().unwrap(), b"q70");
+    let names: Vec<String> = store
+        .variants(&key)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|v| v.name)
+        .collect();
+    assert_eq!(names, vec![q70_name.clone()]);
+    assert!(store.exists(&key).await.unwrap(), "the object stays");
+    assert_eq!(store.drop_variants(&missing, &|_| false).await.unwrap(), 0);
+    // A dropped variant is written again, as on a first render.
+    store
+        .put_variant(&key, spec, b"small")
+        .await
+        .expect("again");
     store.delete(&key).await.expect("delete");
     assert!(!store.exists(&key).await.unwrap());
+    assert!(store.variants(&key).await.unwrap().is_empty());
     assert_eq!(store.get_variant(&key, spec).await.unwrap(), None);
     assert_eq!(store.get_variant(&key, other).await.unwrap(), None);
     assert_eq!(store.get_variant(&key, q70).await.unwrap(), None);
@@ -409,6 +450,115 @@ pub async fn storage(store: Arc<dyn Storage>, can: Can<'_>) {
     }
     store.delete(&png_key).await.unwrap();
     store.delete(&random).await.unwrap();
+}
+
+/// Writes a variant under any name, as an older build or a crash would
+/// have left it: a test plants what `put_variant` cannot write.
+async fn plant(inventory: &VariantInventory, key: &ObjectKey, name: &str, bytes: &[u8]) {
+    match inventory {
+        VariantInventory::Bucket(bucket) => {
+            let hex = key.to_hex();
+            let path = ObjectPath::parse(&format!(
+                "variants/{}/{}/{hex}/{name}",
+                &hex[0..2],
+                &hex[2..4]
+            ))
+            .expect("a variant path");
+            bucket
+                .put(
+                    &path,
+                    Bytes::copy_from_slice(bytes).into(),
+                    PutOptions::new(),
+                )
+                .await
+                .expect("plant a variant");
+        }
+        #[cfg(feature = "postgres")]
+        VariantInventory::Postgres(pool) => {
+            sqlx::query(
+                "INSERT INTO brocanth_object_variants (key, spec, content) VALUES ($1, $2, $3)",
+            )
+            .bind(&key.as_bytes()[..])
+            .bind(name)
+            .bind(bytes)
+            .execute(pool)
+            .await
+            .expect("plant a variant");
+        }
+    }
+}
+
+/// The sweep of one whole store (`docs/image-variants.md` D121, D147):
+/// the report drops nothing; `apply` drops the names of an old render
+/// revision, the specs no route serves and, where the backend can hold
+/// one, the variants of an object that is gone; it keeps what the routes
+/// serve. `store` must be this run's alone: the sweep reads all of it.
+pub async fn sweep(store: Arc<dyn Storage>) {
+    let inventory = store.variant_inventory().expect("an inventory");
+    let orphans = matches!(inventory, VariantInventory::Bucket(_));
+    let served_spec = VariantSpec::parse("300x200t")
+        .unwrap()
+        .with_format(Some(crate::spec::VariantFormat::Jpeg));
+    let removed_spec = VariantSpec::parse("600x600f").unwrap();
+    let served = ServedVariants::new([served_spec]);
+
+    let key = store
+        .put(&unique_png("sweep"), &ObjectInfo::new())
+        .await
+        .expect("put");
+    store.put_variant(&key, served_spec, b"kept").await.unwrap();
+    store
+        .put_variant(&key, removed_spec, b"removed")
+        .await
+        .unwrap();
+    // A name of render revision 1: the spec alone (D117).
+    plant(&inventory, &key, "300x200t.jpeg", b"rev1").await;
+    let gone = ObjectKey::random().unwrap();
+    if orphans {
+        plant(&inventory, &gone, &served_spec.cache_name(), b"orphan").await;
+    }
+
+    let report = sweep_variants("run", store.as_ref(), &served, false)
+        .await
+        .expect("a report");
+    assert_eq!(report.objects, 1 + u64::from(orphans), "{report}");
+    assert_eq!(report.variants, 3 + u64::from(orphans), "{report}");
+    assert_eq!(report.old_revision, 1, "{report}");
+    assert_eq!(report.not_served, 1, "{report}");
+    assert_eq!(report.orphaned, u64::from(orphans), "{report}");
+    assert_eq!(report.stale_bytes, 4 + 7 + 6 * u64::from(orphans));
+    assert_eq!(report.dropped, 0);
+    assert!(report.to_string().starts_with("run: "), "{report}");
+    assert_eq!(
+        store.variants(&key).await.unwrap().len(),
+        3,
+        "the report deletes nothing"
+    );
+
+    let applied = sweep_variants("run", store.as_ref(), &served, true)
+        .await
+        .expect("a sweep");
+    assert_eq!(applied.dropped, applied.stale(), "{applied}");
+    assert_eq!(applied.dropped, 2 + u64::from(orphans), "{applied}");
+    let names: Vec<String> = store
+        .variants(&key)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|v| v.name)
+        .collect();
+    assert_eq!(names, vec![served_spec.cache_name()]);
+    assert_eq!(
+        store.get_variant(&key, served_spec).await.unwrap().unwrap(),
+        b"kept"
+    );
+    assert!(store.variants(&gone).await.unwrap().is_empty());
+
+    let again = sweep_variants("run", store.as_ref(), &served, false)
+        .await
+        .unwrap();
+    assert_eq!((again.variants, again.stale()), (1, 0), "{again}");
+    store.delete(&key).await.unwrap();
 }
 
 /// What a cloud put stores beside the bytes (D31): a non-image carries

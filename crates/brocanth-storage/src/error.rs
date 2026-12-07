@@ -125,6 +125,18 @@ pub enum StorageError {
     )]
     InvalidRange,
 
+    /// This store does not do what was asked: a method with a default that
+    /// the store does not override, such as [`Storage::variants`]
+    /// (`docs/image-variants.md` D121). A caller can tell it from a
+    /// failure. The text is a fixed string of this crate's.
+    ///
+    /// [`Storage::variants`]: crate::Storage::variants
+    #[error(
+        "{0}\n\
+         help: use LocalDisk, ObjectStorage or PgStorage, or a wrapper that forwards this method"
+    )]
+    Unsupported(&'static str),
+
     /// Anything the backend failed at.
     ///
     /// A string because this crate cannot usefully tell a full disk from a

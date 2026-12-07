@@ -17,6 +17,11 @@
 //! The key of the default store's tab is `files`, a named store's
 //! `files_<name>` ([`tab_key`]), so a role grants each store on its own
 //! (D46). `files.read` reads; `files.edit` deletes and changes an owner.
+//!
+//! The detail also lists the cached variants of a file, by name and size,
+//! and `files.edit` drops them ("Drop variants",
+//! `docs/image-variants.md` D127). The wire carries the names and sizes,
+//! never the bytes.
 
 use std::sync::Arc;
 
@@ -32,7 +37,7 @@ use brocanth_policy::Condition;
 use serde::{Deserialize, Serialize};
 
 use crate::index::{FileIndex, FileRow, FilesPage, FilesQuery, TypeFilter, DEFAULT_STORE};
-use crate::storage::Storage;
+use crate::storage::{CachedVariant, Storage};
 use crate::token::FileTokens;
 use crate::StorageError;
 
@@ -136,7 +141,41 @@ pub trait FilesData: Send + Sync + 'static {
         id: i64,
         owner: Option<String>,
     ) -> Result<(), String>;
+
+    /// The cached variants of one file, under the policy's `view`: each
+    /// one's cache name and size. A row the rule refuses is `None`, the
+    /// same as a missing row.
+    ///
+    /// The default says the data side cannot list them: a data side
+    /// written before variants keeps compiling, and the detail shows no
+    /// list.
+    ///
+    /// # Errors
+    /// The failure as text.
+    async fn variants(
+        &self,
+        who: &Principal<'_>,
+        id: i64,
+    ) -> Result<Option<Vec<CachedVariant>>, String> {
+        let _ = (who, id);
+        Err(NO_VARIANTS.to_string())
+    }
+
+    /// Drops the cached variants of one file, under the policy's
+    /// `delete`, and answers how many it dropped. The file stays; a
+    /// variant asked for again renders again.
+    ///
+    /// # Errors
+    /// The failure as text; a row the rule refuses is an error.
+    async fn drop_variants(&self, who: &Principal<'_>, id: i64) -> Result<u64, String> {
+        let _ = (who, id);
+        Err(NO_VARIANTS.to_string())
+    }
 }
+
+/// What a data side with no variant support answers.
+const NO_VARIANTS: &str = "this data side cannot list or drop variants\n\
+     help: upgrade the application to a brocanth that lists variants";
 
 /// One call of [`FilesData`], as the wire carries it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -160,6 +199,16 @@ pub enum FilesCall {
         /// The new owner, or `None` for nobody.
         owner: Option<String>,
     },
+    /// [`FilesData::variants`]. Needs `read`.
+    Variants {
+        /// The row.
+        id: i64,
+    },
+    /// [`FilesData::drop_variants`]. Needs `edit`.
+    DropVariants {
+        /// The row.
+        id: i64,
+    },
 }
 
 /// What a [`FilesCall`] answers.
@@ -171,6 +220,10 @@ pub enum FilesAnswer {
     File(Option<FileView>),
     /// To `Delete` and `Owner`.
     Done,
+    /// To `Variants`.
+    Variants(Option<Vec<CachedVariant>>),
+    /// To `DropVariants`: how many it dropped.
+    Dropped(u64),
 }
 
 /// The data side of one store's tab in this process: the store (its
@@ -398,6 +451,43 @@ impl FilesData for FilesSource {
             .map(drop)
             .map_err(|e| e.to_string())
     }
+
+    async fn variants(
+        &self,
+        who: &Principal<'_>,
+        id: i64,
+    ) -> Result<Option<Vec<CachedVariant>>, String> {
+        let Some(row) = self.row(who, id, FileRule::View).await? else {
+            return Ok(None);
+        };
+        let Some(key) = row.key() else {
+            return Ok(Some(Vec::new()));
+        };
+        self.store
+            .variants(&key)
+            .await
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    async fn drop_variants(&self, who: &Principal<'_>, id: i64) -> Result<u64, String> {
+        // The admission test of the policy's `delete`, as for a delete:
+        // the variants are the file's, in another size.
+        let Some(row) = self.row(who, id, FileRule::Delete).await? else {
+            return Err(format!(
+                "no file {id} whose variants you may drop in the store `{}`\nhelp: reload the \
+                 list; the file may be gone, or your role does not cover it",
+                self.store_name
+            ));
+        };
+        let Some(key) = row.key() else {
+            return Ok(0);
+        };
+        self.store
+            .drop_variants(&key, &|_| false)
+            .await
+            .map_err(|e| e.to_string())
+    }
 }
 
 /// The data side of a Files tab on the backoffice wire.
@@ -429,8 +519,10 @@ fn decode(call: &str) -> Result<FilesCall, String> {
 impl PanelServe for FilesServe {
     fn level(&self, call: &str) -> Result<Level, String> {
         decode(call).map(|call| match call {
-            FilesCall::Page(_) | FilesCall::File { .. } => Level::Read,
-            FilesCall::Delete { .. } | FilesCall::Owner { .. } => Level::Edit,
+            FilesCall::Page(_) | FilesCall::File { .. } | FilesCall::Variants { .. } => Level::Read,
+            FilesCall::Delete { .. } | FilesCall::Owner { .. } | FilesCall::DropVariants { .. } => {
+                Level::Edit
+            }
         })
     }
 
@@ -445,6 +537,10 @@ impl PanelServe for FilesServe {
             FilesCall::Owner { id, owner } => {
                 self.0.set_owner(who, id, owner).await?;
                 FilesAnswer::Done
+            }
+            FilesCall::Variants { id } => FilesAnswer::Variants(self.0.variants(who, id).await?),
+            FilesCall::DropVariants { id } => {
+                FilesAnswer::Dropped(self.0.drop_variants(who, id).await?)
             }
         };
         serde_json::to_string(&answer).map_err(|e| format!("a files answer did not encode: {e}"))
@@ -513,6 +609,24 @@ impl FilesData for RemoteFiles {
     ) -> Result<(), String> {
         match self.ask(who, &FilesCall::Owner { id, owner }).await? {
             FilesAnswer::Done => Ok(()),
+            _ => Err(WRONG.into()),
+        }
+    }
+
+    async fn variants(
+        &self,
+        who: &Principal<'_>,
+        id: i64,
+    ) -> Result<Option<Vec<CachedVariant>>, String> {
+        match self.ask(who, &FilesCall::Variants { id }).await? {
+            FilesAnswer::Variants(list) => Ok(list),
+            _ => Err(WRONG.into()),
+        }
+    }
+
+    async fn drop_variants(&self, who: &Principal<'_>, id: i64) -> Result<u64, String> {
+        match self.ask(who, &FilesCall::DropVariants { id }).await? {
+            FilesAnswer::Dropped(n) => Ok(n),
             _ => Err(WRONG.into()),
         }
     }
@@ -636,6 +750,16 @@ impl Panel for FilesPanel {
         if r.post {
             if let Some(id) = r
                 .path
+                .strip_suffix("/variants/drop")
+                .and_then(|id| id.parse::<i64>().ok())
+            {
+                if r.can_act {
+                    data.drop_variants(&r.principal, id).await.map_err(failed)?;
+                }
+                return Ok(Some(PanelPage::redirect(r.url(&id.to_string()))));
+            }
+            if let Some(id) = r
+                .path
                 .strip_suffix("/owner")
                 .and_then(|id| id.parse::<i64>().ok())
             {
@@ -676,13 +800,23 @@ impl Panel for FilesPanel {
         let Ok(id) = r.path.parse::<i64>() else {
             return Ok(None);
         };
-        match data.file(&r.principal, id).await.map_err(failed)? {
-            Some(view) => Ok(Some(PanelPage::body(
-                format!("{} · {}", self.heading(), name_of(&view.row)),
-                detail(&r, &view),
-            ))),
-            None => Ok(None),
-        }
+        let Some(view) = data.file(&r.principal, id).await.map_err(failed)? else {
+            return Ok(None);
+        };
+        // A data side that cannot list them (an older application behind
+        // the wire, a store with no listing) shows the detail without the
+        // list, and says why.
+        let variants = if view.missing {
+            Ok(Some(Vec::new()))
+        } else {
+            data.variants(&r.principal, id).await
+        };
+        let mut html = detail(&r, &view);
+        html.push_str(&variants_html(&r, &view, variants));
+        Ok(Some(PanelPage::body(
+            format!("{} · {}", self.heading(), name_of(&view.row)),
+            html,
+        )))
     }
 }
 
@@ -721,6 +855,18 @@ impl FilesData for LateSource {
         owner: Option<String>,
     ) -> Result<(), String> {
         self.source()?.set_owner(who, id, owner).await
+    }
+
+    async fn variants(
+        &self,
+        who: &Principal<'_>,
+        id: i64,
+    ) -> Result<Option<Vec<CachedVariant>>, String> {
+        self.source()?.variants(who, id).await
+    }
+
+    async fn drop_variants(&self, who: &Principal<'_>, id: i64) -> Result<u64, String> {
+        self.source()?.drop_variants(who, id).await
     }
 }
 
@@ -915,6 +1061,70 @@ fn detail(r: &PanelRequest<'_>, view: &FileView) -> String {
              <button class=\"{danger}\" type=\"submit\">Delete</button></form>",
             action = escape(&r.url(&format!("{}/delete", row.id))),
             danger = parts::button_danger(),
+        ));
+    }
+    html
+}
+
+/// The cached variants of a file in its detail: a table of names and
+/// sizes, and with `edit` a "Drop variants" button.
+fn variants_html(
+    r: &PanelRequest<'_>,
+    view: &FileView,
+    variants: Result<Option<Vec<CachedVariant>>, String>,
+) -> String {
+    let mut html = format!("<h2 class=\"{}\">Variants</h2>", parts::muted());
+    let list = match variants {
+        Ok(Some(list)) => list,
+        Ok(None) => return String::new(),
+        Err(e) => {
+            html.push_str(&format!(
+                "<p class=\"{}\">The variants cannot be listed: {}</p>",
+                parts::muted(),
+                escape(e.lines().next().unwrap_or(""))
+            ));
+            return html;
+        }
+    };
+    if list.is_empty() {
+        html.push_str(&format!(
+            "<p class=\"{}\">No cached variant. A size a page asks for renders on its first \
+             request.</p>",
+            parts::empty()
+        ));
+        return html;
+    }
+    let total: u64 = list.iter().map(|v| v.size).sum();
+    html.push_str(&format!(
+        "<p class=\"{}\">{} cached, {total} bytes.</p>",
+        parts::muted(),
+        list.len()
+    ));
+    html.push_str(&format!(
+        "<table class=\"{}\"><thead><tr><th class=\"{th}\">Variant</th>\
+         <th class=\"{th}\">Size</th></tr></thead><tbody>",
+        parts::table(),
+        th = parts::th()
+    ));
+    for variant in &list {
+        html.push_str(&format!(
+            "<tr><td class=\"{td} {mono}\">{name}</td><td class=\"{td}\">{size} bytes</td></tr>",
+            td = parts::td(),
+            mono = parts::mono(),
+            name = escape(&variant.name),
+            size = variant.size,
+        ));
+    }
+    html.push_str("</tbody></table>");
+    if r.can_act {
+        html.push_str(&format!(
+            "<form method=\"post\" action=\"{action}\" class=\"{bar}\">\
+             <p>Drop the cached variants to free their space or to force a new render. \
+             The file stays; each size renders again on its next request.</p>\
+             <button class=\"{button}\" type=\"submit\">Drop variants</button></form>",
+            action = escape(&r.url(&format!("{}/variants/drop", view.row.id))),
+            bar = parts::bar(),
+            button = parts::button(),
         ));
     }
     html

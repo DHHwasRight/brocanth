@@ -5072,6 +5072,8 @@ impl Plugin for StorageRoutes {
             csrf_header,
             ..RoutesConfig::default()
         };
+        // Each variant these routes serve: what `image-sweep` keeps.
+        lc.services_mut().insert(config.served());
         // The named stores first: the default's routes answer `POST
         // {path}/<name>` with a 405, as if `<name>` were an address.
         let Some(named) = lc.services().get::<NamedStores>().cloned() else {
@@ -5530,7 +5532,7 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes", "storage_routes.public", "storage_routes.archive"]
@@ -5548,8 +5550,8 @@ adapted_to = []
 
 [modules.image]
 version = "0.1.0"
-revision = 1
-kind = ["renderer"]
+revision = 2
+kind = ["renderer", "enhancer"]
 files = ["src/modules/image.rs", "src/plugins/image/"]
 config = ["image"]
 crates = []
@@ -5573,7 +5575,7 @@ config = ["csrf"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: 074b1d7a4072cb53
+# brocanth-digest: bb6dc10d597e9cd7
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -5603,8 +5605,8 @@ generator = "0.1.0"
 "src/plugins/image/mod.rs" = { hash = "08d1c0ef5fa9a1f5", by = ["config", "storage-s3", "image"] }
 "src/plugins/storage/mod.rs" = { hash = "55dff98d7bf2f573", by = ["config", "storage", "storage-fs", "storage-s3"] }
 "src/plugins/storage/stores.rs" = { hash = "f37719573a60b6b8", by = ["config", "storage", "storage-fs", "storage-s3"] }
-"src/plugins/storage_routes/mod.rs" = { hash = "559d6c8871874964", by = ["config", "storage-fs", "storage-s3", "storage-routes", "storage-thumbnails", "image"] }
+"src/plugins/storage_routes/mod.rs" = { hash = "2eb7e23a548a9892", by = ["config", "storage-fs", "storage-s3", "storage-routes", "storage-thumbnails", "image"] }
 
 [pending]
 
-# brocanth-digest: 1bc5eabb6ff54d64
+# brocanth-digest: 8262690db463c1af

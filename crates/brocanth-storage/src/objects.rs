@@ -56,7 +56,8 @@ use crate::key::{HashKey, Hasher, ObjectKey};
 use crate::local::temp_name;
 use crate::meta::{attachment, ContentType, Filename, ObjectInfo, ObjectMeta, SNIFF_BYTES};
 use crate::spec::VariantSpec;
-use crate::storage::{Opened, Storage};
+use crate::storage::{CachedVariant, Opened, Storage};
+use crate::sweep::VariantInventory;
 
 /// The largest object a new [`ObjectStorage`] stores: sixty-four mebibytes.
 ///
@@ -486,6 +487,49 @@ impl Storage for ObjectStorage {
             return Err(StorageError::NotFound);
         }
         Ok(())
+    }
+
+    /// One listing of `variants/ab/cd/<hex>/`, which gives each size.
+    async fn variants(&self, key: &ObjectKey) -> Result<Vec<CachedVariant>, StorageError> {
+        let prefix = variant_prefix(key);
+        let mut out: Vec<CachedVariant> = self
+            .bucket
+            .list(&prefix)
+            .await?
+            .into_iter()
+            .filter_map(|listed| {
+                let name = listed.path.as_str().strip_prefix(&prefix)?;
+                // A deeper path is not a variant of this layout.
+                (!name.contains('/')).then(|| CachedVariant {
+                    name: name.to_string(),
+                    size: listed.size,
+                })
+            })
+            .collect();
+        out.sort();
+        Ok(out)
+    }
+
+    async fn drop_variants(
+        &self,
+        key: &ObjectKey,
+        keep: &(dyn for<'n> Fn(&'n str) -> bool + Sync),
+    ) -> Result<u64, StorageError> {
+        let prefix = variant_prefix(key);
+        let mut dropped = 0;
+        for variant in self.variants(key).await? {
+            if keep(&variant.name) {
+                continue;
+            }
+            let path = ObjectPath::parse(&format!("{prefix}{}", variant.name))?;
+            self.bucket.delete(&path).await?;
+            dropped += 1;
+        }
+        Ok(dropped)
+    }
+
+    fn variant_inventory(&self) -> Option<VariantInventory> {
+        Some(VariantInventory::bucket(Arc::clone(&self.bucket)))
     }
 
     async fn signed_url(

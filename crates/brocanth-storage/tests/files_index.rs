@@ -40,7 +40,10 @@ use brocanth_storage::index::{FileIndex, FileRow, FilesPage, FilesQuery, Indexed
 use brocanth_storage::routes::{
     FileRoutes, GuardFuture, RoutesConfig, UploadGuard, UploaderFuture,
 };
-use brocanth_storage::{FileTokenKey, FileTokens, LocalDisk, ObjectInfo, ObjectKey, Storage};
+use brocanth_storage::{
+    CachedVariant, FileTokenKey, FileTokens, LocalDisk, ObjectInfo, ObjectKey, Storage,
+    VariantFormat, VariantSpec,
+};
 
 /// The subject: the two attributes the files policy reads.
 #[derive(Clone, Debug, Default, brocanth_policy::Subject)]
@@ -518,6 +521,8 @@ async fn the_files_tab_is_the_same_over_the_wire_and_its_data_side_holds_the_rul
         }),
         FilesCall::File { id: 3 },
         FilesCall::Delete { id: 3 },
+        FilesCall::Variants { id: 3 },
+        FilesCall::DropVariants { id: 3 },
     ] {
         let text = serde_json::to_string(&call).unwrap();
         assert_eq!(serde_json::from_str::<FilesCall>(&text).unwrap(), call);
@@ -547,6 +552,13 @@ async fn the_files_tab_is_the_same_over_the_wire_and_its_data_side_holds_the_rul
             shared: true,
         })),
         FilesAnswer::Done,
+        // Names and sizes cross the wire, never bytes (D127).
+        FilesAnswer::Variants(Some(vec![CachedVariant {
+            name: "r2_150x150t.webp".into(),
+            size: 512,
+        }])),
+        FilesAnswer::Variants(None),
+        FilesAnswer::Dropped(2),
     ] {
         let text = serde_json::to_string(&answer).unwrap();
         assert_eq!(serde_json::from_str::<FilesAnswer>(&text).unwrap(), answer);
@@ -743,6 +755,86 @@ async fn the_files_tab_is_the_same_over_the_wire_and_its_data_side_holds_the_rul
         .await
         .unwrap();
     assert!(list.contains("files match."), "{list}");
+
+    // The variants of a file (`docs/image-variants.md` D127): listed with
+    // their sizes in this process and over the wire, the same screen both
+    // ways; dropped with `files.edit` only, and only on a file the
+    // policy's `delete` admits.
+    let thumb = VariantSpec::parse("150x150t").unwrap();
+    let webp = thumb.with_format(Some(VariantFormat::WebP));
+    store.put_variant(&image, thumb, b"a thumb").await.unwrap();
+    store
+        .put_variant(&image, webp, b"a webp thumb")
+        .await
+        .unwrap();
+    let listed = source
+        .variants(&Principal::new(&ada_reader), image_row.id)
+        .await
+        .unwrap()
+        .expect("Ada may view her image");
+    let mut want = vec![(thumb.cache_name(), 7), (webp.cache_name(), 12)];
+    want.sort();
+    assert_eq!(
+        listed
+            .iter()
+            .map(|v| (v.name.clone(), v.size))
+            .collect::<Vec<_>>(),
+        want
+    );
+    let bobs_row = rows
+        .iter()
+        .find(|r| r.owner.as_deref() == Some("bob"))
+        .unwrap();
+    let bobs_key = bobs_row.key().unwrap();
+    store.put_variant(&bobs_key, thumb, b"bob's").await.unwrap();
+    assert_eq!(
+        source
+            .variants(&Principal::new(&ada_reader), bobs_row.id)
+            .await
+            .unwrap(),
+        None,
+        "a row the policy's `view` refuses lists nothing"
+    );
+    let detail_path = format!("/admin/files/{}", image_row.id);
+    let local = send(&here, &ada_reader, "GET", &detail_path, &[]).await;
+    let remote = send(&there, &ada_reader, "GET", &detail_path, &[]).await;
+    assert_eq!(local, remote, "the variants screen over the wire");
+    let (_, detail) = remote.unwrap();
+    assert!(detail.contains(&thumb.cache_name()), "{detail}");
+    assert!(detail.contains("12 bytes"), "{detail}");
+    assert!(detail.contains("2 cached, 19 bytes."), "{detail}");
+    assert!(detail.contains("Drop variants"), "{detail}");
+    let drop = format!("/admin/files/{}/variants/drop", image_row.id);
+    let refused = send(&there, &ada_reader, "POST", &drop, &[]).await;
+    assert!(
+        refused.as_ref().is_err_and(|e| e.contains("files.edit")),
+        "{refused:?}"
+    );
+    assert_eq!(store.variants(&image).await.unwrap().len(), 2);
+    let ada_editor = Who::new(ada(), &["files.edit"]);
+    let theirs = send(
+        &there,
+        &ada_editor,
+        "POST",
+        &format!("/admin/files/{}/variants/drop", bobs_row.id),
+        &[],
+    )
+    .await;
+    assert!(
+        theirs
+            .as_ref()
+            .is_err_and(|e| e.contains("whose variants you may drop")),
+        "{theirs:?}"
+    );
+    assert_eq!(store.variants(&bobs_key).await.unwrap().len(), 1);
+    let dropped = send(&there, &ada_editor, "POST", &drop, &[]).await;
+    assert_eq!(dropped.map(|(s, _)| s), Ok(303));
+    assert!(store.variants(&image).await.unwrap().is_empty());
+    assert!(store.exists(&image).await.unwrap(), "the file stays");
+    let (_, detail) = send(&there, &ada_reader, "GET", &detail_path, &[])
+        .await
+        .unwrap();
+    assert!(detail.contains("No cached variant."), "{detail}");
 
     // A change of owner over the wire: refused without `files.edit`, and
     // refused for Ada, who is not staff, under the policy's `update` (D69).

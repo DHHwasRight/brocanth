@@ -13292,6 +13292,7 @@ pub mod check;
 pub mod createsuperuser;
 pub mod css;
 pub mod dbshell;
+pub mod image_sweep;
 pub mod migrate;
 pub mod rls;
 pub mod routes;
@@ -13319,7 +13320,7 @@ pub fn config_checks() -> Vec<brocanth_config::check::Entry> {
     ]
 }
 
-// brocanth-digest: d804d90bb15885f1
+// brocanth-digest: c7a26c7ac220104b
 // Your commands: one `pub mod` line each, below this line. `brocanth add` keeps them.
 ===== src/commands/settings.rs =====
 //! `settings` -- every settings layer on its own, then the merged values.
@@ -14610,6 +14611,101 @@ impl Command for Dbshell {
             .url;
         brocanth_db::shell::run(&url, ctx.root(), self.print, &self.rest)?;
         Ok(())
+    }
+}
+===== src/commands/image_sweep.rs =====
+//! `image-sweep` -- drop the cached variants no route serves
+//! (`docs/image-variants.md` D121).
+//!
+//! A variant is cached in its file's store on its first request. Three
+//! things leave one that nothing reads again: a new render revision of
+//! brocanth, a preset or a size removed from the config, and a file whose
+//! delete stopped half-way. Without a flag the command reports and drops
+//! nothing.
+//!
+//! ```text
+//! cargo run -- image-sweep                    report every store
+//! cargo run -- image-sweep --store public     one store
+//! cargo run -- image-sweep --apply            drop the stale variants
+//! ```
+//!
+//! It builds the application, as `serve` does, so it keeps exactly what
+//! the routes serve: each preset under `[image.presets]`, and
+//! `thumb_sizes` in each of `formats` under `[storage_routes]`. Run it
+//! with the config of the deployment it sweeps. Ordinary project code:
+//! rename it or delete it, and delete its line in `src/commands/mod.rs`.
+
+use std::sync::Arc;
+
+use brocanth_command::{anyhow, clap, cmd, Command, Context};
+use brocanth_storage::{sweep_variants, ServedVariants, Storage};
+
+/// Report the cached image variants no route serves, and drop them on request
+#[cmd(name = "image-sweep")]
+#[derive(clap::Args)]
+pub struct ImageSweep {
+    /// Only this store: `default`, or a named store's name
+    #[arg(long, value_name = "NAME")]
+    store: Option<String>,
+    /// Drop each variant of an old render revision, of a removed preset or
+    /// size, or of a file that is gone
+    #[arg(long)]
+    apply: bool,
+}
+
+impl Command for ImageSweep {
+    fn run(self, ctx: &mut Context) -> anyhow::Result<()> {
+        std::env::set_current_dir(ctx.root())?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        // The runtime first: a pool spawns its upkeep task on it.
+        let app = {
+            let _guard = runtime.enter();
+            crate::app::build().map_err(anyhow::Error::msg)?
+        };
+        runtime.block_on(async {
+            // The readiness checks open each store.
+            app.core
+                .readiness()
+                .check_all()
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let served = app
+                .core
+                .services()
+                .get::<ServedVariants>()
+                .cloned()
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "the file routes published no list of the variants they serve\n\
+                         help: register the storage_routes plugin in src/plugins/mod.rs"
+                    )
+                })?;
+            let cx = app.core.context();
+            let files: &crate::plugins::storage::FileStore = cx.extract();
+            let stores: Vec<(&str, Arc<dyn Storage>)> = vec![("default", files.store.clone())];
+            if let Some(name) = &self.store {
+                if !stores.iter().any(|(n, _)| n == name) {
+                    let names: Vec<&str> = stores.iter().map(|(n, _)| *n).collect();
+                    anyhow::bail!(
+                        "no store is named `{name}`\nhelp: name one of: {}",
+                        names.join(", ")
+                    );
+                }
+            }
+            for (name, store) in &stores {
+                if self.store.as_ref().is_some_and(|wanted| wanted != name) {
+                    continue;
+                }
+                let report = sweep_variants(name, store.as_ref(), &served, self.apply).await?;
+                println!("{report}");
+            }
+            if !self.apply {
+                println!("help: --apply drops the stale variants; each served size renders again on its next request");
+            }
+            anyhow::Ok(())
+        })
     }
 }
 ===== src/commands/migrate.rs =====
@@ -27794,6 +27890,8 @@ impl Plugin for StorageRoutes {
             csrf_header,
             ..RoutesConfig::default()
         };
+        // Each variant these routes serve: what `image-sweep` keeps.
+        lc.services_mut().insert(config.served());
         self.routes = Some(FileRoutes::new(store, tokens, config, Guard)?);
         // The upload's body streams to the store as it arrives, under
         // `max_bytes` and `upload_timeout`: the server does not collect it.
@@ -29725,6 +29823,9 @@ under `[storage_routes]`. Use `webp` for a logo or a screenshot and
 `jpeg` (or `avif`) for a photograph: WebP here is lossless. Link a
 variant for a user photo, never the original: a variant carries no EXIF.
 
+After a preset is removed or a render change, run `cargo run -- image-sweep`:
+it reports the cached variants no route serves, and `--apply` drops them.
+
 ## Decisions that belong to the person
 
 The modules in this project are the person's choice. Do not add or
@@ -29749,7 +29850,7 @@ recommendation, and wait for the answer.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 368aa597dbfbc1f6 -->
+<!-- brocanth-digest: e02870ee40334222 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -30044,7 +30145,7 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes"]
@@ -30062,12 +30163,12 @@ adapted_to = []
 
 [modules.image]
 version = "0.1.0"
-revision = 1
-kind = ["renderer"]
-files = ["src/modules/image.rs", "src/components/picture.rsx", "src/plugins/image/"]
+revision = 2
+kind = ["renderer", "enhancer"]
+files = ["src/modules/image.rs", "src/commands/image_sweep.rs", "src/components/picture.rsx", "src/plugins/image/"]
 config = ["image"]
 crates = []
-adapted_to = ["rsx", "image-avif", "storage-db"]
+adapted_to = ["rsx", "image-avif", "commands", "storage-db"]
 
 [modules.image-avif]
 version = "0.1.0"
@@ -30555,7 +30656,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 09c94eb142a6e5de
+# brocanth-digest: dd820d0f784cab65
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -30591,6 +30692,7 @@ generator = "0.1.0"
 "src/commands/createsuperuser.rs" = { hash = "82fa25c85bb776c9", by = ["db", "superuser", "commands"] }
 "src/commands/css.rs" = { hash = "6f8cb7927b3acdf2", by = ["rsx-tailwind"] }
 "src/commands/dbshell.rs" = { hash = "31a8e5bfdadfd5e6", by = ["db", "commands"] }
+"src/commands/image_sweep.rs" = { hash = "b86c2715c2ff7285", by = ["image", "commands"] }
 "src/commands/migrate.rs" = { hash = "2483250ee4ae6852", by = ["model", "commands"] }
 "src/commands/rls.rs" = { hash = "c2014cc5c86976c6", by = ["model", "rls"] }
 "src/commands/routes.rs" = { hash = "8247a0c421b64fab", by = ["input", "commands"] }
@@ -30784,7 +30886,7 @@ generator = "0.1.0"
 "src/plugins/sitemap/mod.rs" = { hash = "a03b0b22f596fecf", by = ["config", "admin", "realtime-sse", "jt", "sitemap", "content", "i18n-routing"] }
 "src/plugins/static_files/mod.rs" = { hash = "fa9d5abb9b460df3", by = ["rsx"] }
 "src/plugins/storage/mod.rs" = { hash = "883513dee7712c52", by = ["config", "storage", "storage-db"] }
-"src/plugins/storage_routes/mod.rs" = { hash = "8a11249a3ec8477f", by = ["config", "storage-routes", "storage-thumbnails", "image"] }
+"src/plugins/storage_routes/mod.rs" = { hash = "fa36e723d2cf5765", by = ["config", "storage-routes", "storage-thumbnails", "image"] }
 "src/plugins/superuser/mod.rs" = { hash = "a6b6eadd5e4e41d9", by = ["config", "superuser"] }
 "src/plugins/validation/mod.rs" = { hash = "ada7887148d2606e", by = ["config", "validation"] }
 "src/plugins/webhooks_in/mod.rs" = { hash = "68886c9615537ca1", by = ["config", "db", "webhooks-in"] }
@@ -30792,4 +30894,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 9d509e9ad3f2d1e9
+# brocanth-digest: 05b2db74334b9a6f

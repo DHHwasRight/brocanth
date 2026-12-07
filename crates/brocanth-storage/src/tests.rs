@@ -1954,6 +1954,46 @@ mod conformance {
         ));
     }
 
+    /// The sweep, on a disk through `LocalDisk` and through
+    /// `ObjectStorage` (`docs/image-variants.md` D121), and on one root
+    /// both write: each lists the other's variants.
+    #[test]
+    fn a_disk_store_sweeps_its_stale_variants() {
+        let dir = tempfile::tempdir().unwrap();
+        block_on(crate::conformance::sweep(Arc::new(
+            LocalDisk::open(dir.path().join("disk")).unwrap(),
+        )));
+        block_on(crate::conformance::sweep(Arc::new(ObjectStorage::new(
+            Arc::new(FsBucket::open(dir.path().join("objects")).unwrap()),
+        ))));
+
+        use crate::{ObjectInfo, VariantSpec};
+        let shared = dir.path().join("shared");
+        let disk = LocalDisk::open(&shared).unwrap();
+        let objects = ObjectStorage::new(Arc::new(FsBucket::open(&shared).unwrap()));
+        let spec = VariantSpec::parse("300x200t").unwrap();
+        let key = block_on(disk.put(b"\x89PNG\r\n\x1a\nshared", &ObjectInfo::new())).unwrap();
+        // Written through the bucket: a sidecar lies beside the variant,
+        // and the disk lists the variant alone.
+        block_on(objects.put_variant(&key, spec, b"by the bucket")).unwrap();
+        let listed = block_on(disk.variants(&key)).unwrap();
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].name, spec.cache_name());
+        assert_eq!(block_on(objects.variants(&key)).unwrap(), listed);
+        assert_eq!(block_on(disk.drop_variants(&key, &|_| false)).unwrap(), 1);
+        assert!(block_on(objects.variants(&key)).unwrap().is_empty());
+        let hex = key.to_hex();
+        assert!(
+            !shared
+                .join("variants")
+                .join(&hex[0..2])
+                .join(&hex[2..4])
+                .join(&hex)
+                .exists(),
+            "the sidecar went with the variant, and the empty directory too"
+        );
+    }
+
     #[test]
     fn fs_bucket_keeps_the_bucket_contract() {
         let dir = tempfile::tempdir().unwrap();
@@ -2142,6 +2182,49 @@ mod conformance {
             deferred.set(store.clone());
             assert!(!deferred.streams());
             storage_streams(store, None, streaming()).await;
+        });
+    }
+
+    /// The sweep reads the whole `brocanth_object_variants` table, so it
+    /// runs in a schema of its own: the other tests share the public one.
+    #[cfg(feature = "postgres")]
+    #[test]
+    fn pg_storage_sweeps_its_stale_variants() {
+        use std::str::FromStr as _;
+        let Some(url) = std::env::var("BROCANTH_TEST_DATABASE_URL")
+            .ok()
+            .filter(|u| !u.trim().is_empty())
+        else {
+            super::cloud::skip("Postgres", "BROCANTH_TEST_DATABASE_URL");
+            return;
+        };
+        super::cloud::reactor().block_on(async move {
+            let schema = format!(
+                "variant_sweep_{}",
+                &crate::ObjectKey::random().unwrap().to_hex()[..12]
+            );
+            let admin = sqlx::PgPool::connect(&url).await.expect("connecting");
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
+                .execute(&admin)
+                .await
+                .expect("a schema");
+            let options = sqlx::postgres::PgConnectOptions::from_str(&url)
+                .expect("a Postgres URL")
+                .options([("search_path", schema.as_str())]);
+            let pool = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(2)
+                .connect_with(options)
+                .await
+                .expect("connecting");
+            let store = crate::PgStorage::from_pool(pool.clone());
+            store.migrate().await.expect("creating the tables");
+            crate::conformance::sweep(Arc::new(store)).await;
+            pool.close().await;
+            sqlx::query(sqlx::AssertSqlSafe(format!("DROP SCHEMA {schema} CASCADE")))
+                .execute(&admin)
+                .await
+                .expect("drop the schema");
+            admin.close().await;
         });
     }
 
@@ -2431,6 +2514,8 @@ mod s3 {
                 },
             )
             .await;
+            // The prefix is this run's alone, so the sweep reads only it.
+            crate::conformance::sweep(Arc::new(ObjectStorage::new(b.clone()))).await;
             // Everything the store wrote is under its prefix, and the suite
             // deleted it all.
             assert!(b.list("").await.unwrap().is_empty());
@@ -2855,6 +2940,8 @@ mod gcs {
                 },
             )
             .await;
+            // The prefix is this run's alone, so the sweep reads only it.
+            crate::conformance::sweep(Arc::new(ObjectStorage::new(b.clone()))).await;
             assert!(b.list("").await.unwrap().is_empty());
         });
     }
@@ -3065,6 +3152,8 @@ pub(crate) mod azure {
                 },
             )
             .await;
+            // The prefix is this run's alone, so the sweep reads only it.
+            crate::conformance::sweep(Arc::new(ObjectStorage::new(b.clone()))).await;
             assert!(b.list("").await.unwrap().is_empty());
         });
     }

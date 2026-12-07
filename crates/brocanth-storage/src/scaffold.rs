@@ -1236,6 +1236,9 @@ impl Module for StorageRoutes {
             "storage-routes",
             "POST /files and GET /files/{address}?token=: uploads your guard allows, downloads behind a file token",
         )
+        // 2: with `image`, the variants it serves on the services, for
+        // `image-sweep` (`docs/image-variants.md` phase 5).
+        .revision(2)
         .contributes::<AgentsSection>(Contribution::new("storage-routes", "which file routes exist, and how a file is served"), true)
         .category(Category::Middleware)
         .part_of_but_off("storage")
@@ -1411,7 +1414,12 @@ impl Module for Image {
             "image",
             "named presets, a <picture> helper with stable links, render limits, thumbnails converted on request (&fmt=webp), a pixel cap",
         )
+        // 2: `image-sweep`, and the AGENTS line about it
+        // (`docs/image-variants.md` phase 5).
+        .revision(2)
         .category(Category::Renderer)
+        // With `commands`, `image-sweep` (`src/commands/mod.rs`).
+        .category(Category::Enhancer)
         .contributes::<AgentsSection>(
             Contribution::new("image", "how a page shows an image in a preset, a size and a format"),
             true,
@@ -1431,6 +1439,10 @@ impl Module for Image {
         .adapts_to(
             "image-avif",
             "`avif_speed` under [image], and `avif` first in the sample presets",
+        )
+        .adapts_to(
+            "commands",
+            "`cargo run -- image-sweep`: report the variants no route serves, `--apply` to drop them",
         )
         .asked_in("data", "Images: presets, a <picture> helper, thumbnails in WebP or JPEG")
         .absent(
@@ -1489,9 +1501,136 @@ impl Module for Image {
             s.at(Slot::PagesRenderers)
                 .block(PICTURE_COMPONENTS.to_string());
         }
-        s.at(Slot::AgentsSections).block(IMAGE_AGENTS.to_string());
+        if project.has("commands") {
+            s.file("src/commands/image_sweep.rs", image_sweep_rs(&stores));
+            s.at(Slot::CommandsMod).line("pub mod image_sweep;");
+        }
+        let mut agents = IMAGE_AGENTS.to_string();
+        if project.has("commands") {
+            agents.push_str(IMAGE_AGENTS_SWEEP);
+        }
+        s.at(Slot::AgentsSections).block(agents);
     }
 }
+
+/// `src/commands/image_sweep.rs`, with one line per named store.
+fn image_sweep_rs(stores: &[named::Named]) -> String {
+    let mut named = String::new();
+    if !stores.is_empty() {
+        named.push_str(
+            "            let named: &crate::plugins::storage::NamedStores = cx.extract();\n",
+        );
+        for store in stores {
+            named.push_str(&format!(
+                "            stores.push((\"{0}\", named.{0}.store.clone()));\n",
+                store.name
+            ));
+        }
+    }
+    IMAGE_SWEEP_RS
+        .replace("@MUT@", if stores.is_empty() { "" } else { "mut " })
+        .replace("@NAMED@", &named)
+}
+
+const IMAGE_AGENTS_SWEEP: &str = "\n\
+    After a preset is removed or a render change, run `cargo run -- image-sweep`:\n\
+    it reports the cached variants no route serves, and `--apply` drops them.\n";
+
+const IMAGE_SWEEP_RS: &str = r#"//! `image-sweep` -- drop the cached variants no route serves
+//! (`docs/image-variants.md` D121).
+//!
+//! A variant is cached in its file's store on its first request. Three
+//! things leave one that nothing reads again: a new render revision of
+//! brocanth, a preset or a size removed from the config, and a file whose
+//! delete stopped half-way. Without a flag the command reports and drops
+//! nothing.
+//!
+//! ```text
+//! cargo run -- image-sweep                    report every store
+//! cargo run -- image-sweep --store public     one store
+//! cargo run -- image-sweep --apply            drop the stale variants
+//! ```
+//!
+//! It builds the application, as `serve` does, so it keeps exactly what
+//! the routes serve: each preset under `[image.presets]`, and
+//! `thumb_sizes` in each of `formats` under `[storage_routes]`. Run it
+//! with the config of the deployment it sweeps. Ordinary project code:
+//! rename it or delete it, and delete its line in `src/commands/mod.rs`.
+
+use std::sync::Arc;
+
+use brocanth_command::{anyhow, clap, cmd, Command, Context};
+use brocanth_storage::{sweep_variants, ServedVariants, Storage};
+
+/// Report the cached image variants no route serves, and drop them on request
+#[cmd(name = "image-sweep")]
+#[derive(clap::Args)]
+pub struct ImageSweep {
+    /// Only this store: `default`, or a named store's name
+    #[arg(long, value_name = "NAME")]
+    store: Option<String>,
+    /// Drop each variant of an old render revision, of a removed preset or
+    /// size, or of a file that is gone
+    #[arg(long)]
+    apply: bool,
+}
+
+impl Command for ImageSweep {
+    fn run(self, ctx: &mut Context) -> anyhow::Result<()> {
+        std::env::set_current_dir(ctx.root())?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        // The runtime first: a pool spawns its upkeep task on it.
+        let app = {
+            let _guard = runtime.enter();
+            crate::app::build().map_err(anyhow::Error::msg)?
+        };
+        runtime.block_on(async {
+            // The readiness checks open each store.
+            app.core
+                .readiness()
+                .check_all()
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let served = app
+                .core
+                .services()
+                .get::<ServedVariants>()
+                .cloned()
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "the file routes published no list of the variants they serve\n\
+                         help: register the storage_routes plugin in src/plugins/mod.rs"
+                    )
+                })?;
+            let cx = app.core.context();
+            let files: &crate::plugins::storage::FileStore = cx.extract();
+            let @MUT@stores: Vec<(&str, Arc<dyn Storage>)> = vec![("default", files.store.clone())];
+@NAMED@            if let Some(name) = &self.store {
+                if !stores.iter().any(|(n, _)| n == name) {
+                    let names: Vec<&str> = stores.iter().map(|(n, _)| *n).collect();
+                    anyhow::bail!(
+                        "no store is named `{name}`\nhelp: name one of: {}",
+                        names.join(", ")
+                    );
+                }
+            }
+            for (name, store) in &stores {
+                if self.store.as_ref().is_some_and(|wanted| wanted != name) {
+                    continue;
+                }
+                let report = sweep_variants(name, store.as_ref(), &served, self.apply).await?;
+                println!("{report}");
+            }
+            if !self.apply {
+                println!("help: --apply drops the stale variants; each served size renders again on its next request");
+            }
+            anyhow::Ok(())
+        })
+    }
+}
+"#;
 
 /// `image-avif`: AVIF variants, through `rav1e` (pure Rust), opt-in.
 ///
@@ -2216,7 +2355,14 @@ fn routes_rs(project: &Project, thumbnails: bool, image: bool, cloud: bool) -> S
         .replace("@REDIRECT_DEFAULT@", redirect(REDIRECT_DEFAULT, ""))
         .replace("@REDIRECT_PARSE@", redirect(REDIRECT_PARSE, ""))
         .replace("@REDIRECT_CONFIG@", redirect(REDIRECT_CONFIG, ""))
-        .replace("@BUILD@", redirect(REDIRECT_BUILD, BUILD))
+        .replace(
+            "@BUILD@",
+            &format!(
+                "{}{}",
+                if image { SERVED } else { "" },
+                redirect(REDIRECT_BUILD, BUILD)
+            ),
+        )
         .replace("@DERIVE@", &derive)
         .replace("@NOTE@", &note)
         .replace(
@@ -2303,6 +2449,12 @@ const REDIRECT_CONFIG: &str = "
             csp,";
 
 const BUILD: &str = "        self.routes = Some(FileRoutes::new(store, tokens, config, Guard)?);\n";
+
+/// With `image`: what `image-sweep` keeps, on the services
+/// (`docs/image-variants.md` D147).
+const SERVED: &str = "        // Each variant these routes serve: what `image-sweep` keeps.
+        lc.services_mut().insert(config.served());
+";
 
 const REDIRECT_BUILD: &str = r#"        let routes = FileRoutes::new(store, tokens, config, Guard)?;
         // `serve` awaits this once before it listens: a redirecting route

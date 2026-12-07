@@ -73,6 +73,7 @@ use crate::error::StorageError;
 use crate::key::ObjectKey;
 use crate::meta::{ObjectInfo, ObjectMeta};
 use crate::spec::VariantSpec;
+use crate::sweep::VariantInventory;
 
 /// What [`Storage::open`] answers: the object's metadata, the bytes the
 /// body covers, and the body.
@@ -384,6 +385,55 @@ pub trait Storage: Send + Sync + 'static {
     fn streams(&self) -> bool {
         false
     }
+
+    /// The cached variants of one object: each one's cache name
+    /// ([`VariantSpec::cache_name`]) and size, sorted by name. Derived data
+    /// only: it never lists objects. An object with no variant, or no
+    /// object, answers an empty list (`docs/image-variants.md` D121).
+    ///
+    /// # Errors
+    /// [`StorageError::Unsupported`] from a store that cannot list them
+    /// (the default), [`StorageError::Backend`].
+    async fn variants(&self, key: &ObjectKey) -> Result<Vec<CachedVariant>, StorageError> {
+        let _ = key;
+        Err(StorageError::Unsupported("this store cannot list variants"))
+    }
+
+    /// Drops each cached variant of one object whose cache name `keep`
+    /// refuses, and answers how many it dropped. The object stays. A
+    /// variant asked for again renders again.
+    ///
+    /// # Errors
+    /// [`StorageError::Unsupported`] from a store that cannot drop them
+    /// (the default), [`StorageError::Backend`].
+    async fn drop_variants(
+        &self,
+        key: &ObjectKey,
+        keep: &(dyn for<'n> Fn(&'n str) -> bool + Sync),
+    ) -> Result<u64, StorageError> {
+        let _ = (key, keep);
+        Err(StorageError::Unsupported("this store cannot drop variants"))
+    }
+
+    /// Where the variants of every object of this store are listed from:
+    /// what `image-sweep` reads (`docs/image-variants.md` D147). `None`, the
+    /// default, for a store that cannot list them.
+    ///
+    /// Server code only. No route lists a store: the inventory names every
+    /// object that has a variant.
+    fn variant_inventory(&self) -> Option<VariantInventory> {
+        None
+    }
+}
+
+/// One cached variant of an object, as [`Storage::variants`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "admin", derive(serde::Serialize, serde::Deserialize))]
+pub struct CachedVariant {
+    /// Its cache name: `r2_300x200t_q70.jpeg` ([`VariantSpec::cache_name`]).
+    pub name: String,
+    /// Its size in bytes.
+    pub size: u64,
 }
 
 #[async_trait]
@@ -483,5 +533,21 @@ impl<T: Storage + ?Sized> Storage for std::sync::Arc<T> {
 
     fn streams(&self) -> bool {
         (**self).streams()
+    }
+
+    async fn variants(&self, key: &ObjectKey) -> Result<Vec<CachedVariant>, StorageError> {
+        (**self).variants(key).await
+    }
+
+    async fn drop_variants(
+        &self,
+        key: &ObjectKey,
+        keep: &(dyn for<'n> Fn(&'n str) -> bool + Sync),
+    ) -> Result<u64, StorageError> {
+        (**self).drop_variants(key, keep).await
+    }
+
+    fn variant_inventory(&self) -> Option<VariantInventory> {
+        (**self).variant_inventory()
     }
 }

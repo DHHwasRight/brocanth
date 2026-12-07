@@ -16,7 +16,8 @@ use crate::error::StorageError;
 use crate::key::ObjectKey;
 use crate::meta::{ObjectInfo, ObjectMeta};
 use crate::spec::VariantSpec;
-use crate::storage::{Opened, Storage};
+use crate::storage::{CachedVariant, Opened, Storage};
+use crate::sweep::VariantInventory;
 
 /// A [`Storage`] that forwards to a store set later. Cheap to clone: every
 /// clone sees the store [`Deferred::set`] gives any of them.
@@ -157,6 +158,23 @@ impl Storage for Deferred {
     /// The store behind, once set; before, `false`, as `can_sign`.
     fn streams(&self) -> bool {
         self.store().is_ok_and(|store| store.streams())
+    }
+
+    async fn variants(&self, key: &ObjectKey) -> Result<Vec<CachedVariant>, StorageError> {
+        self.store()?.variants(key).await
+    }
+
+    async fn drop_variants(
+        &self,
+        key: &ObjectKey,
+        keep: &(dyn for<'n> Fn(&'n str) -> bool + Sync),
+    ) -> Result<u64, StorageError> {
+        self.store()?.drop_variants(key, keep).await
+    }
+
+    /// The inventory of the store set, or `None` before [`Deferred::set`].
+    fn variant_inventory(&self) -> Option<VariantInventory> {
+        self.store().ok()?.variant_inventory()
     }
 }
 

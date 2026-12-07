@@ -20,7 +20,8 @@ use crate::key::{HashKey, Hasher, ObjectKey};
 use crate::meta::{ContentType, ObjectInfo, ObjectMeta};
 use crate::rt::block_on;
 use crate::spec::VariantSpec;
-use crate::storage::{collect, Opened, Storage};
+use crate::storage::{collect, CachedVariant, Opened, Storage};
+use crate::sweep::VariantInventory;
 use crate::{Deferred, FsBucket, LocalDisk, ObjectStorage, StorageError};
 
 /// A stream of `parts`.
@@ -200,6 +201,141 @@ impl Storage for Probe {
     fn streams(&self) -> bool {
         true
     }
+    async fn variants(&self, _: &ObjectKey) -> Result<Vec<CachedVariant>, StorageError> {
+        self.log("variants");
+        Ok(vec![CachedVariant {
+            name: "r2_10x10".into(),
+            size: 3,
+        }])
+    }
+    async fn drop_variants(
+        &self,
+        _: &ObjectKey,
+        keep: &(dyn for<'n> Fn(&'n str) -> bool + Sync),
+    ) -> Result<u64, StorageError> {
+        self.log("drop_variants");
+        Ok(u64::from(!keep("r2_10x10")))
+    }
+    fn variant_inventory(&self) -> Option<VariantInventory> {
+        self.log("variant_inventory");
+        // A directory of the test's own: `FsBucket::open` creates and
+        // restricts its root.
+        static DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        let dir = DIR.get_or_init(|| tempfile::tempdir().expect("a directory"));
+        VariantInventory::disk(dir.path()).ok()
+    }
+}
+
+/// Calls the three variant methods through `wrapper`, and checks that the
+/// probe below answered each: a wrapper that forgets one answers the
+/// default, `Unsupported` or `None` (`docs/image-variants.md` D121).
+fn forwards_variants(name: &str, probe: &Probe, wrapper: &dyn Storage) {
+    let key = ObjectKey::of(b"abc");
+    let listed = block_on(wrapper.variants(&key)).expect("variants");
+    assert_eq!(listed.len(), 1, "{name}");
+    assert_eq!(
+        block_on(wrapper.drop_variants(&key, &|_| false)).expect("drop"),
+        1,
+        "{name}"
+    );
+    assert!(wrapper.variant_inventory().is_some(), "{name}");
+    let calls = probe.calls();
+    for wanted in ["variants", "drop_variants", "variant_inventory"] {
+        assert!(
+            calls.contains(&wanted),
+            "{name} did not forward {wanted}: {calls:?}"
+        );
+    }
+}
+
+#[test]
+fn every_wrapper_forwards_the_variant_methods() {
+    let probe = Arc::new(Probe::default());
+    forwards_variants("Arc", &probe, &probe.clone());
+
+    let probe = Arc::new(Probe::default());
+    let as_dyn: Arc<dyn Storage> = probe.clone();
+    forwards_variants("Arc<dyn Storage>", &probe, &as_dyn);
+
+    let probe = Arc::new(Probe::default());
+    let deferred = Deferred::new();
+    assert!(Deferred::new().variant_inventory().is_none(), "nothing set");
+    deferred.set(probe.clone());
+    forwards_variants("Deferred", &probe, &deferred);
+
+    #[cfg(feature = "index")]
+    {
+        let probe = Arc::new(Probe::default());
+        let indexed =
+            crate::index::Indexed::new(probe.clone(), "default", crate::index::FileIndex::late());
+        forwards_variants("Indexed", &probe, &indexed);
+    }
+}
+
+/// A store that keeps every default answers `Unsupported`, which a caller
+/// tells from a failure, and has no inventory.
+#[test]
+fn a_store_with_the_defaults_cannot_list_variants() {
+    struct Bare;
+    #[async_trait]
+    impl Storage for Bare {
+        async fn put(&self, _: &[u8], _: &ObjectInfo) -> Result<ObjectKey, StorageError> {
+            Err(StorageError::NotFound)
+        }
+        async fn put_at(
+            &self,
+            _: &ObjectKey,
+            _: &[u8],
+            _: &ObjectInfo,
+        ) -> Result<(), StorageError> {
+            Err(StorageError::NotFound)
+        }
+        async fn get(&self, _: &ObjectKey) -> Result<Vec<u8>, StorageError> {
+            Err(StorageError::NotFound)
+        }
+        async fn meta(&self, _: &ObjectKey) -> Result<ObjectMeta, StorageError> {
+            Err(StorageError::NotFound)
+        }
+        async fn exists(&self, _: &ObjectKey) -> Result<bool, StorageError> {
+            Ok(false)
+        }
+        async fn delete(&self, _: &ObjectKey) -> Result<(), StorageError> {
+            Ok(())
+        }
+        async fn get_variant(
+            &self,
+            _: &ObjectKey,
+            _: VariantSpec,
+        ) -> Result<Option<Vec<u8>>, StorageError> {
+            Ok(None)
+        }
+        async fn put_variant(
+            &self,
+            _: &ObjectKey,
+            _: VariantSpec,
+            _: &[u8],
+        ) -> Result<(), StorageError> {
+            Ok(())
+        }
+    }
+    let key = ObjectKey::of(b"abc");
+    let listed = block_on(Bare.variants(&key));
+    assert!(
+        matches!(listed, Err(StorageError::Unsupported(_))),
+        "{listed:?}"
+    );
+    let message = listed.unwrap_err().to_string();
+    assert!(message.contains("help:"), "{message}");
+    assert!(matches!(
+        block_on(Bare.drop_variants(&key, &|_| true)),
+        Err(StorageError::Unsupported(_))
+    ));
+    assert!(Bare.variant_inventory().is_none());
+    let served = crate::ServedVariants::default();
+    assert!(matches!(
+        block_on(crate::sweep_variants("bare", &Bare, &served, false)),
+        Err(StorageError::Unsupported(_))
+    ));
 }
 
 /// Calls the four streaming methods through `wrapper`, and checks that the

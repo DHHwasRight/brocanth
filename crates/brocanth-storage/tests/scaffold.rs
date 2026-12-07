@@ -110,6 +110,28 @@ fn image_lists_the_formats_and_caps_the_pixels() {
     );
 }
 
+/// With `image` and `commands`: `cargo run -- image-sweep` over the default
+/// store and a named one, and the routes publish the variants they serve
+/// (`docs/image-variants.md` phase 5).
+#[test]
+fn image_with_commands_sweeps_the_variants_no_route_serves() {
+    shape(
+        "image-sweep",
+        &[
+            "config",
+            "commands",
+            "middleware",
+            "middleware-csrf",
+            "storage",
+            "storage-fs",
+            "storage-routes",
+            "storage-thumbnails",
+            "image",
+            "storage-fs@archive",
+        ],
+    );
+}
+
 /// With thumbnails: the image decoders are linked, and `thumb_sizes` lists
 /// the sizes `?thumb=` may ask for.
 #[test]

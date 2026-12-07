@@ -160,6 +160,15 @@ INSERT INTO brocanth_object_variants (key, spec, content)
 VALUES ($1, $2, $3)
 ON CONFLICT (key, spec) DO NOTHING"#;
 
+/// The name and size of each variant of one object, by name. The size is
+/// `octet_length`, which reads the stored length and not the bytes.
+pub(crate) const SELECT_VARIANT_NAMES: &str = "SELECT spec, octet_length(content)::BIGINT \
+     FROM brocanth_object_variants WHERE key = $1 ORDER BY spec";
+
+/// `$1` key, `$2` the cache names to delete.
+pub(crate) const DELETE_VARIANTS: &str =
+    "DELETE FROM brocanth_object_variants WHERE key = $1 AND spec = ANY($2)";
+
 #[cfg(test)]
 mod tests {
     //! These need no server. They are here so that the properties the module

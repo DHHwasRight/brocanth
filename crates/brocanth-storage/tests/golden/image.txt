@@ -4060,6 +4060,8 @@ impl Plugin for StorageRoutes {
             csrf_header,
             ..RoutesConfig::default()
         };
+        // Each variant these routes serve: what `image-sweep` keeps.
+        lc.services_mut().insert(config.served());
         self.routes = Some(FileRoutes::new(store, tokens, config, Guard)?);
         // The upload's body streams to the store as it arrives, under
         // `max_bytes` and `upload_timeout`: the server does not collect it.
@@ -4352,7 +4354,7 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes"]
@@ -4370,14 +4372,14 @@ adapted_to = []
 
 [modules.image]
 version = "0.1.0"
-revision = 1
-kind = ["renderer"]
+revision = 2
+kind = ["renderer", "enhancer"]
 files = ["src/modules/image.rs", "src/plugins/image/"]
 config = ["image"]
 crates = []
 adapted_to = ["storage-fs"]
 
-# brocanth-digest: 39244db4c6f05c5e
+# brocanth-digest: 1b87e2ea3b141600
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -4405,8 +4407,8 @@ generator = "0.1.0"
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/image/mod.rs" = { hash = "a08d033916b94930", by = ["config", "image"] }
 "src/plugins/storage/mod.rs" = { hash = "2967d7a525657ac6", by = ["config", "storage"] }
-"src/plugins/storage_routes/mod.rs" = { hash = "8a11249a3ec8477f", by = ["config", "storage-routes", "storage-thumbnails", "image"] }
+"src/plugins/storage_routes/mod.rs" = { hash = "fa36e723d2cf5765", by = ["config", "storage-routes", "storage-thumbnails", "image"] }
 
 [pending]
 
-# brocanth-digest: d8dbf64c163773bc
+# brocanth-digest: 83b562c1e8323ba1

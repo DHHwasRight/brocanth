@@ -4543,7 +4543,7 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes", "storage_routes.media"]
@@ -4568,7 +4568,7 @@ config = ["csrf"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: 49b807d99561dfaa
+# brocanth-digest: b4bbda52220a139f
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

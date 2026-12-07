@@ -83,7 +83,8 @@ use crate::error::StorageError;
 use crate::key::{HashKey, Hasher, ObjectKey};
 use crate::meta::{ContentType, Filename, ObjectInfo, ObjectMeta, SNIFF_BYTES};
 use crate::spec::VariantSpec;
-use crate::storage::{Opened, Storage};
+use crate::storage::{CachedVariant, Opened, Storage};
+use crate::sweep::VariantInventory;
 
 const OBJECTS: &str = "objects";
 const VARIANTS: &str = "variants";
@@ -308,6 +309,64 @@ impl LocalDisk {
         Ok(())
     }
 
+    /// [`Storage::variants`], synchronously.
+    ///
+    /// # Errors
+    /// See [`Storage::variants`].
+    pub fn variants_blocking(&self, key: &ObjectKey) -> Result<Vec<CachedVariant>, StorageError> {
+        let entries = match fs::read_dir(self.variant_dir(key)) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(StorageError::io("list an object's variants", e)),
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| StorageError::io("list an object's variants", e))?;
+            let meta = entry
+                .metadata()
+                .map_err(|e| StorageError::io("list an object's variants", e))?;
+            // A name this store did not write (not UTF-8) is not a variant,
+            // nor is the sidecar an `FsBucket` writes beside one (§2.3).
+            if let (true, Ok(name)) = (meta.is_file(), entry.file_name().into_string()) {
+                if name.ends_with(META_SUFFIX) {
+                    continue;
+                }
+                out.push(CachedVariant {
+                    name,
+                    size: meta.len(),
+                });
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// [`Storage::drop_variants`], synchronously.
+    ///
+    /// # Errors
+    /// See [`Storage::drop_variants`].
+    pub fn drop_variants_blocking(
+        &self,
+        key: &ObjectKey,
+        keep: &dyn Fn(&str) -> bool,
+    ) -> Result<u64, StorageError> {
+        let dir = self.variant_dir(key);
+        let mut dropped = 0;
+        for variant in self.variants_blocking(key)? {
+            if keep(&variant.name) {
+                continue;
+            }
+            remove_if_present(&dir.join(&variant.name), "remove a variant")?;
+            let sidecar = format!("{}{META_SUFFIX}", variant.name);
+            remove_if_present(&dir.join(sidecar), "remove a variant's metadata")?;
+            dropped += 1;
+        }
+        // An empty directory is no variant: take it too. A variant written
+        // since keeps it, and the call fails harmlessly.
+        let _ = fs::remove_dir(&dir);
+        Ok(dropped)
+    }
+
     // -- paths, built from nothing a client supplied -----------------------
 
     fn object_path(&self, key: &ObjectKey) -> PathBuf {
@@ -510,6 +569,33 @@ impl Storage for LocalDisk {
     ) -> Result<(), StorageError> {
         let (this, key, content) = (self.clone(), *key, Arc::<[u8]>::from(content));
         offload(move || this.put_variant_blocking(&key, spec, &content)).await
+    }
+
+    async fn variants(&self, key: &ObjectKey) -> Result<Vec<CachedVariant>, StorageError> {
+        let (this, key) = (self.clone(), *key);
+        offload(move || this.variants_blocking(&key)).await
+    }
+
+    async fn drop_variants(
+        &self,
+        key: &ObjectKey,
+        keep: &(dyn for<'n> Fn(&'n str) -> bool + Sync),
+    ) -> Result<u64, StorageError> {
+        // `keep` is borrowed, so the blocking task gets the names to drop.
+        let listed = Storage::variants(self, key).await?;
+        let gone: std::collections::HashSet<String> = listed
+            .into_iter()
+            .filter(|v| !keep(&v.name))
+            .map(|v| v.name)
+            .collect();
+        let (this, key) = (self.clone(), *key);
+        offload(move || this.drop_variants_blocking(&key, &|name| !gone.contains(name))).await
+    }
+
+    /// The root, listed through an [`FsBucket`](crate::FsBucket): the two
+    /// read each other's files.
+    fn variant_inventory(&self) -> Option<VariantInventory> {
+        VariantInventory::disk(&self.root).ok()
     }
 
     async fn put_stream(

@@ -120,6 +120,7 @@ pub mod named;
 pub mod objects;
 pub mod spec;
 pub mod storage;
+pub mod sweep;
 pub mod token;
 
 #[cfg(any(feature = "s3", feature = "gcs", feature = "azure"))]
@@ -173,7 +174,8 @@ pub use spec::{
 
 #[cfg(feature = "postgres")]
 pub use postgres::{PgStorage, DEFAULT_MAX_OBJECT_BYTES, OBJECT_SIZE_CEILING};
-pub use storage::{Opened, Storage, MAX_STREAM_BYTES};
+pub use storage::{CachedVariant, Opened, Storage, MAX_STREAM_BYTES};
+pub use sweep::{sweep_variants, ServedVariants, SweepReport, VariantInventory};
 pub use token::{FileToken, FileTokenKey, FileTokens, UnixTime, DEFAULT_TTL};
 
 #[cfg(feature = "variants")]

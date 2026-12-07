@@ -10,7 +10,8 @@ use crate::index::FileIndex;
 use crate::key::ObjectKey;
 use crate::meta::{ObjectInfo, ObjectMeta};
 use crate::spec::VariantSpec;
-use crate::storage::{Opened, Storage};
+use crate::storage::{CachedVariant, Opened, Storage};
+use crate::sweep::VariantInventory;
 
 /// A store whose writes also write the files index (`docs/object-storage.md`
 /// D39). The generated plugin wraps each store, default and named, with its
@@ -202,5 +203,22 @@ impl<S: Storage> Storage for Indexed<S> {
 
     fn streams(&self) -> bool {
         self.inner.streams()
+    }
+
+    /// Variants have no row, so these go to the store alone.
+    async fn variants(&self, key: &ObjectKey) -> Result<Vec<CachedVariant>, StorageError> {
+        self.inner.variants(key).await
+    }
+
+    async fn drop_variants(
+        &self,
+        key: &ObjectKey,
+        keep: &(dyn for<'n> Fn(&'n str) -> bool + Sync),
+    ) -> Result<u64, StorageError> {
+        self.inner.drop_variants(key, keep).await
+    }
+
+    fn variant_inventory(&self) -> Option<VariantInventory> {
+        self.inner.variant_inventory()
     }
 }

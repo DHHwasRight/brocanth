@@ -104,7 +104,8 @@ use crate::error::StorageError;
 use crate::key::{HashKey, ObjectKey};
 use crate::meta::{ContentType, Filename, ObjectInfo, ObjectMeta};
 use crate::spec::VariantSpec;
-use crate::storage::{collect, Storage};
+use crate::storage::{collect, CachedVariant, Storage};
+use crate::sweep::VariantInventory;
 
 /// The largest object a new [`PgStorage`] stores: thirty-two mebibytes.
 ///
@@ -448,6 +449,50 @@ impl Storage for PgStorage {
             Err(e) if is_missing_parent(&e) => Err(StorageError::NotFound),
             Err(e) => Err(backend("store a variant", e)),
         }
+    }
+
+    async fn variants(&self, key: &ObjectKey) -> Result<Vec<CachedVariant>, StorageError> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(sql::SELECT_VARIANT_NAMES)
+            .bind(&key.as_bytes()[..])
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| backend("list an object's variants", e))?;
+        Ok(rows
+            .into_iter()
+            .map(|(name, size)| CachedVariant {
+                name,
+                size: u64::try_from(size).unwrap_or(0),
+            })
+            .collect())
+    }
+
+    /// The names are read, judged here, and deleted in one statement.
+    async fn drop_variants(
+        &self,
+        key: &ObjectKey,
+        keep: &(dyn for<'n> Fn(&'n str) -> bool + Sync),
+    ) -> Result<u64, StorageError> {
+        let gone: Vec<String> = self
+            .variants(key)
+            .await?
+            .into_iter()
+            .filter(|v| !keep(&v.name))
+            .map(|v| v.name)
+            .collect();
+        if gone.is_empty() {
+            return Ok(0);
+        }
+        let done = sqlx::query(sql::DELETE_VARIANTS)
+            .bind(&key.as_bytes()[..])
+            .bind(&gone)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| backend("remove an object's variants", e))?;
+        Ok(done.rows_affected())
+    }
+
+    fn variant_inventory(&self) -> Option<VariantInventory> {
+        Some(VariantInventory::postgres(self.pool.clone()))
     }
 
     /// Buffered, as the default, but the read stops at the smaller of

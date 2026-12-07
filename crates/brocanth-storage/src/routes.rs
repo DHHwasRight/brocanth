@@ -129,6 +129,7 @@ use crate::key::ObjectKey;
 use crate::meta::{attachment, ContentType, Filename, ObjectInfo};
 use crate::spec::{Quality, VariantFormat, VariantSpec};
 use crate::storage::{Storage, MAX_STREAM_BYTES};
+use crate::sweep::ServedVariants;
 use crate::token::{now, FileToken, FileTokens, UnixTime};
 
 mod upload;
@@ -272,6 +273,27 @@ pub const DEFAULT_MAX_BYTES: usize = 2 * 1024 * 1024;
 pub const DEFAULT_UPLOAD_TIMEOUT: Duration = BODY_TOTAL;
 
 pub use crate::spec::DEFAULT_THUMB_SIZES;
+
+impl RoutesConfig {
+    /// Every variant these routes serve, as `image-sweep` keeps them
+    /// (`docs/image-variants.md` D147): each spec of
+    /// [`variants`](Self::variants), and each size of
+    /// [`thumb_sizes`](Self::thumb_sizes) with no format and in each of
+    /// [`formats`](Self::formats). None when thumbnails are off.
+    pub fn served(&self) -> ServedVariants {
+        if !self.thumbnails {
+            return ServedVariants::default();
+        }
+        let sizes = self.thumb_sizes.iter().flat_map(|size| {
+            std::iter::once(*size).chain(
+                self.formats
+                    .iter()
+                    .map(move |format| size.with_format(Some(*format))),
+            )
+        });
+        ServedVariants::new(sizes.chain(self.variants.iter().copied()))
+    }
+}
 
 impl Default for RoutesConfig {
     fn default() -> Self {
