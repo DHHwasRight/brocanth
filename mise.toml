@@ -28,6 +28,8 @@ run = '''
 set -e
 export BROCANTH_EMBEDDED_TEST=1
 cargo test -p brocanth-db --features embedded --lib --test embedded
+# WAL archiving on a real server (docs/embedded-postgres-operations.md §8.6).
+cargo test -p brocanth-db-backup --test embedded
 version=$(sed -n 's/^pub const POSTGRES_VERSION: &str = "\(.*\)";/\1/p' crates/brocanth-db/src/embedded_pins.rs)
 host=$(rustc -vV | sed -n 's/^host: //p')
 archive="$HOME/.theseus/postgresql/postgresql-$version-$host.tar.gz"

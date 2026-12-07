@@ -84,9 +84,58 @@ pub fn bundled() -> bool {
     BUNDLED.is_some()
 }
 
-/// The binaries a start, a backup and a restore run. A copy of
-/// `server/<version>/` without one of them is not installed.
-const REQUIRED_BINARIES: &[&str] = &["postgres", "pg_ctl", "initdb", "pg_dump", "pg_restore"];
+/// The binaries a start, a backup and a restore run, and `pg_controldata`,
+/// which [`cluster_identity`] reads. A copy of `server/<version>/` without
+/// one of them is not installed.
+const REQUIRED_BINARIES: &[&str] = &[
+    "postgres",
+    "pg_ctl",
+    "initdb",
+    "pg_dump",
+    "pg_restore",
+    "pg_controldata",
+];
+
+/// The directory under [`EmbeddedConfig::dir`] where `basic_archive` copies
+/// each finished WAL file, with [`EmbeddedConfig::wal_archiving`]. An
+/// uploader in the application moves each file to the store and deletes it
+/// (`docs/embedded-postgres-operations.md` E2, E3).
+pub const WAL_SPOOL: &str = "wal-spool";
+
+/// WAL archiving into [`WAL_SPOOL`]: Postgres copies each finished WAL file
+/// there with `basic_archive` (a copy, an `fsync` and a rename, and no
+/// shell), and marks it done only once the copy is durable.
+///
+/// Each start sets `archive_mode = on`, `archive_library = basic_archive`,
+/// `basic_archive.archive_directory` and `archive_timeout` on the command
+/// line. `server_settings` may not set them then, nor `archive_command` or
+/// `restore_command`. Unix only (E32).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WalArchiving {
+    /// `archive_timeout`: the longest a quiet server keeps a WAL file open
+    /// before it hands it to the archiver. It bounds what a lost volume
+    /// loses. At least one second; 60 by default (E4).
+    pub timeout: Duration,
+}
+
+impl Default for WalArchiving {
+    fn default() -> Self {
+        Self {
+            timeout: Duration::from_secs(60),
+        }
+    }
+}
+
+/// Settings [`WalArchiving`] sets: a free-form entry may not name them
+/// while it is on.
+const ARCHIVE_SETTINGS: &[&str] = &[
+    "archive_mode",
+    "archive_library",
+    "archive_command",
+    "archive_timeout",
+    "basic_archive.archive_directory",
+    "restore_command",
+];
 
 /// The URL of the running embedded server, for the `db` plugin.
 ///
@@ -372,6 +421,9 @@ pub struct EmbeddedConfig {
     /// process that joins a running development server does not apply its
     /// own.
     pub server: ServerSettings,
+    /// WAL archiving into `<dir>/wal-spool/`. `None`: off, as before. A
+    /// process that joins a running development server does not apply it.
+    pub wal_archiving: Option<WalArchiving>,
 }
 
 impl std::fmt::Debug for EmbeddedConfig {
@@ -402,6 +454,7 @@ impl std::fmt::Debug for EmbeddedConfig {
                     .map(|_| "<redacted>"),
             )
             .field("server", &self.server)
+            .field("wal_archiving", &self.wal_archiving)
             .finish()
     }
 }
@@ -424,6 +477,7 @@ impl EmbeddedConfig {
             superuser_password: None,
             superuser_password_previous: None,
             server: ServerSettings::default(),
+            wal_archiving: None,
         }
     }
 }
@@ -585,6 +639,7 @@ impl EmbeddedPostgres {
             });
         }
         config.server.options()?;
+        check_wal_archiving(config)?;
         if config.mode == Mode::Production {
             check_production_dir(&config.dir)?;
         }
@@ -658,6 +713,21 @@ impl EmbeddedPostgres {
     /// The cluster's directory.
     pub fn data_dir(&self) -> &Path {
         &self.data_dir
+    }
+
+    /// The spool `basic_archive` copies finished WAL files into, with
+    /// [`EmbeddedConfig::wal_archiving`]: `<dir>/wal-spool`.
+    pub fn wal_spool(&self) -> PathBuf {
+        self.dir.join(WAL_SPOOL)
+    }
+
+    /// The cluster's system identifier and timeline, from `pg_controldata`.
+    ///
+    /// # Errors
+    ///
+    /// See [`cluster_identity`].
+    pub fn cluster(&self) -> Result<ClusterIdentity, EmbeddedError> {
+        cluster_identity(&self.dir)
     }
 
     /// The port the server answers on, on localhost. With
@@ -752,6 +822,11 @@ async fn join_or_start(
     settings
         .configuration
         .insert("listen_addresses".to_string(), listen.to_string());
+    if let Some(archiving) = &config.wal_archiving {
+        for (name, value) in archive_options(dir, archiving)? {
+            settings.configuration.insert(name, shell_value(&value));
+        }
+    }
     install(&settings.installation_dir, config).await?;
     initialise(&settings, given.then_some(password.value.as_str())).await?;
     let users_file = dir.join("users.lock");
@@ -1231,6 +1306,147 @@ fn check_socket_dir(socket: &Path) -> Result<(), EmbeddedError> {
         ),
         help: help.to_string(),
     })
+}
+
+/// Refuses a [`WalArchiving`] that cannot work: on Windows (E32), with a
+/// timeout under one second, or with a `server_settings` entry that names a
+/// setting it sets.
+fn check_wal_archiving(config: &EmbeddedConfig) -> Result<(), EmbeddedError> {
+    let Some(archiving) = &config.wal_archiving else {
+        return Ok(());
+    };
+    if cfg!(not(unix)) {
+        return Err(EmbeddedError::Config {
+            message: "WAL archiving runs on Linux and macOS only".to_string(),
+            help: "turn the backup module off on this system, and back up with `db_backup`"
+                .to_string(),
+        });
+    }
+    if archiving.timeout < Duration::from_secs(1) {
+        return Err(EmbeddedError::Config {
+            message: "`archive_timeout` is under one second".to_string(),
+            help: "set `archive_timeout` under [db_embedded_backup] to at least \"1s\"; \"60s\" \
+                   bounds what a lost volume loses to one minute"
+                .to_string(),
+        });
+    }
+    for entry in &config.server.other {
+        let name = entry
+            .split_once('=')
+            .map_or(entry.as_str(), |(n, _)| n)
+            .trim();
+        if ARCHIVE_SETTINGS.contains(&name) {
+            return Err(EmbeddedError::Config {
+                message: format!(
+                    "the server setting `{name}` is one WAL archiving sets, and it is on"
+                ),
+                help: "remove it from `server_settings`: the backup module archives WAL through \
+                       `basic_archive`; to run another archiver, turn the backup module off"
+                    .to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// The settings of [`WalArchiving`], and the spool, made with mode `0700`.
+fn archive_options(
+    dir: &Path,
+    archiving: &WalArchiving,
+) -> Result<Vec<(String, String)>, EmbeddedError> {
+    let spool = dir.join(WAL_SPOOL);
+    let text = spool.to_string_lossy().into_owned();
+    if text.contains(['\'', '\n', '\r', '\0']) {
+        return Err(EmbeddedError::Config {
+            message: format!("the WAL spool {text} has a quote, a line break or a NUL"),
+            help: "set `dir` under [db_embedded] to a path without them".to_string(),
+        });
+    }
+    std::fs::create_dir_all(&spool).map_err(|source| EmbeddedError::Io {
+        path: text.clone(),
+        source,
+        help: "set `dir` under [db_embedded] to a directory this process can write",
+    })?;
+    // The spool holds every row that changes: readable by its owner only.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&spool, std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(vec![
+        ("archive_mode".to_string(), "on".to_string()),
+        ("archive_library".to_string(), "basic_archive".to_string()),
+        ("basic_archive.archive_directory".to_string(), text),
+        (
+            "archive_timeout".to_string(),
+            format!("{}s", archiving.timeout.as_secs()),
+        ),
+    ])
+}
+
+/// Which cluster a directory holds, as `pg_controldata` reads it from
+/// `data/global/pg_control`. The store names a backup chain after it
+/// (`docs/embedded-postgres-operations.md` E10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClusterIdentity {
+    /// `Database system identifier`: `initdb` picks it, and a restore or
+    /// `pg_upgrade` gives a new cluster a new one.
+    pub system_identifier: u64,
+    /// `Latest checkpoint's TimeLineID`: 1 after `initdb`, one more after
+    /// each promotion or point-in-time recovery.
+    pub timeline: u32,
+    /// The major version: the first number of [`POSTGRES_VERSION`].
+    pub major: u32,
+}
+
+/// The [`ClusterIdentity`] of the cluster under `dir`, from the installed
+/// `pg_controldata`. It reads a running cluster too.
+///
+/// # Errors
+///
+/// [`EmbeddedError`], with a `help:` line, when `dir` holds no cluster or
+/// `pg_controldata` fails or prints no identifier.
+pub fn cluster_identity(dir: &Path) -> Result<ClusterIdentity, EmbeddedError> {
+    let binary = dir
+        .join("server")
+        .join(POSTGRES_VERSION)
+        .join("bin")
+        .join(format!("pg_controldata{}", std::env::consts::EXE_SUFFIX));
+    let mut command = Command::new(&binary);
+    // Labels in English, whatever the locale.
+    command
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .arg(dir.join("data"));
+    let out = command.output().map_err(|e| EmbeddedError::Server {
+        action: "read the cluster's identity",
+        message: format!("{}: {e}", binary.display()),
+        help: "start the application once on this `dir`, so the binaries are installed".to_string(),
+    })?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let field = |label: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(label))
+            .map(|rest| rest.trim_start_matches(':').trim().to_string())
+    };
+    let parsed = (|| {
+        Some(ClusterIdentity {
+            system_identifier: field("Database system identifier")?.parse().ok()?,
+            timeline: field("Latest checkpoint's TimeLineID")?.parse().ok()?,
+            major: POSTGRES_VERSION.split('.').next()?.parse().ok()?,
+        })
+    })();
+    match parsed {
+        Some(identity) if out.status.success() => Ok(identity),
+        _ => Err(EmbeddedError::Server {
+            action: "read the cluster's identity",
+            message: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            help: format!(
+                "pg_controldata could not read {}: start the application once on this `dir`",
+                dir.join("data").display()
+            ),
+        }),
+    }
 }
 
 /// The superuser's password, and where it came from.
@@ -2248,6 +2464,76 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("brocanth-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temporary directory");
         dir
+    }
+
+    #[test]
+    fn wal_archiving_sets_basic_archive_into_the_spool() {
+        let dir = temp("wal-spool");
+        let options = archive_options(&dir, &WalArchiving::default()).expect("the options");
+        let spool = dir.join(WAL_SPOOL);
+        assert_eq!(
+            options,
+            [
+                ("archive_mode".to_string(), "on".to_string()),
+                ("archive_library".to_string(), "basic_archive".to_string()),
+                (
+                    "basic_archive.archive_directory".to_string(),
+                    spool.display().to_string()
+                ),
+                ("archive_timeout".to_string(), "60s".to_string()),
+            ]
+        );
+        assert!(spool.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&spool).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wal_archiving_refuses_what_it_cannot_run() {
+        let mut config = EmbeddedConfig::new("tmp/postgres", "app");
+        assert!(check_wal_archiving(&config).is_ok(), "off checks nothing");
+        config.server.other = vec!["archive_command = 'cp %p /x/%f'".to_string()];
+        assert!(
+            check_wal_archiving(&config).is_ok(),
+            "an operator's own archiver stays possible without the module"
+        );
+        config.wal_archiving = Some(WalArchiving::default());
+        for entry in [
+            "archive_command = 'cp %p /x/%f'",
+            "archive_mode=off",
+            "archive_library = basic_archive",
+            "basic_archive.archive_directory = '/x'",
+            "archive_timeout = 5min",
+            "restore_command = 'cp /x/%f %p'",
+        ] {
+            config.server.other = vec![entry.to_string()];
+            let error = check_wal_archiving(&config).expect_err(entry).to_string();
+            assert!(error.contains("one WAL archiving sets"), "{entry}: {error}");
+            assert!(error.contains("\nhelp: "), "{entry}: {error}");
+        }
+        config.server.other = vec!["wal_compression = zstd".to_string()];
+        assert!(check_wal_archiving(&config).is_ok());
+        config.wal_archiving = Some(WalArchiving {
+            timeout: Duration::from_millis(500),
+        });
+        let error = check_wal_archiving(&config)
+            .expect_err("too short")
+            .to_string();
+        assert!(error.contains("under one second"), "{error}");
+    }
+
+    #[test]
+    fn a_directory_with_no_cluster_has_no_identity() {
+        let dir = temp("no-cluster");
+        let error = cluster_identity(&dir).expect_err("no binaries").to_string();
+        assert!(error.contains("read the cluster's identity"), "{error}");
+        assert!(error.contains("help: "), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

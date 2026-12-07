@@ -131,6 +131,7 @@ jobs:
       DB_CRATES: >-
         brocanth-admin-model brocanth-analytics brocanth-audit
         brocanth-auth brocanth-cache brocanth-cache-redis brocanth-db
+        brocanth-db-backup
         brocanth-filters brocanth-flags brocanth-jobs brocanth-middleware
         brocanth-migrate brocanth-model brocanth-oauth-client
         brocanth-pagination brocanth-policy brocanth-policy-macros

@@ -1,12 +1,12 @@
 # Embedded Postgres operations: PITR, replicas, major upgrades
 
 **Status:** accepted (2026-12-07): the owner took every recommendation in
-§12, including ADR 18. Phase 0 is done (§1.4). It answers the
-three items deferred in
+§12, including ADR 18. Phases 0 and 1 are built (§1.4, §3.9). It
+answers the three items deferred in
 [`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
 point-in-time recovery, replication and `pg_upgrade` in place.
-**Touches (when built):** `brocanth-db` (feature `embedded`, new feature
-`embedded-ops`), `brocanth-storage` (`NamedStore` gains a `Bucket`), two
+**Touches (when built):** `brocanth-db` (feature `embedded`), a new crate
+`brocanth-db-backup` (E34), `brocanth-storage` (`NamedStore` gains a `Bucket`), two
 new modules (`db-embedded-backup`, `db-embedded-replica`), the
 `db-embedded-prod` commands, `brocanth check --deploy`, the backoffice.
 **Needs:** an ADR (proposed ADR 18) that amends `PLAN.md` §12. §12 says
@@ -58,6 +58,10 @@ stores) and §13 (streaming).
 | E31 | Two modules: `db-embedded-backup` (requires `db-embedded-prod` and the `ObjectStore[backups]` binding) and `db-embedded-replica` (requires `db-embedded-backup`). `db_upgrade` is a command of `db-embedded-prod`. | Nothing ships unless asked (PLAN §8). An upgrade concerns every embedded production project, with or without backups. |
 | E32 | Unix only in v1 (Linux and macOS). Windows is refused at start with a `help:` line. | Production on Windows is untested (production §6). `restore_command` needs a copy command, and the shell differs. |
 | E33 | The module does not set `wal_recycle = off`. (Phase 0, 2026-12-07.) | Measured (§1.4): Postgres fills the rest of a switched segment with zeros, so an idle segment is about 1.2 KB after zstd with recycling on or off. Recycling saves a file creation per segment. |
+| E34 | The orchestration lives in a crate of its own, `brocanth-db-backup`, not behind a feature `embedded-ops` of `brocanth-db`. (Phase 1.) | `brocanth-storage` depends on `brocanth-db` (feature `index`), and Cargo refuses a cycle of packages even when one edge is optional. The new crate depends on both. `brocanth-db` keeps what the server needs: `WalArchiving`, the spool, `cluster_identity`. |
+| E35 | E11 compares the SHA-256 of the **plaintext**, stored as the metadata `plainsha256`, beside `sha256` of the stored bytes. (Phase 1.) | `age` picks a new file key at each encryption, so a retry of one file makes other ciphertext, and a ciphertext hash would call every retry a split brain. No `-` in the name: Azure takes a metadata name only as a C# identifier (`InvalidMetadata`), found on Azurite. |
+| E36 | The uploader reads the spool every second; no file-system watch. (Phase 1.) | One directory read a second costs nothing beside a 60 s RPO, and a watch needs one more dependency with a backend per system. |
+| E37 | A stored WAL object without `plainsha256` is written again (a plain put), with a log line. (Phase 1.) | `FsBucket` links the object, then writes its metadata: a crash between the two leaves an object with no hash. The layout is the archiver's alone, so the object is its own cut-short put. A halt would need a person for a crash that lost nothing. |
 
 ## 1. What exists today
 
@@ -241,10 +245,11 @@ without `backup.json` is deleted at the next run.
   `archive_library = basic_archive`,
   `basic_archive.archive_directory = <dir>/wal-spool`,
   `archive_timeout = <archive_timeout>`.
-- **The uploader** wakes on a file-system watch of the spool, and every
-  second as a fallback. It sends the oldest file first. A put that fails
-  waits with a backoff (1 s to 60 s) and tries again. The spool file goes
-  only after the put returns.
+- **The uploader** reads the spool every second (E36). It sends the
+  oldest file first (by name: a timeline's segments, its `.partial`, then
+  the next timeline's `.history`). A put that fails waits with a backoff
+  (1 s to 60 s) and tries again; the lag and the spool are still measured
+  each second. The spool file goes only after the put returns.
 - **The spool can grow** while the store is down. `spool_warn` (default
   2 GB) logs an error. The spool and `pg_wal` share the volume, so the
   operator sizes the volume for one day of WAL.
@@ -324,6 +329,77 @@ connects and runs `SELECT count(*) FROM pg_class` and, for each database,
 restored LSN, the time it took, and the size. It deletes the directory.
 It exits non-zero on any failure. A CI schedule runs it daily and
 alerts on a failure.
+
+### 3.9 Built: phase 1, WAL archiving (2026-12-07)
+
+What works now, as a library. The module, its plugin file and the
+`[db_embedded_backup]` section come in phase 4.
+
+- **The server** (`brocanth-db`, feature `embedded`):
+  `EmbeddedConfig::wal_archiving = Some(WalArchiving { timeout })` sets
+  `archive_mode`, `archive_library = basic_archive`,
+  `basic_archive.archive_directory = <dir>/wal-spool` (made `0700`) and
+  `archive_timeout` on the command line at each start. While it is on,
+  `server_settings` may not name those four, `archive_command` or
+  `restore_command`; a timeout under one second and Windows (E32) are
+  refused. Each refusal has a `help:` line. `EmbeddedPostgres::wal_spool`
+  and `cluster()` (`cluster_identity`: the system identifier and the
+  timeline from `pg_controldata`, run with `LC_ALL=C`) give the archiver
+  what it needs. `pg_controldata` joins the binaries a complete install
+  must hold.
+- **The archiver** (`brocanth-db-backup`): `Archiver::start(bucket,
+  config)` runs an `Uploader` on a thread of its own with its own
+  runtime, every second. Each file: read, zstd level 3, `age` to the
+  recipients (or zstd alone with `encryption = "none"`), a create-only put
+  of the bytes at `<prefix>/pg<major>-<system id>/wal/<name>.zst[.age]`
+  with `plainsha256` and `sha256` metadata, then the spool file goes. It
+  skips `basic_archive`'s `archtemp…` files (and deletes one older than an
+  hour) and names a stray file once in the log.
+- **Status, not readiness (E18):** `ArchiverStatus` holds the state
+  (running, halted, fenced, stopped), the timeline, the archived and
+  failure counts, the last file and error, the lag (the age of the
+  oldest spool file) and the spool's files and bytes: the values of the
+  §8.5 metrics. Nothing reads it for `/readyz`. The log gets one line
+  when puts start to fail, one when they work again, and an error each
+  minute past `max_archive_lag` or `spool_warn`, each with a `help:` line
+  that says the application keeps serving.
+- **The fence (E23):** every 30 s the uploader lists
+  `wal/<timeline + 1>` in its chain. A higher history file trips it once:
+  the uploader stops, the state is `Fenced`, and `ArchiverConfig::on_fence`
+  runs. Stopping the database and failing `/readyz` there is the plugin's
+  part (phases 4 and 7).
+- **Settings:** `BackupSettings::parse` takes the section's text values
+  (`store`, `prefix`, `archive_timeout`, `encryption`, `recipients`,
+  `max_archive_lag`, `spool_warn`) and refuses each bad one with its key
+  and a `help:` line: `age` with no recipient unless `encryption = "none"`
+  is typed, a recipient that is not an `age1…` key, a prefix that is not a
+  store path. The layering (file, environment, `--db_embedded_backup.<key>`
+  flags) is the generated config's, with the module in phase 4.
+- **Not yet:** `NamedStore::bucket` (phase 4; the archiver takes any
+  `Arc<dyn Bucket>`), the metrics exposition and the tab (phase 5), base
+  backups (phase 2).
+
+Tests. Each pull request: the settings, the codec round trips, the
+names and the layout (unit tests); the uploader over `FsBucket` with
+synthetic files (`tests/archiver.rs`: order, a failed put that keeps its
+file and every later one, an outage with the lag and spool reports and
+the drain after, a retry of the same file, other bytes under a stored name,
+an object with no hash, the fence, stray files, the thread's start and a
+prompt stop); the same scenarios over S3, GCS and Azure in the database
+job (`tests/clouds.rs`; the GCS emulator ignores `ifGenerationMatch`, so
+its run skips the two that need a refused second put). The
+`embedded-postgres` group (`tests/embedded.rs`, `mise run embedded`): a
+real production server archives a forced segment, whole and once; the
+archiver stops, the server closes another segment and restarts, and a new
+archiver sends the waiting file; a setting archiving owns is refused
+before anything starts.
+
+A manual run on a laptop (2026-12-07): a production server archiving to
+a disk store; a forced switch put the segment in the store once in 1.4 s.
+With the store's root unreadable, two more segments waited in the spool,
+the lag grew past a 3 s `max_archive_lag` with an error every 5 s, and
+`SELECT` through the application's pool kept answering. With the store
+back, the backlog drained in 2.7 s, one object per segment.
 
 ## 4. Replication
 
@@ -555,7 +631,9 @@ standby promotes in seconds: its RTO is the DNS or load balancer switch.
 |---|---|---|
 | Store down | Puts retry with backoff. The spool grows. An error each minute past `max_archive_lag` (15 min) and past `spool_warn` | WAL in the spool. RPO grows with the outage |
 | Volume full (spool, `pg_wal`) | Postgres stops with `PANIC` | the data on disk. Free space, start again; the spool resumes |
-| Crash during a WAL put | The spool file stays. The next start puts it again; create-only and the same hash give success (E11) | nothing lost |
+| Crash during a WAL put | The spool file stays. The next start puts it again; create-only and the same plaintext hash give success (E11, E35) | nothing lost |
+| Crash between a disk store's object and its metadata | The retry finds an object with no `plainsha256` and writes it again (E37) | nothing lost |
+| A stop while the store hangs | The put in flight is dropped; the stop does not wait for a backoff | the spool file, sent at the next start |
 | Crash during a base backup | The multipart put is aborted, or the store's lifecycle rule takes it. No `backup.json` | an incomplete `base/<id>/`, deleted at the next run |
 | `Exists` with another hash on a WAL put | The uploader stops with an error: two servers write one chain | the first writer's segment. The operator fences one server |
 | A higher timeline in the chain | The fence (E23): stop, `/readyz` fails with `fenced` | the data on disk, for a rebuild or an inspection |
@@ -620,8 +698,8 @@ flags only, as `superuser_password` has (production §8).
 
 ### 8.2 Library and generated code
 
-- `brocanth_db::embedded::ops` (feature `embedded-ops`, which pulls
-  `brocanth-storage` without features, `age` and `zstd`):
+- The crate `brocanth-db-backup` (E34: `brocanth-storage`, `age` and
+  `zstd`, and `brocanth-db` with `embedded`):
   `Archiver`, `BaseBackups`, `Chain` (list, plan a restore, plan
   retention, pure functions over a listing), `recover`, `verify`,
   `promote`, `upgrade`. Each blocks on its own runtime, as `backup` and
@@ -747,7 +825,7 @@ today. The AGENTS section says so.
 | Phase | Work | Gate | Hours |
 |---|---|---|---|
 | 0 (**built** 2026-12-07, §1.4) | Spikes on the real archive: the manifest in the stdout tar; `pg_verifybackup` on a decrypted `.tar.zst`; the size of an idle zstd segment with and without `wal_recycle = off`; data checksums after `postgresql_embedded`'s `initdb`; `pg_upgrade` over a socket with `PGPASSWORD` and `scram-sha-256`; the system identifier after `pg_upgrade`; the Linux archives hold the §1.3 binaries | a note per spike in this doc; each answer changes a decision or confirms it | 5-7 |
-| 1 | Archiver: settings on the command line, owned settings, the spool uploader, the layout, zstd, `age`, create-only with hash, the fence check, status | PR tests on `FsBucket` and the clouds; nightly: a real server archives and a restart resumes | 16-20 |
+| 1 (**built** 2026-12-07, §3.9) | Archiver: settings on the command line, owned settings, the spool uploader, the layout, zstd, `age`, create-only with hash, the fence check, status | PR tests on `FsBucket` and the clouds; nightly: a real server archives and a restart resumes | 16-20 |
 | 2 | Base backups: the streamed `pg_basebackup`, the WAL range wait, `backup.json`, the scheduler, retention, `db_backups` | nightly: a chain with two base backups and retention that drops the first | 12-16 |
 | 3 | Restore: `db_recover` (time, LSN, latest), the single-user password, the swap and its recovery; `db_backup_verify` | nightly: the PITR row test; a target past the end; a wrong identity | 16-20 |
 | 4 | Modules: `db-embedded-backup` manifest, settings, secrets, plugin file, commands, `NamedStore::bucket`, `check --deploy` rules, AGENTS text, `docs/modules/db-embedded-backup.md`, goldens | `mise run scaffold`, goldens, `docs_check`, the generated shape builds and its tests pass | 10-14 |

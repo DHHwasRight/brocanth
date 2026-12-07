@@ -30,6 +30,12 @@ test-group = "queue-postgres"
 filter = "package(brocanth-db) & binary(embedded)"
 test-group = "embedded-postgres"
 
+# The WAL archiving tests start a real embedded server too, from the same
+# archive (docs/embedded-postgres-operations.md §8.6).
+[[profile.default.overrides]]
+filter = "package(brocanth-db-backup) & binary(embedded)"
+test-group = "embedded-postgres"
+
 # CI: run every test, name each slow one, stop a test that hangs. The JUnit
 # file goes to target/nextest/ci/junit.xml.
 [profile.ci]

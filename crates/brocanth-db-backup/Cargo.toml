@@ -1,0 +1,60 @@
+[package]
+name = "brocanth-db-backup"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Backups of the embedded Postgres to an object store: WAL archived through basic_archive, compressed with zstd, encrypted with age, sent once without an overwrite."
+
+# A crate of its own, not a feature of `brocanth-db`: `brocanth-storage`
+# depends on `brocanth-db` (its `index` feature), so `brocanth-db` cannot
+# depend on `brocanth-storage` back. Cargo refuses the cycle even when one
+# side is optional (`docs/embedded-postgres-operations.md` E34).
+[dependencies]
+# The embedded server: `WalArchiving`, the spool, the cluster's identity.
+brocanth-db = { path = "../brocanth-db", default-features = false, features = ["embedded"] }
+# The store: `Bucket`, `FsBucket`, and the cloud buckets behind `s3`, `gcs`
+# and `azure`. The default `runtime` runs the disk calls on Tokio's
+# blocking pool.
+brocanth-storage = { workspace = true }
+# Encryption to X25519 recipients (E8). MIT OR Apache-2.0.
+age = "0.11"
+# Compression before encryption (E9). MIT; libzstd is BSD.
+zstd = "0.13"
+# The SHA-256 of each object, plaintext and ciphertext (E10, E11). The copy
+# `brocanth-db` and `brocanth-storage` take.
+sha2 = "0.11"
+# The uploader's own runtime, on a thread of its own, as `brocanth-db`
+# drives the server. `macros` for the `select!` that lets a stop end a
+# put in flight.
+tokio = { version = "1", features = ["rt", "time", "sync", "macros"] }
+thiserror = "2"
+# A put body the rare second put shares with no copy. The copy
+# `brocanth-storage` takes.
+bytes = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+# A real directory for the spool and the store.
+tempfile = "3"
+# A bucket that fails on demand, in tests/archiver.rs. The copy
+# `brocanth-storage` takes.
+async-trait = "0.1"
+# The real-server tests run statements on the embedded server.
+brocanth-db = { path = "../brocanth-db", features = ["embedded"] }
+# Make the GCS emulator's bucket and Azurite's container in
+# tests/clouds.rs, the second signed with the account key. Each is in the
+# lock already.
+reqwest = { version = "0.13", default-features = false }
+hmac = "0.13"
+base64 = "0.23"
+
+[features]
+# The cloud buckets, for an application and for tests/clouds.rs, which runs
+# with `BROCANTH_STORAGE_TEST_S3`, `_GCS` and `_AZURE`.
+s3 = ["brocanth-storage/s3"]
+gcs = ["brocanth-storage/gcs"]
+azure = ["brocanth-storage/azure"]
+
+[lints.rust]
+missing_docs = "warn"

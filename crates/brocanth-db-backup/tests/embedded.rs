@@ -1,0 +1,260 @@
+//! WAL archiving on a real embedded server: `basic_archive` into the
+//! spool, the archiver into an `FsBucket`, and a restart that resumes.
+//!
+//! Each test skips when the Postgres archive is not on the machine, unless
+//! `BROCANTH_EMBEDDED_TEST=1` lets it download it (`mise run embedded`).
+//! nextest runs this binary in the `embedded-postgres` group, one test at a
+//! time (`.config/nextest.toml`).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use brocanth_db::embedded::{
+    archive_on_machine, fetch_archive, EmbeddedConfig, EmbeddedPostgres, Mode, WalArchiving,
+    ARCHIVE_ENV, WAL_SPOOL,
+};
+use brocanth_db::{Db, DbConfig};
+use brocanth_db_backup::{
+    decode, sha256_hex, Archiver, ArchiverConfig, ArchiverState, Chain, Encryption, PLAIN_SHA256,
+};
+use brocanth_storage::{Bucket, FsBucket, ObjectPath};
+
+fn can_run(test: &str) -> bool {
+    if archive_on_machine() || std::env::var_os("BROCANTH_EMBEDDED_TEST").is_some() {
+        return true;
+    }
+    eprintln!(
+        "{test}: skipped, no Postgres archive on this machine\n\
+         help: set BROCANTH_EMBEDDED_TEST=1 to download it once (`mise run embedded`), \
+         or set {ARCHIVE_ENV} to the archive file"
+    );
+    false
+}
+
+/// `dir` with everything but `server/` removed: the binaries are extracted
+/// once per directory.
+fn fresh(name: &str) -> PathBuf {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            if entry.file_name() != "server" {
+                let path = entry.path();
+                let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
+            }
+        }
+    }
+    std::fs::create_dir_all(&dir).expect("the directory");
+    dir
+}
+
+/// A production server on `dir` with WAL archiving, from the archive file.
+fn production(dir: &Path) -> EmbeddedConfig {
+    let mut config = EmbeddedConfig::new(dir.join("pg"), "app");
+    config.mode = Mode::Production;
+    config.archive = Some(fetch_archive().unwrap_or_else(|e| panic!("{e}")));
+    config.app_role = Some("app".to_string());
+    config.wal_archiving = Some(WalArchiving::default());
+    config
+}
+
+/// The superuser's pool on the `postgres` database: `pg_switch_wal` needs
+/// it.
+async fn superuser(dir: &Path, server: &EmbeddedPostgres) -> Db {
+    let password = std::fs::read_to_string(dir.join("pg/password")).expect("the password");
+    let url = format!(
+        "postgres://postgres:{password}@localhost:{}/postgres",
+        server.port()
+    );
+    Db::connect(&DbConfig::new(url))
+        .await
+        .expect("the pool connects")
+}
+
+async fn text(db: &Db, sql: &str) -> String {
+    let (value,): (String,) = brocanth_db::sqlx::query_as(brocanth_db::sqlx::AssertSqlSafe(sql))
+        .fetch_one(db.pool())
+        .await
+        .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    value
+}
+
+/// Writes rows, then closes the current segment. Its name.
+async fn write_and_switch(db: &Db, rows: i32) -> String {
+    brocanth_db::sqlx::query("CREATE TABLE IF NOT EXISTS kept (n int)")
+        .execute(db.pool())
+        .await
+        .expect("create");
+    brocanth_db::sqlx::query("INSERT INTO kept SELECT generate_series(1, $1)")
+        .bind(rows)
+        .execute(db.pool())
+        .await
+        .expect("insert");
+    let segment = text(db, "SELECT pg_walfile_name(pg_current_wal_lsn())").await;
+    text(db, "SELECT pg_switch_wal()::text").await;
+    segment
+}
+
+fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn config(
+    spool: PathBuf,
+    chain: Chain,
+    timeline: u32,
+    key: &age::x25519::Identity,
+) -> ArchiverConfig {
+    let mut config = ArchiverConfig::new(
+        spool,
+        chain,
+        timeline,
+        Encryption::Age(vec![key.to_public()]),
+    );
+    config.poll = Duration::from_millis(50);
+    config
+}
+
+#[test]
+fn a_real_server_archives_each_segment_once_and_a_restart_resumes() {
+    if !can_run("a_real_server_archives_each_segment_once_and_a_restart_resumes") {
+        return;
+    }
+    let dir = fresh("wal-archiving");
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let store = Arc::new(FsBucket::open(dir.join("store")).expect("a store"));
+    let key = age::x25519::Identity::generate();
+    let config_pg = production(&dir);
+
+    let server = EmbeddedPostgres::start(&config_pg).expect("the server starts");
+    let spool = server.wal_spool();
+    assert_eq!(
+        spool,
+        std::fs::canonicalize(dir.join("pg"))
+            .unwrap()
+            .join(WAL_SPOOL)
+    );
+    let identity = server.cluster().expect("the identity");
+    assert_eq!(identity.major, 18);
+    assert_eq!(identity.timeline, 1);
+    let chain = Chain::new("app", &identity).expect("a chain");
+    let db = runtime.block_on(superuser(&dir, &server));
+    runtime.block_on(async {
+        assert_eq!(text(&db, "SHOW archive_mode").await, "on");
+        assert_eq!(text(&db, "SHOW archive_library").await, "basic_archive");
+        assert_eq!(text(&db, "SHOW archive_timeout").await, "1min");
+        assert_eq!(
+            text(&db, "SHOW basic_archive.archive_directory").await,
+            spool.display().to_string()
+        );
+        // initdb turned data checksums on (§1.4): pg_rewind needs them.
+        assert_eq!(text(&db, "SHOW data_checksums").await, "on");
+        assert_eq!(
+            text(
+                &db,
+                "SELECT system_identifier::text FROM pg_control_system()"
+            )
+            .await,
+            identity.system_identifier.to_string()
+        );
+    });
+
+    let archiver =
+        Archiver::start(store.clone(), config(spool.clone(), chain.clone(), 1, &key)).unwrap();
+    let first = runtime.block_on(write_and_switch(&db, 1000));
+    let object = |name: &str| {
+        ObjectPath::parse(&format!("{}{name}.zst.age", chain.wal_prefix())).expect("a path")
+    };
+    wait_for("the first segment in the store", || {
+        runtime.block_on(store.head(&object(&first))).is_ok()
+    });
+    wait_for("an empty spool", || archiver.status().spool_files == 0);
+    let status = archiver.status();
+    assert_eq!(status.state, ArchiverState::Running);
+    assert!(status.archived_total >= 1, "{status:?}");
+    assert_eq!(status.failures_total, 0, "{status:?}");
+    // The stored segment is the whole 16 MiB file, smaller after zstd (the
+    // first one holds initdb's WAL).
+    let stored = runtime.block_on(async {
+        let got = store.get(&object(&first), None).await.expect("stored");
+        let hash = got
+            .head
+            .metadata
+            .get(PLAIN_SHA256)
+            .cloned()
+            .expect("a hash");
+        (got.bytes().await.expect("bytes"), hash)
+    });
+    let plain = decode(&stored.0, true, std::slice::from_ref(&key)).expect("decode");
+    assert_eq!(plain.len(), 16 << 20);
+    assert_eq!(sha256_hex(&plain), stored.1);
+    assert!(stored.0.len() < plain.len() / 4, "{} bytes", stored.0.len());
+
+    // The archiver stops; the server goes on and closes another segment,
+    // which waits in the spool through a restart.
+    archiver.stop();
+    let pending = runtime.block_on(write_and_switch(&db, 1000));
+    wait_for("the second segment in the spool", || {
+        spool.join(&pending).is_file()
+    });
+    assert!(runtime.block_on(store.head(&object(&pending))).is_err());
+    runtime.block_on(db.close());
+    server.stop().expect("the server stops");
+
+    let server = EmbeddedPostgres::start(&config_pg).expect("it starts again");
+    assert_eq!(server.cluster().expect("the identity"), identity);
+    let archiver =
+        Archiver::start(store.clone(), config(spool.clone(), chain.clone(), 1, &key)).unwrap();
+    wait_for("the pending segment in the store", || {
+        runtime.block_on(store.head(&object(&pending))).is_ok()
+    });
+    wait_for("an empty spool", || archiver.status().spool_files == 0);
+    // Once each: one object per name, and the first one never rewritten.
+    let listed = runtime
+        .block_on(store.list(&chain.wal_prefix()))
+        .expect("a listing");
+    let names: Vec<&str> = listed.iter().map(|l| l.path.as_str()).collect();
+    assert_eq!(
+        names
+            .iter()
+            .filter(|n| n.ends_with(&format!("{first}.zst.age")))
+            .count(),
+        1
+    );
+    let again = runtime
+        .block_on(async {
+            store
+                .get(&object(&first), None)
+                .await
+                .unwrap()
+                .bytes()
+                .await
+        })
+        .unwrap();
+    assert_eq!(again, stored.0);
+    archiver.stop();
+    server.stop().expect("the server stops");
+}
+
+#[test]
+fn a_server_setting_that_archiving_owns_is_refused_at_start() {
+    if !can_run("a_server_setting_that_archiving_owns_is_refused_at_start") {
+        return;
+    }
+    let dir = fresh("wal-archiving-owned");
+    let mut config = production(&dir);
+    config.server.other = vec!["archive_command = 'cp %p /elsewhere/%f'".to_string()];
+    let error = EmbeddedPostgres::start(&config)
+        .expect_err("refused")
+        .to_string();
+    assert!(
+        error.contains("`archive_command` is one WAL archiving sets"),
+        "{error}"
+    );
+    assert!(error.contains("help: "), "{error}");
+    assert!(!dir.join("pg/data").exists(), "nothing started");
+}
