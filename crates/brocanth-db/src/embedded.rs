@@ -84,9 +84,10 @@ pub fn bundled() -> bool {
     BUNDLED.is_some()
 }
 
-/// The binaries a start, a backup and a restore run, and `pg_controldata`,
-/// which [`cluster_identity`] reads. A copy of `server/<version>/` without
-/// one of them is not installed.
+/// The binaries a start, a backup and a restore run, `pg_controldata`,
+/// which [`cluster_identity`] reads, and `pg_basebackup`, which a base
+/// backup runs through [`SuperuserClient`]. A copy of `server/<version>/`
+/// without one of them is not installed, and is extracted again.
 const REQUIRED_BINARIES: &[&str] = &[
     "postgres",
     "pg_ctl",
@@ -94,6 +95,7 @@ const REQUIRED_BINARIES: &[&str] = &[
     "pg_dump",
     "pg_restore",
     "pg_controldata",
+    "pg_basebackup",
 ];
 
 /// The directory under [`EmbeddedConfig::dir`] where `basic_archive` copies
@@ -735,6 +737,27 @@ impl EmbeddedPostgres {
     /// `.s.PGSQL.<port>`: no TCP port is open.
     pub fn port(&self) -> u16 {
         self.port
+    }
+
+    /// What a client binary of the installed server needs to connect to
+    /// this server as the superuser: `pg_basebackup` for a base backup
+    /// (`docs/embedded-postgres-operations.md` §3.3). `config` is the one
+    /// this server started with: it gives the password and the socket.
+    ///
+    /// # Errors
+    ///
+    /// [`EmbeddedError::Config`] when the superuser password cannot be
+    /// read, or the socket directory is not one the system can bind.
+    pub fn superuser_client(
+        &self,
+        config: &EmbeddedConfig,
+    ) -> Result<SuperuserClient, EmbeddedError> {
+        Ok(SuperuserClient {
+            dir: self.dir.clone(),
+            port: self.port,
+            password: superuser_password(&self.dir, config)?.value,
+            socket: socket_dir(config, &self.dir)?,
+        })
     }
 
     /// Releases this handle. The last handle on the directory, in every
@@ -2384,6 +2407,44 @@ fn admin_settings(dir: &Path, port: u16, password: &str, socket: Option<PathBuf>
         temporary: false,
         socket_dir: socket,
         ..settings_without_temp_dirs()
+    }
+}
+
+/// A client binary of the installed server, connected to one running
+/// server as the superuser: [`EmbeddedPostgres::superuser_client`].
+///
+/// The password goes in `PGPASSWORD`, never on the command line, where `ps`
+/// shows it. `Debug` leaves it out.
+#[derive(Clone)]
+pub struct SuperuserClient {
+    dir: PathBuf,
+    port: u16,
+    password: String,
+    socket: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for SuperuserClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SuperuserClient")
+            .field("dir", &self.dir)
+            .field("port", &self.port)
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SuperuserClient {
+    /// The binary `name` of `server/<version>/bin` (`pg_basebackup`, …),
+    /// with `--host`, `--port`, `--username` and `--no-password` set, and
+    /// the password in its environment. The caller adds its own arguments.
+    pub fn command(&self, name: &str) -> Command {
+        client(
+            &self.dir,
+            name,
+            self.port,
+            &self.password,
+            self.socket.as_deref(),
+        )
     }
 }
 
