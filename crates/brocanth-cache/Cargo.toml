@@ -40,7 +40,11 @@ chrono = { version = "0.4", default-features = false, features = [
 # `before_start`, where the core's lifecycle hook is synchronous and `migrate`
 # is not — the same manoeuvre `brocanth-jobs` makes. This crate spawns nothing
 # and starts no runtime of its own.
-tokio = { version = "1", default-features = false, features = ["rt", "time"], optional = true }
+#
+# `sync` is the route cache's single flight (`src/route.rs`, decision C4 in
+# `docs/cache.md`): requests that wait for one leader's page wait on a
+# `watch` channel, and the channel also wakes them when the leader goes away.
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"], optional = true }
 
 # `sqlx` is version 0.9, which is the version `sea-orm` 2.0.4 already resolves
 # to in this workspace and the version `brocanth-jobs` pins. An application

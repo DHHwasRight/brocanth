@@ -101,7 +101,12 @@ A response is stored only when every one of these is true:
   runtime after the response is final; a failed store is a later miss. At
   most 64 stores run at once (`max_pending_stores`); past that, a response
   is served and not stored.
-* **No single flight.** Concurrent misses on one path all run the handler.
+* **Single flight.** Concurrent misses on one key run the handler once
+  per process. The others wait, at most `single_flight_wait` (5 s by
+  default; `Duration::ZERO` turns it off), and get the leader's copy with
+  `brocanth-cache: hit`. When the copy is not written (a `private` page,
+  a cookie, an error), or the leader fails, or the wait runs out, each
+  waiter runs the handler itself (decision C4).
 
 ### Decision C1: the store commits after the response is final
 
@@ -301,6 +306,86 @@ a value that nothing legitimate sends.
 - *Add `DP-Target` to `Vary` only.* The final `Vary` of every page would
   name a header no hook declared as an input, and C2 stops the write:
   safe, but no page behind `DpSwap` would cache any more.
+
+### Decision C4: single flight in the process, not across processes
+
+*2026-12-26.*
+
+**The problem.** A cached page expires, or an invalidation drops it. Every
+request that misses before the store lands runs the handler: a thousand
+concurrent misses run the expensive page a thousand times, at the moment
+the cache stopped protecting what is behind it. `fetch` already has a
+single flight (its lease); the route cache had none.
+
+**The fix.** The lookup keeps a table of the keys whose handler runs now
+in this process. The key is the full key: path, query, host, `vary`
+headers and `Variance` inputs (C2), so two variants never share a flight.
+
+1. The first miss on a key leads. It runs the handler as before, and
+   holds its place in the request state.
+2. A later miss on the same key waits on the leader's channel, at most
+   `RouteCacheConfig::single_flight_wait` (5 s, the same as `fetch`'s
+   `wait_for`).
+3. In `after_dispatch`, when C1 and C2 let the copy be written, the
+   leader hands that copy to its waiters, then spawns the store as
+   before. Each waiter answers with it, as a hit does.
+4. In every other case the leader hands over nothing: the head was not
+   storable, the body was a stream or over the cap, a later hook said
+   `private` (CSRF) or a `Vary` that nobody declared, or the status
+   became an error. Its place drops and closes the channel, and each
+   waiter runs the handler itself, as a plain miss.
+
+**Why only the written copy is shared.** A waiter has the same key as the
+leader, and it passed the same lookup checks (a `GET`, no credentials
+unless `allow_authenticated`). A hit would serve it the stored page. So
+the copy that C1 and C2 let into the cache is exactly what the waiter may
+get, and nothing else is. A page for one visitor (`private`, a CSRF
+token, a cookie) never reaches a waiter. The tests prove it with the
+real CSRF hook.
+
+**Failure releases the waiters.** The leader's place is a value in the
+request state, and the flight ends when it drops: in `after_dispatch`,
+when a response hook gives up the copy, or when the request ends without
+either (a panic that unwinds, a client that hangs up, a cancelled task).
+The channel closes with it, so no waiter waits for a leader that is gone,
+and no entry stays in the table. A waiter whose wait runs out runs the
+handler: a cache is never the reason a request hangs.
+
+**The flight ends when the copy is shared, not when the store lands.** A
+miss in the short time before the store lands runs the handler again. A
+flight held open until the store lands would serve a copy for as long
+as a slow store hangs, past an invalidation that ran meanwhile.
+
+**Not across processes.** The route cache takes no lease through the
+cache backend. Reasons:
+
+- The per-process flight already bounds a stampede: with N instances, a
+  key runs its handler at most N times at once, not once per request. A
+  fixed fleet survives N runs.
+- A lease costs a write on every miss, on the request path, in the same
+  Postgres the handler is about to query. A waiter in another process
+  cannot be woken: it polls the cache (20 to 200 ms in `fetch`), and each
+  poll is one more read on that database.
+- A waiter in another process gets nothing when the leader's page is not
+  stored (`private`, an error). It waits out the lease or polls until the
+  leader releases it. A process that dies holds the lease until it
+  expires, and every miss on that key, in every instance, waits for it.
+- A handler whose work must run once across the fleet already has the
+  tool: `fetch`, around that work, inside the handler.
+
+**Rejected.**
+
+- *Share the leader's response whatever it is.* A `private` page holds a
+  visitor's token or data; a waiter must never get it (C1's bug again).
+- *Waiters wait, then read the cache.* The store is spawned and may not
+  have landed, so a waiter would miss and run the handler anyway; or it
+  polls. Handing the written copy over in memory costs nothing.
+- *Coalesce by path only.* Two variants of one path (a locale, a dp-swap
+  partial, a `vary` header) differ in their bytes. The flight uses the
+  full key.
+- *A wait without a bound.* A slow or stuck leader would hold every
+  waiter. The bound is a setting; when it runs out, the waiter runs the
+  handler.
 
 ## 3. Fragments
 

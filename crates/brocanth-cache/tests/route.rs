@@ -1178,3 +1178,225 @@ async fn rewriting_hooks_still_cache_and_input_hooks_split_the_entries() {
     }
     assert_eq!(handler.runs(), 4);
 }
+
+// ---------------------------------------------------------------------------
+// Single flight (docs/cache.md C4)
+// ---------------------------------------------------------------------------
+
+/// How many misses arrive at once in the single-flight tests.
+const CROWD: usize = 8;
+
+/// How long the first run of the handler takes, so the rest of the crowd
+/// arrives while it runs.
+const LEAD: Duration = Duration::from_millis(500);
+
+/// Like [`serve_reading`], for a handler that takes time: the first run
+/// waits `lead` before it answers. `respond` gets the run's number, from 1.
+async fn serve_slow<E, H: HookFamilies>(
+    app: &App<E, H>,
+    request: Request,
+    handler: &Handler,
+    lead: Duration,
+    respond: impl FnOnce(u32, &RequestState) -> Response,
+) -> Response {
+    let mut request = request;
+    let mut state = RequestState::new();
+    let outcome = match app.begin_async(&mut request, &mut state).await {
+        Begin::Dispatch => {
+            let run = {
+                let mut runs = handler.runs.lock().unwrap();
+                *runs += 1;
+                *runs
+            };
+            if run == 1 {
+                tokio::time::sleep(lead).await;
+            }
+            Ok(respond(run, &state))
+        }
+        Begin::Answered(outcome) => outcome,
+    };
+    app.finish(&mut request, &mut state, outcome)
+}
+
+/// Sends [`CROWD`] requests at once, each from its own task, and answers
+/// what each task returned: a response, or `None` for a task that panicked.
+async fn crowd<A>(
+    app: &Arc<A>,
+    handler: &Handler,
+    go: impl Fn(Arc<A>, Handler) -> tokio::task::JoinHandle<Response>,
+) -> Vec<Option<Response>> {
+    let tasks: Vec<_> = (0..CROWD)
+        .map(|_| go(app.clone(), handler.clone()))
+        .collect();
+    let mut out = Vec::new();
+    for task in tasks {
+        out.push(task.await.ok());
+    }
+    out
+}
+
+fn body(response: &Response) -> &str {
+    std::str::from_utf8(response.body().buffered().unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_misses_on_one_key_run_the_handler_once() {
+    let map = Arc::new(Map::default());
+    let app = Arc::new(app_with(&map, |c| c.rule(RouteRule::path("/", MINUTE))));
+    let handler = Handler::default();
+
+    let responses = crowd(&app, &handler, |app, handler| {
+        tokio::spawn(async move {
+            serve_slow(&*app, get("/"), &handler, LEAD, |run, _| {
+                page(&format!("run {run}"))
+            })
+            .await
+        })
+    })
+    .await;
+
+    assert_eq!(handler.runs(), 1, "a waiter ran the handler");
+    let mut misses = 0;
+    for response in responses.iter().map(|r| r.as_ref().expect("no panic")) {
+        assert_eq!(response.status(), http::StatusCode::OK);
+        assert_eq!(body(response), "run 1");
+        assert_eq!(response.headers()["content-type"], "text/html");
+        match status(response) {
+            Some("miss") => misses += 1,
+            other => assert_eq!(other, Some("hit")),
+        }
+    }
+    assert_eq!(misses, 1, "one leader; the rest got its copy");
+    stored(&map, 1).await;
+}
+
+/// Each visitor's form page holds that visitor's token. The leader's page
+/// says `private`, so it is never handed to a waiter: each waiter runs the
+/// handler and gets its own token.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_private_page_is_never_shared_between_waiters() {
+    let map = Arc::new(Map::default());
+    let app = Arc::new(csrf_app(&map));
+    let handler = Handler::default();
+
+    let responses = crowd(&app, &handler, |app, handler| {
+        tokio::spawn(async move {
+            serve_slow(&*app, get("/form"), &handler, LEAD, |_, state| {
+                form_page(state)
+            })
+            .await
+        })
+    })
+    .await;
+
+    assert_eq!(
+        handler.runs() as usize,
+        CROWD,
+        "a waiter got the leader's page"
+    );
+    let mut cookies = Vec::new();
+    let mut fields = Vec::new();
+    for response in responses.iter().map(|r| r.as_ref().expect("no panic")) {
+        assert_ne!(status(response), Some("hit"));
+        cookies.push(csrf_cookie(response));
+        fields.push(csrf_field(response));
+    }
+    cookies.sort();
+    cookies.dedup();
+    fields.sort();
+    fields.dedup();
+    assert_eq!(cookies.len(), CROWD, "two visitors share a CSRF cookie");
+    assert_eq!(fields.len(), CROWD, "two visitors share a token");
+    settle().await;
+    assert_eq!(map.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_leader_that_panics_releases_its_waiters() {
+    let map = Arc::new(Map::default());
+    let app = Arc::new(app_with(&map, |c| c.rule(RouteRule::path("/", MINUTE))));
+    let handler = Handler::default();
+
+    let started = std::time::Instant::now();
+    let responses = crowd(&app, &handler, |app, handler| {
+        tokio::spawn(async move {
+            serve_slow(&*app, get("/"), &handler, LEAD, |run, _| {
+                assert_ne!(run, 1, "the leader fails");
+                page("waiter")
+            })
+            .await
+        })
+    })
+    .await;
+
+    // The waiters did not sit out the five-second wait.
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert_eq!(responses.iter().filter(|r| r.is_none()).count(), 1);
+    assert!(handler.runs() >= 2, "no waiter ran the handler");
+    for response in responses.iter().flatten() {
+        assert_eq!(response.status(), http::StatusCode::OK);
+        assert_eq!(body(response), "waiter");
+    }
+
+    // No flight is left behind: the waiters' page is stored, and a later
+    // request is a hit.
+    stored(&map, 1).await;
+    let after = serve(&*app, get("/"), &handler, || page("later")).await;
+    assert_eq!(status(&after), Some("hit"));
+    assert_eq!(body(&after), "waiter");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiter_that_runs_out_of_time_runs_the_handler() {
+    let map = Arc::new(Map::default());
+    let app = Arc::new(app_with(&map, |c| {
+        c.rule(RouteRule::path("/", MINUTE))
+            .single_flight_wait(Duration::from_millis(50))
+    }));
+    let handler = Handler::default();
+
+    let responses = crowd(&app, &handler, |app, handler| {
+        tokio::spawn(async move {
+            serve_slow(&*app, get("/"), &handler, LEAD, |run, _| {
+                page(if run == 1 { "slow" } else { "waiter" })
+            })
+            .await
+        })
+    })
+    .await;
+
+    assert!(handler.runs() >= 2, "no waiter gave up");
+    let bodies: Vec<&str> = responses
+        .iter()
+        .map(|r| body(r.as_ref().expect("no panic")))
+        .collect();
+    assert_eq!(bodies.iter().filter(|b| **b == "slow").count(), 1);
+    assert_eq!(bodies.iter().filter(|b| **b == "waiter").count(), CROWD - 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_zero_wait_turns_single_flight_off() {
+    let map = Arc::new(Map::default());
+    let app = Arc::new(app_with(&map, |c| {
+        c.rule(RouteRule::path("/", MINUTE))
+            .single_flight_wait(Duration::ZERO)
+    }));
+    let handler = Handler::default();
+
+    let responses = crowd(&app, &handler, |app, handler| {
+        tokio::spawn(async move {
+            serve_slow(&*app, get("/"), &handler, LEAD, |run, _| {
+                page(&format!("run {run}"))
+            })
+            .await
+        })
+    })
+    .await;
+    assert!(handler.runs() >= 2, "a miss waited for the first one");
+    let first = responses
+        .iter()
+        .filter(|r| r.as_ref().is_some_and(|r| body(r) == "run 1"))
+        .count();
+    assert_eq!(first, 1, "the first run's page was shared");
+}

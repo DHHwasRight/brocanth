@@ -140,14 +140,25 @@
 //! once (see [`RouteCacheConfig::max_pending_stores`]); a response that finds
 //! them all busy is not stored.
 //!
-//! # What it does not do
+//! # Single flight
 //!
-//! No single flight: a thousand concurrent misses on one path run the handler
-//! a thousand times. A page that cannot survive that wants
-//! [`CacheExt::fetch`](crate::CacheExt::fetch) inside its handler.
+//! Concurrent misses on one key run the handler once in a process. The
+//! first miss leads: it runs the handler. A miss that finds a leader for its
+//! key waits, at most [`RouteCacheConfig::single_flight_wait`], and gets the
+//! leader's copy, as a hit would. The leader shares its copy only when the
+//! copy is written, so only a response that passed every rule above: a
+//! `private` page, a page with a cookie or an error is never shared. When
+//! the leader's response is not stored, or the leader fails, panics or is
+//! cancelled, or the wait runs out, each waiter runs the handler itself.
+//!
+//! The flight is per process. Each instance runs the handler at most once
+//! per key at a time; a page that must run once across the fleet wants
+//! [`CacheExt::fetch`](crate::CacheExt::fetch) inside its handler. See
+//! `docs/cache.md` §2, decision C4.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use brocanth::plugin_api::{Plugin, PluginError};
@@ -183,6 +194,10 @@ pub const DEFAULT_NAMESPACE: &str = "routes";
 /// How many stores may run at once by default. A store holds a copy of the
 /// response, so this bounds the memory a burst of misses can pin.
 pub const DEFAULT_MAX_PENDING_STORES: usize = 64;
+
+/// How long a miss waits for the leader on its key by default: five
+/// seconds, the same as [`FetchPolicy::wait_for`](crate::FetchPolicy).
+pub const DEFAULT_SINGLE_FLIGHT_WAIT: Duration = Duration::from_secs(5);
 
 /// The tag every stored response carries: `route:{path}`.
 ///
@@ -310,6 +325,7 @@ pub struct RouteCacheConfig {
     rules: Vec<RouteRule>,
     session_cookies: Option<Vec<String>>,
     max_pending_stores: usize,
+    single_flight_wait: Duration,
     request_order: Order,
     response_order: Order,
 }
@@ -324,6 +340,7 @@ impl RouteCacheConfig {
             rules: Vec::new(),
             session_cookies: None,
             max_pending_stores: DEFAULT_MAX_PENDING_STORES,
+            single_flight_wait: DEFAULT_SINGLE_FLIGHT_WAIT,
             request_order: Order::new(),
             response_order: Order::new(),
         }
@@ -359,6 +376,20 @@ impl RouteCacheConfig {
     #[must_use]
     pub fn max_pending_stores(mut self, max: usize) -> Self {
         self.max_pending_stores = max;
+        self
+    }
+
+    /// How long a miss waits for the request that already runs the handler
+    /// for its key (see [Single flight](self#single-flight)). When the wait
+    /// runs out, the miss runs the handler itself.
+    /// [`DEFAULT_SINGLE_FLIGHT_WAIT`] by default. `Duration::ZERO` turns
+    /// single flight off: every miss runs the handler.
+    ///
+    /// Set it a little above the slowest handler under a cached rule. A
+    /// shorter wait makes the waiters give up and run the handler anyway.
+    #[must_use]
+    pub fn single_flight_wait(mut self, wait: Duration) -> Self {
+        self.single_flight_wait = wait;
         self
     }
 
@@ -398,6 +429,8 @@ struct Inner {
     session_cookies: Option<Vec<String>>,
     max_pending_stores: usize,
     pending_stores: Arc<AtomicUsize>,
+    single_flight_wait: Duration,
+    flights: Arc<Flights>,
 }
 
 impl Plugin for RouteCache {
@@ -415,6 +448,8 @@ impl Plugin for RouteCache {
                 session_cookies: config.session_cookies,
                 max_pending_stores: config.max_pending_stores,
                 pending_stores: Arc::new(AtomicUsize::new(0)),
+                single_flight_wait: config.single_flight_wait,
+                flights: Arc::default(),
             }),
             request_order: config.request_order,
             response_order: config.response_order,
@@ -478,6 +513,90 @@ impl Drop for StoreSlot {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
     }
+}
+
+/// What a leader hands its waiters: `None` while it runs, then its copy in
+/// the stored form. A leader with nothing to share sends nothing, and the
+/// channel closes when it goes away.
+type Shared = Option<Arc<[u8]>>;
+
+/// The keys whose handler runs now in this process, each with the channel
+/// its waiters watch. Keyed by the full key text.
+#[derive(Default)]
+struct Flights(Mutex<HashMap<String, tokio::sync::watch::Receiver<Shared>>>);
+
+/// Where a miss stands in the flight for its key.
+enum Seat {
+    /// The first miss: it runs the handler.
+    Lead(Leader),
+    /// A later miss: it waits on the leader's channel.
+    Wait(tokio::sync::watch::Receiver<Shared>),
+}
+
+impl Flights {
+    fn join(self: &Arc<Self>, key: &str) -> Seat {
+        let mut map = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(rx) = map.get(key) {
+            return Seat::Wait(rx.clone());
+        }
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        map.insert(key.to_owned(), rx);
+        Seat::Lead(Leader {
+            flights: self.clone(),
+            key: key.to_owned(),
+            tx,
+        })
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.0.lock().map(|m| m.len()).unwrap_or(0)
+    }
+}
+
+/// The leader's place in a flight, kept in the request state. Dropping it,
+/// on any path (a response not stored, an error, a panic that unwinds, a
+/// cancelled request), removes the flight and closes the channel, so no
+/// waiter waits for a leader that is gone.
+struct Leader {
+    flights: Arc<Flights>,
+    key: String,
+    tx: tokio::sync::watch::Sender<Shared>,
+}
+
+impl Leader {
+    /// Hands the copy to the waiters, and ends the flight.
+    fn share(self, value: Arc<[u8]>) {
+        self.tx.send_replace(Some(value));
+    }
+}
+
+impl Drop for Leader {
+    fn drop(&mut self) {
+        let mut map = self
+            .flights
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Only this leader's own flight: a later leader on the same key has
+        // its own channel.
+        if map
+            .get(&self.key)
+            .is_some_and(|rx| rx.same_channel(&self.tx.subscribe()))
+        {
+            map.remove(&self.key);
+        }
+    }
+}
+
+/// Ends this request's part in a store: nothing is copied, and the waiters
+/// of a leader run the handler themselves.
+fn give_up(state: &mut RequestState) {
+    state.take::<Pending>();
+    state.take::<Leader>();
 }
 
 impl Inner {
@@ -662,6 +781,30 @@ impl AsyncRequestHook for Lookup {
                 return Ok(Flow::respond(response));
             }
 
+            // Single flight: the first miss on the key leads, a later one
+            // waits for the leader's copy. A waiter that gets none runs the
+            // handler as a plain miss.
+            if !inner.single_flight_wait.is_zero() {
+                match inner.flights.join(key.as_str()) {
+                    Seat::Lead(leader) => {
+                        state.insert(leader);
+                    }
+                    Seat::Wait(mut rx) => {
+                        let shared = tokio::time::timeout(
+                            inner.single_flight_wait,
+                            rx.wait_for(Option::is_some),
+                        )
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .and_then(|value| value.clone());
+                        if let Some(response) = shared.as_deref().and_then(decode) {
+                            return Ok(Flow::respond(response));
+                        }
+                    }
+                }
+            }
+
             let mut tags = rule.tags.clone();
             if let Ok(tag) = path_tag(request.uri().path()) {
                 tags.push(tag);
@@ -683,6 +826,9 @@ impl AsyncRequestHook for Lookup {
     /// only, or that it varies on a header the key does not hold (see
     /// [Order](self#order)).
     fn after_dispatch(&self, _request: &Request, response: &Response, state: &mut RequestState) {
+        // Taken on every path: a leader that returns before `share` drops
+        // here, and its waiters run the handler themselves.
+        let leader = state.take::<Leader>();
         let Some(Pending {
             key,
             ttl,
@@ -700,6 +846,14 @@ impl AsyncRequestHook for Lookup {
             Variance::of(state),
         ) {
             return;
+        }
+        // The copy passed every rule a stored page passes, so the waiters
+        // get what a hit would give them, and nothing more (decision C4).
+        let value: Arc<[u8]> = value.into();
+        if let Some(leader) = leader {
+            // The flight ends here, not when the store lands: a store that
+            // hangs must not keep serving this copy past an invalidation.
+            leader.share(value.clone());
         }
         let inner = &self.0;
         let Ok(runtime) = tokio::runtime::Handle::try_current() else {
@@ -834,7 +988,7 @@ impl ResponseHook for Store {
             .get::<Pending>()
             .is_some_and(|pending| storable(head, &pending.keyed));
         if body.is_streaming() || !head_ok {
-            state.take::<Pending>();
+            give_up(state);
             return Ok(());
         }
         if let Some(pending) = state.get_mut::<Pending>() {
@@ -860,7 +1014,7 @@ impl ResponseHook for Store {
         }
         let value = encode(&head.headers, body);
         if value.len() > self.0.cache.max_value_bytes() {
-            state.take::<Pending>();
+            give_up(state);
             return Ok(());
         }
         if let Some(pending) = state.get_mut::<Pending>() {
@@ -1033,7 +1187,42 @@ mod tests {
             session_cookies,
             max_pending_stores: 2,
             pending_stores: Arc::new(AtomicUsize::new(0)),
+            single_flight_wait: DEFAULT_SINGLE_FLIGHT_WAIT,
+            flights: Arc::default(),
         }
+    }
+
+    #[test]
+    fn a_leader_that_goes_away_ends_its_flight_and_closes_the_channel() {
+        let flights = Arc::new(Flights::default());
+        let Seat::Lead(leader) = flights.join("k") else {
+            panic!("the first miss leads");
+        };
+        let Seat::Wait(rx) = flights.join("k") else {
+            panic!("a second miss waits");
+        };
+        assert!(matches!(flights.join("other"), Seat::Lead(_)));
+        drop(leader);
+        assert_eq!(flights.len(), 0, "no flight is left behind");
+        assert!(rx.has_changed().is_err(), "the waiter sees the leader gone");
+        assert!(
+            matches!(flights.join("k"), Seat::Lead(_)),
+            "the next miss leads"
+        );
+    }
+
+    #[test]
+    fn a_shared_copy_reaches_a_waiter_after_the_leader_is_gone() {
+        let flights = Arc::new(Flights::default());
+        let Seat::Lead(leader) = flights.join("k") else {
+            panic!("the first miss leads");
+        };
+        let Seat::Wait(rx) = flights.join("k") else {
+            panic!("a second miss waits");
+        };
+        leader.share(Arc::from(&b"copy"[..]));
+        assert_eq!(flights.len(), 0);
+        assert_eq!(rx.borrow().as_deref(), Some(&b"copy"[..]));
     }
 
     #[test]
