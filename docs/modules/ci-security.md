@@ -74,6 +74,8 @@ that installs a tool is code that runs with the repository's token.
   only after the check passes. A wrong hash stops the job before `tar`
   runs. To bump: change both variables, and take the hash from the
   release's `.sha256` file, not from your own download.
+- Each action is pinned by commit SHA, with its release in a comment. A
+  tag can move; a commit cannot.
 
 **Licenses are checked, except the project's own.** Every crate in the
 tree must declare a license on the allow-list in `deny.toml`: Apache-2.0,
@@ -118,6 +120,14 @@ same advisory database, so an advisory you accept goes in `ignore` in
 ## Settings
 
 None. The policy is `deny.toml`, and the schedule is in the workflow.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done ci-security@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: security.yml pins each action by commit SHA, so a moved tag changes nothing.
+<!-- end generated: upgrading -->
 
 ## Read more
 

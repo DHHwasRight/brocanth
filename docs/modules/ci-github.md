@@ -47,9 +47,23 @@ Files:
   a change that no migration holds. With [`static`](static.md), the
   export as an artifact. With [`docker`](docker.md), an image job.
 
+Each action is pinned by commit SHA, with its release in a comment
+(`actions/checkout@<sha> # v4.4.0`), and the Postgres service by digest
+(`postgres:16.16@sha256:<digest>`). Reason: a tag can move, a commit or a
+digest cannot. To bump one, change the pin and its comment together, from
+the action's release page or the image's index digest in the registry.
+
 ## Settings
 
 None.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done ci-github@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: ci.yml pins each action by commit SHA and the Postgres service by digest, so a moved tag changes nothing.
+<!-- end generated: upgrading -->
 
 ## Read more
 

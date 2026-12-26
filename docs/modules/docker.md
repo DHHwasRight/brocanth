@@ -65,6 +65,28 @@ runner that starts empty compiles every dependency on each build; only a
 project built from a local checkout pays that. See
 [docs/backoffice.md](../backoffice.md) §8.9.11, item 14.
 
+## Pinned downloads
+
+Every image the Dockerfile pulls is pinned as `image:tag@sha256:<digest>`:
+the frontend (`# syntax=`), the Rust image of the builder and the Debian
+image of the runtime. The digest is the registry's digest of the
+multi-platform index. Docker checks each pull against it and fails the
+build on any other image. The tag tells a reader which release it is.
+cargo-chef is built with `cargo install cargo-chef --version <v> --locked`.
+Cargo checks each crate against the crates.io index checksum, so the
+version is the whole pin.
+
+Reason: a tag can move. Without a digest, the same Dockerfile builds on
+whatever the registry serves that day.
+
+The Rust tag is the toolchain of `rust-toolchain.toml`. A test fails when
+`brocanth_scaffold::RUST_VERSION` and the image disagree. The images are
+not a build `ARG`: `--build-arg` would swap one without a check. To bump
+an image, change its tag and its digest together, in
+`crates/brocanth-cli/src/modules/docker.rs`. Take the digest from the
+registry (`docker buildx imagetools inspect <image>:<tag>`) and confirm it
+a second way. Never take it from a local pull alone.
+
 ## With `db-embedded-prod`
 
 The image carries Postgres, and the data lives on a volume:
@@ -87,8 +109,9 @@ None.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done docker@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done docker@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: the Dockerfile pins each image as `tag@sha256:…` and cargo-chef with `--version`, so a build pulls only what was checked.
 - **Revision 2**: the generated text names the commands in kebab-case: the volume comment says `db-backup`.
 <!-- end generated: upgrading -->
 

@@ -2007,10 +2007,11 @@ mod tests {
 
     /// The contract of `docs/module-versions.md` §8: an old golden,
     /// upgraded with `--apply`, equals a fresh generation of its modules,
-    /// byte for byte, `brocanth.lock` included. `default` and `db` are from
-    /// `ddf45a7a`, before the lock (the adoption path); `everything` is
-    /// from `8dc37e6f`, with a lock, and two module files and `AGENTS.md`
-    /// that later commits changed (MV33).
+    /// byte for byte, `brocanth.lock` included. `db` is from `ddf45a7a`,
+    /// before the lock (the adoption path); `everything` is from
+    /// `8dc37e6f`, with a lock, and two module files and `AGENTS.md` that
+    /// later commits changed (MV33); `default` is from `f1d99a00`, with a
+    /// lock, and the Dockerfile and ci.yml that the pins changed (MV48).
     fn upgrades_to_a_fresh_generation_byte_for_byte(name: &str) {
         {
             let root = fixture(name);
@@ -2049,7 +2050,7 @@ mod tests {
     }
 
     #[test]
-    fn the_default_golden_of_ddf45a7a_upgrades_to_a_fresh_generation() {
+    fn the_default_golden_of_f1d99a00_upgrades_to_a_fresh_generation() {
         upgrades_to_a_fresh_generation_byte_for_byte("default");
     }
 
