@@ -16,6 +16,9 @@
 //!   5xx, from a page or from a hook. The [`Errors`] plugin publishes
 //!   [`Reporters`] in the services; a plugin adds its reporter in
 //!   `after_config`.
+//! - With `tracking`: [`tracking::Tracker`], a reporter that sends each
+//!   5xx and panic to Sentry or GlitchTip, and [`tracking::ErrorTracking`],
+//!   the plugin that adds it.
 //!
 //! The error pages themselves, `not-found.rsx` and `error.rsx`, are the
 //! project's templates. `brocanth_pages::pages!("src/pages", errors)` finds
@@ -29,7 +32,12 @@ mod plugin;
 #[cfg(feature = "runtime")]
 pub use page::{accepts_html, development_page, plain_page, reason, Caught};
 #[cfg(feature = "runtime")]
-pub use plugin::{Errors, ErrorsConfig, Origin, Report, Reporter, Reporters};
+pub use plugin::{Errors, ErrorsConfig, Origin, Report, Reporter, Reporters, REQUEST_ID_HEADER};
+
+#[cfg(feature = "tracking")]
+pub mod tracking;
+#[cfg(feature = "tracking")]
+pub use tracking::{ErrorTracking, Tracker, TrackingConfig};
 
 #[cfg(feature = "scaffold")]
 pub mod scaffold;

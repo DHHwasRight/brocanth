@@ -36,7 +36,8 @@ debug-reload = { revision = 1, fingerprint = "561aaa2aa4900a02" }
 debug-toolbar = { revision = 1, fingerprint = "8417abfddc87d5e0" }
 docker = { revision = 2, fingerprint = "c8562d20a5ec435d" }
 docker-kubernetes = { revision = 1, fingerprint = "db253296a77e9420" }
-errors = { revision = 1, fingerprint = "bdd073081c68b519" }
+errors = { revision = 2, fingerprint = "f7038ddbdc384626" }
+errors-tracking = { revision = 1, fingerprint = "0c07d96c0c0b927d" }
 feed = { revision = 1, fingerprint = "99a532d02de17065" }
 filters = { revision = 1, fingerprint = "d9922061acffd9b5" }
 flags = { revision = 1, fingerprint = "cbdeedfdf80876de" }

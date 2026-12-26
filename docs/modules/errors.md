@@ -77,12 +77,19 @@ it off in `src/modules/errors.rs`.
 A panic in a request hook, the chain or a page reaches this module too.
 The generated `handle` catches it (PLAN.md ADR 8) and calls
 `pages::panicked` with a context from `plugins::errors::panic_context`:
-the verb, the path, the `accept` header and the application's providers.
-The answer is the nearest `error.rsx` with a 500, the development page in
-a debug build, or the plain 500 for a client that does not read HTML. The
-reporters hear `Origin::Panic` with the panic message and the path; the
-`method` field is empty. Without this module a panic answers a plain
-`Internal Server Error`, as before.
+the verb, the path, the `accept` and `x-request-id` headers and the
+application's providers. The answer is the nearest `error.rsx` with a
+500, the development page in a debug build, or the plain 500 for a client
+that does not read HTML. The reporters hear `Origin::Panic` with the
+panic message, the method, the path, the route and the request id.
+Without this module a panic answers a plain `Internal Server Error`, as
+before.
+
+A report carries the route pattern the path matches (`/users/{id}`),
+found in the page table, which `report` builds once at the first failure.
+It carries the request id from `x-request-id`, which
+[`observability`](observability.md) sets. A tracker sends the route and
+never the path: see [`errors-tracking`](errors-tracking.md).
 
 With [`i18n-routing`](i18n-routing.md), its tests ask under `/en`, which
 the redirect leaves alone.
@@ -102,9 +109,12 @@ production file cannot leak a stack of internals.
 **Decision: the development page is outside the layouts.** The layout can
 be what failed.
 
-**Decision (2026-11-24): a panic renders the 500 page with no request
-state, and the reporters hear the panic message and the path only, as
-`Origin::Panic`.** Reason: a panic can stop a hook halfway through a write
+**Decision (2026-11-24, amended 2026-12-26): a panic renders the 500
+page with no request state, and the reporters hear the panic message and
+what the request line and its headers said, as `Origin::Panic`.** The
+amendment adds the method, the route and the request id: all three come
+from the request line, the page table and a header no hook writes, as the
+`accept` header did. Reason: a panic can stop a hook halfway through a write
 to the request state. Handing the panic to the page's error path would let
 an error page, a layout or a provider read that half-written state, which
 is what the panic net refuses to do (PLAN.md ADR 8). So the page context
@@ -112,6 +122,14 @@ holds no state and no provider built from it: a layout that reads the
 session sees none. The generated tests put a panicking page in the table
 and check the 500 page, the report, and that no other request header
 reaches the page.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done errors@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: a report carries the route pattern and the request id, and a panic's report the method.
+<!-- end generated: upgrading -->
 
 ## Read more
 

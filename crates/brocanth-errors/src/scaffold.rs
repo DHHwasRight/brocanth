@@ -16,7 +16,7 @@
 use brocanth_scaffold::snippet::{configurable_hooking, Hooking};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Hook, Manifest, Module, Project, Scaffold, Setting,
-    Slot,
+    Slot, Upgrade,
 };
 
 /// HTML error pages, a development page with the cause, and reporters.
@@ -28,6 +28,18 @@ impl Module for ErrorPages {
             "errors",
             "HTML 404 and 500 pages in your layouts, the cause in a debug build, a reporter hook",
         )
+        // 2: a report carries the route pattern, the request id and, for a
+        // panic, the method; it is built with `Report::new`.
+        .revision(2)
+        // No manual step: an unedited `src/plugins/errors/mod.rs` is
+        // rewritten by `brocanth upgrade`, and an edited one gets its diff.
+        // Code of the project's own that builds a `Report` literal is a
+        // compile error (`Report` is `#[non_exhaustive]`): an API change,
+        // which docs/module-versions.md leaves to the changelog.
+        .upgrade(Upgrade::to(
+            2,
+            "a report carries the route pattern and the request id, and a panic's report the method",
+        ))
         .contributes::<AgentsSection>(
             Contribution::new("errors", "how an error page is shown and reported"),
             true,
@@ -141,8 +153,11 @@ const PLUGIN_RS: &str = r#"//! Written by `brocanth`. What a failure becomes.
 //! A panic reaches [`caught_panic`] through `pages::panicked`, which
 //! `src/app.rs` calls with a context from [`panic_context`]: no request
 //! state, because the panic may have left it half-written.
+//!
+//! A reporter hears the method, the path, the route pattern and the
+//! request id. Never the query, a cookie or another header.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use brocanth::plugin_context::Context;
 use brocanth::plugin_hooks::Request;
@@ -191,8 +206,7 @@ pub fn caught(
     failed: Option<ErrorPage>,
 ) -> Result<Response, Error> {
     if error.status >= 500 {
-        let method = ctx.verb.to_string();
-        report(ctx, error.status, &error.message, &method, Origin::Page);
+        report(ctx, error.status, &error.message, Origin::Page);
     }
     if plain(ctx, &error) {
         return Err(error);
@@ -204,32 +218,34 @@ pub fn caught(
     Ok(shown(ctx, error, not_found, failed))
 }
 
-/// The context the page for a panic gets: the verb, the path and the
-/// `accept` header of the request, and the providers of the application.
+/// The context the page for a panic gets: the verb, the path, the
+/// `accept` and `x-request-id` headers of the request, and the providers
+/// of the application.
 ///
 /// Not the request state, and not a provider built from it. A panic can
 /// stop a hook halfway through a write, and a page that read that state
 /// would read something no hook finished (PLAN.md ADR 8).
 pub fn panic_context(request: &Request, plugins: Context<crate::plugins::Installed>) -> Ctx {
     let verb = Verb::from_http(request.method()).unwrap_or(Verb::Get);
-    let accept = request
-        .headers()
-        .get("accept")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| vec![("accept".to_string(), value.to_string())])
-        .unwrap_or_default();
+    let kept = ["accept", brocanth_errors::REQUEST_ID_HEADER]
+        .into_iter()
+        .filter_map(|name| {
+            let value = request.headers().get(name)?.to_str().ok()?;
+            Some((name.to_string(), value.to_string()))
+        })
+        .collect();
     Ctx::new(verb, request.uri().path(), Params::empty())
         .with_plugins(plugins)
-        .sent("", Vec::new(), accept)
+        .sent("", Vec::new(), kept)
 }
 
 /// What a panic becomes: the nearest `error.rsx` with a 500.
 ///
-/// The reporters hear the panic message and the path, with
-/// `Origin::Panic` and no method. A client that does not read HTML gets the
-/// plain 500. `src/app.rs` has logged the panic already.
+/// The reporters hear the panic message with `Origin::Panic`, and what
+/// the request line said. A client that does not read HTML gets the plain
+/// 500. `src/app.rs` has logged the panic already.
 pub fn caught_panic(ctx: &mut Ctx, message: &str, failed: Option<ErrorPage>) -> Response {
-    report(ctx, 500, message, "", Origin::Panic);
+    report(ctx, 500, message, Origin::Panic);
     let error = Error::new(500, message);
     if plain(ctx, &error) {
         return Response::new(500, "Internal Server Error");
@@ -237,17 +253,33 @@ pub fn caught_panic(ctx: &mut Ctx, message: &str, failed: Option<ErrorPage>) -> 
     shown(ctx, error, None, failed)
 }
 
-/// Tells every reporter about a 5xx.
-fn report(ctx: &Ctx, status: u16, message: &str, method: &str, origin: Origin) {
+/// Tells every reporter about a 5xx: the method, the path, the route
+/// pattern and the request id, and no other part of the request.
+fn report(ctx: &Ctx, status: u16, message: &str, origin: Origin) {
     if let Some(reporters) = ctx.provided::<Reporters, _>() {
-        reporters.report(&Report {
-            status,
-            message,
-            method,
-            path: &ctx.path,
-            origin,
-        });
+        let method = ctx.verb.to_string();
+        let request_id = ctx.header(brocanth_errors::REQUEST_ID_HEADER).unwrap_or("");
+        reporters.report(
+            &Report::new(status, message, origin)
+                .method(&method)
+                .path(&ctx.path)
+                .route(route(&ctx.path))
+                .request_id(request_id),
+        );
     }
+}
+
+/// The route pattern of the page table that `path` matches: `/users/{id}`
+/// for `/users/7`. Empty when none does. A tracker groups by it and sends
+/// it in place of the path, which holds ids. The table is built once, at
+/// the first failure.
+fn route(path: &str) -> &'static str {
+    static TABLE: OnceLock<Option<brocanth::routing::Router<Handler>>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| crate::pages::router().ok())
+        .as_ref()
+        .and_then(|table| table.at(path))
+        .map_or("", |found| found.template())
 }
 
 /// Whether the failure keeps the plain answer: an error that names its own
@@ -353,7 +385,10 @@ mod tests {
     impl Reporter for Heard {
         fn report(&self, report: &Report<'_>) {
             if let Ok(mut heard) = self.0.lock() {
-                heard.push(format!("{} {}", report.status, report.path));
+                heard.push(format!(
+                    "{} {} {} {} [{}]",
+                    report.status, report.method, report.path, report.route, report.request_id
+                ));
             }
         }
     }
@@ -367,11 +402,17 @@ mod tests {
         reporters.add(Heard(Arc::clone(&heard)));
 
         // `/users/{id}` parses its parameter, so this fails with a 500. The
-        // reporter hears the path the page answered.
-        let request = Request::new(Verb::Get, BROKEN).with_header("accept", "text/html");
+        // reporter hears the path the page answered, the route it matched
+        // and the request id.
+        let request = Request::new(Verb::Get, BROKEN)
+            .with_header("accept", "text/html")
+            .with_header("x-request-id", "req-7");
         let response = crate::app::handle(&app, request).await;
         assert_eq!(response.status, 500);
-        assert_eq!(*heard.lock().expect("lock"), ["500 /users/x"]);
+        assert_eq!(
+            *heard.lock().expect("lock"),
+            ["500 GET /users/x /users/{id} [req-7]"]
+        );
         let cause = "invalid digit found in string";
         assert_eq!(
             body(&response).contains(cause),
@@ -403,8 +444,13 @@ mod tests {
         fn report(&self, report: &Report<'_>) {
             if let Ok(mut heard) = self.0.lock() {
                 heard.push(format!(
-                    "{:?} {} [{}] {}: {}",
-                    report.origin, report.status, report.method, report.path, report.message
+                    "{:?} {} {} {} [{}]: {}",
+                    report.origin,
+                    report.status,
+                    report.method,
+                    report.path,
+                    report.request_id,
+                    report.message
                 ));
             }
         }
@@ -420,6 +466,7 @@ mod tests {
 
         let request = Request::new(Verb::Get, PANICS)
             .with_header("accept", "text/html")
+            .with_header("x-request-id", "req-9")
             .with_header("x-trace", "a-value-the-page-never-reads");
         let response = crate::app::handle(&app, request).await;
         assert_eq!(response.status, 500);
@@ -431,11 +478,12 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("Internal Server Error"), "{html}");
-        // The message and the path, and no method: the panic may have left
-        // the request half-written, so nothing else is read.
+        // The message, and what the request line and the request id said:
+        // the panic may have left the request state half-written, so
+        // nothing is read from it.
         assert_eq!(
             *heard.lock().expect("lock"),
-            ["Panic 500 [] /boom: the page broke"]
+            ["Panic 500 GET /boom [req-9]: the page broke"]
         );
         // The page gets the path and the `accept` header, and no other
         // header: a debug build lists what it was given.
@@ -530,3 +578,241 @@ const AGENTS_RSX: &str = "\n\
     The nearest file wins. The components are `NotFound` and `ErrorPage`,\n\
     and each may declare `caught: &Caught`. After you add one where there\n\
     was none, run `touch src/pages/mod.rs`.\n";
+
+/// `errors-tracking`: every 5xx and every panic, sent to Sentry or
+/// GlitchTip. A child of `errors`, off until ticked: it is a reporter on
+/// the `errors` plugin's list.
+pub struct Tracking;
+
+impl Module for Tracking {
+    fn manifest(&self) -> Manifest {
+        Manifest::new(
+            "errors-tracking",
+            "every 5xx and panic sent to Sentry or GlitchTip with its route and request id; off without a DSN",
+        )
+        .category(Category::Enhancer)
+        .category(Category::External)
+        .part_of_but_off("errors")
+        .because("it is a reporter on the list the `errors` plugin publishes; without it nothing hears a 5xx")
+        .after("errors")
+        .asked_in("operations", "Send failures to Sentry or GlitchTip")
+        .recommends(
+            "observability",
+            "without it a request has no `x-request-id`, so an event cannot be found in the logs",
+        )
+        .adapts_to(
+            "i18n-routing",
+            "its test asks for paths under the `/en` segment, which the redirect leaves alone",
+        )
+        .contributes::<AgentsSection>(
+            Contribution::new("errors-tracking", "what an event holds and what it never holds"),
+            true,
+        )
+        .krate(
+            Dep::brocanth("brocanth-errors")
+                .feature("tracking")
+                .feature_with("config", "config"),
+        )
+        // The fake endpoint the generated test posts to.
+        .krate(Dep::brocanth("brocanth-errors").feature("testing").for_dev())
+    }
+
+    fn contribute(&self, project: &Project, s: &mut Scaffold) {
+        s.file("src/plugins/error_tracking/mod.rs", tracking_rs(project));
+        s.at(Slot::PluginsMod).line("pub mod error_tracking;");
+        brocanth_scaffold::snippet::configurable(
+            s,
+            project,
+            "error_tracking",
+            "ErrorTracking",
+            tracking_settings(),
+        );
+        s.at(Slot::AgentsSections).block(TRACKING_AGENTS);
+    }
+}
+
+fn tracking_settings() -> Vec<Setting> {
+    vec![
+        Setting::text(
+            "dsn",
+            "",
+            "The Sentry or GlitchTip DSN. Empty: nothing is sent.",
+        )
+        .note("https://<key>@<host>/<project>, from the project's settings. The key is public."),
+        Setting::text(
+            "environment",
+            "development",
+            "The environment the events are filed under.",
+        )
+        .note("Production reads the default, \"production\"."),
+        Setting::text(
+            "release",
+            "",
+            "The release the events are filed under. Empty: <name>@<version>, +GIT_SHA at build.",
+        ),
+        Setting::integer(
+            "queue",
+            64,
+            "Events waiting to be sent. A full queue drops an event and counts it.",
+        ),
+        Setting::integer("timeout_secs", 5, "Seconds one post may take."),
+        Setting::integer(
+            "repeats_per_minute",
+            1,
+            "Events of one failure sent per minute. The rest are counted.",
+        ),
+        Setting::integer(
+            "flush_secs",
+            2,
+            "Seconds a stop waits to send what is queued, inside the grace period.",
+        ),
+    ]
+}
+
+fn tracking_rs(project: &Project) -> String {
+    // With `i18n-routing` a path without a locale segment is a redirect,
+    // so the test asks under one.
+    let under = if project.has("i18n-routing") {
+        "/en"
+    } else {
+        ""
+    };
+    TRACKING_RS.replace("@UNDER@", under)
+}
+
+const TRACKING_RS: &str = r#"//! Written by `brocanth`. Every 5xx and every panic, sent to Sentry or
+//! GlitchTip as a Sentry envelope.
+//!
+//! The plugin adds a reporter to the `errors` reporters. A reporter hears
+//! a failure on the request's thread and puts an event on a bounded queue;
+//! a task posts it, off the request path. A full queue drops the event and
+//! counts it. A stop sends what is queued, inside the grace period. With no
+//! `[error_tracking] dsn`, nothing is sent.
+//!
+//! An event holds the status, the message and its causes, the method, the
+//! route pattern (`/users/{id}`), the request id, the release and the
+//! environment. It never holds the path, the query, a header (a cookie, an
+//! `authorization`), the body or the client address.
+//!
+//! The same failure (status, method, route, message) is sent
+//! `repeats_per_minute` times a minute; the rest are counted. A 429 from
+//! the server pauses the sending for its `retry-after`.
+
+pub use brocanth_errors::TrackingConfig as Settings;
+
+/// The crate's plugin, with this binary's name and version as the release.
+pub type ErrorTracking = brocanth_errors::ErrorTracking<Release>;
+
+/// The release an event carries when `[error_tracking] release` is empty:
+/// `<name>@<version>`, and `+<sha>` when `GIT_SHA` was set at build time.
+pub struct Release;
+
+impl brocanth_errors::tracking::Release for Release {
+    fn release() -> String {
+        let release = concat!(env!("CARGO_PKG_NAME"), "@", env!("CARGO_PKG_VERSION"));
+        match option_env!("GIT_SHA") {
+            Some(sha) if !sha.is_empty() => format!("{release}+{sha}"),
+            _ => release.to_string(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use brocanth::plugin_routes::BoxFuture;
+    use brocanth::routing::{Router, Verb};
+    use brocanth_errors::tracking::{FakeSentry, Release as _, Tracker};
+    use brocanth_errors::Reporters;
+    use brocanth_server::Request;
+
+    use crate::pages::{Ctx, Error, Handler};
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// A tracker that posts to `sentry`, and two applications that report
+    /// to it: the one `build` gives, and one whose only page panics.
+    fn apps(sentry: &FakeSentry) -> (Tracker, crate::app::App, crate::app::App) {
+        let settings = super::Settings {
+            dsn: sentry.dsn(),
+            environment: "test".to_string(),
+            ..super::Settings::default()
+        };
+        let tracker = Tracker::new(&settings, &super::Release::release()).expect("a tracker");
+        assert!(tracker.start());
+        let app = crate::app::build().expect("the application builds");
+        let mut panics = crate::app::build().expect("the application builds");
+        let mut table = Router::builder();
+        table
+            .route("/boom", Verb::Get, Box::new(boom) as Handler)
+            .expect("a route");
+        panics.router = table.build().expect("a table");
+        for app in [&app, &panics] {
+            let cx = app.core.context();
+            let reporters: &Reporters = cx.get();
+            reporters.add(tracker.clone());
+        }
+        (tracker, app, panics)
+    }
+
+    fn boom(_ctx: &mut Ctx) -> BoxFuture<'_, Result<crate::pages::Response, Error>> {
+        panic!("the page broke")
+    }
+
+    #[tokio::test]
+    async fn a_failure_and_a_panic_are_sent_and_a_404_is_not() {
+        let sentry = FakeSentry::start();
+        let (tracker, app, panics) = apps(&sentry);
+        // Registered, and with no DSN in the files it sends nothing itself.
+        assert!(app.plugins.iter().any(|name| name == "error_tracking"));
+
+        let missing = Request::new(Verb::Get, "@UNDER@/nowhere").with_header("accept", "text/html");
+        assert_eq!(crate::app::handle(&app, missing).await.status, 404);
+
+        // `/users/{id}` parses its parameter, so this fails with a 500.
+        let mut broken = Request::new(Verb::Get, "@UNDER@/users/x")
+            .with_header("accept", "text/html")
+            .with_header("cookie", "session=cookie-secret")
+            .with_header("authorization", "Bearer auth-secret")
+            .with_header("x-request-id", "req-1");
+        broken.query = "token=query-secret".to_string();
+        assert_eq!(crate::app::handle(&app, broken).await.status, 500);
+
+        let boom = Request::new(Verb::Get, "@UNDER@/boom").with_header("accept", "text/html");
+        assert_eq!(crate::app::handle(&panics, boom).await.status, 500);
+
+        assert!(tracker.flush(WAIT).await, "the queue drained");
+        let received = sentry.wait_for(2, WAIT);
+        assert_eq!(received.len(), 2, "the 404 is not sent");
+
+        let failure = received[0].event();
+        assert_eq!(failure["transaction"], "GET /users/{id}");
+        assert_eq!(failure["tags"]["request_id"], "req-1");
+        assert_eq!(failure["environment"], "test");
+        let release = concat!(env!("CARGO_PKG_NAME"), "@");
+        assert!(failure["release"]
+            .as_str()
+            .is_some_and(|r| r.starts_with(release)));
+        let panic = received[1].event();
+        assert_eq!(panic["tags"]["origin"], "panic");
+        assert_eq!(panic["level"], "fatal");
+
+        let sent: String = received.iter().map(|post| post.text()).collect();
+        for secret in ["cookie-secret", "auth-secret", "query-secret", "/users/x"] {
+            assert!(!sent.contains(secret), "`{secret}` was sent:\n{sent}");
+        }
+    }
+}
+"#;
+
+const TRACKING_AGENTS: &str = "\n\
+    ## Error tracking\n\
+    \n\
+    Every 5xx and every panic goes to Sentry or GlitchTip when\n\
+    `[error_tracking] dsn` is set (`--error_tracking.dsn`, or\n\
+    `$<APP>_ERROR_TRACKING__DSN`). An event holds the status, the message\n\
+    and its causes, the method, the route pattern, the request id, the\n\
+    release and the environment. It never holds the path, the query, a\n\
+    header or the body. Do not add them: a cookie or a token in a tracker\n\
+    is a leak. Put the cause in the error's message, not a secret.\n";

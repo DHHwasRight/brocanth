@@ -93,11 +93,26 @@ assert_eq!(reporters.len(), 1);
 ```
 
 A reporter hears every 5xx: a page's error (`Origin::Page`), a hook's
-error (`Origin::Hook`) and a panic (`Origin::Panic`). A panic report holds
-the panic message and the path only, and its `method` is empty: the panic
-may have left the request state half-written, so the generated `handle`
-reads none of it. A reporter runs on the request's thread, so it must not
-wait: give the report to a channel or a job and return.
+error (`Origin::Hook`) and a panic (`Origin::Panic`). A report holds the
+status, the message, the causes (a hook's error `source()` chain), the
+method, the path, the route pattern and the request id (`x-request-id`).
+A panic report reads only the request line and its headers: the panic may
+have left the request state half-written, so the generated `handle` reads
+none of it. A reporter runs on the request's thread, so it must not wait:
+give the report to a channel or a job and return.
+
+Build a `Report` with `Report::new(status, message, origin)` and its
+setters. It is `#[non_exhaustive]`, so a field added later breaks no
+caller.
+
+## Error tracking
+
+With `tracking`, `Tracker` is a reporter that sends each 5xx and panic to
+Sentry or GlitchTip as a Sentry envelope, off the request path: a bounded
+queue, one task, a timeout per post, a dedupe per minute, and a pause on
+a 429. `ErrorTracking` is the plugin that adds it, from `[error_tracking]`
+(`TrackingConfig`). An event never holds the path, the query, a header or
+the body. See `docs/modules/errors-tracking.md`.
 
 ## Settings
 
@@ -112,8 +127,10 @@ Section `[errors]`, type `ErrorsConfig`:
 | Feature | Adds |
 |---|---|
 | `runtime` (default) | the plugin, the pages, the reporter contract |
-| `config` | `ErrorsConfig` deserialises from `[errors]` |
-| `scaffold` | the `errors` module, for the CLI |
+| `config` | `ErrorsConfig` deserialises from `[errors]`, `TrackingConfig` from `[error_tracking]` |
+| `tracking` | `Tracker` and `ErrorTracking`: the `errors-tracking` module |
+| `testing` | `FakeSentry`: a Sentry endpoint on the loopback, for tests |
+| `scaffold` | the `errors` and `errors-tracking` modules, for the CLI |
 
 ## Testing
 
@@ -121,7 +138,8 @@ Section `[errors]`, type `ErrorsConfig`:
 cargo test -p brocanth-errors
 ```
 
-No environment variable is needed.
+No environment variable is needed. `tests/tracking.rs` posts to a fake
+endpoint on the loopback.
 
 ## Read more
 

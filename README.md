@@ -169,7 +169,7 @@ puts the crate in a new project.
 | [`brocanth-sanitize`](crates/brocanth-sanitize/README.md) | An allow-list HTML sanitizer over html5ever, and a `SafeHtml` the templates write as markup | `sanitize` |
 | [`brocanth-markdown`](crates/brocanth-markdown/README.md) | Markdown to HTML cleaned by the sanitizer, with heading ids and typed TOML front matter | `markdown` |
 | [`brocanth-meta`](crates/brocanth-meta/README.md) | A title, a description, a canonical URL, share tags and hreflang for each page | `meta` |
-| [`brocanth-errors`](crates/brocanth-errors/README.md) | HTML 404 and 500 pages, a development page with the cause, and the reporter hook | `errors` |
+| [`brocanth-errors`](crates/brocanth-errors/README.md) | HTML 404 and 500 pages, a development page with the cause, the reporter hook, and Sentry or GlitchTip error tracking | `errors`, `errors-tracking` |
 | [`brocanth-client`](crates/brocanth-client/README.md) | A command line that calls the application's own API, built from its routes | `client` |
 | [`brocanth-command`](crates/brocanth-command/README.md) | Project commands: define one with `#[cmd]` and the CLI finds it | `commands` |
 | [`brocanth-command-macros`](crates/brocanth-command-macros/README.md) | The `#[cmd]` attribute, re-exported by `brocanth-command` | with `commands` |

@@ -290,7 +290,7 @@ HTML-first Rust app.
 | `billing` | Stripe Checkout + Customer Portal + subscription table synced from webhooks; plan gates in policy | stripe, Lemon Squeezy; PocketBase+Stripe builds | no | External | L | 3 | High demand, but vendor coupling and an HTTP client; build on `webhooks-in` |
 | `audit-log` | Record who changed what: `RowChange` + subject into a table, admin panel, retention | PB logs (P31); Next has none | partly: `brocanth-events` seam, auth audit notes | Enhancer | M | 4 | Compliance asks for it; the event seam makes it cheap |
 | `logs-store` | Request log in a table (unlogged or separate DB), `/admin/logs` with stats, retention | PB logs API + dashboard (P3, P31) | no: `logging` and `observability-logs` print only | Routes | M | 3 | Small teams without a log stack want it; OTLP covers bigger teams |
-| `error-tracking` | Report panics and 5xx with request context to Sentry or GlitchTip (Sentry protocol) | `@sentry/nextjs`, `instrumentation.ts` `onRequestError` (N39) | partly: `ErrorHook`, `observability-tracing` (OTLP) | External | S | 4 | 16.6M/week shows demand; `ErrorHook` is the seam |
+| `error-tracking` | Report panics and 5xx with request context to Sentry or GlitchTip (Sentry protocol) | `@sentry/nextjs`, `instrumentation.ts` `onRequestError` (N39) | yes: `errors-tracking` | External | — | — | Done (2026-12-26) as `errors-tracking`, a child of `errors` |
 | `crons` | Declare recurring jobs in one file; admin panel with last run and "run now" | Vercel Cron; PB cron + `/api/crons` (P34) | partly: `Queue::recurring` in `brocanth-jobs`, no list or run-now | Routes | S | 3 | Jobs exist; the operator view is missing |
 | `web-vitals` (part of `beacon`) | Collect LCP/INP/CLS with a few lines of script into `analytics` | `@vercel/speed-insights` | partly: `beacon` reports page views only | Middleware | S | 2 | Useful; dp-swap pages are already light |
 | `product-analytics` | Server-side event capture to PostHog / Plausible, no client SDK | posthog-js, `@vercel/analytics` | partly: `analytics`, `beacon`, `gtag` | External | S | 2 | Mostly covered by `analytics` |
@@ -344,8 +344,9 @@ Ranked by value per effort, then by what each unblocks. "Partly" counts as
     PocketHost shipped webhooks as a headline feature.
 11. **`flags`** (M, 4). Server-side feature flags in Postgres with an admin
     panel. The client needs no SDK.
-12. **`error-tracking`** (S, 4). Sentry-protocol reports from `ErrorHook`.
-    `@sentry/nextjs` has 16.6M downloads a week.
+12. ~~**`error-tracking`**~~ (S, 4). Built as `errors-tracking`: a
+    reporter on the `errors` list that posts Sentry envelopes, with the
+    route pattern and the request id, and no header, query or body.
 13. ~~**`auth-otp` + `auth-mfa`**~~ (S+M, 4). Built, with login alerts in
     `auth-mfa` and `impersonate` beside them.
 14. ~~**`markdown` + `content`**~~ (M, 4). Built, with `feed`. Not built:

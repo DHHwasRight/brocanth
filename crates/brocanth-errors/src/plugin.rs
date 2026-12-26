@@ -18,27 +18,123 @@ pub enum Origin {
     /// A plugin's hook failed, before or after the page.
     Hook,
     /// A request hook, the chain or the page panicked. The report holds the
-    /// panic message and the path, and `method` is empty: the panic may have
-    /// left the request state half-written, so nothing else is read
+    /// panic message and what the request line and its headers said: the
+    /// method, the path, the route and the request id. Nothing comes from
+    /// the request state, which the panic may have left half-written
     /// (PLAN.md ADR 8).
     Panic,
+}
+
+impl Origin {
+    /// The word a tracker files the failure under: `page`, `hook`, `panic`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Origin::Page => "page",
+            Origin::Hook => "hook",
+            Origin::Panic => "panic",
+        }
+    }
 }
 
 /// One 5xx, as a reporter hears it.
 ///
 /// The fields borrow from the request, so a reporter that keeps them copies
 /// what it keeps. The message is the cause, the text the visitor never sees.
+///
+/// Built with [`Report::new`] and the setters, never as a literal: the
+/// struct is `#[non_exhaustive]`, so a field added later does not break
+/// the code that builds one.
+///
+/// ```
+/// use brocanth_errors::{Origin, Report};
+///
+/// let report = Report::new(500, "the cache is down", Origin::Page)
+///     .method("GET")
+///     .path("/users/7")
+///     .route("/users/{id}")
+///     .request_id("01HZX");
+/// assert_eq!(report.route, "/users/{id}");
+/// assert!(report.causes.is_empty());
+/// ```
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Report<'a> {
     pub status: u16,
     /// The cause: what the page's error or the hook's error said.
     pub message: &'a str,
-    /// The request's method: `GET`. Empty for [`Origin::Panic`].
+    /// What caused the cause, outermost first: the `source()` chain of a
+    /// hook's error. Empty when the error had none, or when only its text
+    /// is known (a page's error).
+    pub causes: &'a [String],
+    /// The request's method: `GET`. Empty when unknown.
     pub method: &'a str,
-    /// The request's path, with no query.
+    /// The request's path, with no query. It may hold ids: a tracker
+    /// sends [`Report::route`] instead.
     pub path: &'a str,
+    /// The route pattern that matched: `/users/{id}`. Empty when no route
+    /// is known: a hook failed before the table was asked.
+    pub route: &'a str,
+    /// The request id the `observability` module put on the request
+    /// ([`REQUEST_ID_HEADER`]). Empty when there is none.
+    pub request_id: &'a str,
     pub origin: Origin,
 }
+
+impl<'a> Report<'a> {
+    /// A report of `status` with `message`, from `origin`. Every other
+    /// field is empty until a setter fills it.
+    pub fn new(status: u16, message: &'a str, origin: Origin) -> Self {
+        Self {
+            status,
+            message,
+            causes: &[],
+            method: "",
+            path: "",
+            route: "",
+            request_id: "",
+            origin,
+        }
+    }
+
+    /// The request's method.
+    #[must_use]
+    pub fn method(mut self, method: &'a str) -> Self {
+        self.method = method;
+        self
+    }
+
+    /// The request's path, with no query.
+    #[must_use]
+    pub fn path(mut self, path: &'a str) -> Self {
+        self.path = path;
+        self
+    }
+
+    /// The route pattern that matched.
+    #[must_use]
+    pub fn route(mut self, route: &'a str) -> Self {
+        self.route = route;
+        self
+    }
+
+    /// The request id.
+    #[must_use]
+    pub fn request_id(mut self, request_id: &'a str) -> Self {
+        self.request_id = request_id;
+        self
+    }
+
+    /// What caused the cause, outermost first.
+    #[must_use]
+    pub fn causes(mut self, causes: &'a [String]) -> Self {
+        self.causes = causes;
+        self
+    }
+}
+
+/// The header the `observability` module writes the request id to, and
+/// the one a report reads it from.
+pub const REQUEST_ID_HEADER: &str = "x-request-id";
 
 /// The hook a module implements to hear about every 5xx and every panic.
 ///
@@ -226,14 +322,26 @@ impl ErrorHook for Report500 {
         request: &Request,
         _state: &mut RequestState,
     ) -> Option<Response> {
-        let message = error.as_error().to_string();
-        self.reporters.report(&Report {
-            status: 500,
-            message: &message,
-            method: request.method().as_str(),
-            path: request.uri().path(),
-            origin: Origin::Hook,
-        });
+        let error = error.as_error();
+        let message = error.to_string();
+        let mut causes = Vec::new();
+        let mut source = error.source();
+        while let Some(cause) = source {
+            causes.push(cause.to_string());
+            source = cause.source();
+        }
+        let request_id = request
+            .headers()
+            .get(REQUEST_ID_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        self.reporters.report(
+            &Report::new(500, &message, Origin::Hook)
+                .causes(&causes)
+                .method(request.method().as_str())
+                .path(request.uri().path())
+                .request_id(request_id),
+        );
         None
     }
 }
@@ -373,13 +481,11 @@ mod tests {
         fail(&app, "/x", http::Method::GET);
         assert!(heard.lock().expect("lock").is_empty());
         // The reporters are still published, for a page's failure.
-        reporters.report(&Report {
-            status: 502,
-            message: "upstream",
-            method: "GET",
-            path: "/x",
-            origin: Origin::Page,
-        });
+        reporters.report(
+            &Report::new(502, "upstream", Origin::Page)
+                .method("GET")
+                .path("/x"),
+        );
         assert_eq!(*heard.lock().expect("lock"), ["502 Page upstream"]);
     }
 

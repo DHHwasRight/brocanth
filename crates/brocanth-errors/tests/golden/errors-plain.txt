@@ -2441,8 +2441,11 @@ pub const MODULE: Module = Module {
 //! A panic reaches [`caught_panic`] through `pages::panicked`, which
 //! `src/app.rs` calls with a context from [`panic_context`]: no request
 //! state, because the panic may have left it half-written.
+//!
+//! A reporter hears the method, the path, the route pattern and the
+//! request id. Never the query, a cookie or another header.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use brocanth::plugin_context::Context;
 use brocanth::plugin_hooks::Request;
@@ -2491,8 +2494,7 @@ pub fn caught(
     failed: Option<ErrorPage>,
 ) -> Result<Response, Error> {
     if error.status >= 500 {
-        let method = ctx.verb.to_string();
-        report(ctx, error.status, &error.message, &method, Origin::Page);
+        report(ctx, error.status, &error.message, Origin::Page);
     }
     if plain(ctx, &error) {
         return Err(error);
@@ -2504,32 +2506,34 @@ pub fn caught(
     Ok(shown(ctx, error, not_found, failed))
 }
 
-/// The context the page for a panic gets: the verb, the path and the
-/// `accept` header of the request, and the providers of the application.
+/// The context the page for a panic gets: the verb, the path, the
+/// `accept` and `x-request-id` headers of the request, and the providers
+/// of the application.
 ///
 /// Not the request state, and not a provider built from it. A panic can
 /// stop a hook halfway through a write, and a page that read that state
 /// would read something no hook finished (PLAN.md ADR 8).
 pub fn panic_context(request: &Request, plugins: Context<crate::plugins::Installed>) -> Ctx {
     let verb = Verb::from_http(request.method()).unwrap_or(Verb::Get);
-    let accept = request
-        .headers()
-        .get("accept")
-        .and_then(|value| value.to_str().ok())
-        .map(|value| vec![("accept".to_string(), value.to_string())])
-        .unwrap_or_default();
+    let kept = ["accept", brocanth_errors::REQUEST_ID_HEADER]
+        .into_iter()
+        .filter_map(|name| {
+            let value = request.headers().get(name)?.to_str().ok()?;
+            Some((name.to_string(), value.to_string()))
+        })
+        .collect();
     Ctx::new(verb, request.uri().path(), Params::empty())
         .with_plugins(plugins)
-        .sent("", Vec::new(), accept)
+        .sent("", Vec::new(), kept)
 }
 
 /// What a panic becomes: the nearest `error.rsx` with a 500.
 ///
-/// The reporters hear the panic message and the path, with
-/// `Origin::Panic` and no method. A client that does not read HTML gets the
-/// plain 500. `src/app.rs` has logged the panic already.
+/// The reporters hear the panic message with `Origin::Panic`, and what
+/// the request line said. A client that does not read HTML gets the plain
+/// 500. `src/app.rs` has logged the panic already.
 pub fn caught_panic(ctx: &mut Ctx, message: &str, failed: Option<ErrorPage>) -> Response {
-    report(ctx, 500, message, "", Origin::Panic);
+    report(ctx, 500, message, Origin::Panic);
     let error = Error::new(500, message);
     if plain(ctx, &error) {
         return Response::new(500, "Internal Server Error");
@@ -2537,17 +2541,33 @@ pub fn caught_panic(ctx: &mut Ctx, message: &str, failed: Option<ErrorPage>) -> 
     shown(ctx, error, None, failed)
 }
 
-/// Tells every reporter about a 5xx.
-fn report(ctx: &Ctx, status: u16, message: &str, method: &str, origin: Origin) {
+/// Tells every reporter about a 5xx: the method, the path, the route
+/// pattern and the request id, and no other part of the request.
+fn report(ctx: &Ctx, status: u16, message: &str, origin: Origin) {
     if let Some(reporters) = ctx.provided::<Reporters, _>() {
-        reporters.report(&Report {
-            status,
-            message,
-            method,
-            path: &ctx.path,
-            origin,
-        });
+        let method = ctx.verb.to_string();
+        let request_id = ctx.header(brocanth_errors::REQUEST_ID_HEADER).unwrap_or("");
+        reporters.report(
+            &Report::new(status, message, origin)
+                .method(&method)
+                .path(&ctx.path)
+                .route(route(&ctx.path))
+                .request_id(request_id),
+        );
     }
+}
+
+/// The route pattern of the page table that `path` matches: `/users/{id}`
+/// for `/users/7`. Empty when none does. A tracker groups by it and sends
+/// it in place of the path, which holds ids. The table is built once, at
+/// the first failure.
+fn route(path: &str) -> &'static str {
+    static TABLE: OnceLock<Option<brocanth::routing::Router<Handler>>> = OnceLock::new();
+    TABLE
+        .get_or_init(|| crate::pages::router().ok())
+        .as_ref()
+        .and_then(|table| table.at(path))
+        .map_or("", |found| found.template())
 }
 
 /// Whether the failure keeps the plain answer: an error that names its own
@@ -2653,7 +2673,10 @@ mod tests {
     impl Reporter for Heard {
         fn report(&self, report: &Report<'_>) {
             if let Ok(mut heard) = self.0.lock() {
-                heard.push(format!("{} {}", report.status, report.path));
+                heard.push(format!(
+                    "{} {} {} {} [{}]",
+                    report.status, report.method, report.path, report.route, report.request_id
+                ));
             }
         }
     }
@@ -2667,11 +2690,17 @@ mod tests {
         reporters.add(Heard(Arc::clone(&heard)));
 
         // `/users/{id}` parses its parameter, so this fails with a 500. The
-        // reporter hears the path the page answered.
-        let request = Request::new(Verb::Get, BROKEN).with_header("accept", "text/html");
+        // reporter hears the path the page answered, the route it matched
+        // and the request id.
+        let request = Request::new(Verb::Get, BROKEN)
+            .with_header("accept", "text/html")
+            .with_header("x-request-id", "req-7");
         let response = crate::app::handle(&app, request).await;
         assert_eq!(response.status, 500);
-        assert_eq!(*heard.lock().expect("lock"), ["500 /users/x"]);
+        assert_eq!(
+            *heard.lock().expect("lock"),
+            ["500 GET /users/x /users/{id} [req-7]"]
+        );
         let cause = "invalid digit found in string";
         assert_eq!(
             body(&response).contains(cause),
@@ -2703,8 +2732,13 @@ mod tests {
         fn report(&self, report: &Report<'_>) {
             if let Ok(mut heard) = self.0.lock() {
                 heard.push(format!(
-                    "{:?} {} [{}] {}: {}",
-                    report.origin, report.status, report.method, report.path, report.message
+                    "{:?} {} {} {} [{}]: {}",
+                    report.origin,
+                    report.status,
+                    report.method,
+                    report.path,
+                    report.request_id,
+                    report.message
                 ));
             }
         }
@@ -2720,6 +2754,7 @@ mod tests {
 
         let request = Request::new(Verb::Get, PANICS)
             .with_header("accept", "text/html")
+            .with_header("x-request-id", "req-9")
             .with_header("x-trace", "a-value-the-page-never-reads");
         let response = crate::app::handle(&app, request).await;
         assert_eq!(response.status, 500);
@@ -2731,11 +2766,12 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("Internal Server Error"), "{html}");
-        // The message and the path, and no method: the panic may have left
-        // the request half-written, so nothing else is read.
+        // The message, and what the request line and the request id said:
+        // the panic may have left the request state half-written, so
+        // nothing is read from it.
         assert_eq!(
             *heard.lock().expect("lock"),
-            ["Panic 500 [] /boom: the page broke"]
+            ["Panic 500 GET /boom [req-9]: the page broke"]
         );
         // The page gets the path and the `accept` header, and no other
         // header: a debug build lists what it was given.
@@ -2784,7 +2820,7 @@ request.
 - `core`  the router, the context, the plugin seams
 - `errors`  HTML 404 and 500 pages in your layouts, the cause in a debug build, a reporter hook
 
-**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `config`, `sessions`, `db`, `db-embedded`, `db-embedded-prod`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `policy`, `rls`, `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `input`, `client`, `middleware`, `middleware-csrf`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `commands`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
+**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `config`, `sessions`, `db`, `db-embedded`, `db-embedded-prod`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `policy`, `rls`, `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `input`, `client`, `middleware`, `middleware-csrf`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `commands`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors-tracking`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
 
 That is the framework's central rule: a capability nobody asked for is
 not compiled and not linked. If you need one, add it to `Cargo.toml`
@@ -2872,7 +2908,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: e4bd0c3211fb2545 -->
+<!-- brocanth-digest: a0efca89d51e7fc0 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -2891,14 +2927,14 @@ enabled = ["errors"]
 
 [modules.errors]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["renderer", "middleware"]
 files = ["src/modules/errors.rs", "src/plugins/errors/"]
 config = ["errors"]
 crates = ["brocanth-errors"]
 adapted_to = []
 
-# brocanth-digest: f7892624f2cc5e04
+# brocanth-digest: 1432daaa8b15dff7
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -2917,8 +2953,8 @@ generator = "0.1.0"
 "src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
 "src/pages/mod.rs" = { hash = "3f1913c4f35998c2", by = ["brocanth", "errors"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
-"src/plugins/errors/mod.rs" = { hash = "b11ca0dc3b6f3598", by = ["errors"] }
+"src/plugins/errors/mod.rs" = { hash = "49a7d26b39781eca", by = ["errors"] }
 
 [pending]
 
-# brocanth-digest: 589c75c0bc700e7a
+# brocanth-digest: 3ed9ca13e8d41b43

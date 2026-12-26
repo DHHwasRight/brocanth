@@ -299,6 +299,9 @@ pub const ALL: &[&dyn Module] = &[
     // HTML 404 and 500 pages inside the layouts, the cause in a debug
     // build, and the reporter hook.
     &brocanth_errors::scaffold::ErrorPages,
+    // Every 5xx and panic to Sentry or GlitchTip: a reporter on the list
+    // `errors` publishes. Off with its parent: it needs a DSN.
+    &brocanth_errors::scaffold::Tracking,
     // Development tools, refused by `check --deploy`: a parent, and the
     // panel on each page with its timing, SQL, hooks and settings, and
     // the live reload.
