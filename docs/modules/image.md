@@ -79,6 +79,14 @@ decodes. This module adds these things on top:
   path its routes answer at (`[storage_routes.<name>] path`, read at run
   time), with a token of that store.
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done image@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the `image-sweep` command (with `commands`) and its line in AGENTS.md.
+<!-- end generated: upgrading -->
+
 ## Decisions
 
 - **The `image` crate, already linked.** `storage-thumbnails` uses `image`

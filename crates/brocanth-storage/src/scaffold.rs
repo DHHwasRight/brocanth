@@ -1250,6 +1250,10 @@ impl Module for StorageRoutes {
                  `.with_body_plans(..)` on the server, which `brocanth upgrade` writes into an unedited main",
             ),
         )
+        .upgrade(Upgrade::to(
+            2,
+            "with `image`, the services list the variants it serves, for `image-sweep`",
+        ))
         .category(Category::Middleware)
         .part_of_but_off("storage")
         .because("it is the HTTP edge of `brocanth-storage`, which the parent brings")
@@ -1427,6 +1431,10 @@ impl Module for Image {
         // 2: `image-sweep`, and the AGENTS line about it
         // (`docs/image-variants.md` phase 5).
         .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "the `image-sweep` command (with `commands`) and its line in AGENTS.md",
+        ))
         .category(Category::Renderer)
         // With `commands`, `image-sweep` (`src/commands/mod.rs`).
         .category(Category::Enhancer)
