@@ -1261,6 +1261,7 @@ dependencies = [
  "chrono",
  "futures-core",
  "hmac 0.13.0",
+ "libc",
  "reqwest",
  "serde",
  "serde_json",

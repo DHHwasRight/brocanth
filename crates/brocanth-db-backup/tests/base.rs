@@ -16,7 +16,8 @@ use brocanth_db_backup::{
     BaseBackupConfig, BaseBackups, BaseSource, Chain, ChainListing, Encryption, Retention, WalName,
     WAL_SEGMENT_SIZE,
 };
-use brocanth_storage::{Bucket, FsBucket, PutOptions};
+use brocanth_storage::bucket::{GetObject, Listed, ObjectHead, SignedGet, SignedMethod};
+use brocanth_storage::{Body, Bucket, ByteRange, FsBucket, ObjectPath, PutOptions, StorageError};
 
 const SYSTEM_ID: u64 = 7_441_892_203_011_542_817;
 
@@ -495,9 +496,13 @@ fn the_scheduler_waits_while_the_newest_backup_is_fresh_and_a_stop_ends_a_backup
     let mut config = s.config("sleep 30");
     config.every = Duration::from_secs(3600);
     let scheduler = BaseBackups::start(s.bucket.clone(), config.clone()).expect("a scheduler");
+    // The first listing sets `last`; a slow machine takes its time.
+    wait_until("the first listing", || scheduler.status().last.is_some());
+    // A few more checks find it fresh: no backup starts.
     std::thread::sleep(Duration::from_millis(300));
     let status = scheduler.status();
     assert!(!status.running, "{status:?}");
+    assert_eq!(status.completed_total, 0, "{status:?}");
     assert_eq!(
         status.last.map(|b| b.id).as_deref(),
         Some("20260101T020000Z")
@@ -556,4 +561,77 @@ fn db_backups_names_an_empty_store_gaps_and_incomplete_directories() {
     // Another prefix holds nothing.
     let other = db_backups(s.bucket.clone(), "elsewhere").expect("a report");
     assert!(other.contains("no backup chain"), "{other}");
+}
+
+/// A bucket that deletes one object right after a list, as retention does
+/// while a listing reads.
+struct DeletesAfterList {
+    inner: Arc<dyn Bucket>,
+    delete: ObjectPath,
+}
+
+#[async_trait::async_trait]
+impl Bucket for DeletesAfterList {
+    async fn put(
+        &self,
+        path: &ObjectPath,
+        body: Body,
+        options: PutOptions,
+    ) -> Result<ObjectHead, StorageError> {
+        self.inner.put(path, body, options).await
+    }
+
+    async fn get(
+        &self,
+        path: &ObjectPath,
+        range: Option<ByteRange>,
+    ) -> Result<GetObject, StorageError> {
+        self.inner.get(path, range).await
+    }
+
+    async fn head(&self, path: &ObjectPath) -> Result<ObjectHead, StorageError> {
+        self.inner.head(path).await
+    }
+
+    async fn delete(&self, path: &ObjectPath) -> Result<(), StorageError> {
+        self.inner.delete(path).await
+    }
+
+    async fn list(&self, prefix: &str) -> Result<Vec<Listed>, StorageError> {
+        let listed = self.inner.list(prefix).await?;
+        self.inner.delete(&self.delete).await?;
+        Ok(listed)
+    }
+
+    async fn signed_url(
+        &self,
+        method: SignedMethod,
+        path: &ObjectPath,
+        ttl: Duration,
+        overrides: &SignedGet,
+    ) -> Result<Option<String>, StorageError> {
+        self.inner.signed_url(method, path, ttl, overrides).await
+    }
+
+    async fn probe(&self) -> Result<(), StorageError> {
+        self.inner.probe().await
+    }
+}
+
+#[test]
+fn a_backup_json_retention_deletes_during_a_listing_reads_as_incomplete() {
+    let s = setup();
+    store_old_backup(&s, "20260101T020000Z", 20, 2);
+    store_old_backup(&s, "20260110T020000Z", 10, 4);
+    let racing = DeletesAfterList {
+        inner: s.bucket.clone(),
+        delete: s.chain.backup_json("20260101T020000Z"),
+    };
+    let listing = s
+        .block(ChainListing::read(&racing, &s.chain))
+        .expect("a listing");
+    let ids: Vec<&str> = listing.backups.iter().map(|b| b.id.as_str()).collect();
+    assert_eq!(ids, ["20260110T020000Z"]);
+    assert_eq!(listing.incomplete, ["20260101T020000Z"]);
+    assert!(listing.damaged.is_empty(), "{:?}", listing.damaged);
 }

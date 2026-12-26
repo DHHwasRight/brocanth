@@ -46,6 +46,11 @@ const CHUNK: usize = 1 << 20;
 /// Chunks the reader may run ahead of the put.
 const CHANNEL_DEPTH: usize = 4;
 
+/// How long a source has after a SIGTERM before its process group gets a
+/// SIGKILL. `pg_basebackup` ends at once on a SIGTERM.
+#[cfg(unix)]
+const KILL_GRACE: Duration = Duration::from_secs(2);
+
 /// The `backup.json` format this crate writes.
 pub const BACKUP_JSON_FORMAT: u32 = 1;
 
@@ -380,6 +385,12 @@ pub(crate) async fn take(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // A process group of its own, so a stop or a stall ends the source and
+    // every process it starts. `sh -c` on Linux (dash) can fork its command
+    // and not exec it; a kill of the shell alone leaves the child with the
+    // stdout pipe, and the read waits until that child exits.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command.spawn().map_err(|e| BackupError::Io {
         message: format!("could not start {program}: {e}"),
@@ -674,6 +685,38 @@ fn produce(
     })
 }
 
+/// Ends the source's process group: a SIGTERM, then a SIGKILL to what is
+/// left after [`KILL_GRACE`]. With the group gone, no process holds the
+/// write end of stdout or stderr, and the reads get their end of file.
+#[cfg(unix)]
+fn kill(child: &Mutex<Child>) {
+    let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
+    // The group id is the leader's pid (`process_group(0)`). No new process
+    // takes that id while one member of the group lives, so a signal goes
+    // to the source's group and no other.
+    let Ok(group) = libc::pid_t::try_from(child.id()) else {
+        let _ = child.kill();
+        return;
+    };
+    // SAFETY: `killpg` reads no memory; a bad or empty group gives ESRCH.
+    let signal = |signal| unsafe { libc::killpg(group, signal) } == 0;
+    if !signal(libc::SIGTERM) {
+        return;
+    }
+    let deadline = Instant::now() + KILL_GRACE;
+    while Instant::now() < deadline {
+        // Reap the leader: a zombie leader keeps its group alive for
+        // `killpg`. `Child` keeps the status for the producer's `try_wait`.
+        let _ = child.try_wait();
+        if !signal(0) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    signal(libc::SIGKILL);
+}
+
+#[cfg(not(unix))]
 fn kill(child: &Mutex<Child>) {
     let mut child = child.lock().unwrap_or_else(PoisonError::into_inner);
     let _ = child.kill();

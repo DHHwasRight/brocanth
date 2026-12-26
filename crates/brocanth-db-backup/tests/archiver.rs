@@ -377,8 +377,18 @@ fn a_stop_during_an_outage_is_prompt_and_keeps_the_spool() {
     write(&spool, "000000010000000000000001", &wal_bytes(1));
     let archiver = Archiver::start(flaky, config).expect("it starts");
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while archiver.status().failures_total < 1 {
-        assert!(std::time::Instant::now() < deadline);
+    // The first failure can be the fence's listing, before the first pass
+    // counts the spool: wait for the failed put.
+    while !archiver
+        .status()
+        .last_error
+        .is_some_and(|e| e.contains("could not send"))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{:?}",
+            archiver.status()
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
     let status = archiver.status();

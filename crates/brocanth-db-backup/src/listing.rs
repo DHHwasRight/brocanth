@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use brocanth_storage::bucket::Listed;
-use brocanth_storage::{Bucket, ObjectPath};
+use brocanth_storage::{Bucket, ObjectPath, StorageError};
 
 use crate::base::{on_own_runtime, BackupJson};
 use crate::chain::{Chain, WalKind, WalName, BACKUP_JSON};
@@ -34,7 +34,8 @@ pub struct ChainListing {
     /// The base backups with a `backup.json`, oldest first.
     pub backups: Vec<BackupJson>,
     /// The ids of the `base/<id>/` directories with no `backup.json`: a
-    /// base backup that runs now, or one a failure or a crash cut short.
+    /// base backup that runs now, one a failure or a crash cut short, or one
+    /// retention drops while this listing reads.
     pub incomplete: Vec<String>,
     /// The ids whose `backup.json` does not read, with the reason.
     /// Retention keeps them, for a person to look at.
@@ -100,6 +101,13 @@ impl ChainListing {
             }
             let bytes = match bucket.get(&marker, None).await {
                 Ok(got) => got.bytes().await,
+                // Retention deleted it after the list: it deletes a
+                // backup's `backup.json` first, so the directory is now
+                // incomplete.
+                Err(StorageError::NotFound) => {
+                    incomplete.push(id.clone());
+                    continue;
+                }
                 Err(e) => Err(e),
             }
             .map_err(|e| BackupError::Io {
