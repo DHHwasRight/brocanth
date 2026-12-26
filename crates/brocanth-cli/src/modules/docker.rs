@@ -36,6 +36,17 @@
 //! file, and an Ingress that routes the admin's mount to it (S16, S17). It
 //! downloads nothing new, so the download rule adds no hash.
 //!
+//! Every download the Dockerfile makes is pinned. The frontend, the Rust
+//! image and the Debian image name a tag and the registry's index digest,
+//! `image:tag@sha256:…`: Docker checks what it pulls against the digest
+//! and refuses anything else, and the tag tells a reader which release it
+//! is. cargo-chef is built at a fixed version with `--locked`, and cargo
+//! checks each crate it downloads against the crates.io index checksum.
+//! The pins are the constants from [`DOCKERFILE_FRONTEND`] on. A test ties
+//! the Rust image to `brocanth_scaffold::RUST_VERSION`, so a toolchain bump
+//! fails until the image is bumped too. The images are not an `ARG`, because
+//! `--build-arg` would then swap one without a check.
+//!
 //! The Kubernetes manifest names its objects with `@K8S_NAME@`: the project
 //! name with `_` replaced by `-`, because a Kubernetes object name and a
 //! container name must be DNS labels and `blog_2` is not one.
@@ -51,10 +62,15 @@ impl Module for Docker {
             "a cargo-chef Dockerfile: slim Debian, a user that is not root, a HEALTHCHECK on /up",
         )
         // 2: the volume comment names `db-backup`, the name `#[cmd]` derives.
-        .revision(2)
+        // 3: every image is pinned by digest, and cargo-chef by version.
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "the generated text names the commands in kebab-case: the volume comment says `db-backup`",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "the Dockerfile pins each image as `tag@sha256:…` and cargo-chef with `--version`, so a build pulls only what was checked",
         ))
         .category(Category::External)
         .asked_in("operations", "A container image")
@@ -288,9 +304,36 @@ impl Module for Kubernetes {
     }
 }
 
+/// The Dockerfile frontend (`# syntax=`), by tag and index digest.
+///
+/// Bump each image's tag and digest together. Take the digest of the
+/// multi-platform index from the registry (`docker buildx imagetools
+/// inspect <image>:<tag>`) and confirm it a second way (the registry's tag
+/// page, or `--raw | sha256sum`). Never take it from a local pull alone.
+const DOCKERFILE_FRONTEND: &str =
+    "docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183";
+
+/// The builder's image: the toolchain of `brocanth_scaffold::RUST_VERSION`.
+/// A test fails when the two disagree. Bump it by the frontend's rule.
+const RUST_IMAGE: &str =
+    "rust:1.98.1-slim-bookworm@sha256:ff521445a372125ed4f76e1453a1f8098f2d05332d1601d30db1c1f62757e730";
+
+/// The runtime's image: a dated release of the builder's Debian
+/// (`bookworm`), so the binary finds the glibc it was linked against. Bump
+/// it by the frontend's rule.
+const DEBIAN_IMAGE: &str =
+    "debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c";
+
+/// cargo-chef, built from crates.io with `--locked`. Cargo checks each
+/// crate against the index checksum, so the version is the whole pin.
+const CARGO_CHEF_VERSION: &str = "0.1.78";
+
 fn fill(template: &str, project: &Project) -> String {
     template
-        .replace("@RUST_VERSION@", brocanth_scaffold::RUST_VERSION)
+        .replace("@DOCKERFILE_FRONTEND@", DOCKERFILE_FRONTEND)
+        .replace("@RUST_IMAGE@", RUST_IMAGE)
+        .replace("@DEBIAN_IMAGE@", DEBIAN_IMAGE)
+        .replace("@CARGO_CHEF_VERSION@", CARGO_CHEF_VERSION)
         .replace("@K8S_NAME@", &k8s_name(project.name))
         .replace("@NAME@", project.name)
         .replace("@TITLE@", project.title)
@@ -484,7 +527,7 @@ spec:
                   name: http
 "#;
 
-const DOCKERFILE: &str = r#"# syntax=docker/dockerfile:1
+const DOCKERFILE: &str = r#"# syntax=@DOCKERFILE_FRONTEND@
 #
 # The image of @TITLE@.
 #
@@ -492,10 +535,14 @@ const DOCKERFILE: &str = r#"# syntax=docker/dockerfile:1
 #   docker run --rm -p 3000:3000@POSTGRES_RUN@ @NAME@@BACKOFFICE_RUN@
 #
 @BUILD_NOTE@
-ARG RUST_VERSION=@RUST_VERSION@
+# Each image is pinned as `tag@sha256:…`, and Docker refuses any other
+# image. Bump the tag and the digest together. Take the digest of the
+# multi-platform index from the registry (`docker buildx imagetools
+# inspect <image>:<tag>`), never from a local pull alone. The Rust tag is
+# the toolchain of rust-toolchain.toml.
 @POSTGRES_STAGES@
 @BUILD_STAGES@
-FROM debian:bookworm-slim AS runtime
+FROM @DEBIAN_IMAGE@ AS runtime
 # ca-certificates for TLS to a database or an API; curl for HEALTHCHECK.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -543,8 +590,10 @@ const CHEF_NOTE: &str =
 ";
 
 /// The build stages, with cargo-chef.
-const CHEF_STAGES: &str = "FROM rust:${RUST_VERSION}-slim-bookworm AS chef
-RUN cargo install cargo-chef --locked
+const CHEF_STAGES: &str = "FROM @RUST_IMAGE@ AS chef
+# A fixed version, built with its own lock file. Cargo checks each crate
+# against the crates.io index checksum.
+RUN cargo install cargo-chef --version @CARGO_CHEF_VERSION@ --locked
 WORKDIR /app
 
 FROM chef AS planner
@@ -577,7 +626,7 @@ const PATH_NOTE: &str = "# Two stages. `builder` copies the whole build context 
 ";
 
 /// The build stage, with path dependencies: no recipe, cache mounts.
-const PATH_STAGES: &str = "FROM rust:${RUST_VERSION}-slim-bookworm AS builder
+const PATH_STAGES: &str = "FROM @RUST_IMAGE@ AS builder
 WORKDIR /app
 @POSTGRES_BUNDLE@COPY . .
 # The binaries are copied out of the mounted target to /out: the mount is
@@ -680,6 +729,12 @@ mod tests {
 
     const YAML: &str = "deploy/kubernetes.yaml";
 
+    /// Whether `text` still holds an `@NAME@` placeholder. A digest's
+    /// `@sha256:` is not one.
+    fn unfilled(text: &str) -> bool {
+        text.replace("@sha256:", "").contains('@')
+    }
+
     fn written(module: &dyn Module, name: &str, on: &[&str], path: &str) -> String {
         written_with(module, name, on, path, false)
     }
@@ -716,7 +771,7 @@ mod tests {
             yaml.contains("BLOG_2_SERVER__SHUTDOWN_GRACE_SECS"),
             "{yaml}"
         );
-        assert!(!yaml.contains('@'), "a placeholder was left behind: {yaml}");
+        assert!(!unfilled(&yaml), "a placeholder was left behind: {yaml}");
     }
 
     #[test]
@@ -752,7 +807,7 @@ mod tests {
             "{with}"
         );
         assert!(with.contains("EXPOSE 3000"), "{with}");
-        assert!(!with.contains('@'), "a placeholder was left behind: {with}");
+        assert!(!unfilled(&with), "a placeholder was left behind: {with}");
         let without = written(&Docker, "blog", &["admin"], "Dockerfile");
         assert!(!without.contains("backoffice"), "{without}");
     }
@@ -763,7 +818,7 @@ mod tests {
     fn the_image_cooks_its_dependencies_with_cargo_chef() {
         let file = written(&Docker, "blog", &["admin", "backoffice"], "Dockerfile");
         for line in [
-            "RUN cargo install cargo-chef --locked",
+            "RUN cargo install cargo-chef --version 0.1.78 --locked",
             "RUN cargo chef prepare --recipe-path recipe.json",
             "RUN cargo chef cook --release --recipe-path recipe.json",
             "COPY --from=builder /app/target/release/blog /app/blog",
@@ -771,7 +826,7 @@ mod tests {
             assert!(file.contains(line), "{line}: {file}");
         }
         assert!(!file.contains("--mount=type=cache"), "{file}");
-        assert!(!file.contains('@'), "a placeholder was left behind: {file}");
+        assert!(!unfilled(&file), "a placeholder was left behind: {file}");
     }
 
     /// With path dependencies (`--brocanth-path`), a path dependency inside
@@ -809,13 +864,10 @@ mod tests {
         ] {
             assert!(file.contains(line), "{line}: {file}");
         }
-        assert!(!file.contains('@'), "a placeholder was left behind: {file}");
+        assert!(!unfilled(&file), "a placeholder was left behind: {file}");
         let plain = written_with(&Docker, "blog", &[], "Dockerfile", true);
         assert!(plain.contains("cp target/release/blog /out/"), "{plain}");
-        assert!(
-            !plain.contains('@'),
-            "a placeholder was left behind: {plain}"
-        );
+        assert!(!unfilled(&plain), "a placeholder was left behind: {plain}");
     }
 
     /// Each YAML document of the manifest, parsed.
@@ -842,7 +894,7 @@ mod tests {
     fn with_the_backoffice_the_manifest_runs_it_beside_the_application() {
         let on = ["observability-health", "admin", "backoffice"];
         let yaml = written(&Kubernetes, "blog", &on, YAML);
-        assert!(!yaml.contains('@'), "a placeholder was left behind: {yaml}");
+        assert!(!unfilled(&yaml), "a placeholder was left behind: {yaml}");
         let docs = documents(&yaml);
         let found = kinds(&docs);
         let want = [
@@ -932,7 +984,7 @@ mod tests {
             file.contains("BLOG_DB_EMBEDDED__DIR=/var/lib/blog"),
             "{file}"
         );
-        assert!(!file.contains('@'), "a placeholder was left behind: {file}");
+        assert!(!unfilled(&file), "a placeholder was left behind: {file}");
         // The archive is never piped into a shell or tar.
         assert!(!file.contains("| tar") && !file.contains("| sh"), "{file}");
         let ignore = written(&Docker, "blog", &on, ".dockerignore");
@@ -940,7 +992,6 @@ mod tests {
 
         let without = written(&Docker, "blog", &["db"], "Dockerfile");
         assert!(!without.contains("postgres"), "{without}");
-        assert!(without.contains("ARG RUST_VERSION=1"), "{without}");
         assert!(without.contains("production\nEXPOSE 3000"), "{without}");
     }
 
@@ -950,8 +1001,69 @@ mod tests {
         assert!(with.contains("CMD curl -fsS"), "{with}");
         let without = written(&Docker, "blog", &[], "Dockerfile");
         assert!(without.contains("CMD curl -sS"), "{without}");
-        let pinned = format!("RUST_VERSION={}", brocanth_scaffold::RUST_VERSION);
-        assert!(without.contains(&pinned), "{without}");
-        assert!(!without.contains('@'), "a placeholder was left behind");
+        assert!(!unfilled(&without), "a placeholder was left behind");
+    }
+
+    /// The image's toolchain is the project's: a bump of `RUST_VERSION`
+    /// fails here until the image is bumped with it.
+    #[test]
+    fn the_rust_image_is_the_project_toolchain() {
+        let tag = format!("rust:{}.", brocanth_scaffold::RUST_VERSION);
+        assert!(RUST_IMAGE.starts_with(&tag), "{RUST_IMAGE} is not {tag}x");
+        assert!(RUST_IMAGE.contains("-slim-bookworm@"), "{RUST_IMAGE}");
+        assert!(
+            DEBIAN_IMAGE.starts_with("debian:bookworm-"),
+            "{DEBIAN_IMAGE}"
+        );
+    }
+
+    /// Every image a generated Dockerfile pulls names a tag and a whole
+    /// SHA-256 digest. Every other `FROM` is a stage of the same file.
+    #[test]
+    fn every_image_is_pinned_by_digest() {
+        let full: &[&str] = &["db", "db-embedded-prod", "admin", "backoffice"];
+        for (on, pathed) in [
+            (&[][..], false),
+            (full, false),
+            (&[][..], true),
+            (full, true),
+        ] {
+            let file = written_with(&Docker, "blog", on, "Dockerfile", pathed);
+            let frontend = file
+                .lines()
+                .next()
+                .and_then(|l| l.strip_prefix("# syntax="))
+                .expect("a frontend");
+            let mut images = vec![frontend.to_string()];
+            let mut stages = vec!["scratch".to_string()];
+            for line in file.lines() {
+                let Some(rest) = line.strip_prefix("FROM ") else {
+                    continue;
+                };
+                let words: Vec<&str> = rest.split_whitespace().collect();
+                let image = words[0].to_string();
+                if !stages.contains(&image) && !image.starts_with("postgres-${") {
+                    images.push(image);
+                }
+                if let ["AS", name] = words[1..] {
+                    stages.push(name.to_string());
+                }
+            }
+            assert_eq!(images.len(), 3, "{images:?}");
+            for image in images {
+                let (name, digest) = image
+                    .split_once("@sha256:")
+                    .unwrap_or_else(|| panic!("{image} has no digest:\n{file}"));
+                assert!(name.contains(':'), "{image} names no tag");
+                assert_eq!(digest.len(), 64, "{image}");
+                assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{image}");
+            }
+            assert!(!file.contains("ARG RUST_VERSION"), "{file}");
+            assert_eq!(
+                file.contains("cargo install cargo-chef --version 0.1.78 --locked"),
+                !pathed,
+                "{file}"
+            );
+        }
     }
 }

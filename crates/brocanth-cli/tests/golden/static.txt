@@ -3102,20 +3102,24 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# Each action is pinned by commit SHA, with its release in a comment, and the
+# database image by digest: a tag can move, a commit or a digest cannot. Bump
+# each pin and its comment together, from the action's release page or the
+# image's index digest in the registry.
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Reads rust-toolchain.toml, and caches the target directory.
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
       - run: cargo run -- export
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: site
           path: dist
@@ -4068,7 +4072,7 @@ adapted_to = []
 
 [modules.ci-github]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["external"]
 files = ["src/modules/ci_github.rs", ".github/workflows/ci.yml"]
 config = []
@@ -4084,7 +4088,7 @@ config = ["gtag", "gtag.banner"]
 crates = ["brocanth-gtag"]
 adapted_to = []
 
-# brocanth-digest: 8c987432336eb57a
+# brocanth-digest: 1ab27d569b2d6c19
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -4093,7 +4097,7 @@ format = 1
 generator = "0.1.0"
 
 [files]
-".github/workflows/ci.yml" = { hash = "23e965d38ae1cb8d", by = ["static", "ci-github"] }
+".github/workflows/ci.yml" = { hash = "cdd011d0cb749ed7", by = ["static", "ci-github"] }
 ".gitignore" = { hash = "0d6256b0dfaa2c45", by = ["brocanth", "static", "rsx-tailwind"] }
 "assets/css/_tailwind.css" = { hash = "90d0794c419bb418", by = ["rsx-tailwind"] }
 "assets/css/site.css" = { hash = "b49df8f6c0db2254", by = ["rsx-tailwind"] }
@@ -4133,4 +4137,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 86151d810b7eae7e
+# brocanth-digest: c6fb64f04ac5cf2d

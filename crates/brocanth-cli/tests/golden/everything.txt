@@ -13972,12 +13972,17 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# Each action is pinned by commit SHA, with its release in a comment, and the
+# database image by digest: a tag can move, a commit or a digest cannot. Bump
+# each pin and its comment together, from the action's release page or the
+# image's index digest in the registry.
 jobs:
   check:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        # By digest: bump the tag and the digest together.
+        image: postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_PASSWORD: postgres
         ports: ["5432:5432"]
@@ -13988,9 +13993,9 @@ jobs:
       # configuration as the server does reaches this service.
       MY_BLOG_DB__URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Reads rust-toolchain.toml, and caches the target directory.
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
@@ -14011,11 +14016,11 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       # Builds the image and pushes nothing. Add a registry login and
       # `push: true` when there is somewhere to push to.
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           push: false
@@ -14045,12 +14050,15 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# Each action is pinned by commit SHA, with its release in a comment: a tag
+# can move, a commit cannot. Bump the SHA and the comment together, from the
+# action's release page.
 jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
       # Built from crates.io at a fixed version. Cargo checks each crate it
       # downloads against the index checksum, and `--locked` uses the lock
       # file the release was published with. To bump: change the version.
@@ -14069,8 +14077,8 @@ jobs:
       CARGO_DENY_VERSION: "0.20.2"
       CARGO_DENY_SHA256: "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
       - name: Install cargo-deny, checked against its SHA-256
         run: |
           set -euo pipefail
@@ -14086,7 +14094,7 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - run: cargo deny check advisories bans licenses sources
 ===== Dockerfile =====
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # The image of My Blog.
 #
@@ -14106,10 +14114,16 @@ jobs:
 # dependencies; `brocanth create --brocanth-path` writes a Dockerfile
 # without cargo-chef.
 
-ARG RUST_VERSION=1.98
+# Each image is pinned as `tag@sha256:…`, and Docker refuses any other
+# image. Bump the tag and the digest together. Take the digest of the
+# multi-platform index from the registry (`docker buildx imagetools
+# inspect <image>:<tag>`), never from a local pull alone. The Rust tag is
+# the toolchain of rust-toolchain.toml.
 
-FROM rust:${RUST_VERSION}-slim-bookworm AS chef
-RUN cargo install cargo-chef --locked
+FROM rust:1.98.1-slim-bookworm@sha256:ff521445a372125ed4f76e1453a1f8098f2d05332d1601d30db1c1f62757e730 AS chef
+# A fixed version, built with its own lock file. Cargo checks each crate
+# against the crates.io index checksum.
+RUN cargo install cargo-chef --version 0.1.78 --locked
 WORKDIR /app
 
 FROM chef AS planner
@@ -14123,7 +14137,7 @@ COPY . .
 RUN cargo build --release --bin my-blog --bin backoffice \
  && mkdir -p config migrations
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 # ca-certificates for TLS to a database or an API; curl for HEALTHCHECK.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -32437,7 +32451,7 @@ adapted_to = []
 
 [modules.docker]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["external"]
 files = ["src/modules/docker.rs", ".dockerignore", "Dockerfile"]
 config = []
@@ -32464,7 +32478,7 @@ adapted_to = []
 
 [modules.ci-github]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["external"]
 files = ["src/modules/ci_github.rs", ".github/workflows/ci.yml"]
 config = []
@@ -32473,14 +32487,14 @@ adapted_to = ["docker", "rls", "db"]
 
 [modules.ci-security]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["external"]
 files = ["src/modules/ci_security.rs", ".github/workflows/security.yml", "deny.toml"]
 config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 0ceb856ac0b09d51
+# brocanth-digest: c922a1164c90b2c4
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -32490,10 +32504,10 @@ generator = "0.1.0"
 
 [files]
 ".dockerignore" = { hash = "5efc19946d7431d8", by = ["docker"] }
-".github/workflows/ci.yml" = { hash = "d9bb7fc0670d5727", by = ["db", "rls", "docker", "ci-github"] }
-".github/workflows/security.yml" = { hash = "9b81ecbed5d50318", by = ["ci-security"] }
+".github/workflows/ci.yml" = { hash = "073353a541dddd9d", by = ["db", "rls", "docker", "ci-github"] }
+".github/workflows/security.yml" = { hash = "d017bef0aa8c2f32", by = ["ci-security"] }
 ".gitignore" = { hash = "127e885152be9c64", by = ["brocanth", "db", "db-embedded", "mail", "rsx-tailwind"] }
-"Dockerfile" = { hash = "f49f39c960a61d8f", by = ["observability-health", "backoffice", "docker"] }
+"Dockerfile" = { hash = "add2139a8d423f94", by = ["observability-health", "backoffice", "docker"] }
 "assets/css/_tailwind.css" = { hash = "90d0794c419bb418", by = ["rsx-tailwind"] }
 "assets/css/site.css" = { hash = "b49df8f6c0db2254", by = ["rsx-tailwind"] }
 "content/posts/hello.fr.md" = { hash = "481f4344bf5bc865", by = ["content", "i18n"] }
@@ -32730,4 +32744,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: a12efadfe9822a1c
+# brocanth-digest: b6251487e48dd1ae

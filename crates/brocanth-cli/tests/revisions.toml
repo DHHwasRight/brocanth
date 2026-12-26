@@ -22,8 +22,8 @@ cache = { revision = 1, fingerprint = "91ddf2b093d9b772" }
 cache-memory = { revision = 1, fingerprint = "40857866fe486bac" }
 cache-redis = { revision = 1, fingerprint = "8653bd598a00c378" }
 ci = { revision = 1, fingerprint = "61b20f183c1b6ad7" }
-ci-github = { revision = 1, fingerprint = "b49035c63fd62cec" }
-ci-security = { revision = 1, fingerprint = "09daf0c448e951f4" }
+ci-github = { revision = 2, fingerprint = "961693c46c4b6da9" }
+ci-security = { revision = 2, fingerprint = "00f3eed9ebaab10b" }
 client = { revision = 1, fingerprint = "c649782d01a3fe0b" }
 commands = { revision = 1, fingerprint = "87667edc6a1dff83" }
 config = { revision = 1, fingerprint = "83bf492a5ba6e697" }
@@ -35,7 +35,7 @@ db-embedded-prod = { revision = 2, fingerprint = "e4aecb71d9747715" }
 debug = { revision = 1, fingerprint = "5fcec280415d6ea1" }
 debug-reload = { revision = 1, fingerprint = "561aaa2aa4900a02" }
 debug-toolbar = { revision = 1, fingerprint = "8417abfddc87d5e0" }
-docker = { revision = 2, fingerprint = "c8562d20a5ec435d" }
+docker = { revision = 3, fingerprint = "5bb169aa3f26c239" }
 docker-kubernetes = { revision = 1, fingerprint = "db253296a77e9420" }
 errors = { revision = 2, fingerprint = "f7038ddbdc384626" }
 errors-tracking = { revision = 1, fingerprint = "0c07d96c0c0b927d" }

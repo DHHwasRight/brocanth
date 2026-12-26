@@ -5669,7 +5669,7 @@ impl Command for Settings {
 /db
 /node_modules
 ===== Dockerfile =====
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 #
 # The image of My Blog.
 #
@@ -5689,10 +5689,16 @@ impl Command for Settings {
 # dependencies; `brocanth create --brocanth-path` writes a Dockerfile
 # without cargo-chef.
 
-ARG RUST_VERSION=1.98
+# Each image is pinned as `tag@sha256:…`, and Docker refuses any other
+# image. Bump the tag and the digest together. Take the digest of the
+# multi-platform index from the registry (`docker buildx imagetools
+# inspect <image>:<tag>`), never from a local pull alone. The Rust tag is
+# the toolchain of rust-toolchain.toml.
 
-FROM rust:${RUST_VERSION}-slim-bookworm AS chef
-RUN cargo install cargo-chef --locked
+FROM rust:1.98.1-slim-bookworm@sha256:ff521445a372125ed4f76e1453a1f8098f2d05332d1601d30db1c1f62757e730 AS chef
+# A fixed version, built with its own lock file. Cargo checks each crate
+# against the crates.io index checksum.
+RUN cargo install cargo-chef --version 0.1.78 --locked
 WORKDIR /app
 
 FROM chef AS planner
@@ -5706,7 +5712,7 @@ COPY . .
 RUN cargo build --release --bin my-blog --bin backoffice \
  && mkdir -p config migrations
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:bookworm-20261218-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 # ca-certificates for TLS to a database or an API; curl for HEALTHCHECK.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -13657,7 +13663,7 @@ adapted_to = []
 
 [modules.docker]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["external"]
 files = ["src/modules/docker.rs", ".dockerignore", "Dockerfile"]
 config = []
@@ -13691,7 +13697,7 @@ config = []
 crates = []
 adapted_to = ["admin-model", "db", "roles", "config"]
 
-# brocanth-digest: b7f216918388c946
+# brocanth-digest: ffc66d334b6d19d1
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -13702,7 +13708,7 @@ generator = "0.1.0"
 [files]
 ".dockerignore" = { hash = "5efc19946d7431d8", by = ["docker"] }
 ".gitignore" = { hash = "2a64e42b93b6dde1", by = ["brocanth", "mail"] }
-"Dockerfile" = { hash = "f49f39c960a61d8f", by = ["observability-health", "docker", "backoffice"] }
+"Dockerfile" = { hash = "add2139a8d423f94", by = ["observability-health", "docker", "backoffice"] }
 "deploy/kubernetes.yaml" = { hash = "f16cf1bc43255678", by = ["docker-kubernetes", "backoffice", "backoffice-standalone"] }
 "mise.toml" = { hash = "9125d9885b1291f9", by = ["brocanth", "config", "commands", "backoffice-standalone"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
@@ -13787,4 +13793,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 198bcbc16e3e542e
+# brocanth-digest: 305fc53138b25ec2

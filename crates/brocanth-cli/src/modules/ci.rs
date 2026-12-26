@@ -13,6 +13,7 @@
 
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Manifest, Module, PgPool, Project, Scaffold, Slot,
+    Upgrade,
 };
 
 pub struct Ci;
@@ -39,6 +40,12 @@ impl Module for GitHub {
             "ci-github",
             ".github/workflows/ci.yml: fmt, clippy, tests, a Postgres service when there is a database, the image",
         )
+        // 2: actions pinned by commit SHA, the database image by digest.
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "ci.yml pins each action by commit SHA and the Postgres service by digest, so a moved tag changes nothing",
+        ))
         .category(Category::External)
         .adapts_to("static", "CI keeps the exported site as an artifact")
         .adapts_to("docker", "CI builds the image")
@@ -75,6 +82,12 @@ impl Module for Security {
             "ci-security",
             ".github/workflows/security.yml: cargo audit and cargo deny on each push and each day; deny.toml",
         )
+        // 2: actions pinned by commit SHA.
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "security.yml pins each action by commit SHA, so a moved tag changes nothing",
+        ))
         .category(Category::External)
         .needs(
             "ci-github",
@@ -143,12 +156,15 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# Each action is pinned by commit SHA, with its release in a comment: a tag
+# can move, a commit cannot. Bump the SHA and the comment together, from the
+# action's release page.
 jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
       # Built from crates.io at a fixed version. Cargo checks each crate it
       # downloads against the index checksum, and `--locked` uses the lock
       # file the release was published with. To bump: change the version.
@@ -167,8 +183,8 @@ jobs:
       CARGO_DENY_VERSION: "0.20.2"
       CARGO_DENY_SHA256: "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
       - name: Install cargo-deny, checked against its SHA-256
         run: |
           set -euo pipefail
@@ -311,6 +327,10 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
+# Each action is pinned by commit SHA, with its release in a comment, and the
+# database image by digest: a tag can move, a commit or a digest cannot. Bump
+# each pin and its comment together, from the action's release page or the
+# image's index digest in the registry.
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -320,7 +340,8 @@ jobs:
         out.push_str(
             r#"    services:
       postgres:
-        image: postgres:16
+        # By digest: bump the tag and the digest together.
+        image: postgres:16.16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
         env:
           POSTGRES_PASSWORD: postgres
         ports: ["5432:5432"]
@@ -341,9 +362,9 @@ jobs:
     }
     out.push_str(
         r#"    steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # Reads rust-toolchain.toml, and caches the target directory.
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
+      - uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           components: rustfmt, clippy
       - run: cargo fmt --all --check
@@ -375,7 +396,7 @@ jobs:
         // a host reads this artifact.
         out.push_str(
             r#"      - run: cargo run -- export
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: site
           path: dist
@@ -388,11 +409,11 @@ jobs:
   image:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       # Builds the image and pushes nothing. Add a registry login and
       # `push: true` when there is somewhere to push to.
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           push: false
@@ -439,6 +460,33 @@ mod tests {
         assert!(out.contains("CARGO_DENY_VERSION: \"0.20.2\""));
         // A tool built from crates.io is pinned and locked.
         assert!(out.contains("cargo install cargo-audit --version 0.23.0 --locked"));
+    }
+
+    /// Each action is pinned by a whole commit SHA, and each image by a
+    /// whole digest: a tag can move under a workflow, a commit cannot.
+    #[test]
+    fn every_action_and_image_is_pinned() {
+        let every = ["static", "docker", "db", "rls"];
+        for out in [SECURITY_WORKFLOW.to_string(), written(&[]), written(&every)] {
+            let mut actions = 0;
+            for line in out.lines() {
+                let line = line.trim_start().trim_start_matches("- ");
+                if let Some(action) = line.strip_prefix("uses: ") {
+                    actions += 1;
+                    let (_, rest) = action.split_once('@').expect("a ref");
+                    let (sha, release) = rest.split_once(" # v").expect("a release comment");
+                    assert_eq!(sha.len(), 40, "{line}");
+                    assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()), "{line}");
+                    assert!(!release.is_empty(), "{line}");
+                }
+                if let Some(image) = line.strip_prefix("image: ") {
+                    let (_, digest) = image.split_once("@sha256:").expect("a digest");
+                    assert_eq!(digest.len(), 64, "{line}");
+                }
+            }
+            assert!(actions >= 2, "{out}");
+        }
+        assert!(written(&every).contains("image: postgres:16"));
     }
 
     #[test]
