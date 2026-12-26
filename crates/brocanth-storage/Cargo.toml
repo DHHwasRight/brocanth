@@ -159,8 +159,10 @@ reqwest = { version = "0.13", default-features = false }
 # agreement test, and the Files tab over the backoffice loopback. A real
 # reactor, because the index talks to Postgres. `time`, `net` and
 # `io-util` for tests/upload_memory.rs, which uploads over a socket, and
-# the upload slot test of tests/routes.rs.
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+# the upload slot test of tests/routes.rs. `test-util` for the paused
+# clock of src/tests/renderer.rs: a wait there ends on the renderer's
+# timer, not on the machine's load.
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "test-util"] }
 # tests/upload_memory.rs: a real server in front of the routes.
 brocanth-server = { workspace = true, features = ["bridge"] }
 brocanth-policy = { workspace = true, features = ["macro"] }

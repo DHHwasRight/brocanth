@@ -71,15 +71,10 @@ async fn a_wait_past_render_wait_is_busy() {
         deadline: Duration::from_secs(5),
         ..RenderLimits::default()
     });
-    let holder = {
-        let renderer = renderer.clone();
-        tokio::spawn(async move {
-            renderer
-                .run_weighted(1, || std::thread::sleep(Duration::from_millis(500)))
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The test holds the one permit, as a running render would, until it
+    // drops it: the render below cannot take it first, however late a
+    // thread runs.
+    let held = renderer.permit(spec("20x20")).await.unwrap();
     let result = renderer
         .render([1; 32], png(40, 40), spec("20x20"), MAX_SOURCE_PIXELS)
         .await;
@@ -89,7 +84,12 @@ async fn a_wait_past_render_wait_is_busy() {
             retry_after: Duration::from_secs(5)
         })
     );
-    holder.await.unwrap().unwrap();
+    assert_eq!(renderer.renders_started(), 0);
+    drop(held);
+    assert!(renderer
+        .render([1; 32], png(40, 40), spec("20x20"), MAX_SOURCE_PIXELS)
+        .await
+        .is_ok());
 }
 
 #[test]

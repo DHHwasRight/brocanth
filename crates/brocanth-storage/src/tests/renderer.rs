@@ -5,10 +5,20 @@
 //! These need a Tokio runtime: the flights are tasks and the waits are
 //! timers. Outside one the renderer runs in place, which the route tests
 //! already cover.
+//!
+//! No test here races the machine's clock. A permit that must be busy is
+//! held by the test until it drops it, not by a thread that sleeps. A test
+//! that reads how long a wait took runs on Tokio's paused clock
+//! (`start_paused`): that clock moves only when every task waits on a
+//! timer, and never while a render or a file call runs on the blocking
+//! pool, so the time it reads is the renderer's timers alone, whatever
+//! the load.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use crate::key::ObjectKey;
 use crate::local::LocalDisk;
@@ -88,106 +98,121 @@ async fn a_weight_of_two_lets_two_renders_run_of_four_permits() {
     });
     let running = Arc::new(AtomicUsize::new(0));
     let most = Arc::new(AtomicUsize::new(0));
+    // Each render holds its permits until the test opens the gate, so two
+    // renders run at once however late their threads start.
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
     let jobs: Vec<_> = (0..6)
         .map(|_| {
-            let (renderer, running, most) =
-                (renderer.clone(), Arc::clone(&running), Arc::clone(&most));
+            let (renderer, running, most, gate) = (
+                renderer.clone(),
+                Arc::clone(&running),
+                Arc::clone(&most),
+                Arc::clone(&gate),
+            );
             tokio::spawn(async move {
                 renderer
                     .run_weighted(2, move || {
                         let now = running.fetch_add(1, Ordering::SeqCst) + 1;
                         most.fetch_max(now, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(60));
+                        let (open, opened) = &*gate;
+                        let mut open = open.lock().unwrap();
+                        while !*open {
+                            open = opened.wait(open).unwrap();
+                        }
+                        drop(open);
                         running.fetch_sub(1, Ordering::SeqCst);
                     })
                     .await
             })
         })
         .collect();
+    // Two renders hold the four permits. A third cannot start while the
+    // gate is shut; a renderer that let only one run would never get here,
+    // and its waiting jobs would end busy.
+    while running.load(Ordering::SeqCst) < 2 {
+        assert!(
+            !jobs.iter().any(|job| job.is_finished()),
+            "a job ended before two renders ran at once"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let (open, opened) = &*gate;
+    *open.lock().unwrap() = true;
+    opened.notify_all();
     for job in jobs {
         job.await.unwrap().unwrap();
     }
     assert_eq!(most.load(Ordering::SeqCst), 2);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_wait_past_render_wait_is_busy() {
     let (_dir, store) = disk();
     let key = store
         .put(&png(200, 100, 2), &ObjectInfo::new())
         .await
         .unwrap();
+    let render_wait = Duration::from_millis(100);
+    let deadline = Duration::from_secs(5);
     let renderer = Renderer::new(RenderLimits {
         max_renders: 1,
-        render_wait: Duration::from_millis(100),
-        deadline: Duration::from_secs(5),
+        render_wait,
+        deadline,
         ..RenderLimits::default()
     });
-    // Hold the one permit for longer than the wait.
-    let holder = {
-        let renderer = renderer.clone();
-        tokio::spawn(async move {
-            renderer
-                .run_weighted(1, || std::thread::sleep(Duration::from_millis(600)))
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // The test holds the one permit, as a running render would, until it
+    // drops it: the request below cannot take it first.
+    let held = renderer.image().permit(spec("50x50")).await.unwrap();
     let started = Instant::now();
     let result = derive(&renderer, &store, key, spec("50x50")).await;
     assert!(
         matches!(result, Err(StorageError::Busy { retry_after }) if retry_after == Duration::from_secs(5)),
         "{result:?}"
     );
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "{:?}",
-        started.elapsed()
-    );
+    // The render wait ended it, not the deadline.
+    let waited = started.elapsed();
+    assert!(waited >= render_wait && waited < deadline, "{waited:?}");
+    assert_eq!(renderer.renders_started(), 0);
     let error = result.unwrap_err().to_string();
     assert!(error.contains("help:"), "{error}");
-    holder.await.unwrap().unwrap();
+    drop(held);
     // Nothing was cached, and nothing is remembered: the next one renders.
     assert!(derive(&renderer, &store, key, spec("50x50")).await.is_ok());
+    assert_eq!(renderer.renders_started(), 1);
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_deadline_frees_the_request_and_the_variant_is_cached_after() {
     let (_dir, store) = disk();
     let key = store
         .put(&png(200, 100, 3), &ObjectInfo::new())
         .await
         .unwrap();
+    let render_wait = Duration::from_secs(5);
+    let deadline = Duration::from_millis(100);
     let renderer = Renderer::new(RenderLimits {
         max_renders: 1,
-        render_wait: Duration::from_secs(5),
-        deadline: Duration::from_millis(100),
+        render_wait,
+        deadline,
         ..RenderLimits::default()
     });
-    let holder = {
-        let renderer = renderer.clone();
-        tokio::spawn(async move {
-            renderer
-                .run_weighted(1, || std::thread::sleep(Duration::from_millis(400)))
-                .await
-        })
-    };
-    tokio::time::sleep(Duration::from_millis(50)).await;
     let thumb = spec("50x50");
+    // The test holds the one permit until the request has given up.
+    let held = renderer.image().permit(thumb).await.unwrap();
     let started = Instant::now();
     let result = derive(&renderer, &store, key, thumb).await;
     assert!(
         matches!(result, Err(StorageError::Busy { .. })),
         "{result:?}"
     );
-    assert!(
-        started.elapsed() < Duration::from_millis(350),
-        "{:?}",
-        started.elapsed()
-    );
+    // The deadline ended it, not the render wait.
+    let waited = started.elapsed();
+    assert!(waited >= deadline && waited < render_wait, "{waited:?}");
     assert!(store.get_variant(&key, thumb).await.unwrap().is_none());
-    holder.await.unwrap().unwrap();
-    // The render went on without the request, and cached.
+    drop(held);
+    // The render went on without the request, and cached. The paused clock
+    // does not move while the render runs, so this bound stops only a
+    // render that never happens.
     let until = Instant::now() + Duration::from_secs(10);
     while store.get_variant(&key, thumb).await.unwrap().is_none() {
         assert!(Instant::now() < until, "the variant was never cached");
@@ -222,27 +247,35 @@ async fn a_source_that_fails_to_decode_is_not_tried_again() {
     assert!(derive(&renderer, &store, good, spec("20x20")).await.is_ok());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+/// 40 cold variants behind 4 permits: each request is answered, a variant
+/// or busy, and none waits past the render wait (D118, the thundering
+/// herd). On the paused clock the renders cost no time, so `took` is the
+/// time a request spent on the renderer's timers: a request that waited
+/// on a timer and nothing else, or one that hung, shows here, and the
+/// speed of the machine does not.
+#[tokio::test(start_paused = true)]
 async fn a_cold_gallery_of_forty_answers_each_request_or_busy_within_10_seconds() {
     let (_dir, store) = disk();
     let mut keys = Vec::new();
     for seed in 0..40u8 {
         keys.push(
             store
-                .put(&png(640, 480, seed), &ObjectInfo::new())
+                .put(&png(160, 120, seed), &ObjectInfo::new())
                 .await
                 .unwrap(),
         );
     }
     // The defaults: 4 permits, a wait of 10 s, a deadline of 20 s.
     let renderer = Renderer::new(RenderLimits::default());
+    let render_wait = renderer.limits().render_wait;
+    assert_eq!(render_wait, Duration::from_secs(10));
     let started = Instant::now();
     let requests: Vec<_> = keys
         .into_iter()
         .map(|key| {
             let (renderer, store) = (renderer.clone(), Arc::clone(&store));
             tokio::spawn(async move {
-                let result = derive(&renderer, &store, key, spec("300x200")).await;
+                let result = derive(&renderer, &store, key, spec("80x60")).await;
                 (result, started.elapsed())
             })
         })
@@ -255,7 +288,7 @@ async fn a_cold_gallery_of_forty_answers_each_request_or_busy_within_10_seconds(
             Err(StorageError::Busy { .. }) => busy += 1,
             Err(e) => panic!("{e}"),
         }
-        assert!(took < Duration::from_secs(10), "an answer took {took:?}");
+        assert!(took < render_wait, "an answer took {took:?}");
     }
     assert_eq!(served + busy, 40);
     assert_eq!(renderer.renders_started(), served);
