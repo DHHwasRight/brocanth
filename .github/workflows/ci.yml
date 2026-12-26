@@ -1,5 +1,10 @@
 # The project gate (CLAUDE.md "Commands"), on GitHub Actions.
 #
+# The gate runs on the laptop first: `mise run ci` runs fmt, lint, test,
+# scaffold and database, the same mise tasks these jobs run. This workflow
+# checks each push again, after the fact. A job here runs `mise run <task>`
+# and holds no command of its own, so the two cannot drift.
+#
 # Every push to main and every pull request runs lint, test, scaffold and
 # database. `generated` builds and tests generated projects; it takes many
 # minutes, so it runs on a push to main, every night and on demand, not on
@@ -50,9 +55,9 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: lint
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: mise run fmt
+      # Clippy with the default features, then with every feature.
+      - run: mise run lint
 
   test:
     name: test
@@ -70,12 +75,12 @@ jobs:
           shared-key: test
       # No database is set, so the Postgres tests skip; the `database` job
       # runs them. mise installs cargo-nextest from mise.toml, checked
-      # against the hash in mise.lock. nextest does not run doctests, so
-      # cargo runs them in their own step.
-      - name: tests
-        run: cargo nextest run --workspace --locked --profile ci
-      - name: doctests
-        run: cargo test --workspace --doc --locked --no-fail-fast
+      # against the hash in mise.lock. The task runs nextest, then the
+      # doctests (nextest does not run them).
+      - name: tests and doctests
+        run: mise run test
+        env:
+          NEXTEST_PROFILE: ci
 
   scaffold:
     name: scaffold side of each module
@@ -97,128 +102,27 @@ jobs:
     name: Postgres and Redis tests
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    # The service images by digest, the full version in the comment. Bump
-    # the version and the digest together.
-    services:
-      postgres:
-        image: postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084 # 16.16
-        env:
-          POSTGRES_USER: brocanth
-          POSTGRES_PASSWORD: brocanth
-          POSTGRES_DB: brocanth
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U brocanth"
-          --health-interval 5s --health-timeout 5s --health-retries 20
-      queue:
-        image: postgres@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084 # 16.16
-        env:
-          POSTGRES_USER: brocanth
-          POSTGRES_PASSWORD: brocanth
-          POSTGRES_DB: queue
-        ports: ["5433:5432"]
-        options: >-
-          --health-cmd "pg_isready -U brocanth"
-          --health-interval 5s --health-timeout 5s --health-retries 20
-      redis:
-        image: redis@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669 # 7.4.12
-        ports: ["6379:6379"]
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s --health-timeout 5s --health-retries 20
-    env:
-      BROCANTH_TEST_DATABASE_URL: postgres://brocanth:brocanth@localhost:5432/brocanth
-      # A database of its own: its tests clear the shared `queue_*` tables
-      # under a lock that only one process holds.
-      BROCANTH_QUEUE_TEST_DATABASE_URL: postgres://brocanth:brocanth@localhost:5433/queue
-      BROCANTH_QUEUE_REQUIRE_POSTGRES: "1"
-      # The same guard for the auth store: a missing database fails the run
-      # instead of skipping it.
-      BROCANTH_AUTH_REQUIRE_POSTGRES: "1"
-      BROCANTH_CACHE_TEST_REDIS: redis://localhost:6379
-      # The object store conformance runs (docs/object-storage.md §7).
-      BROCANTH_STORAGE_TEST_S3: http://minioadmin:minioadmin@localhost:9000/brocanth-test
-      BROCANTH_STORAGE_TEST_GCS: http://localhost:4443/brocanth-test
-      # Azurite's well-known account and key (public, the same in every
-      # Azurite), percent-encoded.
-      BROCANTH_STORAGE_TEST_AZURE: http://devstoreaccount1:Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq%2FK1SZFPTOtr%2FKBHBeksoGMGw%3D%3D@localhost:10000/brocanth-test
-      # The crates whose tests read the variables above. To check the list:
-      # grep crates/*/tests and crates/*/src for the variable names; each
-      # crate a match names belongs here (brocanth-cli's only match is an
-      # ignored test that builds a generated project).
-      DB_CRATES: >-
-        brocanth-admin-model brocanth-analytics brocanth-audit
-        brocanth-auth brocanth-backoffice brocanth-cache
-        brocanth-cache-redis brocanth-db
-        brocanth-db-backup
-        brocanth-filters brocanth-flags brocanth-jobs brocanth-mail
-        brocanth-middleware
-        brocanth-migrate brocanth-model brocanth-notifications
-        brocanth-oauth-client
-        brocanth-pagination brocanth-policy brocanth-policy-macros
-        brocanth-queue-postgres brocanth-resource brocanth-rls
-        brocanth-search brocanth-storage brocanth-webhooks
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       # `zod` is a workspace dependency on ../zod (a sibling repository),
       # at the commit ZOD_REV pins.
       - name: Check out zod beside brocanth
         run: git init -q ../zod && git -C ../zod fetch -q --depth 1 https://github.com/DHHwasRight/zod.git "$ZOD_REV" && git -C ../zod checkout -q FETCH_HEAD
-      # MinIO, a GCS emulator and Azurite, by digest. `docker run`, not
-      # `services`: a service container cannot pass the arguments they
-      # need. Bump the tag and the digest together.
-      # - pgsty/minio: a community build of MinIO; `minio/minio` images are
-      #   no longer published. RELEASE.2026-08-04T00-00-00Z.
-      # - tustvold/fake-gcs-server: the fork the object_store project tests
-      #   against; upstream fake-gcs-server sends an XML-API PUT to its JSON
-      #   upload handler (checked on 1.52.2 and on 2026-08 latest).
-      # - mcr.microsoft.com/azure-storage/azurite: Microsoft's emulator,
-      #   the blob service only. 3.38.0.
-      - name: Start MinIO, the GCS emulator and Azurite
-        run: |
-          docker run -d --name minio -p 9000:9000 \
-            -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
-            pgsty/minio@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372 \
-            server /data
-          docker run -d --name gcs -p 4443:4443 \
-            tustvold/fake-gcs-server@sha256:dcd3aeacc07c731f1336e90c2889be2af8626ae993ee1fe2c0ba042ebbeb5a04 \
-            -scheme http -backend memory -public-host localhost:4443
-          docker run -d --name azurite -p 10000:10000 \
-            mcr.microsoft.com/azure-storage/azurite@sha256:c26024d62bf4a5b88a40968afd217234c00e1fc9a4790dc6105d1ca7979f6eec \
-            azurite-blob --blobHost 0.0.0.0 --inMemoryPersistence
-          for i in $(seq 1 30); do
-            curl -sf http://localhost:9000/minio/health/live >/dev/null && break
-            sleep 1
-          done
-          # The S3 suite needs its bucket; the GCS and Azure suites make
-          # their own.
-          curl -sf --aws-sigv4 "aws:amz:us-east-1:s3" --user minioadmin:minioadmin \
-            -X PUT http://localhost:9000/brocanth-test
       - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: database
-      # The crates in DB_CRATES, with every feature (the `postgres` tests
-      # of cache and storage sit behind one, and the S3, GCS and Azure runs
-      # of storage behind `s3`, `gcs` and `azure`).
-      # nextest runs them in parallel; the groups in .config/nextest.toml
-      # serialise the queue tests (CLAUDE.md "Tests"). The embedded
-      # Postgres tests skip without BROCANTH_EMBEDDED_TEST; the nightly job
-      # runs them.
-      - name: database tests
-        run: cargo nextest run --all-features --locked --profile ci $(printf -- '-p %s ' $DB_CRATES)
-      # The doctests of the same crates, with the same features.
-      - name: database doctests
-        run: cargo test --doc --all-features --locked --no-fail-fast $(printf -- '-p %s ' $DB_CRATES)
-      # The stream memory rows again at 1 GiB, against the same services
-      # (docs/object-storage.md §13.8). The step above runs them at the
-      # default 256 MiB on every pull request; 1 GiB takes longer, so it
-      # runs only nightly and on demand.
-      - name: stream memory at 1 GiB
-        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+      # scripts/database.sh holds the service images (by digest), the
+      # crate list and the variables. It starts Postgres 16 (twice: the
+      # queue crate has a server of its own), Redis 7, MinIO, a GCS
+      # emulator and Azurite with `docker run`, runs nextest and the
+      # doctests of DB_CRATES with every feature, and removes the
+      # containers. The nightly and manual runs also run the stream memory
+      # rows at 1 GiB (docs/object-storage.md §13.8); they take longer.
+      - name: database tests and doctests
+        run: mise run database
         env:
-          BROCANTH_STREAM_MEMORY_MIB: "1024"
-        run: cargo nextest run --all-features --locked --profile ci -p brocanth-storage --test stream_memory --test upload_memory
+          BROCANTH_DB_STREAM_1GIB: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
 
   generated:
     name: generated projects

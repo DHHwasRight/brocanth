@@ -371,18 +371,21 @@ opt-in, and the wizard's **Operations** question can untick them.
 
 ## Tests and the gate
 
-The toolchain is pinned by `mise.toml`. Run the gate through mise before a
-commit:
+The toolchain is pinned by `mise.toml`. The gate runs on your machine, with
+one command; a merge waits for it, not for remote CI:
 
 ```sh
-mise run ci          # build, clippy -D warnings, tests
-cargo fmt --check
+mise run ci          # fmt, clippy, tests, scaffold, database; a table at the end
+mise run ci-full     # the same, then the generated projects and embedded Postgres
+mise run database    # only the database tests (Docker), or: mise run database <crate>...
 ```
 
-GitHub Actions runs the same gate (`.github/workflows/ci.yml`) on each
-push to `main` and each pull request, with Postgres 16 and Redis 7 for the
-database tests. The generated-project builds run on `main`, nightly and on
-demand.
+`mise run database` starts Postgres 16, Redis 7, MinIO, a GCS emulator and
+Azurite in containers (by digest, on free local ports), runs the database
+tests and removes the containers. GitHub Actions (`.github/workflows/ci.yml`)
+runs the same mise tasks again on each push to `main` and each pull
+request, after the fact. The generated-project builds run there on `main`,
+nightly and on demand.
 
 - **Postgres tests** skip when no database is set. Set
   `BROCANTH_TEST_DATABASE_URL` to run them all. Each test makes its own

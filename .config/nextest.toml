@@ -21,6 +21,11 @@ queue-postgres = { max-threads = 1 }
 # The embedded Postgres tests (`BROCANTH_EMBEDDED_TEST`). The first run
 # downloads one archive into one place, and each test starts a server.
 embedded-postgres = { max-threads = 1 }
+# The compile-fail tests (trybuild). Each one builds its cases with cargo in
+# one shared directory, target/tests/trybuild, so the builds wait on one
+# cargo lock anyway. Run at once, each test's clock runs while it waits,
+# and on a cold directory the CI profile stops them at 600 s.
+trybuild = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = "package(brocanth-queue-postgres) & binary(postgres)"
@@ -29,6 +34,10 @@ test-group = "queue-postgres"
 [[profile.default.overrides]]
 filter = "package(brocanth-db) & binary(embedded)"
 test-group = "embedded-postgres"
+
+[[profile.default.overrides]]
+filter = "binary(trybuild) | binary(compile_fail)"
+test-group = "trybuild"
 
 # The WAL archiving tests start a real embedded server too, from the same
 # archive (docs/embedded-postgres-operations.md §8.6).

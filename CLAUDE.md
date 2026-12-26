@@ -20,13 +20,20 @@ the crates under `crates/`, two examples under `examples/`. `Cargo.toml`
 Toolchain is pinned by `mise.toml` (Rust 1.98). Run through mise:
 
 ```
-mise run build   # cargo build --workspace
-mise run test    # cargo nextest run --workspace, then cargo test --workspace --doc
-mise run lint    # cargo clippy --all-targets -- -D warnings
-mise run ci      # all three
+mise run ci        # the merge gate: fmt, lint, test, scaffold, database
+mise run ci-full   # the same, then generated and embedded
+mise run fmt       # cargo fmt --all --check
+mise run lint      # clippy -D warnings, default features, then --all-features
+mise run test      # cargo nextest run --workspace, then the doctests
+mise run scaffold  # the scaffold side of each module crate
+mise run database  # the Postgres, Redis and object store tests (needs Docker)
+mise run build     # cargo build --workspace
 ```
 
-Also run `cargo fmt --check` before a commit.
+The local gate is the merge gate. Run `mise run ci` and merge when it
+passes; do not wait for remote CI. `scripts/ci.sh` runs the gates one
+after another and prints a table (gate, result, time) at the end;
+`--fail-fast` stops at the first failure.
 
 `mise run test` uses cargo-nextest: it runs the tests in parallel, each in
 its own process (about 3 minutes, against 9 with `cargo test`). nextest
@@ -34,13 +41,30 @@ does not run doctests, so the task runs them after with `cargo test
 --doc`. mise installs nextest from `mise.toml`; `mise.lock` pins its hash
 per platform. One crate: `cargo nextest run -p <crate>`.
 
-CI: `.github/workflows/ci.yml` runs the gate on a push to `main` and on
-each pull request: fmt, clippy (default and `--all-features`), `cargo
-nextest run --workspace --profile ci` and the doctests, `mise run
-scaffold`, and the database tests against Postgres 16 and Redis 7 service
-containers, MinIO, a GCS emulator and Azurite. `mise run generated` runs on a push to
-`main`, nightly and on demand, not on a pull request. `mise run embedded`
-runs nightly and on demand only: it downloads a Postgres archive.
+CI: `.github/workflows/ci.yml` checks each push to `main` and each pull
+request again, after the fact. Each job runs the mise task of its name
+(`fmt` and `lint`, `test`, `scaffold`, `database`) and has no command of
+its own, so the laptop and CI cannot drift. `mise run generated` runs on
+a push to `main`, nightly and on demand, not on a pull request. `mise run
+embedded` runs nightly and on demand only: it downloads a Postgres
+archive.
+
+`mise run database` (`scripts/database.sh`) holds the service images (by
+digest), the crate list (`DB_CRATES`) and the variables; the CI job runs
+it too. It starts Postgres 16 (a second server for
+`brocanth-queue-postgres`), Redis 7, MinIO, a GCS emulator and Azurite in
+containers with names unique to the run, on free ports of 127.0.0.1, so
+two worktrees can run it at once. It makes the S3 bucket, exports the
+variables of "Tests" below with both `REQUIRE_POSTGRES` guards, runs
+nextest and the doctests of `DB_CRATES` with `--all-features`, and removes
+the containers at the end, also after a failure or Ctrl-C.
+- `mise run database <crate>...`: a subset of the crates.
+- `BROCANTH_DB_KEEP=1`: keep the containers; the next run with it uses
+  them again. `bash scripts/database.sh --down` removes them.
+- `bash scripts/database.sh --check`: fail when a crate reads a database
+  variable but is not in `DB_CRATES` (each full run checks it too).
+- `BROCANTH_DB_STREAM_1GIB=1`: also the stream memory rows at 1 GiB (CI
+  does it nightly).
 
 `mise run standalone` (`scripts/standalone.sh`) is opt-in and local, not
 a CI job: run it before a merge that touches the standalone backoffice
@@ -91,10 +115,9 @@ not rerun at each crate.
   `gcs`; the run makes the bucket) and on Azure with
   `BROCANTH_STORAGE_TEST_AZURE=http://devstoreaccount1:<key>@localhost:10000/brocanth-test`
   (feature `azure`; the run makes the container; `<key>` is Azurite's
-  well-known key, percent-encoded: copy the value from `ci.yml`). CI
-  starts `pgsty/minio`, `tustvold/fake-gcs-server` and Azurite by digest;
-  copy the `docker run` lines from `.github/workflows/ci.yml`. Each run
-  works under its own prefix.
+  well-known key, percent-encoded, in `scripts/database.sh`). `mise run
+  database` starts `pgsty/minio`, `tustvold/fake-gcs-server` and Azurite
+  by digest and sets all three. Each run works under its own prefix.
 - Isolation differs per crate, and no rule covers them all:
   - own schema: most crates, `brocanth-auth`, `brocanth-middleware` (rate
     limit), every `brocanth-jobs` Postgres test, and the two
@@ -115,6 +138,11 @@ not rerun at each crate.
     the group they fail: they clear and read the same `queue_*` tables.
   - `embedded-postgres`: the `brocanth-db` embedded tests. The first run
     downloads one archive into one place.
+  - `trybuild`: the compile-fail tests (`binary(trybuild)`,
+    `binary(compile_fail)`). They build in one shared directory,
+    `target/tests/trybuild`, under one cargo lock; run at once, each
+    waits on the lock with its clock running, and the CI profile stops
+    them at 600 s on a cold directory.
   A new test set that relies on a process-wide lock or on shared rows
   needs a group there. Give `brocanth-queue-postgres` its own database
   (CI does): a `brocanth-jobs` worker on the same database can take the
