@@ -17,9 +17,13 @@
 //! of the core or of a neighbour that moves the module's lines around does
 //! not change what the module wrote.
 //!
-//! The core's fingerprint is every file of a project with no module, the
-//! receipt in `Cargo.toml` left out: the receipt lists the modules the
-//! project lacks, so each new module adds a line to it (MV36).
+//! The core's fingerprint is every file of a project with no module.
+//!
+//! Every fingerprint leaves out what follows from the registry and not
+//! from the project: the receipt in `Cargo.toml`, and the `**Absent:**`
+//! list of `AGENTS.md` with that file's digest. Each lists the modules the
+//! project lacks, so each new module changes them in every project (MV36),
+//! and with them a new module moved every other fingerprint (MV47).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,11 +71,6 @@ pub fn core() -> String {
     let files = generate(&[]).unwrap_or_default();
     let mut text = String::new();
     for (path, body) in files {
-        let body = if path == "Cargo.toml" {
-            crate::commands::upgrade::with_receipt(&body, "")
-        } else {
-            body
-        };
         text.push_str(&format!("===== {path}\n{body}\n"));
     }
     crate::owned::digest(&text)
@@ -171,8 +170,9 @@ fn delta_of(key: &str, picks: &[&'static str], beside: Option<&str>) -> Option<S
     Some(delta(&with, &without))
 }
 
+/// The project of `picks`, without what follows from the registry.
 fn generate(picks: &[&'static str]) -> Option<Files> {
-    create::scaffold_files(&Answers {
+    let files = create::scaffold_files(&Answers {
         name: "my-blog".to_string(),
         title: "My Blog".to_string(),
         picks: picks.to_vec(),
@@ -180,7 +180,35 @@ fn generate(picks: &[&'static str]) -> Option<Files> {
         local: None,
         git: false,
     })
-    .ok()
+    .ok()?;
+    Some(without_the_registry(files))
+}
+
+/// `files` without the lines that list the modules the project lacks: the
+/// receipt in `Cargo.toml` (its column width follows the longest absent
+/// key), and the `**Absent:**` line of `AGENTS.md` with the digest it
+/// changes (MV36, MV47). Each follows from the registry, so a new module
+/// changed them in every project and moved every fingerprint. An upgrade
+/// rewrites all three without a step.
+fn without_the_registry(files: Files) -> Files {
+    files
+        .into_iter()
+        .map(|(path, body)| {
+            let body = match path.as_str() {
+                "Cargo.toml" => crate::commands::upgrade::with_receipt(&body, ""),
+                "AGENTS.md" => body
+                    .lines()
+                    .filter(|line| {
+                        !line.starts_with("**Absent:** ")
+                            && !line.starts_with("<!-- brocanth-digest: ")
+                    })
+                    .map(|line| format!("{line}\n"))
+                    .collect(),
+                _ => body,
+            };
+            (path, body)
+        })
+        .collect()
 }
 
 /// Per file, the lines `with` has more of than `without` (`+`) and fewer
@@ -236,6 +264,26 @@ mod tests {
         let without = files(&[("a.rs", "y\nz\nx\n"), ("gone.rs", "g\n")]);
         let with = files(&[("a.rs", "y\nz\nmine\nx\n"), ("new.rs", "n\n")]);
         assert_eq!(delta(&with, &without), d);
+    }
+
+    /// A new module in the registry joins the `**Absent:**` list of every
+    /// project and changes its digest: neither moves a fingerprint.
+    #[test]
+    fn the_absent_list_and_the_digest_of_agents_md_count_for_no_module() {
+        let agents = |absent: &str, digest: &str, mine: &str| {
+            without_the_registry(files(&[(
+                "AGENTS.md",
+                &format!("# x\n**Absent:** {absent}\n{mine}<!-- brocanth-digest: {digest} -->\n"),
+            )]))
+        };
+        let d = delta(&agents("`b`", "2", "mine\n"), &agents("`a`, `b`", "1", ""));
+        assert_eq!(d, "AGENTS.md\t+1\tmine\n");
+        // The registry grew by `c`: the delta stays.
+        let grown = delta(
+            &agents("`b`, `c`", "4", "mine\n"),
+            &agents("`a`, `b`, `c`", "3", ""),
+        );
+        assert_eq!(grown, d);
     }
 
     /// The contract of MV3: each module's revision, and the core's, names
