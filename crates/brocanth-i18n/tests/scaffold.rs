@@ -46,6 +46,40 @@ fn locale_paths_keep_other_modules_routes_unprefixed() {
     );
 }
 
+/// One URL per locale with every module it meets (docs/i18n-urls.md §6):
+/// the head's alternates, the sitemap, dp-swap layers under the segment,
+/// the account screens that keep one URL, the CSRF token on a post, and
+/// the cache. Its own tests check that no link on a page costs a
+/// redirect, that `<html lang>` follows the locale, and that a redirect
+/// after a post keeps it.
+#[test]
+fn locale_paths_with_every_module_they_meet() {
+    shape(
+        "i18n-routing-full",
+        &[
+            "config",
+            "rsx",
+            "rsx-htmx",
+            "i18n",
+            "i18n-routing",
+            "meta",
+            "robots",
+            "sitemap",
+            "auth",
+            "auth-screens",
+            "auth-mfa",
+            "auth-api-tokens",
+            "input",
+            "mail",
+            "flash",
+            "middleware",
+            "middleware-csrf",
+            "cache",
+            "cache-memory",
+        ],
+    );
+}
+
 /// With jt, the consent banner and no config file: the banner's keys in
 /// the catalogs, the jt section of AGENTS.md, and the settings from flags.
 #[test]

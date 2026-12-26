@@ -2919,7 +2919,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["errors"]
@@ -2928,14 +2928,14 @@ enabled = ["errors"]
 
 [modules.errors]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["renderer", "middleware"]
 files = ["src/modules/errors.rs", "src/plugins/errors/"]
 config = ["errors"]
 crates = ["brocanth-errors"]
 adapted_to = []
 
-# brocanth-digest: 1432daaa8b15dff7
+# brocanth-digest: 59ce03e164b11661
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

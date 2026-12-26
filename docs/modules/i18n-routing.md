@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/i18n_routing.rs`. A setting is re
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | none |
+| Adapts to | [`rsx`](rsx.md): a test reads `<html lang>` on a page in each locale; [`middleware-csrf`](middleware-csrf.md): the test of a redirect after a post sends the token the CSRF hook set; [`auth-screens`](auth-screens.md): a test checks that the account screens keep one URL with no redirect |
 | Contributes | `AgentsSection` `i18n-routing`: how a link keeps the locale in its path |
 | Collects | none |
 | Exports | none |
@@ -98,6 +98,14 @@ It adds one key to the `[i18n]` section of [`i18n`](i18n.md):
 | Key | Kind | File value | Flag | Help |
 |---|---|---|---|---|
 | `unprefixed` | list | `["/api"]` | none (a list) | Path prefixes that keep no locale segment and are never redirected. The routes of other modules are added in code, after this list. |
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done i18n-routing@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the route helpers take the locale (`pages!(.., localized)`), `ctx.locale()` and `ctx.switch()` beside `ctx.href`, the link-check tests, and `brocanth-test` as a dev-dependency: pass `ctx.locale()` to each localized page's `path()`.
+<!-- end generated: upgrading -->
 
 ## Read more
 

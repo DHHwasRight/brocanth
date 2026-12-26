@@ -3301,7 +3301,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["observability", "observability-logs", "observability-metrics", "jobs", "jobs-memory"]
@@ -3354,7 +3354,7 @@ config = []
 crates = ["brocanth-jobs"]
 adapted_to = []
 
-# brocanth-digest: ca86bba962829528
+# brocanth-digest: c183a771ea731ff1
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

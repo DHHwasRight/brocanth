@@ -31,7 +31,7 @@ An option is set at build time in `src/modules/auth_mfa.rs`. A setting is read a
 | Provides | none |
 | Requires | none |
 | Uses | `PgPool` (a Postgres pool): accounts are in Postgres, so the generated end-to-end test is left out |
-| Adapts to | none |
+| Adapts to | [`i18n-routing`](i18n-routing.md): each page says `pub const LOCALIZED: bool = false;`: one URL for every locale |
 | Contributes | `AgentsSection` `auth-mfa`: who must give a second factor, and the rules of the factor pages |
 | Collects | none |
 | Exports | none |
@@ -96,8 +96,9 @@ takes the address a trusted proxy reported; else the socket's peer.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-mfa@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-mfa@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: each page says `pub const LOCALIZED: bool = false;` with `i18n-routing`: one URL for every locale, no redirect.
 - **Revision 2**: the new-network mail uses the mail layout.
 <!-- end generated: upgrading -->
 

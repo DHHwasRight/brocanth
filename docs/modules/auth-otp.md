@@ -30,7 +30,7 @@ An option is set at build time in `src/modules/auth_otp.rs`. A setting is read a
 | Provides | none |
 | Requires | none |
 | Uses | `PgPool` (a Postgres pool): accounts are in Postgres, so the generated end-to-end test is left out |
-| Adapts to | none |
+| Adapts to | [`i18n-routing`](i18n-routing.md): each page says `pub const LOCALIZED: bool = false;`: one URL for every locale |
 | Contributes | `AgentsSection` `auth-otp`: how a mailed code signs somebody in, and what keeps it safe |
 | Collects | none |
 | Exports | `costly_posts` (`/account/otp`, `/account/otp/code`): the POST paths that hash and mail a code, then check it |
@@ -81,8 +81,9 @@ A value outside its range stops the start with a `help:` line.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-otp@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-otp@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: each page says `pub const LOCALIZED: bool = false;` with `i18n-routing`: one URL for every locale, no redirect.
 - **Revision 2**: the code mail uses the mail layout.
 <!-- end generated: upgrading -->
 

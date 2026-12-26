@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/auth_screens.rs`. A setting is re
 | Provides | none |
 | Requires | none |
 | Uses | `PgPool` (a Postgres pool): accounts are in Postgres, so the generated end-to-end test is left out |
-| Adapts to | [`auth-lockout`](auth-lockout.md): sign-in counts wrong passwords and mails the owner of a locked account; a reset lifts the lock; [`auth-otp`](auth-otp.md): sign-in links to the mailed-code page, and a mailed code stands in for the password; [`auth-mfa`](auth-mfa.md): `[auth_mfa] require` decides who owes a second factor, a sign-in that owes one it lacks sets it up first, a sign-in from a new network mails the owner, and the TOTP page draws a QR code |
+| Adapts to | [`i18n-routing`](i18n-routing.md): each page says `pub const LOCALIZED: bool = false;`: one URL for every locale; [`auth-lockout`](auth-lockout.md): sign-in counts wrong passwords and mails the owner of a locked account; a reset lifts the lock; [`auth-otp`](auth-otp.md): sign-in links to the mailed-code page, and a mailed code stands in for the password; [`auth-mfa`](auth-mfa.md): `[auth_mfa] require` decides who owes a second factor, a sign-in that owes one it lacks sets it up first, a sign-in from a new network mails the owner, and the TOTP page draws a QR code |
 | Contributes | `AgentsSection` `auth-screens`: which pages the account screens own, and how they are changed |
 | Collects | none |
 | Exports | `sign_in_posts` (`/account/signin`, `/account/code`, `/account/elevate`): the POST paths that check a password or a code: the sign-in form first, then the second factor and the password check before a sensitive change; `costly_posts` (`/account/signup`, `/account/forgot`): the other POST paths a caller without a session can send that hash a password or send a mail: the sign-up and the reset request |
@@ -107,8 +107,9 @@ Section `[auth_screens]`. Environment variable: `$<APP>_AUTH_SCREENS__<KEY>`. Fl
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-screens@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-screens@<revision>`. This module writes revision 4; revision 1 covers a project from before revisions.
 
+- **Revision 4**: each page says `pub const LOCALIZED: bool = false;` with `i18n-routing`: one URL for every locale, no redirect.
 - **Revision 3**: the auth mails use the mail layout and declare samples for the mail preview.
 - **Revision 2**: the generated tests submit the page's own form, and `brocanth-test` is a dev-dependency.
 <!-- end generated: upgrading -->

@@ -20,6 +20,8 @@ use crate::{Date, Entry, FrontMatter};
 pub struct Atom {
     site: String,
     path: String,
+    /// The segment every page answers under (`/en`), or empty.
+    pages: String,
     title: String,
     author: String,
     entries: Vec<Item>,
@@ -65,10 +67,32 @@ impl Atom {
         Ok(Self {
             site: site.to_string(),
             path: path.to_string(),
+            pages: String::new(),
             title: title.to_string(),
             author: author.to_string(),
             entries: Vec::new(),
         })
+    }
+
+    /// Links each entry, and the site, under `prefix`: `/en`, the segment
+    /// of the locale the entries are written in, on a site with one URL
+    /// per locale (`docs/i18n-urls.md`). The page then answers with no
+    /// redirect. The feed itself stays at its path. Call it before
+    /// [`entries`](Self::entries).
+    ///
+    /// ```
+    /// use brocanth_content::feed::Atom;
+    ///
+    /// let feed = Atom::new("https://example.com", "/feed.xml", "Blog", "Ada")
+    ///     .unwrap()
+    ///     .pages_under("/en");
+    /// assert!(feed.render().contains(r#"href="https://example.com/en"/>"#));
+    /// assert!(feed.render().contains(r#"href="https://example.com/feed.xml"/>"#));
+    /// ```
+    #[must_use]
+    pub fn pages_under(mut self, prefix: &str) -> Self {
+        self.pages = prefix.trim_end_matches('/').to_string();
+        self
     }
 
     /// Adds the entries, in the order given, at most `limit` of them. An
@@ -86,7 +110,7 @@ impl Atom {
         {
             let published = entry.data.date().expect("filtered on a date");
             self.entries.push(Item {
-                url: self.url(&entry.path),
+                url: self.url(&format!("{}{}", self.pages, entry.path)),
                 title: entry.data.title().to_string(),
                 published,
                 updated: entry.data.updated().unwrap_or(published).max(published),
@@ -122,10 +146,15 @@ impl Atom {
             "  <link rel=\"self\" type=\"application/atom+xml\" href=\"{}\"/>",
             escape(&self.url(&self.path))
         );
+        let home = if self.pages.is_empty() {
+            "/"
+        } else {
+            &self.pages
+        };
         let _ = writeln!(
             xml,
-            "  <link rel=\"alternate\" type=\"text/html\" href=\"{}/\"/>",
-            escape(&self.site)
+            "  <link rel=\"alternate\" type=\"text/html\" href=\"{}\"/>",
+            escape(&self.url(home))
         );
         let _ = writeln!(xml, "  <updated>{}</updated>", updated.rfc3339());
         let _ = writeln!(

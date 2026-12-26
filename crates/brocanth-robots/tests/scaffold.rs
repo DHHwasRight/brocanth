@@ -209,7 +209,7 @@ fn with_content_each_published_post_is_listed_with_its_day() {
     let plugin = file(&files, "src/plugins/sitemap/mod.rs");
     assert!(plugin.contains("posts.dated_paths()"), "{plugin}");
     assert!(
-        plugin.contains("let xml = self.content(xml, &localized)?;"),
+        plugin.contains("let xml = self.content(xml, &localized, &alternates)?;"),
         "{plugin}"
     );
 }

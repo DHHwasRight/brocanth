@@ -58,8 +58,12 @@
 //!   one decision and `LAYOUT_EXTENSIONS` holds both ends of it;
 //! - a layout component takes `children: Element`, and optionally
 //!   `layout: &str`, which `html!` fills with the URL prefix that layout
-//!   covers -- `/` at the root, `/users` one directory down;
-//!   **no other parameter is filled**;
+//!   covers -- `/` at the root, `/users` one directory down (`/fr/users`
+//!   in a tree that is `pages!(.., localized)`, through `ctx.href`);
+//!   `path`, `meta`, `lang`, `locale` and `switch` are filled from the
+//!   context (`ctx.path`, `ctx.head()`, `ctx.lang()`, `ctx.locale()`,
+//!   `ctx.switch()`) when the layout declares them, which only a module
+//!   that writes the method lets it do; **no other parameter is filled**;
 //! - the context offers `partial_depth(&self) -> u32`: how many layout
 //!   layers the client already holds and does not need sent back.
 //!
@@ -341,6 +345,7 @@ fn layouts_above(file: &Path) -> Result<Vec<Layout>, String> {
 /// it was given, so a test can expand a tree in a temporary directory.
 fn layouts_above_in(root: &Path, file: &Path) -> Result<Vec<Layout>, String> {
     let mut found = Vec::new();
+    let localized = localized_tree(root, file);
 
     // The package's own `src` -- the first `src` in the path -- is the
     // ceiling. Above it is the package, which holds `Cargo.toml` and no
@@ -360,9 +365,13 @@ fn layouts_above_in(root: &Path, file: &Path) -> Result<Vec<Layout>, String> {
             found.push(Layout {
                 module: module_path_from(current),
                 prefix: prefix_of(current),
+                localized,
                 wants_prefix: declares(&candidate, "Layout", "layout"),
                 wants_path: declares(&candidate, "Layout", "path"),
                 wants_meta: declares(&candidate, "Layout", "meta"),
+                wants_lang: declares(&candidate, "Layout", "lang"),
+                wants_locale: declares(&candidate, "Layout", "locale"),
+                wants_switch: declares(&candidate, "Layout", "switch"),
                 oob: defines(&candidate, "Oob").then(|| Wants {
                     prefix: declares(&candidate, "Oob", "layout"),
                     path: declares(&candidate, "Oob", "path"),
@@ -394,6 +403,14 @@ struct Layout {
     /// and the client would conclude the two pages share a layer they do
     /// not.
     prefix: String,
+    /// Whether the page tree is `pages!(.., localized)`. The prefix then
+    /// carries the request's locale segment (`/fr/users`), as the URL in
+    /// the address bar does, so dp-swap's comparison of `dp-layout` with
+    /// `location.pathname` still finds the shared layers
+    /// (`docs/i18n-urls.md`, U13). Filled through `ctx.href`, which the
+    /// `i18n-routing` module writes and which leaves a path that keeps no
+    /// segment alone.
+    localized: bool,
     /// Whether the component declares `layout`. Read off the signature
     /// rather than assumed, so a layout that does not care about partial
     /// navigation does not have to take a parameter it ignores.
@@ -407,6 +424,19 @@ struct Layout {
     /// writes into `src/pages/mod.rs`. Only a layout that writes the
     /// document's `<head>` asks for it.
     wants_meta: bool,
+    /// Whether the component declares `lang`, the language of the page as
+    /// `<html lang>` writes it. Filled with `ctx.lang()`, which the `i18n`
+    /// module writes into `src/pages/mod.rs` (`docs/i18n-urls.md`, U11).
+    wants_lang: bool,
+    /// Whether the component declares `locale`, the request's typed
+    /// locale, so the layout builds its own links with the route helpers
+    /// (`routes::root::path(locale)`). Filled with `ctx.locale()`, which
+    /// the `i18n-routing` module writes.
+    wants_locale: bool,
+    /// Whether the component declares `switch`, this page in each offered
+    /// locale, for a language switcher. Filled with `&ctx.switch()`, which
+    /// the `i18n-routing` module writes.
+    wants_switch: bool,
     /// Whether the file also defines `Oob`, and what that component asks
     /// for.
     ///
@@ -463,11 +493,49 @@ fn prefix_of(dir: &Path) -> String {
 /// the compiler can see.
 fn prefix_expr(layout: &Layout, ctx: &TokenStream2) -> TokenStream2 {
     let prefix = &layout.prefix;
-    if prefix.contains('{') {
+    let bare = if prefix.contains('{') {
         quote!(&crate::pages::prefix(#ctx, #prefix))
     } else {
         quote!(#prefix)
+    };
+    if layout.localized {
+        quote!(&(#ctx).href(#bare))
+    } else {
+        bare
     }
+}
+
+/// Whether the page tree that holds `file` is `pages!(.., localized)`.
+///
+/// Read from the `pages!` call in the tree's `mod.rs` (`src/pages/mod.rs`
+/// for `src/pages/users/[id].rs`), the line the generator owns. The macro
+/// that writes the helpers and the macro that writes the layers then read
+/// one answer: a localized tree gets prefixed layers, and no setting can
+/// make them disagree. A line inside a comment does not count.
+fn localized_tree(root: &Path, file: &Path) -> bool {
+    let mut parts = file.components();
+    let mut tree = PathBuf::new();
+    for part in parts.by_ref() {
+        tree.push(part);
+        if part.as_os_str() == "src" {
+            break;
+        }
+    }
+    let Some(pages) = parts.next() else {
+        return false;
+    };
+    tree.push(pages);
+    let Ok(source) = std::fs::read_to_string(root.join(tree).join("mod.rs")) else {
+        return false;
+    };
+    source.lines().any(|line| {
+        let line = line.trim_start();
+        let call = line
+            .strip_prefix("brocanth_pages::pages!(")
+            .or_else(|| line.strip_prefix("pages!("));
+        call.and_then(|rest| rest.split(')').next())
+            .is_some_and(|args| args.split(',').skip(1).any(|w| w.trim() == "localized"))
+    })
 }
 
 /// Whether a `layout.rsx` declares a `layout` parameter.
@@ -494,12 +562,29 @@ fn declares(file: &Path, func: &str, wanted: &str) -> bool {
     let Some((_, rest)) = source.split_once(opener.as_str()) else {
         return false;
     };
-    let Some((params, _)) = rest.split_once(')') else {
-        return false;
-    };
-    params
-        .split(',')
-        .any(|param| param.trim().split(':').next().unwrap_or("").trim() == wanted)
+    // The list ends at the `)` that closes `fn Layout(`, not at the first
+    // one: a type may hold parentheses (`switch: &[(&str, String)]`). A
+    // comma inside a type does not start a parameter.
+    let mut params = Vec::new();
+    let (mut depth, mut start) = (0usize, 0usize);
+    for (at, c) in rest.char_indices() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' if depth == 0 => {
+                params.push(&rest[start..at]);
+                return params
+                    .iter()
+                    .any(|param| param.trim().split(':').next().unwrap_or("").trim() == wanted);
+            }
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                params.push(&rest[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `src/pages/users` -> `["pages", "views", "users"]`.
@@ -578,6 +663,15 @@ fn expand(layouts: &[Layout], ctx: &TokenStream2, content: &TokenStream2) -> Tok
             if layout.wants_meta {
                 // Method syntax, so `ctx` may be a `&mut Ctx` or a `Ctx`.
                 fields = quote!(meta: &(#ctx).head(), #fields);
+            }
+            if layout.wants_switch {
+                fields = quote!(switch: &(#ctx).switch(), #fields);
+            }
+            if layout.wants_locale {
+                fields = quote!(locale: (#ctx).locale(), #fields);
+            }
+            if layout.wants_lang {
+                fields = quote!(lang: (#ctx).lang(), #fields);
             }
             if layout.wants_prefix {
                 fields = quote!(layout: #prefix, #fields);
@@ -661,9 +755,13 @@ mod tests {
         Layout {
             module: module_path_from(Path::new(dir)),
             prefix: prefix_of(Path::new(dir)),
+            localized: false,
             wants_prefix: false,
             wants_path: false,
             wants_meta: false,
+            wants_lang: false,
+            wants_locale: false,
+            wants_switch: false,
             oob: None,
             file: PathBuf::from("/tmp/layout.rsx"),
         }
@@ -736,6 +834,92 @@ mod tests {
 
         let out = expand(&[layout("src/pages")], &quote!(ctx), &quote!(Page {})).to_string();
         assert!(!out.contains("head ()"), "nothing asked: {out}");
+    }
+
+    #[test]
+    fn a_layout_is_handed_the_language_locale_and_switcher_only_when_it_asks() {
+        let mut wants = layout("src/pages");
+        wants.wants_lang = true;
+        wants.wants_locale = true;
+        wants.wants_switch = true;
+        let out = expand(&[wants], &quote!(ctx), &quote!(Page {})).to_string();
+        assert!(out.contains("lang : (ctx) . lang ()"), "{out}");
+        assert!(out.contains("locale : (ctx) . locale ()"), "{out}");
+        assert!(out.contains("switch : & (ctx) . switch ()"), "{out}");
+
+        let out = expand(&[layout("src/pages")], &quote!(ctx), &quote!(Page {})).to_string();
+        assert!(
+            !out.contains("lang ()") && !out.contains("locale ()") && !out.contains("switch ()"),
+            "nothing asked: {out}"
+        );
+    }
+
+    #[test]
+    fn a_localized_tree_puts_the_locale_in_every_layer() {
+        // dp-swap compares `dp-layout` with `location.pathname`, which is
+        // `/fr/users/7`: the marker carries the segment too.
+        let mut fixed = layout("src/pages/users");
+        fixed.wants_prefix = true;
+        fixed.localized = true;
+        let out = expand(&[fixed], &quote!(ctx), &quote!(Page {})).to_string();
+        assert!(
+            out.contains("layout : & (ctx) . href (\"/users\")"),
+            "{out}"
+        );
+
+        let mut dynamic = layout("src/pages/[section]");
+        dynamic.wants_prefix = true;
+        dynamic.localized = true;
+        let out = expand(&[dynamic], &quote!(ctx), &quote!(Page {})).to_string();
+        assert!(
+            out.contains("href (& crate :: pages :: prefix (ctx , \"/{section}\"))"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_parameter_after_a_type_with_parentheses_is_still_read() {
+        let file =
+            std::env::temp_dir().join(format!("brocanth-pages-decl-{}.rsx", std::process::id()));
+        std::fs::write(
+            &file,
+            "pub fn Layout(\n    switch: &[(&str, String)],\n    meta: &Head,\n    children: Element,\n) -> Element {\n    <p>(x, lang)</p>\n}\n",
+        )
+        .expect("write");
+        assert!(declares(&file, "Layout", "switch"));
+        assert!(declares(&file, "Layout", "meta"));
+        assert!(declares(&file, "Layout", "children"));
+        assert!(
+            !declares(&file, "Layout", "lang"),
+            "the body is not the list"
+        );
+        assert!(!declares(&file, "Layout", "String"));
+        std::fs::remove_file(&file).expect("clean up");
+    }
+
+    #[test]
+    fn the_tree_is_localized_when_its_pages_call_says_so() {
+        let root = std::env::temp_dir().join(format!("brocanth-pages-loc-{}", std::process::id()));
+        let pages = root.join("src/pages");
+        std::fs::create_dir_all(pages.join("users")).expect("mkdir");
+        let page = Path::new("src/pages/users/[id].rs");
+        for (call, localized) in [
+            (
+                "brocanth_pages::pages!(\"src/pages\", mounts, localized);",
+                true,
+            ),
+            ("brocanth_pages::pages!(\"src/pages\", mounts);", false),
+            (
+                "//! brocanth_pages::pages!(\"src/pages\", localized);\npages!(\"src/pages\");",
+                false,
+            ),
+            ("pages!(\"src/pages\", localized);", true),
+        ] {
+            std::fs::write(pages.join("mod.rs"), call).expect("write");
+            assert_eq!(localized_tree(&root, page), localized, "{call}");
+        }
+        assert!(!localized_tree(&root, Path::new("src/main.rs")));
+        std::fs::remove_dir_all(&root).expect("clean up");
     }
 
     #[test]

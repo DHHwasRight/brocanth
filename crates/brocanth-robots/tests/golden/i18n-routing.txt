@@ -90,6 +90,9 @@ serde = { version = "1", features = ["derive"] }  # the config plugin reads type
 
 [build-dependencies]
 brocanth-i18n = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["build"], default-features = false }  # build.rs compiles locales/; no CLDR data in the build script
+
+[dev-dependencies]
+brocanth-test = { git = "https://github.com/DHHwasRight/brocanth.git" }  # the link check of the generated tests: no link costs a redirect
 ===== .gitignore =====
 /target
 ===== rust-toolchain.toml =====
@@ -731,7 +734,7 @@ pub async fn dispatch(app: &App, request: &hooks::Request, state: &mut RequestSt
 //!
 //! `brocanth_pages::pages!` and `cargo expand` is how to read the result.
 
-brocanth_pages::pages!("src/pages");
+brocanth_pages::pages!("src/pages", localized);
 
 use brocanth::plugin_body::{BodyStream, Streaming};
 use brocanth::plugin_context::{Context, ContextItem, Has};
@@ -1283,21 +1286,52 @@ pub fn page_async(
     Box::new(handler)
 }
 
-/// A path of this site in the locale of this page: `/about` is
-/// `/fr/about` on a French page. Written by the `i18n-routing` module.
-///
-/// A link without the segment still works, through a redirect, so this
-/// saves a round trip and keeps a crawler on one URL per page.
+/// The locale of a request, in the links a page writes. Written by the
+/// `i18n-routing` module.
 #[allow(dead_code)]
 impl Ctx {
+    /// The locale of this request: the path's, or the negotiated one on a
+    /// page that keeps no segment. A localized page's route helper takes
+    /// it first, so a link that forgets it does not compile:
+    /// `routes::users::id::path(ctx.locale(), 7)` is `/fr/users/7`.
+    pub fn locale(&self) -> crate::plugins::i18n::Locale {
+        crate::plugins::i18n::locale(self)
+    }
+
+    /// A path built at run time, in the locale of this page: `/about` is
+    /// `/fr/about` on a French page. For a path with no helper: a Markdown
+    /// link, a stored URL. A link to a page uses its route helper. A path
+    /// that keeps no segment (an `unprefixed` prefix, the routes of other
+    /// modules, a file, a page that opted out) comes back as it is.
     pub fn href(&self, path: &str) -> String {
         self.hooked::<brocanth_i18n::PathLocale>()
             .map_or_else(|| path.to_string(), |locale| locale.href(path))
+    }
+
+    /// This page in each offered locale, for a language switcher:
+    /// `[("en", "/en/about"), ("fr", "/fr/about")]`, the query kept.
+    /// `html!` passes it to a layout that declares `switch`. Empty on a
+    /// page with no locale segment: it has one URL for every locale.
+    pub fn switch(&self) -> Vec<(&'static str, String)> {
+        let Some(here) = self.hooked::<brocanth_i18n::PathLocale>() else {
+            return Vec::new();
+        };
+        let target = if self.query.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}?{}", self.path, self.query)
+        };
+        here.offered()
+            .iter()
+            .map(|tag| (*tag, here.switch(tag, &target)))
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod locale_paths {
+    use std::sync::Arc;
+
     use brocanth::routing::{Params, Verb};
     use brocanth_server::Request;
 
@@ -1306,6 +1340,15 @@ mod locale_paths {
     async fn get(request: Request) -> brocanth_server::Response {
         let app = crate::app::build().expect("the application builds");
         crate::app::handle(&app, request).await
+    }
+
+    fn bytes(response: &brocanth_server::Response) -> Vec<u8> {
+        let bytes = response.body.bytes();
+        bytes.map(|b| b.to_vec()).unwrap_or_default()
+    }
+
+    fn body(response: &brocanth_server::Response) -> String {
+        String::from_utf8(bytes(response)).expect("utf-8")
     }
 
     #[tokio::test]
@@ -1327,8 +1370,73 @@ mod locale_paths {
     fn a_link_keeps_the_locale_of_the_page() {
         let mut ctx = Ctx::new(Verb::Get, "/about", Params::empty());
         assert_eq!(ctx.href("/users/7"), "/users/7");
+        assert!(ctx.switch().is_empty(), "no segment, one URL");
         ctx.hook_insert(brocanth_i18n::PathLocale::new("fr", &["en", "fr"]));
         assert_eq!(ctx.href("/users/7"), "/fr/users/7");
+        assert_eq!(
+            crate::pages::routes::users::id::path(crate::plugins::i18n::Locale::Fr, 7),
+            "/fr/users/7"
+        );
+        assert_eq!(
+            ctx.switch(),
+            [
+                ("en", "/en/about".to_string()),
+                ("fr", "/fr/about".to_string())
+            ]
+        );
+    }
+
+    /// Every link on the generated pages, the layouts' included, lands in
+    /// one request: none forgot its locale. Through the server wraps, so a
+    /// static file a page links to is served as in production.
+    #[tokio::test]
+    async fn no_link_on_any_page_costs_a_redirect() {
+        let app = Arc::new(crate::app::build().expect("the application builds"));
+        let serve = crate::plugins::wrap(&app, {
+            let app = Arc::clone(&app);
+            move |request| {
+                let app = Arc::clone(&app);
+                async move { crate::app::handle(&app, request).await }
+            }
+        });
+        let mut check = brocanth_test::LinkCheck::new(&["/en", "/fr", "/en/about", "/fr/users/7"]);
+        while let Some(target) = check.next_target() {
+            let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+            let mut request = Request::new(Verb::Get, path);
+            request.query = query.to_string();
+            let response = serve(request).await;
+            let location = response.header("location");
+            check.record(&target, response.status, location, &bytes(&response));
+        }
+        check.assert_resolve();
+    }
+
+    /// A handler's redirect to a page keeps the locale: the generated
+    /// `users/[id].rs` builds it with the route helper.
+    #[tokio::test]
+    async fn a_redirect_after_a_post_keeps_the_locale() {
+        let request = Request::new(Verb::Post, "/fr/users/7");
+        let response = get(request).await;
+        assert_eq!(response.status, 303);
+        assert_eq!(response.header("location"), Some("/fr/users/7"));
+    }
+
+    /// The URL alone decides the locale of a page under a segment, so a
+    /// shared cache keeps one copy per URL, not one per browser language.
+    #[tokio::test]
+    async fn a_localized_page_does_not_vary_on_the_cookie() {
+        let request = Request::new(Verb::Get, "/fr/about")
+            .with_header("accept-language", "en")
+            .with_header("cookie", "locale=en");
+        let response = get(request).await;
+        assert_eq!(response.header("content-language"), Some("fr"));
+        let vary: Vec<String> = response
+            .headers()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
+            .flat_map(|(_, value)| value.split(','))
+            .map(|name| name.trim().to_ascii_lowercase())
+            .collect();
+        assert!(!vary.contains(&"accept-language".to_string()), "{vary:?}");
     }
 }
 
@@ -1378,21 +1486,26 @@ mod tests {
 ===== src/pages/index.rs =====
 //! `/` -- because the file is called `index.rs`.
 
-use crate::pages::{Ctx, Error, IntoResponse};
+use crate::pages::{routes, Ctx, Error, IntoResponse};
 
 /// GET. The framework reads the verb off the function name: `handle` is GET,
 /// `handle_post` is POST, and `handle_json` would be a content-negotiation hook
 /// rather than a verb.
 ///
-/// The return type is the simplest thing that says what this page means. A
-/// `&str` is a 200 with that body; see `users/[id].rs` for the other shapes.
-pub fn handle(_ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
-    Ok("<!doctype html><title>My Blog</title>\
+/// Each link is built by its route helper, which takes the locale first: a
+/// link that forgets it does not compile, and none costs a redirect.
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let locale = ctx.locale();
+    let about = routes::about::path(locale);
+    let user = routes::users::id::path(locale, 7);
+    Ok(format!(
+        "<!doctype html><title>My Blog</title>\
          <h1>My Blog</h1>\
          <p>This file is <code>src/pages/index.rs</code>. Rename it and the route \
          moves with it.</p>\
-         <ul><li><a href=\"/about\">/about</a></li>\
-         <li><a href=\"/users/7\">/users/7</a></li></ul>")
+         <ul><li><a href=\"{about}\">{about}</a></li>\
+         <li><a href=\"{user}\">{user}</a></li></ul>"
+    ))
 }
 ===== src/pages/about.rs =====
 //! `/about` -- one file, one route.
@@ -1454,7 +1567,7 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
 pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
     let id: u64 = ctx.require("id")?.parse()?;
 
-    Ok(Response::empty(303).with_header("location", routes::users::id::path(id)))
+    Ok(Response::empty(303).with_header("location", routes::users::id::path(ctx.locale(), id)))
 }
 ===== src/plugins/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
@@ -1514,7 +1627,10 @@ macro_rules! register {
         // the offered ones are settings, with `--i18n.default=fr` and the flags `--help` lists.
         let builder = builder.plugin_hooking(
             <crate::plugins::i18n::I18n as brocanth::plugin_api::Plugin>::new(
-                crate::plugins::i18n_settings(&layers)?.with_paths(true),
+                crate::plugins::i18n_settings(&layers)?
+                    .with_paths(true)
+                    .with_localized(crate::pages::LOCALIZED_TEMPLATES)
+                    .with_unlocalized(crate::pages::UNLOCALIZED_TEMPLATES),
             ),
         );
         let builder = builder.hooks_off_from(
@@ -2313,7 +2429,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: b2d32e9bb30769c4
+// brocanth-digest: ee0bb6829f0b2f18
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -3007,6 +3123,8 @@ mod tests {
         // The index page, once per locale, at the base URL of the
         // development file.
         assert!(xml.contains("/en</loc>"), "{xml}");
+        // And each lists the page in every locale.
+        assert!(xml.contains("hreflang=\"fr\""), "{xml}");
         // No route with a parameter, and not this file itself.
         assert!(!xml.contains('{'), "{xml}");
         assert!(!xml.contains("sitemap.xml"), "{xml}");
@@ -3054,6 +3172,25 @@ pub type I18n = brocanth_i18n::I18nHook<Locale>;
 pub fn locale(ctx: &Ctx) -> Locale {
     ctx.provided::<Negotiated<Locale>, _>()
         .map_or(Locale::DEFAULT, |negotiated| negotiated.locale)
+}
+
+#[allow(dead_code)]
+impl Ctx {
+    /// The language of this request's page, as `<html lang>` writes it:
+    /// `fr`. `html!` passes it to a layout that declares `lang: &str`, so
+    /// no page has to remember it.
+    pub fn lang(&self) -> &'static str {
+        locale(self).tag()
+    }
+}
+
+/// The path segment of a locale, for the route helpers:
+/// `routes::about::path(Locale::Fr)` is `/fr/about`. Written by the
+/// `i18n-routing` module.
+impl brocanth::routing::LocaleSegment for Locale {
+    fn segment(&self) -> &str {
+        self.tag()
+    }
 }
 
 #[cfg(test)]
@@ -3367,7 +3504,9 @@ mod tests {
 //! To give a page a `<lastmod>`, call `path_modified` in `sitemap` below.
 //!
 //! With `i18n-routing`, each page is listed once per locale, as the `i18n`
-//! negotiator says: `/fr/about`, never `/about`, which redirects.
+//! negotiator says: `/fr/about`, never `/about`, which redirects. Each
+//! URL lists the page in every locale, and `x-default`, as
+//! `<xhtml:link rel="alternate" hreflang>`.
 
 use std::sync::OnceLock;
 
@@ -3435,26 +3574,26 @@ impl Sitemap {
     }
 
     /// The builder these settings and these routes describe. `localized`
-    /// gives the URLs one page answers at.
+    /// gives the URLs one page answers at, and `alternates` the same page
+    /// in each locale, which each of its URLs lists (none when it has one).
     fn sitemap<'a>(
         &self,
         routes: impl IntoIterator<Item = (Verb, &'a str)>,
         localized: &dyn Fn(&str) -> Vec<String>,
+        alternates: &dyn Fn(&str) -> Vec<(&'static str, String)>,
     ) -> Result<Xml, PluginError> {
         let kept = |path: &str| !self.settings.exclude.iter().any(|p| under(path, p));
         let mut xml = Xml::new(self.base()?);
-        for (verb, pattern) in routes {
-            if verb == Verb::Get && listed(pattern) && kept(pattern) {
-                for path in localized(pattern) {
-                    xml = xml.path(path);
-                }
-            }
-        }
-        for path in &self.settings.extra {
-            if kept(path) {
-                for path in localized(path) {
-                    xml = xml.path(path);
-                }
+        let paths = routes
+            .into_iter()
+            .filter(|(verb, pattern)| *verb == Verb::Get && listed(pattern))
+            .map(|(_, pattern)| pattern)
+            .chain(self.settings.extra.iter().map(String::as_str));
+        for page in paths.filter(|path| kept(path)) {
+            let others = alternates(page);
+            for path in localized(page) {
+                // Lists the page, with its alternates.
+                xml = xml.alternates(path, others.clone());
             }
         }
         Ok(xml)
@@ -3480,11 +3619,17 @@ impl Plugin for Sitemap {
             .services()
             .get::<brocanth_i18n::Negotiator<crate::plugins::i18n::Locale>>()
             .cloned();
+        // Each URL of a page lists the page in every locale, and
+        // `x-default`, as `<xhtml:link rel="alternate" hreflang>`.
+        let alternates = {
+            let i18n = i18n.clone();
+            move |path: &str| i18n.as_ref().map_or_else(Vec::new, |n| n.alternates(path))
+        };
         let localized = move |path: &str| {
             i18n.as_ref()
                 .map_or_else(|| vec![path.to_string()], |n| n.localized(path))
         };
-        let xml = self.sitemap(routes, &localized)?;
+        let xml = self.sitemap(routes, &localized, &alternates)?;
         let text = xml
             .render()
             .map_err(|e| PluginError::new(format!("[sitemap] {e}")))?;
@@ -3510,7 +3655,11 @@ mod tests {
     fn rendered(settings: Settings) -> Result<String, String> {
         let plugin = Sitemap::new(settings);
         plugin
-            .sitemap(ROUTES.iter().copied(), &|path| vec![path.to_string()])
+            .sitemap(
+                ROUTES.iter().copied(),
+                &|path| vec![path.to_string()],
+                &|_| Vec::new(),
+            )
             .map_err(|e| e.to_string())?
             .render()
             .map_err(|e| e.to_string())
@@ -3553,7 +3702,11 @@ mod tests {
             ..Settings::default()
         });
         let xml = plugin
-            .sitemap(ROUTES.iter().copied(), &|path| i18n.localized(path))
+            .sitemap(
+                ROUTES.iter().copied(),
+                &|path| i18n.localized(path),
+                &|path| i18n.alternates(path),
+            )
             .unwrap()
             .render()
             .unwrap();
@@ -3561,6 +3714,36 @@ mod tests {
             assert!(xml.contains(present), "{present} in {xml}");
         }
         assert!(!xml.contains("example.com/about</loc>"), "{xml}");
+    }
+
+    #[test]
+    fn each_url_lists_its_alternates() {
+        let i18n = brocanth_i18n::Negotiator::<crate::plugins::i18n::Locale>::new(
+            brocanth_i18n::NegotiatorConfig::default().with_paths(true),
+        );
+        let plugin = Sitemap::new(Settings {
+            base_url: Some("https://example.com".to_string()),
+            ..Settings::default()
+        });
+        let xml = plugin
+            .sitemap(
+                ROUTES.iter().copied(),
+                &|path| i18n.localized(path),
+                &|path| i18n.alternates(path),
+            )
+            .unwrap()
+            .render()
+            .unwrap();
+        // Under each of `/en/about` and `/fr/about`: both, and the chooser.
+        for alternate in [
+            r#"hreflang="en" href="https://example.com/en/about"/>"#,
+            r#"hreflang="fr" href="https://example.com/fr/about"/>"#,
+            r#"hreflang="x-default" href="https://example.com/about"/>"#,
+        ] {
+            assert_eq!(xml.matches(alternate).count(), 2, "{alternate} in {xml}");
+        }
+        // A file has one URL and no alternate.
+        assert!(!xml.contains("robots.txt"), "{xml}");
     }
 }
 ===== build.rs =====
@@ -3676,11 +3859,39 @@ answers `/about` and `ctx.path` is `/about`. A GET to `/about` gets a
 307 to the locale the visitor asks for. Do not add a page under
 `src/pages/fr/`: the segment is not a directory.
 
-Write a link with `ctx.href("/about")`, which keeps the page's
-locale. A language switcher links to `/fr/about`, and the hook
-remembers the choice in the cookie. A path under an `unprefixed`
-prefix of `[i18n]` (`/api`), the routes of other modules (the admin,
-the file routes) and a file such as `/robots.txt` keep no segment.
+Link to a page with its route helper, which takes the locale first:
+`routes::about::path(ctx.locale())` is `/fr/about`, and
+`routes::users::id::path(ctx.locale(), 7)` is `/fr/users/7`. A link
+that forgets the locale does not compile. A redirect is built the same
+way. `routes::about::bare()` is `/about`, the path with no locale: a
+chooser that redirects. A template takes `locale: Locale` from its
+handler and calls the helper; a layout that declares `locale: Locale`
+gets `ctx.locale()` from `html!`, and one that declares
+`switch: &[(&str, String)]` gets this page in each locale, for the
+language switcher. `ctx.href("/about")` is for a path built at run
+time, such as a Markdown link.
+
+A page keeps no segment when its file says
+`pub const LOCALIZED: bool = false;` (a health check, the account
+screens): its helper is `path(..)` with no locale, and the hook does
+not redirect it. A path under an `unprefixed` prefix of `[i18n]`
+(`/api`), the routes of other modules (the admin, the file routes) and
+a file such as `/robots.txt` keep no segment either. Do not put a
+page's prefix in `unprefixed`: the app refuses to start, and the help
+line names the page.
+
+A cookie scoped to a page prefix (`Path=/account`) reaches only a
+request to the path with no segment. A page that sets one opts out,
+or posts its forms to the bare path.
+
+`brocanth add i18n-routing` on an existing project changes the helper
+signatures: each call to `path()` of a localized page fails to compile.
+The fix is to pass `ctx.locale()` first. The compiler's list is the
+work list.
+
+`no_link_on_any_page_costs_a_redirect` in `src/pages/mod.rs` asks for
+every link on the generated pages and fails on one that answers 307:
+add a new page's path to its start list.
 
 ## Decisions that belong to the person
 
@@ -3723,7 +3934,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 935ded9b1a0a8890 -->
+<!-- brocanth-digest: d807dc0a9a2d0c83 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -3733,7 +3944,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["config", "i18n", "i18n-routing", "robots", "sitemap"]
@@ -3752,7 +3963,7 @@ adapted_to = []
 
 [modules.i18n]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
@@ -3761,11 +3972,11 @@ adapted_to = ["i18n-routing"]
 
 [modules.i18n-routing]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware", "renderer"]
 files = ["src/modules/i18n_routing.rs"]
 config = []
-crates = []
+crates = ["brocanth-test"]
 adapted_to = []
 
 [modules.robots]
@@ -3779,14 +3990,14 @@ adapted_to = ["sitemap", "i18n-routing", "config"]
 
 [modules.sitemap]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes"]
 files = ["src/modules/sitemap.rs", "src/pages/sitemap.xml.rs", "src/plugins/sitemap/"]
 config = ["sitemap"]
 crates = ["brocanth-robots"]
 adapted_to = ["i18n-routing"]
 
-# brocanth-digest: d07b75fe0dd1633b
+# brocanth-digest: 4774177cda4e2e81
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -3808,15 +4019,15 @@ generator = "0.1.0"
 "src/modules/robots.rs" = { hash = "48cb79f9dd29d926", by = ["robots"] }
 "src/modules/sitemap.rs" = { hash = "2ab49ce072e5672e", by = ["sitemap"] }
 "src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
-"src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
-"src/pages/mod.rs" = { hash = "887df33c858c9d41", by = ["brocanth", "i18n-routing", "robots", "sitemap"] }
+"src/pages/index.rs" = { hash = "d409061ba890fe96", by = ["brocanth", "i18n-routing"] }
+"src/pages/mod.rs" = { hash = "fa0fe24ef24e5a90", by = ["brocanth", "i18n-routing", "robots", "sitemap"] }
 "src/pages/robots.txt.rs" = { hash = "a40b6150b25cdb6c", by = ["config", "robots"] }
-"src/pages/sitemap.xml.rs" = { hash = "cd9acf3e05bbd448", by = ["i18n-routing", "sitemap"] }
-"src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
-"src/plugins/i18n/mod.rs" = { hash = "411c0a8f1cde135f", by = ["i18n"] }
+"src/pages/sitemap.xml.rs" = { hash = "959894d6b776f2e4", by = ["i18n-routing", "sitemap"] }
+"src/pages/users/[id].rs" = { hash = "48cd6515da501c80", by = ["brocanth", "i18n-routing"] }
+"src/plugins/i18n/mod.rs" = { hash = "bc7ce13b053c42f7", by = ["i18n", "i18n-routing"] }
 "src/plugins/robots/mod.rs" = { hash = "96041144f544d066", by = ["config", "i18n-routing", "robots", "sitemap"] }
-"src/plugins/sitemap/mod.rs" = { hash = "4d4365cfcd135d29", by = ["config", "i18n-routing", "sitemap"] }
+"src/plugins/sitemap/mod.rs" = { hash = "2581f22e0e65aa8b", by = ["config", "i18n-routing", "sitemap"] }
 
 [pending]
 
-# brocanth-digest: 320c512bf461921c
+# brocanth-digest: b0c9896ac54a7ed2

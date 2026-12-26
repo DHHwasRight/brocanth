@@ -5232,7 +5232,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-photos"
 title = "My Photos"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["config", "storage", "storage-fs", "storage-routes", "storage-thumbnails", "image", "middleware", "middleware-csrf", "commands"]
@@ -5325,7 +5325,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: fdc5396209de9eff
+# brocanth-digest: d60c7627eb45f9e2
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

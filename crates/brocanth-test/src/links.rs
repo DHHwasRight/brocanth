@@ -27,7 +27,10 @@
 //! - a link to a fragment of the same page (`#top`);
 //! - a form that posts. A POST gets no locale redirect, so a form may post
 //!   to a bare path (`docs/i18n-urls.md` §6), and posting to every form of
-//!   a page would change data.
+//!   a page would change data;
+//! - the `x-default` alternate (`<link rel="alternate" hreflang="x-default"
+//!   href="/about">`). It names the path with no locale on purpose: the
+//!   chooser, which redirects to the visitor's locale (U1).
 //!
 //! # Two ways to drive it
 //!
@@ -206,7 +209,10 @@ fn targets(html: &Html) -> Vec<(String, &'static str)> {
         }
     }
     for link in html.tags("link") {
-        if let Some(href) = link.href() {
+        let chooser = link
+            .attr("hreflang")
+            .is_some_and(|tag| tag.eq_ignore_ascii_case("x-default"));
+        if let (Some(href), false) = (link.href(), chooser) {
             out.push((href.to_string(), "link href"));
         }
     }

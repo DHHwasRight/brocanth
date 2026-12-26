@@ -56,11 +56,13 @@ impl Module for Impersonate {
         )
         // 2: beside the mail preview's mounted routes, the route-table test
         // in `src/pages/mod.rs` lists `/impersonate` as a `String`.
-        .revision(2)
+        // 3: with `i18n-routing`, each page keeps one URL (docs/i18n-urls.md, U25).
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "the route-table test lists `/impersonate` and `/impersonate/stop` as strings, beside the mail preview's mounted routes",
         ))
+        .upgrade(Upgrade::to(3, "each page says `pub const LOCALIZED: bool = false;` with `i18n-routing`: one URL for every locale, no redirect"))
         .contributes::<AgentsSection>(
             Contribution::new("impersonate", "who may act as somebody, and what an impersonated session may not do"),
             true,
@@ -73,6 +75,10 @@ impl Module for Impersonate {
             true,
         )
         .category(Category::Routes)
+        .adapts_to(
+            "i18n-routing",
+            "each page says `pub const LOCALIZED: bool = false;`: one URL for every locale",
+        )
         .category(Category::Middleware)
         .category(Category::Enhancer)
         .needs(
@@ -139,7 +145,7 @@ impl Module for Impersonate {
             integration(s, "impersonate", "admin", Slot::AdminPanels, ADMIN_TAB);
         }
         for (path, text) in PAGES {
-            s.file(*path, text.to_string());
+            s.file(*path, super::screens::one_url(project, path, text));
         }
         for route in ["/impersonate", "/impersonate/stop"] {
             s.at(Slot::PagesRoutes).line(route);

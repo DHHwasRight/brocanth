@@ -2120,7 +2120,8 @@ mod tests {
             written.pending.keys().cloned().collect::<BTreeSet<_>>(),
             steps
         );
-        assert!(written.pending["i18n@1"].contains("src/modules/i18n.rs"));
+        let i18n_step = format!("i18n@{}", create::module_revision("i18n"));
+        assert!(written.pending[&i18n_step].contains("src/modules/i18n.rs"));
         for (path, text) in tree(&root) {
             if path == crate::lock::PATH || changed.contains(&path.as_str()) {
                 continue;
@@ -2143,15 +2144,18 @@ mod tests {
         assert!(again.report.behind_or_pending());
 
         // `--done` clears one step, and its file reads as yours.
-        let done_lock = done(&again, "i18n@1").unwrap_or_else(|e| panic!("{}", said(&e)));
+        let done_lock = done(&again, &i18n_step).unwrap_or_else(|e| panic!("{}", said(&e)));
         std::fs::write(root.join(crate::lock::PATH), done_lock).expect("write");
         let after = plan_of(&root);
         let mut manual = rows(&after, Class::Manual);
         manual.sort_unstable();
+        // Every file of the step reads as yours now: `i18n.rs`, and each
+        // other file a later `i18n` revision changed.
+        let step = &written.pending[&i18n_step];
         let left: Vec<&str> = changed
             .iter()
             .copied()
-            .filter(|p| *p != "src/modules/i18n.rs")
+            .filter(|p| !step.contains(p))
             .collect();
         assert_eq!(manual, left);
         let pending: BTreeSet<String> = after
@@ -2161,7 +2165,7 @@ mod tests {
             .filter_map(|r| r.step.clone())
             .collect();
         let mut want = steps.clone();
-        want.remove("i18n@1");
+        want.remove(&i18n_step);
         assert_eq!(pending, want);
         assert_eq!(
             lock(&root).files["src/modules/i18n.rs"].hash,
@@ -2169,7 +2173,7 @@ mod tests {
         );
 
         // A step that is not pending is refused, with the ones that are.
-        let refused = said(&done(&after, "i18n@1").expect_err("done already"));
+        let refused = said(&done(&after, &i18n_step).expect_err("done already"));
         assert!(refused.contains("`middleware-csrf@1`"), "{refused}");
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2396,7 +2400,8 @@ mod tests {
         let refused = said(&add_cache(&root, true).expect_err("behind"));
         assert!(refused.contains("run brocanth upgrade first"), "{refused}");
         assert!(refused.contains("db 0 -> 1"), "{refused}");
-        assert!(refused.contains("core 0 -> 2"), "{refused}");
+        let core = format!("core 0 -> {}", create::CORE_REVISION);
+        assert!(refused.contains(&core), "{refused}");
         let refused = said(&remove(&root).expect_err("behind"));
         assert!(refused.contains("brocanth remove"), "{refused}");
         assert_eq!(tree(&root), before, "a refused command wrote something");

@@ -39,7 +39,7 @@
 
 use brocanth_scaffold::snippet::{configurable, module_ref, settings_derive};
 use brocanth_scaffold::{
-    Category, Dep, Manifest, Module, Mount, MountRole, Project, Scaffold, Setting, Slot,
+    Category, Dep, Manifest, Module, Mount, MountRole, Project, Scaffold, Setting, Slot, Upgrade,
 };
 
 /// The base URL a new project starts with: the address `serve` listens on.
@@ -55,6 +55,13 @@ impl Module for Sitemap {
             "a sitemap.xml of every page with no parameter, served at /sitemap.xml",
         )
         .category(Category::Routes)
+        // 2: with `i18n-routing`, each URL lists its alternates
+        // (docs/i18n-urls.md, U12).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with `i18n-routing`, each URL lists the page in every locale as `xhtml:link` alternates",
+        ))
         .outside_runtime()
         .uses::<Mount>(
             "every `Backoffice` mount, such as the admin, is excluded, at the path its module file mounts it",
@@ -67,7 +74,8 @@ impl Module for Sitemap {
         )
         .adapts_to(
             "i18n-routing",
-            "each page is listed once per locale (/fr/about), never at the path that redirects",
+            "each page is listed once per locale (/fr/about), never at the path that redirects, \
+             and each URL lists the page in every locale with `xhtml:link` alternates",
         )
         .adapts_to(
             "meta",
@@ -193,7 +201,9 @@ fn page_rs(project: &Project) -> String {
     let index = if project.has("i18n-routing") {
         "        // The index page, once per locale, at the base URL of the\n        \
          // development file.\n        \
-         assert!(xml.contains(\"/en</loc>\"), \"{xml}\");\n"
+         assert!(xml.contains(\"/en</loc>\"), \"{xml}\");\n        \
+         // And each lists the page in every locale.\n        \
+         assert!(xml.contains(\"hreflang=\\\"fr\\\"\"), \"{xml}\");\n"
     } else {
         "        // The index page, at the base URL of the development file.\n        \
          assert!(xml.contains(\"/</loc>\"), \"{xml}\");\n"
@@ -324,7 +334,9 @@ fn plugin_rs(project: &Project) -> String {
     let (routing_doc, localized) = if project.has("i18n-routing") {
         (
             "//!\n//! With `i18n-routing`, each page is listed once per locale, as the `i18n`\n\
-             //! negotiator says: `/fr/about`, never `/about`, which redirects.\n",
+             //! negotiator says: `/fr/about`, never `/about`, which redirects. Each\n\
+             //! URL lists the page in every locale, and `x-default`, as\n\
+             //! `<xhtml:link rel=\"alternate\" hreflang>`.\n",
             LOCALIZED_ROUTING,
         )
     } else {
@@ -340,7 +352,7 @@ fn plugin_rs(project: &Project) -> String {
             "//!\n//! With `content`, each published post and tag page is listed too, with\n\
              //! the day it last changed: `content` below.\n",
             CONTENT_FN,
-            "        let xml = self.content(xml, &localized)?;\n",
+            "        let xml = self.content(xml, &localized, &alternates)?;\n",
             CONTENT_TEST,
         )
     } else {
@@ -424,26 +436,26 @@ impl Sitemap {{
     }}
 
     /// The builder these settings and these routes describe. `localized`
-    /// gives the URLs one page answers at.
+    /// gives the URLs one page answers at, and `alternates` the same page
+    /// in each locale, which each of its URLs lists (none when it has one).
     fn sitemap<'a>(
         &self,
         routes: impl IntoIterator<Item = (Verb, &'a str)>,
         localized: &dyn Fn(&str) -> Vec<String>,
+        alternates: &dyn Fn(&str) -> Vec<(&'static str, String)>,
     ) -> Result<Xml, PluginError> {{
         let kept = |path: &str| !self.settings.exclude.iter().any(|p| under(path, p));
         let mut xml = Xml::new(self.base()?);
-        for (verb, pattern) in routes {{
-            if verb == Verb::Get && listed(pattern) && kept(pattern) {{
-                for path in localized(pattern) {{
-                    xml = xml.path(path);
-                }}
-            }}
-        }}
-        for path in &self.settings.extra {{
-            if kept(path) {{
-                for path in localized(path) {{
-                    xml = xml.path(path);
-                }}
+        let paths = routes
+            .into_iter()
+            .filter(|(verb, pattern)| *verb == Verb::Get && listed(pattern))
+            .map(|(_, pattern)| pattern)
+            .chain(self.settings.extra.iter().map(String::as_str));
+        for page in paths.filter(|path| kept(path)) {{
+            let others = alternates(page);
+            for path in localized(page) {{
+                // Lists the page, with its alternates.
+                xml = xml.alternates(path, others.clone());
             }}
         }}
         Ok(xml)
@@ -460,7 +472,7 @@ impl Plugin for Sitemap {{
         let routes = crate::pages::handlers()
             .iter()
             .map(|(verb, pattern, _)| (*verb, *pattern));
-{localized}        let xml = self.sitemap(routes, &localized)?;
+{localized}        let xml = self.sitemap(routes, &localized, &alternates)?;
 {content_call}        let text = xml
             .render()
             .map_err(|e| PluginError::new(format!("[sitemap] {{e}}")))?;
@@ -486,7 +498,11 @@ mod tests {{
     fn rendered(settings: Settings) -> Result<String, String> {{
         let plugin = Sitemap::new(settings);
         plugin
-            .sitemap(ROUTES.iter().copied(), &|path| vec![path.to_string()])
+            .sitemap(
+                ROUTES.iter().copied(),
+                &|path| vec![path.to_string()],
+                &|_| Vec::new(),
+            )
             .map_err(|e| e.to_string())?
             .render()
             .map_err(|e| e.to_string())
@@ -538,6 +554,7 @@ const CONTENT_FN: &str = r#"
         &self,
         mut xml: Xml,
         localized: &dyn Fn(&str) -> Vec<String>,
+        alternates: &dyn Fn(&str) -> Vec<(&'static str, String)>,
     ) -> Result<Xml, PluginError> {
         let posts = crate::plugins::content::collection()
             .map_err(|e| PluginError::new(format!("[sitemap] the posts: {e}")))?;
@@ -545,11 +562,13 @@ const CONTENT_FN: &str = r#"
             if self.settings.exclude.iter().any(|p| under(&path, p)) {
                 continue;
             }
+            let others = alternates(&path);
             for url in localized(&path) {
                 xml = match modified {
-                    Some(day) => xml.path_modified(url, day.to_string()),
-                    None => xml.path(url),
+                    Some(day) => xml.path_modified(url.clone(), day.to_string()),
+                    None => xml.path(url.clone()),
                 };
+                xml = xml.alternates(url, others.clone());
             }
         }
         Ok(xml)
@@ -565,9 +584,11 @@ const CONTENT_TEST: &str = r#"
             ..Settings::default()
         });
         let xml = plugin
-            .content(Xml::new("https://example.com"), &|path| {
-                vec![path.to_string()]
-            })
+            .content(
+                Xml::new("https://example.com"),
+                &|path| vec![path.to_string()],
+                &|_| Vec::new(),
+            )
             .unwrap()
             .render()
             .unwrap();
@@ -589,7 +610,9 @@ const CONTENT_TEST: &str = r#"
 "#;
 
 /// The URLs of one page, with no locale segment.
-const LOCALIZED_PLAIN: &str = "        let localized = |path: &str| vec![path.to_string()];\n";
+const LOCALIZED_PLAIN: &str = "        let localized = |path: &str| vec![path.to_string()];
+        let alternates = |_: &str| -> Vec<(&'static str, String)> { Vec::new() };
+";
 
 /// The URLs of one page, one per locale, from the negotiator the `i18n`
 /// plugin put in the services.
@@ -600,6 +623,12 @@ const LOCALIZED_ROUTING: &str =
             .services()
             .get::<brocanth_i18n::Negotiator<crate::plugins::i18n::Locale>>()
             .cloned();
+        // Each URL of a page lists the page in every locale, and
+        // `x-default`, as `<xhtml:link rel=\"alternate\" hreflang>`.
+        let alternates = {
+            let i18n = i18n.clone();
+            move |path: &str| i18n.as_ref().map_or_else(Vec::new, |n| n.alternates(path))
+        };
         let localized = move |path: &str| {
             i18n.as_ref()
                 .map_or_else(|| vec![path.to_string()], |n| n.localized(path))
@@ -607,7 +636,7 @@ const LOCALIZED_ROUTING: &str =
 ";
 
 /// With `i18n-routing`: the test that a page is listed once per locale.
-const ROUTING_TEST: &str = r#"
+const ROUTING_TEST: &str = r##"
     #[test]
     fn each_page_is_listed_once_per_locale_and_never_where_it_redirects() {
         let i18n = brocanth_i18n::Negotiator::<crate::plugins::i18n::Locale>::new(
@@ -618,7 +647,11 @@ const ROUTING_TEST: &str = r#"
             ..Settings::default()
         });
         let xml = plugin
-            .sitemap(ROUTES.iter().copied(), &|path| i18n.localized(path))
+            .sitemap(
+                ROUTES.iter().copied(),
+                &|path| i18n.localized(path),
+                &|path| i18n.alternates(path),
+            )
             .unwrap()
             .render()
             .unwrap();
@@ -627,4 +660,34 @@ const ROUTING_TEST: &str = r#"
         }
         assert!(!xml.contains("example.com/about</loc>"), "{xml}");
     }
-"#;
+
+    #[test]
+    fn each_url_lists_its_alternates() {
+        let i18n = brocanth_i18n::Negotiator::<crate::plugins::i18n::Locale>::new(
+            brocanth_i18n::NegotiatorConfig::default().with_paths(true),
+        );
+        let plugin = Sitemap::new(Settings {
+            base_url: Some("https://example.com".to_string()),
+            ..Settings::default()
+        });
+        let xml = plugin
+            .sitemap(
+                ROUTES.iter().copied(),
+                &|path| i18n.localized(path),
+                &|path| i18n.alternates(path),
+            )
+            .unwrap()
+            .render()
+            .unwrap();
+        // Under each of `/en/about` and `/fr/about`: both, and the chooser.
+        for alternate in [
+            r#"hreflang="en" href="https://example.com/en/about"/>"#,
+            r#"hreflang="fr" href="https://example.com/fr/about"/>"#,
+            r#"hreflang="x-default" href="https://example.com/about"/>"#,
+        ] {
+            assert_eq!(xml.matches(alternate).count(), 2, "{alternate} in {xml}");
+        }
+        // A file has one URL and no alternate.
+        assert!(!xml.contains("robots.txt"), "{xml}");
+    }
+"##;

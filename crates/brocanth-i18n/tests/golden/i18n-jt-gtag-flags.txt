@@ -3098,6 +3098,16 @@ pub fn locale(ctx: &Ctx) -> Locale {
         .map_or(Locale::DEFAULT, |negotiated| negotiated.locale)
 }
 
+#[allow(dead_code)]
+impl Ctx {
+    /// The language of this request's page, as `<html lang>` writes it:
+    /// `fr`. `html!` passes it to a layout that declares `lang: &str`, so
+    /// no page has to remember it.
+    pub fn lang(&self) -> &'static str {
+        locale(self).tag()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use brocanth::routing::Verb;
@@ -3329,7 +3339,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["jt", "gtag", "i18n"]
@@ -3356,14 +3366,14 @@ adapted_to = ["i18n"]
 
 [modules.i18n]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
 crates = ["brocanth-i18n"]
 adapted_to = ["gtag", "jt"]
 
-# brocanth-digest: e86a842de41be102
+# brocanth-digest: 354c8c913b7c1102
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -3388,8 +3398,8 @@ generator = "0.1.0"
 "src/pages/status.jt" = { hash = "22e1f49d056fc7af", by = ["jt"] }
 "src/pages/status.rs" = { hash = "257d7ff85765cac2", by = ["jt"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
-"src/plugins/i18n/mod.rs" = { hash = "411c0a8f1cde135f", by = ["i18n"] }
+"src/plugins/i18n/mod.rs" = { hash = "867f2ee622c77a9f", by = ["i18n"] }
 
 [pending]
 
-# brocanth-digest: 143d44852731e7c0
+# brocanth-digest: cfd2809f0ac3a6ba

@@ -2608,7 +2608,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-app"
 title = "My App"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["config", "cache", "cache-memory"]
@@ -2644,7 +2644,7 @@ config = ["cache"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: 23c1a48a8e779202
+# brocanth-digest: 1f3c83aac2de3e1b
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

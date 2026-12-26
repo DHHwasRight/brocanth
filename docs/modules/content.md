@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/content.rs`. A setting is read at
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`meta`](meta.md): a post's title and description are the page's title, description and share tags; [`i18n`](i18n.md): `hello.fr.md` translates `hello.md`, and a page lists the request's locale; [`i18n-routing`](i18n-routing.md): the links keep the locale segment, and the tests ask under /en; [`static`](static.md): drafts are hidden unless asked for, because the export is what gets published |
+| Adapts to | [`meta`](meta.md): a post's title and description are the page's title, description and share tags; [`i18n`](i18n.md): `hello.fr.md` translates `hello.md`, and a page lists the request's locale; [`i18n-routing`](i18n-routing.md): the links keep the locale segment (a list page through its route helper, a post or a tag through `href`), and the tests ask under /en; [`static`](static.md): drafts are hidden unless asked for, because the export is what gets published |
 | Contributes | `AgentsSection` `content`: how a post is written and how the collection grows |
 | Collects | none |
 | Exports | none |
@@ -96,6 +96,14 @@ and list only where drafts are shown.
 page, so the static export writes every tag page.
 `Collection::dated_paths()` gives the same paths with the day each last
 changed; the [`sitemap`](sitemap.md) reads it.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done content@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `i18n-routing`, the links to `/posts` and `/posts/tags` go through their route helpers with `ctx.locale()`.
+<!-- end generated: upgrading -->
 
 ## Decisions
 

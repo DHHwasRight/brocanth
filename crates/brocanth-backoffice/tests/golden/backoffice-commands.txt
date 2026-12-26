@@ -5810,7 +5810,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["config", "commands", "db", "model", "admin", "backoffice"]
@@ -5873,7 +5873,7 @@ config = ["backoffice"]
 crates = ["brocanth-backoffice"]
 adapted_to = []
 
-# brocanth-digest: f9a6b11c903ed822
+# brocanth-digest: f767a1478f3fdd31
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

@@ -16,6 +16,25 @@
 //! assert!(xml.contains("<loc>https://example.com/about</loc>"));
 //! assert!(xml.contains("<lastmod>2026-11-05</lastmod>"));
 //! ```
+//!
+//! A page with one URL per language lists the others as alternates: one
+//! `<xhtml:link rel="alternate" hreflang>` per language, and `x-default`
+//! (Google's sitemap form of `hreflang`). A sitemap with none writes no
+//! `xhtml` namespace.
+//!
+//! ```
+//! use brocanth_robots::sitemap::Sitemap;
+//!
+//! let both = [("en", "/en/about"), ("fr", "/fr/about"), ("x-default", "/about")];
+//! let xml = Sitemap::new("https://example.com")
+//!     .path("/en/about")
+//!     .alternates("/en/about", both)
+//!     .render()
+//!     .unwrap();
+//! assert!(xml.contains(
+//!     r#"<xhtml:link rel="alternate" hreflang="fr" href="https://example.com/fr/about"/>"#
+//! ));
+//! ```
 
 use std::collections::HashMap;
 use std::fmt;
@@ -28,6 +47,8 @@ pub const MAX_URLS: usize = 50_000;
 struct Entry {
     path: String,
     lastmod: Option<String>,
+    /// `(hreflang, path)`: the same page in each language.
+    alternates: Vec<(String, String)>,
 }
 
 /// A sitemap.xml for one site.
@@ -69,6 +90,30 @@ impl Sitemap {
         self.push(path.into(), Some(lastmod.into()))
     }
 
+    /// The same page in other languages, for the page at `path`: each
+    /// `(hreflang, path)`, such as `("fr", "/fr/about")` and
+    /// `("x-default", "/about")`. List the page itself too: Google asks
+    /// each URL to name every language, its own included. Adds the page
+    /// when it is not listed yet, and replaces the alternates it had.
+    pub fn alternates<T, P>(
+        self,
+        path: impl Into<String>,
+        alternates: impl IntoIterator<Item = (T, P)>,
+    ) -> Self
+    where
+        T: Into<String>,
+        P: Into<String>,
+    {
+        let path = path.into();
+        let mut out = self.push(path.clone(), None);
+        let at = out.index[&path];
+        out.entries[at].alternates = alternates
+            .into_iter()
+            .map(|(tag, path)| (tag.into(), path.into()))
+            .collect();
+        out
+    }
+
     fn push(mut self, path: String, lastmod: Option<String>) -> Self {
         match self.index.get(&path) {
             Some(&at) => {
@@ -78,7 +123,11 @@ impl Sitemap {
             }
             None => {
                 self.index.insert(path.clone(), self.entries.len());
-                self.entries.push(Entry { path, lastmod });
+                self.entries.push(Entry {
+                    path,
+                    lastmod,
+                    alternates: Vec::new(),
+                });
             }
         }
         self
@@ -120,8 +169,16 @@ impl Sitemap {
         }
         let mut out = String::from(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-             <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
+             <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\"",
         );
+        if self
+            .entries
+            .iter()
+            .any(|entry| !entry.alternates.is_empty())
+        {
+            out.push_str(" xmlns:xhtml=\"http://www.w3.org/1999/xhtml\"");
+        }
+        out.push_str(">\n");
         for entry in &self.entries {
             check_path(&entry.path)?;
             out.push_str("  <url>\n    <loc>");
@@ -133,6 +190,16 @@ impl Sitemap {
                 out.push_str("    <lastmod>");
                 out.push_str(lastmod);
                 out.push_str("</lastmod>\n");
+            }
+            for (tag, path) in &entry.alternates {
+                check_hreflang(tag)?;
+                check_path(path)?;
+                out.push_str("    <xhtml:link rel=\"alternate\" hreflang=\"");
+                out.push_str(tag);
+                out.push_str("\" href=\"");
+                escape_into(&mut out, &self.base);
+                escape_into(&mut out, &encode_path(path));
+                out.push_str("\"/>\n");
             }
             out.push_str("  </url>\n");
         }
@@ -184,6 +251,18 @@ fn check_path(path: &str) -> Result<(), SitemapError> {
         return Err(SitemapError::Path(path.to_string()));
     }
     Ok(())
+}
+
+/// A language tag (`fr`, `pt-BR`) or `x-default`: letters, digits and
+/// `-`, starting with a letter. Nothing in it needs escaping.
+fn check_hreflang(tag: &str) -> Result<(), SitemapError> {
+    let ok = tag.starts_with(|c: char| c.is_ascii_alphabetic())
+        && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if ok {
+        Ok(())
+    } else {
+        Err(SitemapError::Hreflang(tag.to_string()))
+    }
 }
 
 /// `YYYY-MM-DD`, optionally followed by `T` and a time.
@@ -244,6 +323,8 @@ pub enum SitemapError {
     Path(String),
     /// A date that is not `YYYY-MM-DD` or a W3C date and time.
     Lastmod(String),
+    /// An `hreflang` that is not a language tag or `x-default`.
+    Hreflang(String),
     /// More pages than one file may hold.
     TooMany(usize),
 }
@@ -268,6 +349,11 @@ impl fmt::Display for SitemapError {
                 "sitemap date {value:?} is not a W3C date\n\
                  help: write it as \"2026-11-05\" or \"2026-11-05T10:00:00+00:00\""
             ),
+            Self::Hreflang(tag) => write!(
+                f,
+                "sitemap hreflang {tag:?} is not a language tag\n\
+                 help: write a BCP 47 tag such as \"fr\" or \"pt-BR\", or \"x-default\""
+            ),
             Self::TooMany(count) => write!(
                 f,
                 "the sitemap lists {count} pages, and one file may hold {MAX_URLS}\n\
@@ -291,6 +377,48 @@ mod tests {
              <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n\
              </urlset>\n"
         );
+    }
+
+    #[test]
+    fn a_page_in_two_languages_lists_both_and_the_default_as_alternates() {
+        let both = [
+            ("en", "/en/about"),
+            ("fr", "/fr/about"),
+            ("x-default", "/about"),
+        ];
+        let xml = Sitemap::new("https://example.com")
+            .path("/en/about")
+            .alternates("/en/about", both)
+            .alternates("/fr/about", both)
+            .render()
+            .unwrap();
+        assert_eq!(
+            xml,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\" \
+             xmlns:xhtml=\"http://www.w3.org/1999/xhtml\">\n\
+             \x20 <url>\n\
+             \x20   <loc>https://example.com/en/about</loc>\n\
+             \x20   <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://example.com/en/about\"/>\n\
+             \x20   <xhtml:link rel=\"alternate\" hreflang=\"fr\" href=\"https://example.com/fr/about\"/>\n\
+             \x20   <xhtml:link rel=\"alternate\" hreflang=\"x-default\" href=\"https://example.com/about\"/>\n\
+             \x20 </url>\n\
+             \x20 <url>\n\
+             \x20   <loc>https://example.com/fr/about</loc>\n\
+             \x20   <xhtml:link rel=\"alternate\" hreflang=\"en\" href=\"https://example.com/en/about\"/>\n\
+             \x20   <xhtml:link rel=\"alternate\" hreflang=\"fr\" href=\"https://example.com/fr/about\"/>\n\
+             \x20   <xhtml:link rel=\"alternate\" hreflang=\"x-default\" href=\"https://example.com/about\"/>\n\
+             \x20 </url>\n\
+             </urlset>\n"
+        );
+        let wrong = Sitemap::new("https://example.com")
+            .alternates("/about", [("f\"r", "/fr/about")])
+            .render();
+        assert_eq!(wrong, Err(SitemapError::Hreflang("f\"r".to_string())));
+        let wrong = Sitemap::new("https://example.com")
+            .alternates("/about", [("fr", "fr/about")])
+            .render();
+        assert!(matches!(wrong, Err(SitemapError::Path(_))));
     }
 
     #[test]

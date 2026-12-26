@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/errors.rs`. A setting is read at 
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`rsx`](rsx.md): writes `not-found.rsx` and `error.rsx`, rendered inside the layouts; [`i18n-routing`](i18n-routing.md): its tests ask for paths under the `/en` segment, which the redirect leaves alone |
+| Adapts to | [`rsx`](rsx.md): writes `not-found.rsx` and `error.rsx`, rendered inside the layouts; [`i18n-routing`](i18n-routing.md): its tests ask for paths under the `/en` segment, which the redirect leaves alone, and the error pages link home in the request's locale |
 | Contributes | `AgentsSection` `errors`: how an error page is shown and reported |
 | Collects | none |
 | Exports | none |
@@ -126,8 +126,9 @@ reaches the page.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done errors@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done errors@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: with `i18n-routing`, the error pages take `locale` and link home with `routes::root::path(locale)`.
 - **Revision 2**: a report carries the route pattern and the request id, and a panic's report the method.
 <!-- end generated: upgrading -->
 

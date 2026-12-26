@@ -10478,7 +10478,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-files"
 title = "My Files"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["config", "db", "auth", "superuser", "policy", "rls", "storage", "storage-fs", "storage-s3", "storage-routes", "storage-thumbnails", "storage-index", "middleware", "middleware-csrf", "admin", "backoffice", "commands"]
@@ -10645,7 +10645,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: 6c3b8e0accc3d04c
+# brocanth-digest: 851e4c9e36b29707
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

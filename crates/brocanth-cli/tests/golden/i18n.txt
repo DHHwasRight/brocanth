@@ -3138,17 +3138,19 @@ pub fn Index(title: &str) -> Element {
 // property of where the page is, which is the rule the Crystal page_router
 // uses for layout.cr.
 //
-// A layout is an ordinary component with a parameter of type `Element`, and
-// `children` is the only parameter `html!` fills -- it cannot know what a
-// second one would mean. A value every page shares comes from a const, as
-// the title does here; a value belonging to one request belongs on the page
-// component, which the handler builds and which already has the context.
+// A layout is an ordinary component with a parameter of type `Element`.
+// `html!` fills `children`, and the few values of the request a layout may
+// declare (`layout`, `lang`, `locale`, `switch`); it cannot know what any
+// other parameter would mean. A value every page shares comes from a const,
+// as the title does here; a value belonging to one request belongs on the
+// page component, which the handler builds and which already has the
+// context.
 
 use crate::pages::TITLE;
 
-pub fn Layout(children: Element) -> Element {
+pub fn Layout(lang: &str, children: Element) -> Element {
     <!DOCTYPE html>
-    <html lang="en">
+    <html lang={lang}>
         <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -3233,6 +3235,16 @@ pub type I18n = brocanth_i18n::I18nHook<Locale>;
 pub fn locale(ctx: &Ctx) -> Locale {
     ctx.provided::<Negotiated<Locale>, _>()
         .map_or(Locale::DEFAULT, |negotiated| negotiated.locale)
+}
+
+#[allow(dead_code)]
+impl Ctx {
+    /// The language of this request's page, as `<html lang>` writes it:
+    /// `fr`. `html!` passes it to a layout that declares `lang: &str`, so
+    /// no page has to remember it.
+    pub fn lang(&self) -> &'static str {
+        locale(self).tag()
+    }
 }
 
 #[cfg(test)]
@@ -3392,11 +3404,13 @@ in. Do not add a chain of your own; if a page is wrapped wrongly, the
 directory tree is what to change.
 
 A layout takes `children: Element`, and may also take `layout: &str`, which
-`html!` fills with the URL prefix that layout covers. Those two are the only
-parameters it fills, because it cannot know what a third one would mean.
-A value every page shares comes from a `const` -- the root layout reads
-`pages::TITLE` that way. A value belonging to one request belongs on the page
-component, which the handler builds and which already has the context.
+`html!` fills with the URL prefix that layout covers. It also fills the
+request values a module gives a layout -- `meta`, `lang`, `locale`,
+`switch` -- when the layout declares them, and no other parameter, because
+it cannot know what another one would mean. A value every page shares
+comes from a `const` -- the root layout reads `pages::TITLE` that way. A
+value belonging to one request belongs on the page component, which the
+handler builds and which already has the context.
 
 For a fragment that is not a document -- an htmx swap, a partial -- call
 `render` instead of `html!`: the same thing with no shell.
@@ -3480,8 +3494,8 @@ A hook in another crate cannot name `Locale`. It reads
 
 In an `.rsx` page, take the locale as a parameter (`locale: Locale`)
 and write `{t::welcome(locale)}`: rsx escapes it like any value. The
-layout cannot see the request, so it says `lang="en"`; put
-`lang={locale}` on the page's own root element.
+root layout writes `<html lang>` from the request on every page: a
+layout that declares `lang: &str` gets `ctx.lang()` from `html!`.
 
 The consent banner's text is the `[gtag.banner]` table of each catalog.
 The `banner.*` settings of `gtag` are the fallback for a key no catalog
@@ -3524,7 +3538,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 419acdbe8f381b6c -->
+<!-- brocanth-digest: 03dc75255fb0590a -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -3534,7 +3548,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["rsx", "gtag", "i18n"]
@@ -3543,12 +3557,12 @@ enabled = ["rsx", "gtag", "i18n"]
 
 [modules.rsx]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/pages/about.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx"]
 config = []
 crates = ["rsx"]
-adapted_to = []
+adapted_to = ["i18n"]
 
 [modules.gtag]
 version = "0.1.0"
@@ -3561,14 +3575,14 @@ adapted_to = ["i18n"]
 
 [modules.i18n]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
 crates = ["brocanth-i18n"]
 adapted_to = ["gtag", "rsx"]
 
-# brocanth-digest: 974ad661b64f3095
+# brocanth-digest: beca6e1425e557d0
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -3591,13 +3605,13 @@ generator = "0.1.0"
 "src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
 "src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
 "src/pages/index.rsx" = { hash = "6d9ba8a3398acf91", by = ["rsx"] }
-"src/pages/layout.rsx" = { hash = "a6a57ed991d165c4", by = ["rsx"] }
+"src/pages/layout.rsx" = { hash = "e954071ed7db5a88", by = ["rsx", "i18n"] }
 "src/pages/mod.rs" = { hash = "1f9d0707ac147cd4", by = ["brocanth", "rsx"] }
 "src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
 "src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
 "src/pages/users/layout.rsx" = { hash = "64ef05ce087a4bdb", by = ["rsx"] }
-"src/plugins/i18n/mod.rs" = { hash = "411c0a8f1cde135f", by = ["i18n"] }
+"src/plugins/i18n/mod.rs" = { hash = "867f2ee622c77a9f", by = ["i18n"] }
 
 [pending]
 
-# brocanth-digest: 086c18f3bf6de016
+# brocanth-digest: 4222cc4475186944

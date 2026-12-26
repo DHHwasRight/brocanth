@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/sitemap.rs`. A setting is read at
 | Provides | none |
 | Requires | none |
 | Uses | `Mount` (a mounted path): every `Backoffice` mount, such as the admin, is excluded, at the path its module file mounts it |
-| Adapts to | [`jt`](jt.md): the JSON page /status is excluded; [`realtime-sse`](realtime-sse.md): the event stream /realtime/events is excluded; [`static`](static.md): the note says the export publishes this file, so the base URL must be the published one; [`i18n-routing`](i18n-routing.md): each page is listed once per locale (/fr/about), never at the path that redirects; [`meta`](meta.md): the note says to keep the base URL equal to `[meta] base_url`; [`content`](content.md): each published post and tag page is listed, with a `<lastmod>` from the post's `updated` or `date` |
+| Adapts to | [`jt`](jt.md): the JSON page /status is excluded; [`realtime-sse`](realtime-sse.md): the event stream /realtime/events is excluded; [`static`](static.md): the note says the export publishes this file, so the base URL must be the published one; [`i18n-routing`](i18n-routing.md): each page is listed once per locale (/fr/about), never at the path that redirects, and each URL lists the page in every locale with `xhtml:link` alternates; [`meta`](meta.md): the note says to keep the base URL equal to `[meta] base_url`; [`content`](content.md): each published post and tag page is listed, with a `<lastmod>` from the post's `updated` or `date` |
 | Contributes | none |
 | Collects | none |
 | Exports | none |
@@ -107,6 +107,14 @@ sitemap line.
 `sitemap.xml`. The export is the published site, so set `base_url` to the
 published address before you publish. Under a base path, include it:
 `https://user.github.io/repo`.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done sitemap@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `i18n-routing`, each URL lists the page in every locale as `xhtml:link` alternates.
+<!-- end generated: upgrading -->
 
 ## Read more
 

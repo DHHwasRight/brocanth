@@ -56,13 +56,19 @@ impl Module for AuthMfa {
             "who must use a second factor, forced TOTP set-up, recovery codes, a QR code and login alerts",
         )
         // 2: the new-network mail is a `Letter`, inside the mail layout.
-        .revision(2)
+        // 3: with `i18n-routing`, each page keeps one URL (docs/i18n-urls.md, U25).
+        .revision(3)
         .upgrade(Upgrade::to(2, "the new-network mail uses the mail layout"))
+        .upgrade(Upgrade::to(3, "each page says `pub const LOCALIZED: bool = false;` with `i18n-routing`: one URL for every locale, no redirect"))
         .contributes::<AgentsSection>(
             Contribution::new("auth-mfa", "who must give a second factor, and the rules of the factor pages"),
             true,
         )
         .category(Category::Routes)
+        .adapts_to(
+            "i18n-routing",
+            "each page says `pub const LOCALIZED: bool = false;`: one URL for every locale",
+        )
         .category(Category::Middleware)
         .category(Category::Enhancer)
         .part_of_but_off("auth")
@@ -97,7 +103,11 @@ impl Module for AuthMfa {
             .replace("@DERIVE@", &derive)
             .replace("@NOTE@", &note);
         if !uses_postgres(project) {
-            plugin.push_str(TEST_RS);
+            plugin.push_str(&super::screens::localized_landing(
+                project,
+                TEST_RS,
+                "crate::plugins::auth_screens::testing",
+            ));
         }
         s.file("src/plugins/auth_mfa/mod.rs", plugin);
         s.at(Slot::PluginsMod).line("pub mod auth_mfa;");
@@ -131,7 +141,7 @@ impl Module for AuthMfa {
             ],
         );
         for (path, text) in PAGES {
-            s.file(*path, text.to_string());
+            s.file(*path, super::screens::one_url(project, path, text));
         }
         for route in [
             "/account/mfa",

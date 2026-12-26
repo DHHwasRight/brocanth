@@ -3332,26 +3332,26 @@ impl Sitemap {
     }
 
     /// The builder these settings and these routes describe. `localized`
-    /// gives the URLs one page answers at.
+    /// gives the URLs one page answers at, and `alternates` the same page
+    /// in each locale, which each of its URLs lists (none when it has one).
     fn sitemap<'a>(
         &self,
         routes: impl IntoIterator<Item = (Verb, &'a str)>,
         localized: &dyn Fn(&str) -> Vec<String>,
+        alternates: &dyn Fn(&str) -> Vec<(&'static str, String)>,
     ) -> Result<Xml, PluginError> {
         let kept = |path: &str| !self.settings.exclude.iter().any(|p| under(path, p));
         let mut xml = Xml::new(self.base()?);
-        for (verb, pattern) in routes {
-            if verb == Verb::Get && listed(pattern) && kept(pattern) {
-                for path in localized(pattern) {
-                    xml = xml.path(path);
-                }
-            }
-        }
-        for path in &self.settings.extra {
-            if kept(path) {
-                for path in localized(path) {
-                    xml = xml.path(path);
-                }
+        let paths = routes
+            .into_iter()
+            .filter(|(verb, pattern)| *verb == Verb::Get && listed(pattern))
+            .map(|(_, pattern)| pattern)
+            .chain(self.settings.extra.iter().map(String::as_str));
+        for page in paths.filter(|path| kept(path)) {
+            let others = alternates(page);
+            for path in localized(page) {
+                // Lists the page, with its alternates.
+                xml = xml.alternates(path, others.clone());
             }
         }
         Ok(xml)
@@ -3372,7 +3372,8 @@ impl Plugin for Sitemap {
             .iter()
             .map(|(verb, pattern, _)| (*verb, *pattern));
         let localized = |path: &str| vec![path.to_string()];
-        let xml = self.sitemap(routes, &localized)?;
+        let alternates = |_: &str| -> Vec<(&'static str, String)> { Vec::new() };
+        let xml = self.sitemap(routes, &localized, &alternates)?;
         let text = xml
             .render()
             .map_err(|e| PluginError::new(format!("[sitemap] {e}")))?;
@@ -3398,7 +3399,11 @@ mod tests {
     fn rendered(settings: Settings) -> Result<String, String> {
         let plugin = Sitemap::new(settings);
         plugin
-            .sitemap(ROUTES.iter().copied(), &|path| vec![path.to_string()])
+            .sitemap(
+                ROUTES.iter().copied(),
+                &|path| vec![path.to_string()],
+                &|_| Vec::new(),
+            )
             .map_err(|e| e.to_string())?
             .render()
             .map_err(|e| e.to_string())
@@ -3575,7 +3580,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["static", "config", "commands", "robots", "sitemap"]
@@ -3621,14 +3626,14 @@ adapted_to = ["sitemap", "static", "config"]
 
 [modules.sitemap]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes"]
 files = ["src/modules/sitemap.rs", "src/pages/sitemap.xml.rs", "src/plugins/sitemap/"]
 config = ["sitemap"]
 crates = ["brocanth-robots"]
 adapted_to = ["static"]
 
-# brocanth-digest: a64c941ab6d39353
+# brocanth-digest: d4b90a175aaaeaaf
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -3659,8 +3664,8 @@ generator = "0.1.0"
 "src/pages/sitemap.xml.rs" = { hash = "8bffe394567244e7", by = ["sitemap"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/robots/mod.rs" = { hash = "2cfa14fbd160d0cc", by = ["config", "robots", "sitemap"] }
-"src/plugins/sitemap/mod.rs" = { hash = "2ccf24f67ee57140", by = ["config", "sitemap"] }
+"src/plugins/sitemap/mod.rs" = { hash = "b950fba3aee0d81e", by = ["config", "sitemap"] }
 
 [pending]
 
-# brocanth-digest: ab7219d9164667af
+# brocanth-digest: 82f2fd28a02e7fbe

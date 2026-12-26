@@ -38,6 +38,7 @@
 use brocanth_scaffold::snippet::{configurable, settings_derive};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Setting, Slot,
+    Upgrade,
 };
 
 pub use crate::scaffold_feed::Feed;
@@ -57,6 +58,13 @@ impl Module for Content {
         )
         .category(Category::Enhancer)
         .category(Category::Routes)
+        // 2: with `i18n-routing`, the links to a list page go through its
+        // route helper (docs/i18n-urls.md, phase 4).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with `i18n-routing`, the links to `/posts` and `/posts/tags` go through their route helpers with `ctx.locale()`",
+        ))
         .needs("markdown", "each entry's body is rendered and cleaned by it")
         .needs("rsx", "the list and the post are `.rsx` templates")
         .adapts_to(
@@ -69,7 +77,8 @@ impl Module for Content {
         )
         .adapts_to(
             "i18n-routing",
-            "the links keep the locale segment, and the tests ask under /en",
+            "the links keep the locale segment (a list page through its route helper, a post or a \
+             tag through `href`), and the tests ask under /en",
         )
         .adapts_to(
             "static",
@@ -636,6 +645,21 @@ fn post_rs(project: &Project) -> String {
         .replace("@MISSING@", &test_path(project, "/posts/no-such-post"))
         .replace("@TAG_LINK@", &test_path(project, "/posts/tags/meta"))
         .replace("@TITLE_TEST@\n", title_test)
+        .replace(
+            "@INDEX@",
+            &index_link(project, "posts", "crate::plugins::content::BASE"),
+        )
+}
+
+/// The link to a list page (`/posts`, `/posts/tags`). With `i18n-routing`
+/// its route helper builds it, with the request's locale first; a link to
+/// a post or a tag comes from the collection and keeps `href` (U6).
+fn index_link(project: &Project, route: &str, path: &str) -> String {
+    if project.has("i18n-routing") {
+        format!("crate::pages::routes::{route}::path(ctx.locale())")
+    } else {
+        format!("href({path})")
+    }
 }
 
 const POST_RS: &str = r##"//! `/posts/{slug}` -- one post. The slug is the file name:
@@ -655,7 +679,7 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
         .get(&slug, @LOCALE@)
         .ok_or_else(|| Error::new(404, "Not Found"))?;
 @HREF@
-    let index = href(crate::plugins::content::BASE);
+    let index = @INDEX@;
     // The tags of the file in the default language, each with its page: a
     // tag belongs to the post, not to a translation.
     let tags: Vec<(&str, String)> = posts
@@ -868,6 +892,10 @@ fn tag_rs(project: &Project) -> String {
         .replace("@LINK@", &test_path(project, "/posts/hello"))
         .replace("@MISSING@", &test_path(project, "/posts/tags/no-such-tag"))
         .replace("@FRENCH@", &french)
+        .replace(
+            "@INDEX@",
+            &index_link(project, "posts::tags", "&posts.collection().tags_path()"),
+        )
 }
 
 const TAG_RS: &str = r##"//! `/posts/tags/{tag}` -- the posts with one tag, newest first. A tag no
@@ -892,7 +920,7 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
         .into_iter()
         .map(|post| (post, href(&post.path)))
         .collect();
-    let index = href(&posts.collection().tags_path());
+    let index = @INDEX@;
 @META@
     html!(
         ctx,

@@ -7,6 +7,7 @@
 
 use brocanth_scaffold::{
     snippet, AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Slot,
+    Upgrade,
 };
 
 /// rsx lives in its own repository, so `--brocanth-path` does not reach it.
@@ -28,7 +29,24 @@ impl Module for Rsx {
             true,
         )
         .category(Category::Renderer)
+        // 2: `<html lang>` from the request with `i18n`, and the layouts
+        // and the home page on the route helpers with `i18n-routing`
+        // (docs/i18n-urls.md, phase 3).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with `i18n`, the root layout's `<html lang>` follows the request; with `i18n-routing`, the layouts and the home page link through the route helpers and the root layout has a language switcher: pass `locale` and `switch` to a layout you wrote",
+        ))
         .adapts_to("rsx-tailwind", "the layout links the stylesheet")
+        .adapts_to(
+            "i18n",
+            "the root layout declares `lang: &str`, so `<html lang>` follows the request",
+        )
+        .adapts_to(
+            "i18n-routing",
+            "the layouts and the home page build their links with the route helpers, in the \
+             request's locale, and the root layout carries a language switcher",
+        )
         .adapts_to("rsx-htmx", "the layout loads dp-swap and marks its depth")
         .adapts_to(
             "meta",
@@ -95,7 +113,13 @@ impl Module for Rsx {
             s.at(Slot::AgentsSections).block(AGENTS_ASSETS_MD);
         }
         if p.has("rsx-htmx") {
-            s.at(Slot::AgentsSections).block(AGENTS_PARTIAL_MD);
+            // With one URL per locale, the helper takes the locale first.
+            let partial = if p.has("i18n-routing") {
+                AGENTS_PARTIAL_MD.replace("id::path(7)", "id::path(locale, 7)")
+            } else {
+                AGENTS_PARTIAL_MD.to_string()
+            };
+            s.at(Slot::AgentsSections).block(partial);
         }
     }
 }
@@ -185,12 +209,29 @@ impl Module for Htmx {
             "`<Link>` is an `.rsx` component, and the partial it asks for is a layout \
              the templates define",
         )
+        // 2: with `i18n-routing`, `<Link>`'s example passes the locale to
+        // the route helper (docs/i18n-urls.md, phase 3).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with `i18n-routing`, `<Link>`'s example passes the locale to the route helper",
+        ))
+        .adapts_to(
+            "i18n-routing",
+            "`<Link>`'s example passes the locale to the route helper",
+        )
     }
 
-    fn contribute(&self, _project: &Project, s: &mut Scaffold) {
+    fn contribute(&self, project: &Project, s: &mut Scaffold) {
         // `<Link>` is an `.rsx` component, so it is a template like any
-        // other and lands beside them.
-        s.file("src/pages/link.rsx", LINK_RSX);
+        // other and lands beside them. With one URL per locale, its
+        // example passes the locale first, as the helper asks.
+        let link = if project.has("i18n-routing") {
+            LINK_RSX.replace("id::path(7)", "id::path(locale, 7)")
+        } else {
+            LINK_RSX.to_string()
+        };
+        s.file("src/pages/link.rsx", link);
         // Vendored into the brocanth binary, written out here. A project
         // that has to fetch a script to finish is a project that fails on
         // a train.
@@ -357,11 +398,13 @@ in. Do not add a chain of your own; if a page is wrapped wrongly, the
 directory tree is what to change.
 
 A layout takes `children: Element`, and may also take `layout: &str`, which
-`html!` fills with the URL prefix that layout covers. Those two are the only
-parameters it fills, because it cannot know what a third one would mean.
-A value every page shares comes from a `const` -- the root layout reads
-`pages::TITLE` that way. A value belonging to one request belongs on the page
-component, which the handler builds and which already has the context.
+`html!` fills with the URL prefix that layout covers. It also fills the
+request values a module gives a layout -- `meta`, `lang`, `locale`,
+`switch` -- when the layout declares them, and no other parameter, because
+it cannot know what another one would mean. A value every page shares
+comes from a `const` -- the root layout reads `pages::TITLE` that way. A
+value belonging to one request belongs on the page component, which the
+handler builds and which already has the context.
 
 For a fragment that is not a document -- an htmx swap, a partial -- call
 `render` instead of `html!`: the same thing with no shell.
@@ -636,42 +679,117 @@ fn layout_rsx(p: &Project) -> String {
     } else {
         ""
     };
-    let layout = if p.has("meta") {
-        LAYOUT_META_RSX
-    } else {
-        LAYOUT_RSX
-    };
-    layout
+    let meta = p.has("meta");
+    let layout = if meta { LAYOUT_META_RSX } else { LAYOUT_RSX };
+    let mut params = String::new();
+    if p.has("rsx-htmx") {
+        params.push_str("layout: &str, ");
+    }
+    // `<html lang>` follows the request: `html!` fills `lang` with
+    // `ctx.lang()` (docs/i18n-urls.md, U11). With `meta`, the head already
+    // carries the language.
+    let lang = p.has("i18n") && !meta;
+    if lang {
+        params.push_str("lang: &str, ");
+    }
+    // With one URL per locale, the home link carries the locale, and the
+    // header offers the same page in each locale.
+    let routing = p.has("i18n-routing");
+    if routing {
+        params.push_str("locale: Locale, switch: &[(&str, String)], ");
+    }
+    let layout = layout
+        .replace(
+            "@USE@",
+            if routing {
+                "use crate::pages::{routes, TITLE};\nuse crate::plugins::i18n::Locale;\n"
+            } else {
+                "use crate::pages::TITLE;\n"
+            },
+        )
+        .replace("@LANG@", if lang { "{lang}" } else { "\"en\"" })
+        .replace(
+            "@HEADER@",
+            if routing {
+                HEADER_ROUTING_RSX
+            } else {
+                "<header><a href=\"/\">{TITLE}</a></header>"
+            },
+        )
         .replace("@FLASH@\n", flash)
         .replace("@HEAD@\n", &head)
         .replace("@BODY_CLASS@", body_class)
         .replace("@MAIN@", main_open)
-        .replace(
-            "@PARAMS@",
-            if p.has("rsx-htmx") {
-                "layout: &str, "
-            } else {
-                ""
-            },
-        )
+        .replace("@PARAMS@", &params);
+    wrap_signature(&layout)
 }
+
+/// `pub fn Layout(..)` with one parameter per line when the one-line form
+/// passes 100 columns, as rustfmt writes a Rust signature. `html!` reads a
+/// parameter list over several lines.
+fn wrap_signature(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let wrapped = line
+            .strip_prefix("pub fn Layout(")
+            .filter(|_| line.trim_end().len() > 100)
+            .and_then(|rest| rest.split_once(") -> Element {"));
+        let Some((params, after)) = wrapped else {
+            out.push_str(line);
+            continue;
+        };
+        out.push_str("pub fn Layout(\n");
+        let (mut depth, mut start) = (0usize, 0usize);
+        let mut split = Vec::new();
+        for (at, c) in params.char_indices() {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    split.push(params[start..at].trim());
+                    start = at + 1;
+                }
+                _ => {}
+            }
+        }
+        split.push(params[start..].trim());
+        for param in split.into_iter().filter(|p| !p.is_empty()) {
+            out.push_str(&format!("    {param},\n"));
+        }
+        out.push_str(&format!(") -> Element {{{after}"));
+    }
+    out
+}
+
+/// The root layout's header with `i18n-routing`: the home page in this
+/// locale, and a language switcher. Plain links, not `<Link>`: a switch
+/// changes `<html lang>` and the header itself, which a partial swap keeps.
+const HEADER_ROUTING_RSX: &str = r#"<header>
+                <a href={routes::root::path(locale)}>{TITLE}</a>
+                <nav aria-label="Language">
+                    for (tag, href) in switch {
+                        <a href={href} hreflang={tag} lang={tag}>{tag}</a>
+                    }
+                </nav>
+            </header>"#;
 
 const LAYOUT_RSX: &str = r#"// The document every page in this directory, and every directory below it,
 // is rendered inside. A page never names it: which layout wraps a page is a
 // property of where the page is, which is the rule the Crystal page_router
 // uses for layout.cr.
 //
-// A layout is an ordinary component with a parameter of type `Element`, and
-// `children` is the only parameter `html!` fills -- it cannot know what a
-// second one would mean. A value every page shares comes from a const, as
-// the title does here; a value belonging to one request belongs on the page
-// component, which the handler builds and which already has the context.
+// A layout is an ordinary component with a parameter of type `Element`.
+// `html!` fills `children`, and the few values of the request a layout may
+// declare (`layout`, `lang`, `locale`, `switch`); it cannot know what any
+// other parameter would mean. A value every page shares comes from a const,
+// as the title does here; a value belonging to one request belongs on the
+// page component, which the handler builds and which already has the
+// context.
 
-use crate::pages::TITLE;
-
+@USE@
 pub fn Layout(@PARAMS@children: Element) -> Element {
     <!DOCTYPE html>
-    <html lang="en">
+    <html lang=@LANG@>
         <head>
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -679,7 +797,7 @@ pub fn Layout(@PARAMS@children: Element) -> Element {
 @HEAD@
         </head>
         <body@BODY_CLASS@>
-            <header><a href="/">{TITLE}</a></header>
+            @HEADER@
 @FLASH@
             @MAIN@{children}</main>
         </body>
@@ -702,8 +820,7 @@ const LAYOUT_META_RSX: &str = r#"// The document every page in this directory, a
 
 use brocanth_meta::Head;
 
-use crate::pages::TITLE;
-
+@USE@
 pub fn Layout(@PARAMS@meta: &Head, children: Element) -> Element {
     <!DOCTYPE html>
     <html lang={meta.lang_tag()}>
@@ -715,7 +832,7 @@ pub fn Layout(@PARAMS@meta: &Head, children: Element) -> Element {
 @HEAD@
         </head>
         <body@BODY_CLASS@>
-            <header><a href="/">{TITLE}</a></header>
+            @HEADER@
 @FLASH@
             @MAIN@{children}</main>
         </body>
@@ -754,14 +871,28 @@ pub fn Link(to: &str, children: Element) -> Element {
 
 /// The layout one directory down, to show that they stack.
 fn users_layout_rsx(p: &Project) -> String {
+    let mut params = String::new();
+    let mut mark = "";
     if p.has("rsx-htmx") {
-        return USERS_LAYOUT_RSX
-            .replace("@PARAMS@", "layout: &str, ")
-            .replace("@MARK@", " dp-layout={layout}");
+        params.push_str("layout: &str, ");
+        mark = " dp-layout={layout}";
     }
+    // With one URL per locale, the home link carries the locale: `html!`
+    // fills `locale` with `ctx.locale()`.
+    let (uses, home) = if p.has("i18n-routing") {
+        params.push_str("locale: Locale, ");
+        (
+            "use crate::pages::routes;\nuse crate::plugins::i18n::Locale;\n\n",
+            "{routes::root::path(locale)}",
+        )
+    } else {
+        ("", "\"/\"")
+    };
     USERS_LAYOUT_RSX
-        .replace("@PARAMS@", "")
-        .replace("@MARK@", "")
+        .replace("@USE@", uses)
+        .replace("@HOME@", home)
+        .replace("@PARAMS@", &params)
+        .replace("@MARK@", mark)
 }
 
 const USERS_LAYOUT_RSX: &str = r#"// Wraps every page under src/pages/users/, inside the root layout rather
@@ -774,34 +905,58 @@ const USERS_LAYOUT_RSX: &str = r#"// Wraps every page under src/pages/users/, in
 // nothing else: anything inside it is replaced along with them, so a
 // sidebar in here would lose its scroll position on every navigation.
 
-pub fn Layout(@PARAMS@children: Element) -> Element {
+@USE@pub fn Layout(@PARAMS@children: Element) -> Element {
     <section class="users">
-        <nav><a href="/">home</a></nav>
+        <nav><a href=@HOME@>home</a></nav>
         <div@MARK@>{children}</div>
     </section>
 }
 "#;
 
 fn index_rsx(p: &Project) -> String {
-    if p.has("rsx-htmx") {
-        return INDEX_RSX
-            .replace("@USE@", "use crate::pages::views::link::Link;\n\n")
-            .replace(
-                "<a href=\"/about\">/about</a>",
-                "<Link to=\"/about\">/about</Link>",
-            )
-            .replace(
-                "<a href=\"/users/7\">/users/7</a>",
-                "<Link to={&crate::pages::routes::users::id::path(7)}>User 7</Link>",
-            );
+    let htmx = p.has("rsx-htmx");
+    let mut uses = String::new();
+    if htmx {
+        uses.push_str("use crate::pages::views::link::Link;\n");
     }
-    INDEX_RSX.replace("@USE@", "")
+    // With one URL per locale, a link is built by the route helper, which
+    // takes the locale first: a link that forgets it does not compile.
+    let routing = p.has("i18n-routing");
+    if routing {
+        uses.push_str("use crate::pages::routes;\nuse crate::plugins::i18n::Locale;\n");
+    }
+    if !uses.is_empty() {
+        uses.push('\n');
+    }
+    let (about, user) = match (htmx, routing) {
+        (false, false) => (
+            "<a href=\"/about\">/about</a>",
+            "<a href=\"/users/7\">/users/7</a>",
+        ),
+        (true, false) => (
+            "<Link to=\"/about\">/about</Link>",
+            "<Link to={&crate::pages::routes::users::id::path(7)}>User 7</Link>",
+        ),
+        (false, true) => (
+            "<a href={routes::about::path(locale)}>{routes::about::path(locale)}</a>",
+            "<a href={routes::users::id::path(locale, 7)}>{routes::users::id::path(locale, 7)}</a>",
+        ),
+        (true, true) => (
+            "<Link to={&routes::about::path(locale)}>{routes::about::path(locale)}</Link>",
+            "<Link to={&routes::users::id::path(locale, 7)}>User 7</Link>",
+        ),
+    };
+    INDEX_RSX
+        .replace("@USE@", &uses)
+        .replace("@PARAMS@", if routing { ", locale: Locale" } else { "" })
+        .replace("<a href=\"/about\">/about</a>", about)
+        .replace("<a href=\"/users/7\">/users/7</a>", user)
 }
 
 const INDEX_RSX: &str = r#"@USE@// The page, and only the page. The document around it is layout.rsx, and
 // this file does not know it exists.
 
-pub fn Index(title: &str) -> Element {
+pub fn Index(title: &str@PARAMS@) -> Element {
     <h1>{title}</h1>
     <p>
         This file is <code>src/pages/index.rsx</code>, beside the handler

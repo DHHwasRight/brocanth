@@ -29,6 +29,7 @@
 use brocanth_scaffold::snippet::{configurable, settings_derive};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Setting, Slot,
+    Upgrade,
 };
 
 /// The Atom feed, as a choice on the `brocanth create` menu.
@@ -45,6 +46,13 @@ impl Module for Feed {
             true,
         )
         .category(Category::Routes)
+        // 2: with `i18n-routing`, the entries link under the default
+        // locale (docs/i18n-urls.md, phase 4).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with `i18n-routing`, each entry links to its post under the default locale (`/en/posts/..`), so a reader gets no redirect",
+        ))
         .needs("content", "the feed lists the posts of the collection")
         .adapts_to(
             "static",
@@ -52,7 +60,8 @@ impl Module for Feed {
         )
         .adapts_to(
             "i18n-routing",
-            "the test reads the layout's link on the home page under /en",
+            "the test reads the layout's link on the home page under /en, and each entry links \
+             to its page in the default locale, with no redirect",
         )
         .outside_runtime()
         .asked_in("pages", "An Atom feed of the posts")
@@ -150,6 +159,14 @@ fn plugin_rs(project: &Project) -> String {
         .replace("@NOTE@", &note)
         .replace("@TITLE@", &format!("{:?}", project.title))
         .replace(
+            "@UNDER@",
+            if project.has("i18n-routing") {
+                FEED_UNDER
+            } else {
+                ""
+            },
+        )
+        .replace(
             "@HOME@",
             if project.has("i18n-routing") {
                 "/en"
@@ -157,7 +174,26 @@ fn plugin_rs(project: &Project) -> String {
                 "/"
             },
         )
+        // An entry links to the post under the default locale (U29).
+        .replace(
+            "@POST@",
+            if project.has("i18n-routing") {
+                "/en/posts/hello"
+            } else {
+                "/posts/hello"
+            },
+        )
 }
+
+/// With `i18n-routing`: each entry links to its page in the default
+/// locale, the language the feed's posts are written in, which answers with
+/// no redirect.
+const FEED_UNDER: &str = "    // One URL per locale: a post's page in the default locale, the
+    // language of the posts the feed lists, with no redirect.
+    use brocanth_i18n::Locales;
+    let default = crate::plugins::i18n::Locale::DEFAULT.tag();
+    let feed = feed.pages_under(&brocanth_i18n::prefixed(default, \"/\"));
+";
 
 const PLUGIN_RS: &str = r##"//! Written by `brocanth`. The Atom feed of the posts, served at
 //! `/feed.xml` by `src/pages/feed.xml.rs`.
@@ -221,7 +257,7 @@ impl Default for Settings {
 pub fn render(settings: &Settings) -> Result<String, String> {
     let posts = crate::plugins::content::collection()?;
     let feed = Atom::new(&settings.site_url, PATH, &settings.title, &settings.author)?;
-    Ok(feed.entries(posts.published(), settings.limit).render())
+@UNDER@    Ok(feed.entries(posts.published(), settings.limit).render())
 }
 
 pub struct Feed {
@@ -277,7 +313,7 @@ mod tests {
             "{xml}"
         );
         assert!(
-            xml.contains("<id>https://example.com/posts/hello</id>"),
+            xml.contains("<id>https://example.com@POST@</id>"),
             "{xml}"
         );
         assert!(xml.contains("<title>Hello, world</title>"), "{xml}");

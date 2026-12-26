@@ -3192,7 +3192,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["realtime", "realtime-sse"]
@@ -3217,7 +3217,7 @@ config = []
 crates = ["brocanth-events"]
 adapted_to = []
 
-# brocanth-digest: 7c9df614ff1251e8
+# brocanth-digest: c485af5ab215840b
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

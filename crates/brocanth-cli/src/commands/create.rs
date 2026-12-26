@@ -1656,18 +1656,29 @@ pub fn module_version(key: &str) -> &'static str {
 /// writes outside any module (`src/main.rs`, `src/pages/`, `Cargo.toml`,
 /// ...). Add one each time that output changes, as a module adds one to
 /// its `Manifest::revision` (`docs/module-versions.md`, MV2).
-pub const CORE_REVISION: u32 = 2;
+///
+/// 3: with `i18n-routing`, `pages!(.., localized)` and the pages' links and
+/// redirect through the route helpers, in the request's locale
+/// (`docs/i18n-urls.md`, phase 3).
+pub const CORE_REVISION: u32 = 3;
 
 /// What a project at an older core revision must do that a regeneration
 /// cannot find: the core's [`Upgrade`](brocanth_scaffold::Upgrade)s, as a
 /// module declares its own on its manifest (`docs/module-versions.md`, §5).
 /// One per revision from 2 to [`CORE_REVISION`].
 pub fn core_upgrades() -> Vec<brocanth_scaffold::Upgrade> {
-    vec![brocanth_scaffold::Upgrade::to(
-        2,
-        "AGENTS.md tells an agent to read `brocanth upgrade --json` first, and the \
-         headers of brocanth.toml and brocanth.lock name `brocanth upgrade`",
-    )]
+    vec![
+        brocanth_scaffold::Upgrade::to(
+            2,
+            "AGENTS.md tells an agent to read `brocanth upgrade --json` first, and the \
+             headers of brocanth.toml and brocanth.lock name `brocanth upgrade`",
+        ),
+        brocanth_scaffold::Upgrade::to(
+            3,
+            "with `i18n-routing`, `pages!` is `localized`: each localized page's route \
+             helper takes the locale first, so pass `ctx.locale()` to every `path()` call",
+        ),
+    ]
 }
 
 /// The upgrades `key` declares (`core` for the core), with its revision.
@@ -4366,6 +4377,13 @@ fn pages_mod_rs(a: &Answers, built: &Built) -> String {
     // `errors` makes every page go through `catching` and emits
     // `not_found`, which name the items the `errors` module writes.
     let errors = if a.has("errors") { ", errors" } else { "" };
+    // `localized` gives each page's helper the locale first, so a link
+    // that forgets it does not compile (docs/i18n-urls.md, U3).
+    let localized = if a.has("i18n-routing") {
+        ", localized"
+    } else {
+        ""
+    };
     // The second word, and only when something mounts. `mounted` is a
     // function the macro calls and does not write, so a project with
     // nothing to mount must not be told to call it.
@@ -4390,7 +4408,10 @@ fn pages_mod_rs(a: &Answers, built: &Built) -> String {
     routes.sort();
     routes.dedup();
     out.replace("@ROUTES@", &route_assertion(&routes, &read))
-        .replace("@DESCRIBE@", &format!("{describe}{mounts}{errors}"))
+        .replace(
+            "@DESCRIBE@",
+            &format!("{describe}{mounts}{errors}{localized}"),
+        )
 }
 
 /// The assertion of the route table test: `patterns` equals `routes` and
@@ -4444,8 +4465,9 @@ fn route_assertion(routes: &[String], read: &[String]) -> String {
 }
 
 fn index_rs(a: &Answers) -> String {
+    let routing = a.has("i18n-routing");
     if a.has("rsx") {
-        return String::from(
+        let page = String::from(
             r##"//! `/` -- because the file is called `index.rs`.
 
 use crate::pages::{html, views, Ctx, Error, IntoResponse, TITLE};
@@ -4468,6 +4490,46 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
     html!(ctx, views::index::Index { title: TITLE })
 }
 "##,
+        );
+        // The template builds its links with the route helpers, which take
+        // the locale first.
+        if routing {
+            return page.replace(
+                "html!(ctx, views::index::Index { title: TITLE })",
+                "let locale = ctx.locale();\n    \
+                 html!(\n        ctx,\n        views::index::Index {\n            \
+                 title: TITLE,\n            locale\n        }\n    )",
+            );
+        }
+        return page;
+    }
+    if routing {
+        return format!(
+            r##"//! `/` -- because the file is called `index.rs`.
+
+use crate::pages::{{routes, Ctx, Error, IntoResponse}};
+
+/// GET. The framework reads the verb off the function name: `handle` is GET,
+/// `handle_post` is POST, and `handle_json` would be a content-negotiation hook
+/// rather than a verb.
+///
+/// Each link is built by its route helper, which takes the locale first: a
+/// link that forgets it does not compile, and none costs a redirect.
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {{
+    let locale = ctx.locale();
+    let about = routes::about::path(locale);
+    let user = routes::users::id::path(locale, 7);
+    Ok(format!(
+        "<!doctype html><title>{title}</title>\
+         <h1>{title}</h1>\
+         <p>This file is <code>src/pages/index.rs</code>. Rename it and the route \
+         moves with it.</p>\
+         <ul><li><a href=\"{{about}}\">{{about}}</a></li>\
+         <li><a href=\"{{user}}\">{{user}}</a></li></ul>"
+    ))
+}}
+"##,
+            title = title_in_literal(&a.title, false)
         );
     }
     format!(
@@ -4553,10 +4615,15 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {{
 /// every response is a page: the POST is a redirect and no template is
 /// involved.
 fn user_rs(a: &Answers) -> String {
-    if a.has("rsx") {
-        return String::from(USER_RSX_RS);
+    let page = if a.has("rsx") { USER_RSX_RS } else { USER_RS };
+    // A localized page's helper takes the locale first.
+    if a.has("i18n-routing") {
+        return page.replace(
+            "routes::users::id::path(id)",
+            "routes::users::id::path(ctx.locale(), id)",
+        );
     }
-    String::from(USER_RS)
+    String::from(page)
 }
 
 const USER_RSX_RS: &str = r##"//! `/users/{id}` -- the brackets in the file name are the parameter.
@@ -8083,9 +8150,12 @@ mod tests {
         let table = pages_mod_rs(&a, &built_for(&a));
         // `mounts` too: `admin` and `resource` each offer a `mount`, so the
         // table has a second source and the macro is told to call it.
-        // `errors` too: every page goes through `catching`.
+        // `errors` too: every page goes through `catching`. `localized`
+        // too: `everything` has `i18n-routing`.
         assert!(
-            table.contains(r#"brocanth_pages::pages!("src/pages", describe, mounts, errors);"#),
+            table.contains(
+                r#"brocanth_pages::pages!("src/pages", describe, mounts, errors, localized);"#
+            ),
             "{table}"
         );
         // Code, not prose: the comment beside the templates explains why the

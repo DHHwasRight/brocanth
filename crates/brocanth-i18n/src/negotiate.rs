@@ -690,6 +690,23 @@ impl<L: Locales> Negotiator<L> {
             .collect()
     }
 
+    /// The `hreflang` alternates of a page at `path`: each offered locale
+    /// and its URL, then `x-default` and the path with no segment, which
+    /// redirects to the visitor's locale. Empty when the page has one URL
+    /// ([`localized`](Self::localized) gives one): `paths` off, a file, a
+    /// kept prefix, a page that opted out. For a list written at startup,
+    /// such as a sitemap's `xhtml:link` entries.
+    pub fn alternates(&self, path: &str) -> Vec<(&'static str, String)> {
+        if !self.config.paths || !self.redirects(path) {
+            return Vec::new();
+        }
+        self.offered
+            .iter()
+            .map(|locale| (locale.tag(), prefixed(locale.tag(), path)))
+            .chain(std::iter::once(("x-default", path.to_string())))
+            .collect()
+    }
+
     /// What a page is told about a locale its path named.
     pub fn path_locale(&self, locale: L) -> PathLocale {
         PathLocale {
@@ -830,6 +847,31 @@ impl PathLocale {
             return None;
         }
         Some(format!("{}{rest}", prefixed(self.tag, &rooted)))
+    }
+
+    /// The same page in the locale `tag`, for a language switcher:
+    /// `/about?page=2` is `/en/about?page=2` for `en`, whatever locale this
+    /// page is in. The query and a fragment stay. A path that keeps no
+    /// segment (a kept prefix, a file, a page that opted out) has one URL
+    /// for every locale and comes back as it is.
+    ///
+    /// ```
+    /// use brocanth_i18n::PathLocale;
+    ///
+    /// let fr = PathLocale::new("fr", &["en", "fr"]).with_unprefixed(["/api"]);
+    /// assert_eq!(fr.switch("en", "/about?page=2"), "/en/about?page=2");
+    /// assert_eq!(fr.switch("fr", "/"), "/fr");
+    /// assert_eq!(fr.switch("en", "/api/items"), "/api/items");
+    /// ```
+    pub fn switch(&self, tag: &str, path_and_query: &str) -> String {
+        let cut = path_and_query
+            .find(['?', '#'])
+            .unwrap_or(path_and_query.len());
+        let (path, rest) = path_and_query.split_at(cut);
+        if keeps_no_segment(&self.unprefixed, &self.routes, path) {
+            return path_and_query.to_string();
+        }
+        format!("{}{rest}", prefixed(tag, path))
     }
 
     /// The same page in every offered locale, then `x-default`: the path
@@ -1189,6 +1231,18 @@ mod tests {
         assert_eq!(on.localized("/"), ["/en", "/fr"]);
         assert_eq!(on.localized("/api/users"), ["/api/users"], "unprefixed");
         assert_eq!(on.localized("/robots.txt"), ["/robots.txt"], "a file");
+
+        assert!(off.alternates("/about").is_empty(), "one URL, no alternate");
+        assert_eq!(
+            on.alternates("/about"),
+            [
+                ("en", "/en/about".to_string()),
+                ("fr", "/fr/about".to_string()),
+                ("x-default", "/about".to_string()),
+            ]
+        );
+        assert!(on.alternates("/api/users").is_empty(), "unprefixed");
+        assert!(on.alternates("/robots.txt").is_empty(), "a file");
     }
 
     #[test]

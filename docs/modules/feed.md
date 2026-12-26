@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/feed.rs`. A setting is read at ru
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`static`](static.md): the development file leaves `site_url` empty: the export is the published site; [`i18n-routing`](i18n-routing.md): the test reads the layout's link on the home page under /en |
+| Adapts to | [`static`](static.md): the development file leaves `site_url` empty: the export is the published site; [`i18n-routing`](i18n-routing.md): the test reads the layout's link on the home page under /en, and each entry links to its page in the default locale, with no redirect |
 | Contributes | `AgentsSection` `feed`: what the feed needs before it is published |
 | Collects | none |
 | Exports | none |
@@ -76,6 +76,14 @@ Section `[feed]`. Environment variable: `$<APP>_FEED__<KEY>`. Flag: `--feed.<key
 
 The plugin's own default for `site_url` is empty: a project without a config
 file passes `--feed.site_url=` or sets `$<APP>_FEED__SITE_URL`.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done feed@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `i18n-routing`, each entry links to its post under the default locale (`/en/posts/..`), so a reader gets no redirect.
+<!-- end generated: upgrading -->
 
 ## Decisions
 

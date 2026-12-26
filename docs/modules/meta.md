@@ -91,6 +91,14 @@ a `help:` line: every page would carry the wrong tag.
 is worse than none: a crawler resolves it against whatever host served the
 page, a staging host too.
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done meta@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `i18n-routing`, the root layout takes `locale` and `switch` beside `meta: &Head`, one parameter a line.
+<!-- end generated: upgrading -->
+
 ## Read more
 
 - [`brocanth-meta`](../../crates/brocanth-meta/README.md)

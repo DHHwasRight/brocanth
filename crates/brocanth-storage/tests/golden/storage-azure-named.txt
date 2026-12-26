@@ -4517,7 +4517,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-photos"
 title = "My Photos"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["config", "storage", "storage-azure", "storage-routes", "middleware", "middleware-csrf"]
@@ -4583,7 +4583,7 @@ config = ["csrf"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: 60f1e61277e1c451
+# brocanth-digest: 4333c46b6047079e
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

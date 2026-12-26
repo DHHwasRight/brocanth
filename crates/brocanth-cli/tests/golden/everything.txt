@@ -766,7 +766,7 @@ pub async fn dispatch(app: &App, request: &hooks::Request, state: &mut RequestSt
 //!
 //! `brocanth_pages::pages!` and `cargo expand` is how to read the result.
 
-brocanth_pages::pages!("src/pages", describe, mounts, errors);
+brocanth_pages::pages!("src/pages", describe, mounts, errors, localized);
 
 use brocanth::plugin_body::{BodyStream, Streaming};
 use brocanth::plugin_context::{Context, ContextItem, Has};
@@ -1763,21 +1763,52 @@ impl Ctx {
     }
 }
 
-/// A path of this site in the locale of this page: `/about` is
-/// `/fr/about` on a French page. Written by the `i18n-routing` module.
-///
-/// A link without the segment still works, through a redirect, so this
-/// saves a round trip and keeps a crawler on one URL per page.
+/// The locale of a request, in the links a page writes. Written by the
+/// `i18n-routing` module.
 #[allow(dead_code)]
 impl Ctx {
+    /// The locale of this request: the path's, or the negotiated one on a
+    /// page that keeps no segment. A localized page's route helper takes
+    /// it first, so a link that forgets it does not compile:
+    /// `routes::users::id::path(ctx.locale(), 7)` is `/fr/users/7`.
+    pub fn locale(&self) -> crate::plugins::i18n::Locale {
+        crate::plugins::i18n::locale(self)
+    }
+
+    /// A path built at run time, in the locale of this page: `/about` is
+    /// `/fr/about` on a French page. For a path with no helper: a Markdown
+    /// link, a stored URL. A link to a page uses its route helper. A path
+    /// that keeps no segment (an `unprefixed` prefix, the routes of other
+    /// modules, a file, a page that opted out) comes back as it is.
     pub fn href(&self, path: &str) -> String {
         self.hooked::<brocanth_i18n::PathLocale>()
             .map_or_else(|| path.to_string(), |locale| locale.href(path))
+    }
+
+    /// This page in each offered locale, for a language switcher:
+    /// `[("en", "/en/about"), ("fr", "/fr/about")]`, the query kept.
+    /// `html!` passes it to a layout that declares `switch`. Empty on a
+    /// page with no locale segment: it has one URL for every locale.
+    pub fn switch(&self) -> Vec<(&'static str, String)> {
+        let Some(here) = self.hooked::<brocanth_i18n::PathLocale>() else {
+            return Vec::new();
+        };
+        let target = if self.query.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}?{}", self.path, self.query)
+        };
+        here.offered()
+            .iter()
+            .map(|tag| (*tag, here.switch(tag, &target)))
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod locale_paths {
+    use std::sync::Arc;
+
     use brocanth::routing::{Params, Verb};
     use brocanth_server::Request;
 
@@ -1786,6 +1817,15 @@ mod locale_paths {
     async fn get(request: Request) -> brocanth_server::Response {
         let app = crate::app::build().expect("the application builds");
         crate::app::handle(&app, request).await
+    }
+
+    fn bytes(response: &brocanth_server::Response) -> Vec<u8> {
+        let bytes = response.body.bytes();
+        bytes.map(|b| b.to_vec()).unwrap_or_default()
+    }
+
+    fn body(response: &brocanth_server::Response) -> String {
+        String::from_utf8(bytes(response)).expect("utf-8")
     }
 
     #[tokio::test]
@@ -1807,8 +1847,110 @@ mod locale_paths {
     fn a_link_keeps_the_locale_of_the_page() {
         let mut ctx = Ctx::new(Verb::Get, "/about", Params::empty());
         assert_eq!(ctx.href("/users/7"), "/users/7");
+        assert!(ctx.switch().is_empty(), "no segment, one URL");
         ctx.hook_insert(brocanth_i18n::PathLocale::new("fr", &["en", "fr"]));
         assert_eq!(ctx.href("/users/7"), "/fr/users/7");
+        assert_eq!(
+            crate::pages::routes::users::id::path(crate::plugins::i18n::Locale::Fr, 7),
+            "/fr/users/7"
+        );
+        assert_eq!(
+            ctx.switch(),
+            [
+                ("en", "/en/about".to_string()),
+                ("fr", "/fr/about".to_string())
+            ]
+        );
+    }
+
+    /// Every link on the generated pages, the layouts' included, lands in
+    /// one request: none forgot its locale. Through the server wraps, so a
+    /// static file a page links to is served as in production.
+    #[tokio::test]
+    async fn no_link_on_any_page_costs_a_redirect() {
+        let app = Arc::new(crate::app::build().expect("the application builds"));
+        let serve = crate::plugins::wrap(&app, {
+            let app = Arc::clone(&app);
+            move |request| {
+                let app = Arc::clone(&app);
+                async move { crate::app::handle(&app, request).await }
+            }
+        });
+        let mut check = brocanth_test::LinkCheck::new(&["/en", "/fr", "/en/about", "/fr/users/7"]);
+        while let Some(target) = check.next_target() {
+            let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+            let mut request = Request::new(Verb::Get, path);
+            request.query = query.to_string();
+            let response = serve(request).await;
+            let location = response.header("location");
+            check.record(&target, response.status, location, &bytes(&response));
+        }
+        check.assert_resolve();
+    }
+
+    /// A handler's redirect to a page keeps the locale: the generated
+    /// `users/[id].rs` builds it with the route helper.
+    #[tokio::test]
+    async fn a_redirect_after_a_post_keeps_the_locale() {
+        let request = Request::new(Verb::Post, "/fr/users/7");
+        // The CSRF hook refuses a post without its token: send back the one
+        // it set on a GET, in the cookie and in the header.
+        let page = get(Request::new(Verb::Get, "/fr/about")).await;
+        let pair = page
+            .headers()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .find(|(_, value)| value.contains("csrf"))
+            .and_then(|(_, value)| value.split(';').next())
+            .expect("the CSRF hook sets its cookie")
+            .to_string();
+        let (_, token) = pair.split_once('=').expect("name=value");
+        let request = request
+            .with_header("cookie", &pair)
+            .with_header("x-csrf-token", token);
+        let response = get(request).await;
+        assert_eq!(response.status, 303);
+        assert_eq!(response.header("location"), Some("/fr/users/7"));
+    }
+
+    /// The URL alone decides the locale of a page under a segment, so a
+    /// shared cache keeps one copy per URL, not one per browser language.
+    #[tokio::test]
+    async fn a_localized_page_does_not_vary_on_the_cookie() {
+        let request = Request::new(Verb::Get, "/fr/about")
+            .with_header("accept-language", "en")
+            .with_header("cookie", "locale=en");
+        let response = get(request).await;
+        assert_eq!(response.header("content-language"), Some("fr"));
+        let vary: Vec<String> = response
+            .headers()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
+            .flat_map(|(_, value)| value.split(','))
+            .map(|name| name.trim().to_ascii_lowercase())
+            .collect();
+        assert!(!vary.contains(&"accept-language".to_string()), "{vary:?}");
+    }
+
+    #[tokio::test]
+    async fn the_html_element_names_the_locale() {
+        for (path, lang) in [("/fr/about", "fr"), ("/en/users/7", "en")] {
+            let page = body(&get(Request::new(Verb::Get, path)).await);
+            let html = brocanth_test::Html::new(page).tags("html");
+            assert_eq!(html[0].attr("lang"), Some(lang), "{path}");
+        }
+    }
+
+    /// The account screens keep one URL (`pub const LOCALIZED: bool =
+    /// false;` in each): their cookies are scoped to `Path=/account`, and
+    /// a URL per locale would show the same page twice.
+    #[tokio::test]
+    async fn the_account_screens_keep_one_url() {
+        let response = get(Request::new(Verb::Get, "/account/signin")).await;
+        assert_eq!(response.status, 200, "no redirect to a locale");
+        // Its helper takes no locale.
+        assert_eq!(
+            crate::pages::routes::account::signin::path(),
+            "/account/signin"
+        );
     }
 }
 
@@ -2054,7 +2196,14 @@ use crate::pages::{html, views, Ctx, Error, IntoResponse, TITLE};
 /// this file is in `src/pages`, so it is wrapped in `src/pages/layout.rsx`,
 /// and a page under `src/pages/users/` is wrapped in that one too.
 pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
-    html!(ctx, views::index::Index { title: TITLE })
+    let locale = ctx.locale();
+    html!(
+        ctx,
+        views::index::Index {
+            title: TITLE,
+            locale
+        }
+    )
 }
 ===== src/pages/about.rs =====
 //! `/about` -- one file, one route.
@@ -2098,7 +2247,7 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
 pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
     let id: u64 = ctx.require("id")?.parse()?;
 
-    Ok(Response::empty(303).with_header("location", routes::users::id::path(id)))
+    Ok(Response::empty(303).with_header("location", routes::users::id::path(ctx.locale(), id)))
 }
 ===== src/plugins/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
@@ -2404,6 +2553,8 @@ macro_rules! register {
             <crate::plugins::i18n::I18n as brocanth::plugin_api::Plugin>::new(
                 crate::plugins::i18n_settings(&layers)?
                     .with_paths(true)
+                    .with_localized(crate::pages::LOCALIZED_TEMPLATES)
+                    .with_unlocalized(crate::pages::UNLOCALIZED_TEMPLATES)
                     .keep_unprefixed(crate::modules::mail::MODULE.preview_at)
                     .keep_unprefixed(crate::modules::auth_oauth::MODULE.mount_at)
                     .keep_unprefixed(crate::modules::storage_routes::MODULE.path)
@@ -7143,7 +7294,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 1d98ebead309a3ae
+// brocanth-digest: a2cb1da8217e3f20
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -15900,6 +16051,10 @@ pub fn About(title: &str, verb: &str, path: &str) -> Element {
 //! the session key and good for a few minutes. Six digits are a TOTP code;
 //! anything longer is a recovery code.
 
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
 use brocanth_auth::AuthError;
 use brocanth_middleware::Level;
 
@@ -15961,6 +16116,10 @@ fn again(ctx: &mut Ctx, error: &str, status: u16) -> Result<Response, Error> {
 //! (`FactorPolicy::elevation_ttl`). An account with a second factor gives
 //! its TOTP code too: a password alone does not elevate it. Then the
 //! browser goes to `then`, a path on this site, or to `/account/totp`.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
 
 use brocanth_auth::{AccountHolder, AuthError, FactorPolicy};
 use brocanth_middleware::Level;
@@ -16072,6 +16231,10 @@ fn again(ctx: &mut Ctx, then: &str, error: &str, status: u16) -> Result<Response
 ===== src/pages/account/forgot.rs =====
 //! `/account/forgot` -- a reset link by mail, if the address has an account.
 
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
 use brocanth_auth::accounts::ResetOutcome;
 use brocanth_middleware::Level;
 
@@ -16110,6 +16273,10 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
 ===== src/pages/account/mfa/index.rs =====
 //! `/account/mfa` -- the second factors of this account: whether TOTP is
 //! on, the recovery codes left, and the buttons that change them.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
 
 use brocanth_auth::{AccountHolder, FactorKind};
 use brocanth_middleware::Level;
@@ -16152,6 +16319,10 @@ pub async fn show(ctx: &mut Ctx, codes: &[String]) -> Result<Response, Error> {
 //! for an account the policy holds to a second factor. Asks for a fresh
 //! elevation.
 
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
 use brocanth_auth::{AccountHolder, AuthError};
 use brocanth_middleware::Level;
 
@@ -16186,6 +16357,10 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
 ===== src/pages/account/mfa/recovery.rs =====
 //! `/account/mfa/recovery` -- a new set of recovery codes. The old set
 //! stops working. Asks for a fresh elevation.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
 
 use brocanth_auth::{AccountHolder, AuthError};
 use brocanth_middleware::Level;
@@ -16291,6 +16466,10 @@ pub fn Setup(csrf: &str, secret: &str, uri: &str, qr: &str, error: &str, codes: 
 //! cookie for a few minutes. No session exists yet: the holder is read from
 //! the proof. Once TOTP is on, the person enters the next code at
 //! `/account/code`, which opens the session.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
 
 use brocanth_auth::{AccountHolder, AuthError, AuthStore as _, Verified};
 use brocanth_middleware::Level;
@@ -16417,6 +16596,10 @@ fn page(
 //! The challenge waits in the `auth_otp` cookie. A wrong, spent, expired
 //! or unknown code gets one answer: which it was is what a guesser wants.
 
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
 use brocanth_auth::{AuthError, OtpChallengeId};
 use brocanth_middleware::Level;
 
@@ -16476,6 +16659,10 @@ fn again(ctx: &mut Ctx, error: &str, status: u16) -> Result<Response, Error> {
 }
 ===== src/pages/account/otp/index.rs =====
 //! `/account/otp` -- a sign-in code by mail, if the address has an account.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
 
 use brocanth_auth::OtpDelivery;
 use brocanth_middleware::Level;
@@ -16553,6 +16740,10 @@ pub fn Code(csrf: &str, digits: &str, error: &str) -> Element {
 }
 ===== src/pages/account/reset/[token].rs =====
 //! `/account/reset/{token}` -- a new password, from the link in the mail.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
 
 use brocanth_auth::AuthError;
 use brocanth_middleware::Level;
@@ -16760,6 +16951,10 @@ pub fn Totp(csrf: &str, secret: &str, uri: &str, qr: &str, error: &str, codes: &
 //! `/account/signin` -- a password, then a second factor if the account has
 //! one.
 
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
 use brocanth_auth::Attempt;
 
 use crate::pages::{html, views, Ctx, Error, Response};
@@ -16825,6 +17020,10 @@ fn again(ctx: &mut Ctx, email: &str, error: &str, status: u16) -> Result<Respons
 //! `/account/signout` -- a button, because a sign-out is a POST: a link
 //! that signs out is a link any page can make a browser follow.
 
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
 use brocanth_middleware::Level;
 
 use crate::pages::{html, views, Ctx, Error, IntoResponse, Response};
@@ -16846,6 +17045,10 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
 }
 ===== src/pages/account/signup.rs =====
 //! `/account/signup` -- a new account, and a mail to confirm the address.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
 
 use brocanth_auth::accounts::RegistrationNotice;
 use brocanth_auth::AuthError;
@@ -16924,6 +17127,10 @@ fn again(ctx: &mut Ctx, email: &str, error: &str, status: u16) -> Result<Respons
 //! minutes (`/account/elevate`): a token outlives every session, so a
 //! stolen cookie must not mint one. The answer that shows the token is the
 //! answer to the form: no redirect, no flash, `Cache-Control: no-store`.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
 
 use brocanth_auth::{AccountHolder, AccountId, AuthError, NewApiToken};
 use brocanth_middleware::Level;
@@ -17024,6 +17231,10 @@ async fn page(
 }
 ===== src/pages/account/tokens/revoke.rs =====
 //! `/account/tokens/revoke` -- a token stops working, now.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
 
 use brocanth_middleware::Level;
 
@@ -17146,6 +17357,10 @@ pub fn Tokens(csrf: &str, token: &str, error: &str, rows: &[Row], scopes: &[(&st
 //! app. An account that already has TOTP keeps it: this page never draws
 //! a key over a working one.
 
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
 use brocanth_auth::{AccountHolder, AuthError, FactorKind};
 use brocanth_middleware::Level;
 
@@ -17262,6 +17477,10 @@ fn page(
 //! `/account/verify/{token}` -- the address is confirmed by a click, not
 //! by the GET: a mail scanner follows every link it sees.
 
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
 use brocanth_auth::AuthError;
 use brocanth_middleware::Level;
 
@@ -17303,6 +17522,11 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
 //! program that finds its token leaked can end it. Neither reads the
 //! session: a bearer request carries none.
 
+/// One URL for every locale: no locale segment, no redirect. A program
+/// calls it, and a client that sends `Authorization` follows no 307 to
+/// another path with it.
+pub const LOCALIZED: bool = false;
+
 use crate::pages::{Ctx, Error, Response};
 use crate::plugins::api_tokens as tokens;
 use crate::plugins::auth_screens as screens;
@@ -17339,16 +17563,17 @@ pub async fn handle_delete(ctx: &mut Ctx) -> Result<Response, Error> {
 // A 5xx has no message here: the cause is in the log, and a debug build
 // shows it on a page of its own. A 4xx has the message the page gave.
 
-use crate::pages::Caught;
+use crate::pages::{routes, Caught};
+use crate::plugins::i18n::Locale;
 
-pub fn ErrorPage(caught: &Caught) -> Element {
+pub fn ErrorPage(caught: &Caught, locale: Locale) -> Element {
     <h1>{caught.status} {caught.reason}</h1>
     if let Some(message) = &caught.message {
         <p>{message}</p>
     } else {
         <p>Something went wrong on our side. Try again in a moment.</p>
     }
-    <p><a href="/">Back to the home page</a></p>
+    <p><a href={routes::root::path(locale)}>Back to the home page</a></p>
 }
 ===== src/pages/feed.xml.rs =====
 //! `/feed.xml` -- because the file is called `feed.xml.rs`.
@@ -17383,6 +17608,10 @@ pub fn handle(_ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
 //! Needs `impersonate.edit` (a superuser holds it), a session that typed
 //! its password again, a subject that is not staff, and a reason. The
 //! admin's Impersonate tab posts here too, with the account's `id`.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
 
 use brocanth_auth::{AccountId, AuthError, AuthStore as _, EmailAddress, Staff};
 use brocanth_middleware::Level;
@@ -17510,6 +17739,10 @@ pub fn Start(csrf: &str, error: &str) -> Element {
 //! The impersonated session is deleted, and the browser gets the
 //! operator's own session back. A POST, from the banner's button.
 
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
 use brocanth_auth::AuthError;
 use brocanth_middleware::Level;
 
@@ -17544,11 +17777,13 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
 }
 ===== src/pages/index.rsx =====
 use crate::pages::views::link::Link;
+use crate::pages::routes;
+use crate::plugins::i18n::Locale;
 
 // The page, and only the page. The document around it is layout.rsx, and
 // this file does not know it exists.
 
-pub fn Index(title: &str) -> Element {
+pub fn Index(title: &str, locale: Locale) -> Element {
     <h1>{title}</h1>
     <p>
         This file is <code>src/pages/index.rsx</code>, beside the handler
@@ -17562,8 +17797,8 @@ pub fn Index(title: &str) -> Element {
         remember.
     </p>
     <ul>
-        <li><Link to="/about">/about</Link></li>
-        <li><Link to={&crate::pages::routes::users::id::path(7)}>User 7</Link></li>
+        <li><Link to={&routes::about::path(locale)}>{routes::about::path(locale)}</Link></li>
+        <li><Link to={&routes::users::id::path(locale, 7)}>User 7</Link></li>
     </ul>
 }
 ===== src/pages/layout.rsx =====
@@ -17581,9 +17816,16 @@ pub fn Index(title: &str) -> Element {
 
 use brocanth_meta::Head;
 
-use crate::pages::TITLE;
+use crate::pages::{routes, TITLE};
+use crate::plugins::i18n::Locale;
 
-pub fn Layout(layout: &str, meta: &Head, children: Element) -> Element {
+pub fn Layout(
+    layout: &str,
+    locale: Locale,
+    switch: &[(&str, String)],
+    meta: &Head,
+    children: Element,
+) -> Element {
     <!DOCTYPE html>
     <html lang={meta.lang_tag()}>
         <head>
@@ -17596,7 +17838,14 @@ pub fn Layout(layout: &str, meta: &Head, children: Element) -> Element {
             <link rel="alternate" type="application/atom+xml" title={TITLE} href="/feed.xml">
         </head>
         <body class="min-h-screen bg-white text-slate-900">
-            <header><a href="/">{TITLE}</a></header>
+            <header>
+                <a href={routes::root::path(locale)}>{TITLE}</a>
+                <nav aria-label="Language">
+                    for (tag, href) in switch {
+                        <a href={href} hreflang={tag} lang={tag}>{tag}</a>
+                    }
+                </nav>
+            </header>
             <div id="flash" role="status"></div>
             <main dp-layout={layout} id="outlet">{children}</main>
         </body>
@@ -17612,7 +17861,7 @@ pub fn Layout(layout: &str, meta: &Head, children: Element) -> Element {
 //
 // `to` takes what the route helpers return:
 //
-//     <Link to={routes::users::id::path(7)}>User 7</Link>
+//     <Link to={routes::users::id::path(locale, 7)}>User 7</Link>
 //
 // never a string. A route that does not exist is then a compile error
 // rather than a 404 somebody finds later.
@@ -17628,15 +17877,16 @@ pub fn Link(to: &str, children: Element) -> Element {
 // `caught` is what `pages!` gives an error page: the status, the reason
 // phrase, the message of a 4xx, and the path.
 
-use crate::pages::Caught;
+use crate::pages::{routes, Caught};
+use crate::plugins::i18n::Locale;
 
-pub fn NotFound(caught: &Caught) -> Element {
+pub fn NotFound(caught: &Caught, locale: Locale) -> Element {
     <h1>Page not found</h1>
     <p>Nothing answers at <code>{caught.path}</code>.</p>
     if let Some(message) = &caught.message {
         <p>{message}</p>
     }
-    <p><a href="/">Back to the home page</a></p>
+    <p><a href={routes::root::path(locale)}>Back to the home page</a></p>
 }
 ===== src/pages/notifications.rs =====
 //! `/notifications` -- the signed-in account's notifications, newest first.
@@ -17917,7 +18167,7 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
             .as_ref()
             .map_or_else(|| path.to_string(), |l| l.href(path))
     };
-    let index = href(crate::plugins::content::BASE);
+    let index = crate::pages::routes::posts::path(ctx.locale());
     // The tags of the file in the default language, each with its page: a
     // tag belongs to the post, not to a translation.
     let tags: Vec<(&str, String)> = posts
@@ -18149,7 +18399,7 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
         .into_iter()
         .map(|post| (post, href(&post.path)))
         .collect();
-    let index = href(&posts.collection().tags_path());
+    let index = crate::pages::routes::posts::tags::path(ctx.locale());
     ctx.meta().title(format!("Posts tagged {tag}"));
     html!(
         ctx,
@@ -18724,6 +18974,8 @@ mod tests {
         // The index page, once per locale, at the base URL of the
         // development file.
         assert!(xml.contains("/en</loc>"), "{xml}");
+        // And each lists the page in every locale.
+        assert!(xml.contains("hreflang=\"fr\""), "{xml}");
         // No route with a parameter, and not this file itself.
         assert!(!xml.contains('{'), "{xml}");
         assert!(!xml.contains("sitemap.xml"), "{xml}");
@@ -18821,9 +19073,12 @@ pub fn User(id: u64) -> Element {
 // nothing else: anything inside it is replaced along with them, so a
 // sidebar in here would lose its scroll position on every navigation.
 
-pub fn Layout(layout: &str, children: Element) -> Element {
+use crate::pages::routes;
+use crate::plugins::i18n::Locale;
+
+pub fn Layout(layout: &str, locale: Locale, children: Element) -> Element {
     <section class="users">
-        <nav><a href="/">home</a></nav>
+        <nav><a href={routes::root::path(locale)}>home</a></nav>
         <div dp-layout={layout}>{children}</div>
     </section>
 }
@@ -23692,6 +23947,11 @@ impl Default for Settings {
 pub fn render(settings: &Settings) -> Result<String, String> {
     let posts = crate::plugins::content::collection()?;
     let feed = Atom::new(&settings.site_url, PATH, &settings.title, &settings.author)?;
+    // One URL per locale: a post's page in the default locale, the
+    // language of the posts the feed lists, with no redirect.
+    use brocanth_i18n::Locales;
+    let default = crate::plugins::i18n::Locale::DEFAULT.tag();
+    let feed = feed.pages_under(&brocanth_i18n::prefixed(default, "/"));
     Ok(feed.entries(posts.published(), settings.limit).render())
 }
 
@@ -23748,7 +24008,7 @@ mod tests {
             "{xml}"
         );
         assert!(
-            xml.contains("<id>https://example.com/posts/hello</id>"),
+            xml.contains("<id>https://example.com/en/posts/hello</id>"),
             "{xml}"
         );
         assert!(xml.contains("<title>Hello, world</title>"), "{xml}");
@@ -23952,6 +24212,25 @@ pub type I18n = brocanth_i18n::I18nHook<Locale>;
 pub fn locale(ctx: &Ctx) -> Locale {
     ctx.provided::<Negotiated<Locale>, _>()
         .map_or(Locale::DEFAULT, |negotiated| negotiated.locale)
+}
+
+#[allow(dead_code)]
+impl Ctx {
+    /// The language of this request's page, as `<html lang>` writes it:
+    /// `fr`. `html!` passes it to a layout that declares `lang: &str`, so
+    /// no page has to remember it.
+    pub fn lang(&self) -> &'static str {
+        locale(self).tag()
+    }
+}
+
+/// The path segment of a locale, for the route helpers:
+/// `routes::about::path(Locale::Fr)` is `/fr/about`. Written by the
+/// `i18n-routing` module.
+impl brocanth::routing::LocaleSegment for Locale {
+    fn segment(&self) -> &str {
+        self.tag()
+    }
 }
 
 #[cfg(test)]
@@ -28803,7 +29082,9 @@ pub async fn require(ctx: &Ctx, permission: &str) -> Result<Staff, Error> {
 //! To give a page a `<lastmod>`, call `path_modified` in `sitemap` below.
 //!
 //! With `i18n-routing`, each page is listed once per locale, as the `i18n`
-//! negotiator says: `/fr/about`, never `/about`, which redirects.
+//! negotiator says: `/fr/about`, never `/about`, which redirects. Each
+//! URL lists the page in every locale, and `x-default`, as
+//! `<xhtml:link rel="alternate" hreflang>`.
 //!
 //! With `content`, each published post and tag page is listed too, with
 //! the day it last changed: `content` below.
@@ -28884,26 +29165,26 @@ impl Sitemap {
     }
 
     /// The builder these settings and these routes describe. `localized`
-    /// gives the URLs one page answers at.
+    /// gives the URLs one page answers at, and `alternates` the same page
+    /// in each locale, which each of its URLs lists (none when it has one).
     fn sitemap<'a>(
         &self,
         routes: impl IntoIterator<Item = (Verb, &'a str)>,
         localized: &dyn Fn(&str) -> Vec<String>,
+        alternates: &dyn Fn(&str) -> Vec<(&'static str, String)>,
     ) -> Result<Xml, PluginError> {
         let kept = |path: &str| !self.settings.exclude.iter().any(|p| under(path, p));
         let mut xml = Xml::new(self.base()?);
-        for (verb, pattern) in routes {
-            if verb == Verb::Get && listed(pattern) && kept(pattern) {
-                for path in localized(pattern) {
-                    xml = xml.path(path);
-                }
-            }
-        }
-        for path in &self.settings.extra {
-            if kept(path) {
-                for path in localized(path) {
-                    xml = xml.path(path);
-                }
+        let paths = routes
+            .into_iter()
+            .filter(|(verb, pattern)| *verb == Verb::Get && listed(pattern))
+            .map(|(_, pattern)| pattern)
+            .chain(self.settings.extra.iter().map(String::as_str));
+        for page in paths.filter(|path| kept(path)) {
+            let others = alternates(page);
+            for path in localized(page) {
+                // Lists the page, with its alternates.
+                xml = xml.alternates(path, others.clone());
             }
         }
         Ok(xml)
@@ -28917,6 +29198,7 @@ impl Sitemap {
         &self,
         mut xml: Xml,
         localized: &dyn Fn(&str) -> Vec<String>,
+        alternates: &dyn Fn(&str) -> Vec<(&'static str, String)>,
     ) -> Result<Xml, PluginError> {
         let posts = crate::plugins::content::collection()
             .map_err(|e| PluginError::new(format!("[sitemap] the posts: {e}")))?;
@@ -28924,11 +29206,13 @@ impl Sitemap {
             if self.settings.exclude.iter().any(|p| under(&path, p)) {
                 continue;
             }
+            let others = alternates(&path);
             for url in localized(&path) {
                 xml = match modified {
-                    Some(day) => xml.path_modified(url, day.to_string()),
-                    None => xml.path(url),
+                    Some(day) => xml.path_modified(url.clone(), day.to_string()),
+                    None => xml.path(url.clone()),
                 };
+                xml = xml.alternates(url, others.clone());
             }
         }
         Ok(xml)
@@ -28960,12 +29244,18 @@ impl Plugin for Sitemap {
             .services()
             .get::<brocanth_i18n::Negotiator<crate::plugins::i18n::Locale>>()
             .cloned();
+        // Each URL of a page lists the page in every locale, and
+        // `x-default`, as `<xhtml:link rel="alternate" hreflang>`.
+        let alternates = {
+            let i18n = i18n.clone();
+            move |path: &str| i18n.as_ref().map_or_else(Vec::new, |n| n.alternates(path))
+        };
         let localized = move |path: &str| {
             i18n.as_ref()
                 .map_or_else(|| vec![path.to_string()], |n| n.localized(path))
         };
-        let xml = self.sitemap(routes, &localized)?;
-        let xml = self.content(xml, &localized)?;
+        let xml = self.sitemap(routes, &localized, &alternates)?;
+        let xml = self.content(xml, &localized, &alternates)?;
         let text = xml
             .render()
             .map_err(|e| PluginError::new(format!("[sitemap] {e}")))?;
@@ -28991,7 +29281,11 @@ mod tests {
     fn rendered(settings: Settings) -> Result<String, String> {
         let plugin = Sitemap::new(settings);
         plugin
-            .sitemap(ROUTES.iter().copied(), &|path| vec![path.to_string()])
+            .sitemap(
+                ROUTES.iter().copied(),
+                &|path| vec![path.to_string()],
+                &|_| Vec::new(),
+            )
             .map_err(|e| e.to_string())?
             .render()
             .map_err(|e| e.to_string())
@@ -29034,7 +29328,11 @@ mod tests {
             ..Settings::default()
         });
         let xml = plugin
-            .sitemap(ROUTES.iter().copied(), &|path| i18n.localized(path))
+            .sitemap(
+                ROUTES.iter().copied(),
+                &|path| i18n.localized(path),
+                &|path| i18n.alternates(path),
+            )
             .unwrap()
             .render()
             .unwrap();
@@ -29045,15 +29343,47 @@ mod tests {
     }
 
     #[test]
+    fn each_url_lists_its_alternates() {
+        let i18n = brocanth_i18n::Negotiator::<crate::plugins::i18n::Locale>::new(
+            brocanth_i18n::NegotiatorConfig::default().with_paths(true),
+        );
+        let plugin = Sitemap::new(Settings {
+            base_url: Some("https://example.com".to_string()),
+            ..Settings::default()
+        });
+        let xml = plugin
+            .sitemap(
+                ROUTES.iter().copied(),
+                &|path| i18n.localized(path),
+                &|path| i18n.alternates(path),
+            )
+            .unwrap()
+            .render()
+            .unwrap();
+        // Under each of `/en/about` and `/fr/about`: both, and the chooser.
+        for alternate in [
+            r#"hreflang="en" href="https://example.com/en/about"/>"#,
+            r#"hreflang="fr" href="https://example.com/fr/about"/>"#,
+            r#"hreflang="x-default" href="https://example.com/about"/>"#,
+        ] {
+            assert_eq!(xml.matches(alternate).count(), 2, "{alternate} in {xml}");
+        }
+        // A file has one URL and no alternate.
+        assert!(!xml.contains("robots.txt"), "{xml}");
+    }
+
+    #[test]
     fn each_published_post_is_listed_with_the_day_it_last_changed() {
         let plugin = Sitemap::new(Settings {
             base_url: Some("https://example.com".to_string()),
             ..Settings::default()
         });
         let xml = plugin
-            .content(Xml::new("https://example.com"), &|path| {
-                vec![path.to_string()]
-            })
+            .content(
+                Xml::new("https://example.com"),
+                &|path| vec![path.to_string()],
+                &|_| Vec::new(),
+            )
             .unwrap()
             .render()
             .unwrap();
@@ -30843,8 +31173,8 @@ A hook in another crate cannot name `Locale`. It reads
 
 In an `.rsx` page, take the locale as a parameter (`locale: Locale`)
 and write `{t::welcome(locale)}`: rsx escapes it like any value. The
-layout cannot see the request, so it says `lang="en"`; put
-`lang={locale}` on the page's own root element.
+root layout writes `<html lang>` from the request on every page: a
+layout that declares `lang: &str` gets `ctx.lang()` from `html!`.
 
 In a `.jt` template, `"title": t::welcome(locale)` writes the
 translation as a JSON string.
@@ -30861,11 +31191,39 @@ answers `/about` and `ctx.path` is `/about`. A GET to `/about` gets a
 307 to the locale the visitor asks for. Do not add a page under
 `src/pages/fr/`: the segment is not a directory.
 
-Write a link with `ctx.href("/about")`, which keeps the page's
-locale. A language switcher links to `/fr/about`, and the hook
-remembers the choice in the cookie. A path under an `unprefixed`
-prefix of `[i18n]` (`/api`), the routes of other modules (the admin,
-the file routes) and a file such as `/robots.txt` keep no segment.
+Link to a page with its route helper, which takes the locale first:
+`routes::about::path(ctx.locale())` is `/fr/about`, and
+`routes::users::id::path(ctx.locale(), 7)` is `/fr/users/7`. A link
+that forgets the locale does not compile. A redirect is built the same
+way. `routes::about::bare()` is `/about`, the path with no locale: a
+chooser that redirects. A template takes `locale: Locale` from its
+handler and calls the helper; a layout that declares `locale: Locale`
+gets `ctx.locale()` from `html!`, and one that declares
+`switch: &[(&str, String)]` gets this page in each locale, for the
+language switcher. `ctx.href("/about")` is for a path built at run
+time, such as a Markdown link.
+
+A page keeps no segment when its file says
+`pub const LOCALIZED: bool = false;` (a health check, the account
+screens): its helper is `path(..)` with no locale, and the hook does
+not redirect it. A path under an `unprefixed` prefix of `[i18n]`
+(`/api`), the routes of other modules (the admin, the file routes) and
+a file such as `/robots.txt` keep no segment either. Do not put a
+page's prefix in `unprefixed`: the app refuses to start, and the help
+line names the page.
+
+A cookie scoped to a page prefix (`Path=/account`) reaches only a
+request to the path with no segment. A page that sets one opts out,
+or posts its forms to the bare path.
+
+`brocanth add i18n-routing` on an existing project changes the helper
+signatures: each call to `path()` of a localized page fails to compile.
+The fix is to pass `ctx.locale()` first. The compiler's list is the
+work list.
+
+`no_link_on_any_page_costs_a_redirect` in `src/pages/mod.rs` asks for
+every link on the generated pages and fails on one that answers 307:
+add a new page's path to its start list.
 
 ## Readable values
 
@@ -31044,11 +31402,13 @@ in. Do not add a chain of your own; if a page is wrapped wrongly, the
 directory tree is what to change.
 
 A layout takes `children: Element`, and may also take `layout: &str`, which
-`html!` fills with the URL prefix that layout covers. Those two are the only
-parameters it fills, because it cannot know what a third one would mean.
-A value every page shares comes from a `const` -- the root layout reads
-`pages::TITLE` that way. A value belonging to one request belongs on the page
-component, which the handler builds and which already has the context.
+`html!` fills with the URL prefix that layout covers. It also fills the
+request values a module gives a layout -- `meta`, `lang`, `locale`,
+`switch` -- when the layout declares them, and no other parameter, because
+it cannot know what another one would mean. A value every page shares
+comes from a `const` -- the root layout reads `pages::TITLE` that way. A
+value belonging to one request belongs on the page component, which the
+handler builds and which already has the context.
 
 For a fragment that is not a document -- an htmx swap, a partial -- call
 `render` instead of `html!`: the same thing with no shell.
@@ -31107,7 +31467,7 @@ none does not rebuild anything**; run `touch src/assets.rs` after creating one.
 Link to a route with the `Link` component, never a bare `<a>`:
 
 ```
-<Link to={&crate::pages::routes::users::id::path(7)}>User 7</Link>
+<Link to={&crate::pages::routes::users::id::path(locale, 7)}>User 7</Link>
 ```
 
 `to` takes what a route helper returns, so a link to a route that does not
@@ -31661,7 +32021,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: f10830de6b0344cb -->
+<!-- brocanth-digest: dd61a417a02c9136 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -31671,7 +32031,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "analytics", "config", "db", "db-embedded", "model", "cache", "cache-redis", "jobs", "jobs-memory", "flags", "audit", "mail", "auth", "auth-oauth", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa", "superuser", "roles", "impersonate", "auth-api-tokens", "policy", "rls", "storage", "storage-db", "storage-routes", "storage-thumbnails", "image", "image-avif", "input", "client", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash", "gtag", "openapi", "validation", "resource", "admin", "admin-model", "admin-actions", "backoffice", "webhooks", "webhooks-in", "webhooks-out", "oauth", "oauth-client", "oauth-client-memory", "realtime", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-tailwind", "rsx-htmx", "sanitize", "markdown", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "humanize", "meta", "errors", "errors-tracking", "debug", "debug-toolbar", "debug-reload", "docker", "docker-kubernetes", "ci", "ci-github", "ci-security"]
@@ -31857,12 +32217,12 @@ adapted_to = ["middleware-csrf"]
 
 [modules.auth-screens]
 version = "0.1.0"
-revision = 3
+revision = 4
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_screens.rs", "src/pages/account/code.rs", "src/pages/account/elevate.rs", "src/pages/account/forgot.rs", "src/pages/account/reset/[token].rs", "src/pages/account/screens.rsx", "src/pages/account/signin.rs", "src/pages/account/signout.rs", "src/pages/account/signup.rs", "src/pages/account/totp.rs", "src/pages/account/verify/[token].rs", "src/plugins/auth_screens/"]
 config = ["auth_screens"]
 crates = ["brocanth-test"]
-adapted_to = ["auth-lockout", "auth-otp", "auth-mfa", "db"]
+adapted_to = ["i18n-routing", "auth-lockout", "auth-otp", "auth-mfa", "db"]
 
 [modules.auth-lockout]
 version = "0.1.0"
@@ -31875,21 +32235,21 @@ adapted_to = []
 
 [modules.auth-otp]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_otp.rs", "src/pages/account/otp/code.rs", "src/pages/account/otp/index.rs", "src/pages/account/otp/screens.rsx", "src/plugins/auth_otp/"]
 config = ["auth_otp"]
 crates = []
-adapted_to = ["db"]
+adapted_to = ["i18n-routing", "db"]
 
 [modules.auth-mfa]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["routes", "middleware", "enhancer"]
 files = ["src/modules/auth_mfa.rs", "src/pages/account/mfa/index.rs", "src/pages/account/mfa/off.rs", "src/pages/account/mfa/recovery.rs", "src/pages/account/mfa/screens.rsx", "src/pages/account/mfa/setup.rs", "src/plugins/auth_mfa/"]
 config = ["auth_mfa"]
 crates = ["qrcode"]
-adapted_to = ["db"]
+adapted_to = ["i18n-routing", "db"]
 
 [modules.superuser]
 version = "0.1.0"
@@ -31911,21 +32271,21 @@ adapted_to = []
 
 [modules.impersonate]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["routes", "middleware", "enhancer"]
 files = ["src/modules/impersonate.rs", "src/pages/impersonate/index.rs", "src/pages/impersonate/screens.rsx", "src/pages/impersonate/stop.rs", "src/plugins/impersonate/"]
 config = []
 crates = ["brocanth-auth"]
-adapted_to = ["audit", "db"]
+adapted_to = ["i18n-routing", "audit", "db"]
 
 [modules.auth-api-tokens]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes", "middleware", "enhancer"]
 files = ["src/modules/auth_api_tokens.rs", "src/pages/account/tokens/index.rs", "src/pages/account/tokens/revoke.rs", "src/pages/account/tokens/screens.rsx", "src/pages/api/token.rs", "src/plugins/api_tokens/"]
 config = ["api_tokens"]
 crates = ["brocanth-auth", "http"]
-adapted_to = ["db"]
+adapted_to = ["i18n-routing", "db"]
 
 [modules.policy]
 version = "0.1.0"
@@ -32253,12 +32613,12 @@ adapted_to = ["input"]
 
 [modules.rsx]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["renderer"]
 files = ["src/modules/rsx.rs", "src/assets.rs", "src/components/picture.rsx", "src/pages/about.rsx", "src/pages/error.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/not-found.rsx", "src/pages/parts/pager.rsx", "src/pages/search.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx", "src/plugins/static_files/"]
 config = []
 crates = ["rsx"]
-adapted_to = ["rsx-tailwind", "rsx-htmx", "meta", "feed", "flash"]
+adapted_to = ["rsx-tailwind", "i18n", "i18n-routing", "rsx-htmx", "meta", "feed", "flash"]
 
 [modules.jt]
 version = "0.1.0"
@@ -32280,12 +32640,12 @@ adapted_to = []
 
 [modules.rsx-htmx]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["renderer"]
 files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "src/pages/link.rsx"]
 config = []
 crates = ["brocanth-assets"]
-adapted_to = []
+adapted_to = ["i18n-routing"]
 
 [modules.sanitize]
 version = "0.1.0"
@@ -32316,7 +32676,7 @@ adapted_to = ["sitemap", "i18n-routing", "config"]
 
 [modules.sitemap]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes"]
 files = ["src/modules/sitemap.rs", "src/pages/sitemap.xml.rs", "src/plugins/sitemap/"]
 config = ["sitemap"]
@@ -32325,7 +32685,7 @@ adapted_to = ["jt", "realtime-sse", "i18n-routing", "meta", "content"]
 
 [modules.content]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer", "routes"]
 files = ["src/modules/content.rs", "content/posts/hello.fr.md", "content/posts/hello.md", "src/pages/posts/[slug].rs", "src/pages/posts/[slug].rsx", "src/pages/posts/index.rs", "src/pages/posts/index.rsx", "src/pages/posts/tags/[tag].rs", "src/pages/posts/tags/[tag].rsx", "src/pages/posts/tags/index.rs", "src/pages/posts/tags/index.rsx", "src/plugins/content/"]
 config = ["content"]
@@ -32334,7 +32694,7 @@ adapted_to = ["meta", "i18n", "i18n-routing"]
 
 [modules.feed]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes"]
 files = ["src/modules/feed.rs", "src/pages/feed.xml.rs", "src/plugins/feed/"]
 config = ["feed"]
@@ -32370,7 +32730,7 @@ adapted_to = ["model", "rsx"]
 
 [modules.i18n]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "content/posts/hello.fr.md", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/"]
 config = ["i18n"]
@@ -32379,12 +32739,12 @@ adapted_to = ["gtag", "rsx", "jt", "i18n-routing"]
 
 [modules.i18n-routing]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware", "renderer"]
 files = ["src/modules/i18n_routing.rs"]
 config = []
-crates = []
-adapted_to = []
+crates = ["brocanth-test"]
+adapted_to = ["rsx", "middleware-csrf", "auth-screens"]
 
 [modules.humanize]
 version = "0.1.0"
@@ -32397,7 +32757,7 @@ adapted_to = ["i18n"]
 
 [modules.meta]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["renderer", "enhancer"]
 files = ["src/modules/meta.rs", "src/plugins/meta/"]
 config = ["meta"]
@@ -32406,7 +32766,7 @@ adapted_to = ["i18n", "i18n-routing", "rsx", "sitemap"]
 
 [modules.errors]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["renderer", "middleware"]
 files = ["src/modules/errors.rs", "src/pages/error.rsx", "src/pages/not-found.rsx", "src/plugins/errors/"]
 config = ["errors"]
@@ -32415,7 +32775,7 @@ adapted_to = ["rsx", "i18n-routing"]
 
 [modules.errors-tracking]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer", "external"]
 files = ["src/modules/errors_tracking.rs", "src/plugins/error_tracking/"]
 config = ["error_tracking"]
@@ -32494,7 +32854,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: c922a1164c90b2c4
+# brocanth-digest: 5c82a81c2f2b0579
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -32630,49 +32990,49 @@ generator = "0.1.0"
 "src/modules/webhooks_out.rs" = { hash = "aef8e795ca74fc99", by = ["webhooks-out"] }
 "src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
 "src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
-"src/pages/account/code.rs" = { hash = "60d2d3218ad92851", by = ["auth-screens"] }
-"src/pages/account/elevate.rs" = { hash = "7a73adda857a934d", by = ["auth-screens"] }
-"src/pages/account/forgot.rs" = { hash = "42cd80559dc56af8", by = ["auth-screens"] }
-"src/pages/account/mfa/index.rs" = { hash = "7e55a105b2efb4ae", by = ["auth-mfa"] }
-"src/pages/account/mfa/off.rs" = { hash = "c29e8872863cb853", by = ["auth-mfa"] }
-"src/pages/account/mfa/recovery.rs" = { hash = "424c3d57ad438116", by = ["auth-mfa"] }
+"src/pages/account/code.rs" = { hash = "1773d7df9a21fad2", by = ["auth-screens", "i18n-routing"] }
+"src/pages/account/elevate.rs" = { hash = "74d0647bc2477284", by = ["auth-screens", "i18n-routing"] }
+"src/pages/account/forgot.rs" = { hash = "77d53c935d9a2ba3", by = ["auth-screens", "i18n-routing"] }
+"src/pages/account/mfa/index.rs" = { hash = "edfa04461a7e2b39", by = ["auth-mfa", "i18n-routing"] }
+"src/pages/account/mfa/off.rs" = { hash = "c04a9a79215f1d34", by = ["auth-mfa", "i18n-routing"] }
+"src/pages/account/mfa/recovery.rs" = { hash = "8c237b41619544ad", by = ["auth-mfa", "i18n-routing"] }
 "src/pages/account/mfa/screens.rsx" = { hash = "8cbd2abd8f5441c0", by = ["auth-mfa"] }
-"src/pages/account/mfa/setup.rs" = { hash = "f6ec2283a80fa52e", by = ["auth-mfa"] }
-"src/pages/account/otp/code.rs" = { hash = "ea58a8b5974638aa", by = ["auth-otp"] }
-"src/pages/account/otp/index.rs" = { hash = "391fbaccee3694c7", by = ["auth-otp"] }
+"src/pages/account/mfa/setup.rs" = { hash = "f2b6d482ad3b92dd", by = ["auth-mfa", "i18n-routing"] }
+"src/pages/account/otp/code.rs" = { hash = "4369e13362f7e1fb", by = ["auth-otp", "i18n-routing"] }
+"src/pages/account/otp/index.rs" = { hash = "741e533aaa2f74d0", by = ["auth-otp", "i18n-routing"] }
 "src/pages/account/otp/screens.rsx" = { hash = "aca85bd66bdc859e", by = ["auth-otp"] }
-"src/pages/account/reset/[token].rs" = { hash = "546290c91ad17aa7", by = ["auth-screens", "auth-lockout"] }
+"src/pages/account/reset/[token].rs" = { hash = "8bee2445dfc41364", by = ["auth-screens", "auth-lockout", "i18n-routing"] }
 "src/pages/account/screens.rsx" = { hash = "2ad001668fa9b009", by = ["auth-screens", "auth-otp"] }
-"src/pages/account/signin.rs" = { hash = "c32066efd677d610", by = ["auth-screens", "auth-lockout"] }
-"src/pages/account/signout.rs" = { hash = "409cca6a666219c9", by = ["auth-screens"] }
-"src/pages/account/signup.rs" = { hash = "b35f2132751abcfc", by = ["auth-screens"] }
-"src/pages/account/tokens/index.rs" = { hash = "6246470199b9d59e", by = ["auth-api-tokens"] }
-"src/pages/account/tokens/revoke.rs" = { hash = "ec63218497241ab1", by = ["auth-api-tokens"] }
+"src/pages/account/signin.rs" = { hash = "b2b81ace0a0e10d5", by = ["auth-screens", "auth-lockout", "i18n-routing"] }
+"src/pages/account/signout.rs" = { hash = "f3f2089f343956d8", by = ["auth-screens", "i18n-routing"] }
+"src/pages/account/signup.rs" = { hash = "2534d901301e9953", by = ["auth-screens", "i18n-routing"] }
+"src/pages/account/tokens/index.rs" = { hash = "62705dc26fbdff55", by = ["auth-api-tokens", "i18n-routing"] }
+"src/pages/account/tokens/revoke.rs" = { hash = "b89afa49b3f618b8", by = ["auth-api-tokens", "i18n-routing"] }
 "src/pages/account/tokens/screens.rsx" = { hash = "bb7b288dff894015", by = ["auth-api-tokens"] }
-"src/pages/account/totp.rs" = { hash = "5a5dd7239cee2e24", by = ["auth-screens", "auth-mfa"] }
-"src/pages/account/verify/[token].rs" = { hash = "212be9986104970b", by = ["auth-screens"] }
-"src/pages/api/token.rs" = { hash = "9e97166dce19aeb6", by = ["auth-api-tokens"] }
-"src/pages/error.rsx" = { hash = "877b3a04ae778006", by = ["rsx", "errors"] }
+"src/pages/account/totp.rs" = { hash = "167128d6abe16747", by = ["auth-screens", "auth-mfa", "i18n-routing"] }
+"src/pages/account/verify/[token].rs" = { hash = "f5cf52d91534b2fe", by = ["auth-screens", "i18n-routing"] }
+"src/pages/api/token.rs" = { hash = "1a8c7a3d89344813", by = ["auth-api-tokens", "i18n-routing"] }
+"src/pages/error.rsx" = { hash = "2ce4a2f721e9dcf8", by = ["rsx", "i18n-routing", "errors"] }
 "src/pages/feed.xml.rs" = { hash = "d813c0ff8109408a", by = ["feed"] }
-"src/pages/impersonate/index.rs" = { hash = "9e4617f4e5f4c73b", by = ["impersonate"] }
+"src/pages/impersonate/index.rs" = { hash = "3bb6ac89ce0a11c2", by = ["impersonate", "i18n-routing"] }
 "src/pages/impersonate/screens.rsx" = { hash = "90c6fcff1d0e344b", by = ["impersonate"] }
-"src/pages/impersonate/stop.rs" = { hash = "d77262217c775f76", by = ["impersonate"] }
-"src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
-"src/pages/index.rsx" = { hash = "e43e85b7007e2f59", by = ["rsx", "rsx-htmx"] }
-"src/pages/layout.rsx" = { hash = "d859740071b204e1", by = ["flash", "rsx", "rsx-tailwind", "rsx-htmx", "feed", "meta"] }
-"src/pages/link.rsx" = { hash = "f1d198241b907c96", by = ["rsx-htmx"] }
-"src/pages/mod.rs" = { hash = "1ea985808ce6f2a2", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "meta", "errors"] }
-"src/pages/not-found.rsx" = { hash = "7e702926fc80408e", by = ["rsx", "errors"] }
+"src/pages/impersonate/stop.rs" = { hash = "0716bced8867d627", by = ["impersonate", "i18n-routing"] }
+"src/pages/index.rs" = { hash = "0572ddd213628e70", by = ["brocanth", "rsx", "i18n-routing"] }
+"src/pages/index.rsx" = { hash = "84363cc1c84b8262", by = ["rsx", "rsx-htmx", "i18n-routing"] }
+"src/pages/layout.rsx" = { hash = "50704cedfa560199", by = ["flash", "rsx", "rsx-tailwind", "rsx-htmx", "feed", "i18n-routing", "meta"] }
+"src/pages/link.rsx" = { hash = "7d2802384bbc8744", by = ["rsx-htmx", "i18n-routing"] }
+"src/pages/mod.rs" = { hash = "b47d4b4156cef529", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "middleware-csrf", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "meta", "errors"] }
+"src/pages/not-found.rsx" = { hash = "c3208bf737b9d486", by = ["rsx", "i18n-routing", "errors"] }
 "src/pages/notifications.rs" = { hash = "f9134412756c34c0", by = ["policy", "rls", "notifications"] }
 "src/pages/openapi.json.rs" = { hash = "bc7c96783bc39672", by = ["openapi"] }
 "src/pages/openapi.yaml.rs" = { hash = "cd9394e67fbcd016", by = ["openapi"] }
 "src/pages/parts/pager.jt" = { hash = "cdbe110901e6b3f2", by = ["jt", "pagination"] }
 "src/pages/parts/pager.rsx" = { hash = "a138510068929c7e", by = ["rsx", "pagination"] }
-"src/pages/posts/[slug].rs" = { hash = "a6e66d3fce0574db", by = ["content", "i18n", "i18n-routing", "meta"] }
+"src/pages/posts/[slug].rs" = { hash = "07918137710f9350", by = ["content", "i18n", "i18n-routing", "meta"] }
 "src/pages/posts/[slug].rsx" = { hash = "6efa2c58b96fcf7f", by = ["content"] }
 "src/pages/posts/index.rs" = { hash = "064afb3feae17e8c", by = ["content", "i18n", "i18n-routing", "meta"] }
 "src/pages/posts/index.rsx" = { hash = "396ec57ca20f8d2c", by = ["content"] }
-"src/pages/posts/tags/[tag].rs" = { hash = "f513d13b1d4b9039", by = ["content", "i18n", "i18n-routing", "meta"] }
+"src/pages/posts/tags/[tag].rs" = { hash = "5ce5e6d63f8409b6", by = ["content", "i18n", "i18n-routing", "meta"] }
 "src/pages/posts/tags/[tag].rsx" = { hash = "8859793926b38cc2", by = ["content"] }
 "src/pages/posts/tags/index.rs" = { hash = "0fe0e75d0973d635", by = ["content", "i18n-routing", "meta"] }
 "src/pages/posts/tags/index.rsx" = { hash = "71f3457d1d5a1d33", by = ["content"] }
@@ -32681,12 +33041,12 @@ generator = "0.1.0"
 "src/pages/robots.txt.rs" = { hash = "a40b6150b25cdb6c", by = ["config", "robots"] }
 "src/pages/search.rs" = { hash = "2dae76f67ff6bd48", by = ["rsx", "search"] }
 "src/pages/search.rsx" = { hash = "58bc9301db39c1f7", by = ["rsx", "search"] }
-"src/pages/sitemap.xml.rs" = { hash = "3d0097e16eb223d6", by = ["admin", "sitemap", "content", "i18n-routing"] }
+"src/pages/sitemap.xml.rs" = { hash = "71fe63b5af572f52", by = ["admin", "sitemap", "content", "i18n-routing"] }
 "src/pages/status.jt" = { hash = "22e1f49d056fc7af", by = ["jt"] }
 "src/pages/status.rs" = { hash = "257d7ff85765cac2", by = ["jt"] }
-"src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
+"src/pages/users/[id].rs" = { hash = "1a12a602da01af4c", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
-"src/pages/users/layout.rsx" = { hash = "8f9ef79d70f86346", by = ["rsx", "rsx-htmx"] }
+"src/pages/users/layout.rsx" = { hash = "7c569bda31f7b4cd", by = ["rsx", "rsx-htmx", "i18n-routing"] }
 "src/plugins/admin/mod.rs" = { hash = "a226d0d5878f9934", by = ["config", "superuser", "policy", "rls", "middleware-csrf", "admin", "admin-model"] }
 "src/plugins/admin/models.rs" = { hash = "8d00964861ab176d", by = ["admin-model"] }
 "src/plugins/api_tokens/mod.rs" = { hash = "2801a11f6913ade1", by = ["config", "db", "auth-api-tokens"] }
@@ -32707,10 +33067,10 @@ generator = "0.1.0"
 "src/plugins/debug_toolbar/mod.rs" = { hash = "cfb3cd7966096fbe", by = ["model", "debug-toolbar"] }
 "src/plugins/error_tracking/mod.rs" = { hash = "1f1889f7efcf0ff5", by = ["i18n-routing", "errors-tracking"] }
 "src/plugins/errors/mod.rs" = { hash = "fefc1dd9b6202a86", by = ["rsx", "i18n-routing", "errors"] }
-"src/plugins/feed/mod.rs" = { hash = "564bf00e81a8b45c", by = ["config", "feed", "i18n-routing"] }
+"src/plugins/feed/mod.rs" = { hash = "933815e81a95c57b", by = ["config", "feed", "i18n-routing"] }
 "src/plugins/flags/mod.rs" = { hash = "3d3eaa1f06783aa9", by = ["flags", "auth"] }
 "src/plugins/humanize/mod.rs" = { hash = "c37dc6f0e2c5f308", by = ["i18n", "humanize"] }
-"src/plugins/i18n/mod.rs" = { hash = "411c0a8f1cde135f", by = ["i18n"] }
+"src/plugins/i18n/mod.rs" = { hash = "bc7ce13b053c42f7", by = ["i18n", "i18n-routing"] }
 "src/plugins/image/mod.rs" = { hash = "7fe52ebac8f966a1", by = ["config", "storage-db", "image", "image-avif"] }
 "src/plugins/impersonate/mod.rs" = { hash = "6073f103b9d8ae66", by = ["db", "audit", "impersonate"] }
 "src/plugins/jobs/mod.rs" = { hash = "cd1569f722fb78d2", by = ["observability", "observability-metrics", "config", "jobs", "jobs-memory"] }
@@ -32733,7 +33093,7 @@ generator = "0.1.0"
 "src/plugins/rls/mod.rs" = { hash = "f53686310d135ed1", by = ["policy", "rls", "admin-model", "notifications"] }
 "src/plugins/robots/mod.rs" = { hash = "4d982785a9c27f78", by = ["config", "admin", "robots", "sitemap", "i18n-routing"] }
 "src/plugins/roles/mod.rs" = { hash = "9e891b3a20ab3e0c", by = ["roles"] }
-"src/plugins/sitemap/mod.rs" = { hash = "a03b0b22f596fecf", by = ["config", "admin", "realtime-sse", "jt", "sitemap", "content", "i18n-routing"] }
+"src/plugins/sitemap/mod.rs" = { hash = "12d2321692ee56ca", by = ["config", "admin", "realtime-sse", "jt", "sitemap", "content", "i18n-routing"] }
 "src/plugins/static_files/mod.rs" = { hash = "fa9d5abb9b460df3", by = ["rsx"] }
 "src/plugins/storage/mod.rs" = { hash = "883513dee7712c52", by = ["config", "storage", "storage-db"] }
 "src/plugins/storage_routes/mod.rs" = { hash = "fa36e723d2cf5765", by = ["config", "storage-routes", "storage-thumbnails", "image"] }
@@ -32744,4 +33104,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: b6251487e48dd1ae
+# brocanth-digest: c31eb9c0c4c1b9d6

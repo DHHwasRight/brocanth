@@ -2355,7 +2355,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["markdown"]
@@ -2371,7 +2371,7 @@ config = []
 crates = ["brocanth-markdown"]
 adapted_to = []
 
-# brocanth-digest: b7a6b5f63907394f
+# brocanth-digest: 711b2d14cfaa61e2
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

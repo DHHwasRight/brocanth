@@ -21,7 +21,7 @@
 use brocanth_scaffold::snippet::{configurable_hooking, module_ref, Hooking};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Hook, Manifest, Module, Mount, MountRole, Project,
-    Scaffold, Setting, Slot,
+    Scaffold, Setting, Slot, Upgrade,
 };
 
 /// Translations checked at build time, and a locale per request.
@@ -35,6 +35,14 @@ impl Module for I18n {
         )
         .contributes::<AgentsSection>(Contribution::new("i18n", "how a text is translated"), true)
         .category(Category::Middleware)
+        // 2: `ctx.lang()` for `<html lang>`, and with `i18n-routing` the
+        // `LocaleSegment` impl and the page table handed to the hook
+        // (docs/i18n-urls.md, phase 3).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "`ctx.lang()` for `<html lang>`, and with `i18n-routing` the `LocaleSegment` impl for `Locale` and the page tables handed to the hook",
+        ))
         .adapts_to(
             "gtag",
             "the catalogs carry the consent banner's strings, so the banner follows the locale; \
@@ -42,7 +50,7 @@ impl Module for I18n {
         )
         .adapts_to(
             "rsx",
-            "AGENTS.md says how an `.rsx` page takes the locale and sets `lang`",
+            "AGENTS.md says how an `.rsx` page takes the locale, and that the root layout's `lang` comes from `ctx.lang()`",
         )
         .adapts_to(
             "jt",
@@ -101,12 +109,15 @@ impl Module for I18n {
             "locales/fr.toml",
             format!("{FR}{}", if gtag { GTAG_FR } else { "" }),
         );
-        s.file("src/plugins/i18n/mod.rs", MOD_RS);
+        let routing = project.has("i18n-routing");
+        s.file(
+            "src/plugins/i18n/mod.rs",
+            MOD_RS.replace("@SEGMENT@", if routing { SEGMENT } else { "" }),
+        );
         s.at(Slot::PluginsMod).once("pub mod i18n;");
 
         // A flag works in every project; a config file is one more place.
         let turn = "with `--i18n.default=fr` and the flags `--help` lists";
-        let routing = project.has("i18n-routing");
         let mut settings = settings();
         if routing {
             settings.push(
@@ -162,7 +173,14 @@ impl Module for I18n {
 /// (docs/module-config.md §9). A socket and a stream need no entry: the
 /// hook never redirects them.
 fn routing_adjust(project: &Project) -> String {
-    let mut chain = ".with_paths(true)".to_string();
+    // The page table says which routes have a segment, from each page's
+    // file (`pub const LOCALIZED: bool = false;` opts one out). The hook
+    // reads the same answer the helpers use, and refuses to start when a
+    // kept prefix covers a localized page.
+    let mut chain = ".with_paths(true)\
+                     .with_localized(crate::pages::LOCALIZED_TEMPLATES)\
+                     .with_unlocalized(crate::pages::UNLOCALIZED_TEMPLATES)"
+        .to_string();
     // A provider sends the browser back to `<mount_at>/<provider>/callback`
     // exactly as registered at its console, so the OAuth routes keep no
     // locale segment either.
@@ -186,9 +204,10 @@ fn routing_adjust(project: &Project) -> String {
 /// A child of `i18n`, because it changes how that module's hook reads the
 /// locale and needs nothing else. The hook does the work
 /// ([`NegotiatorConfig::paths`](crate::NegotiatorConfig::paths)); this
-/// module turns it on, gives a page `ctx.href`, and says the rule in
-/// `AGENTS.md`. With `meta`, every page lists its alternates with
-/// `hreflang`.
+/// module turns it on, writes `pages!(.., localized)` so each localized
+/// page's route helper takes the locale, gives a page `ctx.locale`,
+/// `ctx.href` and `ctx.switch`, and says the rule in `AGENTS.md`. With
+/// `meta`, every page lists its alternates with `hreflang`.
 pub struct I18nRouting;
 
 impl Module for I18nRouting {
@@ -200,36 +219,113 @@ impl Module for I18nRouting {
         .contributes::<AgentsSection>(Contribution::new("i18n-routing", "how a link keeps the locale in its path"), true)
         .category(Category::Middleware)
         .category(Category::Renderer)
+        // 2: the route helpers take the locale (`pages!(.., localized)`),
+        // `ctx.locale()` and `ctx.switch()`, the link check
+        // (docs/i18n-urls.md, phase 3).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "the route helpers take the locale (`pages!(.., localized)`), `ctx.locale()` and `ctx.switch()` beside `ctx.href`, the link-check tests, and `brocanth-test` as a dev-dependency: pass `ctx.locale()` to each localized page's `path()`",
+        ))
         .part_of_but_off("i18n")
         .because("the path names one of the locales the `i18n` catalogs define")
         .asked_in("pages", "One URL per language: /fr/about")
+        .adapts_to(
+            "rsx",
+            "a test reads `<html lang>` on a page in each locale",
+        )
+        .adapts_to(
+            "middleware-csrf",
+            "the test of a redirect after a post sends the token the CSRF hook set",
+        )
+        .adapts_to(
+            "auth-screens",
+            "a test checks that the account screens keep one URL with no redirect",
+        )
+        .krate(
+            Dep::brocanth("brocanth-test")
+                .for_dev()
+                .note("the link check of the generated tests: no link costs a redirect"),
+        )
         .absent(
             "i18n-routing",
             "the locale comes from the query, a cookie or Accept-Language; a search engine indexes one language",
         )
     }
 
-    fn contribute(&self, _project: &Project, s: &mut Scaffold) {
-        s.at(Slot::PagesItems).block(ROUTING_ITEMS.to_string());
+    fn contribute(&self, project: &Project, s: &mut Scaffold) {
+        s.at(Slot::PagesItems).block(routing_items(project));
         s.at(Slot::AgentsSections).block(ROUTING_AGENTS.to_string());
     }
 }
 
-const ROUTING_ITEMS: &str = r#"/// A path of this site in the locale of this page: `/about` is
-/// `/fr/about` on a French page. Written by the `i18n-routing` module.
-///
-/// A link without the segment still works, through a redirect, so this
-/// saves a round trip and keeps a crawler on one URL per page.
+/// What `i18n-routing` adds to `src/pages/mod.rs`: `ctx.href`,
+/// `ctx.locale`, `ctx.switch`, and the tests of §8 of `docs/i18n-urls.md`
+/// that this project can run.
+fn routing_items(project: &Project) -> String {
+    let mut tests = String::new();
+    if project.has("rsx") {
+        tests.push_str(TEST_LANG);
+    }
+    if project.has("auth-screens") {
+        tests.push_str(TEST_ACCOUNT);
+    }
+    let token = if project.has("middleware-csrf") {
+        TEST_POST_TOKEN
+    } else {
+        ""
+    };
+    ROUTING_ITEMS
+        .replace("@TOKEN@", token)
+        .replace("@TESTS@", &tests)
+}
+
+const ROUTING_ITEMS: &str = r#"/// The locale of a request, in the links a page writes. Written by the
+/// `i18n-routing` module.
 #[allow(dead_code)]
 impl Ctx {
+    /// The locale of this request: the path's, or the negotiated one on a
+    /// page that keeps no segment. A localized page's route helper takes
+    /// it first, so a link that forgets it does not compile:
+    /// `routes::users::id::path(ctx.locale(), 7)` is `/fr/users/7`.
+    pub fn locale(&self) -> crate::plugins::i18n::Locale {
+        crate::plugins::i18n::locale(self)
+    }
+
+    /// A path built at run time, in the locale of this page: `/about` is
+    /// `/fr/about` on a French page. For a path with no helper: a Markdown
+    /// link, a stored URL. A link to a page uses its route helper. A path
+    /// that keeps no segment (an `unprefixed` prefix, the routes of other
+    /// modules, a file, a page that opted out) comes back as it is.
     pub fn href(&self, path: &str) -> String {
         self.hooked::<brocanth_i18n::PathLocale>()
             .map_or_else(|| path.to_string(), |locale| locale.href(path))
+    }
+
+    /// This page in each offered locale, for a language switcher:
+    /// `[("en", "/en/about"), ("fr", "/fr/about")]`, the query kept.
+    /// `html!` passes it to a layout that declares `switch`. Empty on a
+    /// page with no locale segment: it has one URL for every locale.
+    pub fn switch(&self) -> Vec<(&'static str, String)> {
+        let Some(here) = self.hooked::<brocanth_i18n::PathLocale>() else {
+            return Vec::new();
+        };
+        let target = if self.query.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}?{}", self.path, self.query)
+        };
+        here.offered()
+            .iter()
+            .map(|tag| (*tag, here.switch(tag, &target)))
+            .collect()
     }
 }
 
 #[cfg(test)]
 mod locale_paths {
+    use std::sync::Arc;
+
     use brocanth::routing::{Params, Verb};
     use brocanth_server::Request;
 
@@ -238,6 +334,15 @@ mod locale_paths {
     async fn get(request: Request) -> brocanth_server::Response {
         let app = crate::app::build().expect("the application builds");
         crate::app::handle(&app, request).await
+    }
+
+    fn bytes(response: &brocanth_server::Response) -> Vec<u8> {
+        let bytes = response.body.bytes();
+        bytes.map(|b| b.to_vec()).unwrap_or_default()
+    }
+
+    fn body(response: &brocanth_server::Response) -> String {
+        String::from_utf8(bytes(response)).expect("utf-8")
     }
 
     #[tokio::test]
@@ -259,10 +364,122 @@ mod locale_paths {
     fn a_link_keeps_the_locale_of_the_page() {
         let mut ctx = Ctx::new(Verb::Get, "/about", Params::empty());
         assert_eq!(ctx.href("/users/7"), "/users/7");
+        assert!(ctx.switch().is_empty(), "no segment, one URL");
         ctx.hook_insert(brocanth_i18n::PathLocale::new("fr", &["en", "fr"]));
         assert_eq!(ctx.href("/users/7"), "/fr/users/7");
+        assert_eq!(
+            crate::pages::routes::users::id::path(crate::plugins::i18n::Locale::Fr, 7),
+            "/fr/users/7"
+        );
+        assert_eq!(
+            ctx.switch(),
+            [
+                ("en", "/en/about".to_string()),
+                ("fr", "/fr/about".to_string())
+            ]
+        );
     }
-}
+
+    /// Every link on the generated pages, the layouts' included, lands in
+    /// one request: none forgot its locale. Through the server wraps, so a
+    /// static file a page links to is served as in production.
+    #[tokio::test]
+    async fn no_link_on_any_page_costs_a_redirect() {
+        let app = Arc::new(crate::app::build().expect("the application builds"));
+        let serve = crate::plugins::wrap(&app, {
+            let app = Arc::clone(&app);
+            move |request| {
+                let app = Arc::clone(&app);
+                async move { crate::app::handle(&app, request).await }
+            }
+        });
+        let mut check = brocanth_test::LinkCheck::new(&["/en", "/fr", "/en/about", "/fr/users/7"]);
+        while let Some(target) = check.next_target() {
+            let (path, query) = target.split_once('?').unwrap_or((target.as_str(), ""));
+            let mut request = Request::new(Verb::Get, path);
+            request.query = query.to_string();
+            let response = serve(request).await;
+            let location = response.header("location");
+            check.record(&target, response.status, location, &bytes(&response));
+        }
+        check.assert_resolve();
+    }
+
+    /// A handler's redirect to a page keeps the locale: the generated
+    /// `users/[id].rs` builds it with the route helper.
+    #[tokio::test]
+    async fn a_redirect_after_a_post_keeps_the_locale() {
+        let request = Request::new(Verb::Post, "/fr/users/7");
+@TOKEN@        let response = get(request).await;
+        assert_eq!(response.status, 303);
+        assert_eq!(response.header("location"), Some("/fr/users/7"));
+    }
+
+    /// The URL alone decides the locale of a page under a segment, so a
+    /// shared cache keeps one copy per URL, not one per browser language.
+    #[tokio::test]
+    async fn a_localized_page_does_not_vary_on_the_cookie() {
+        let request = Request::new(Verb::Get, "/fr/about")
+            .with_header("accept-language", "en")
+            .with_header("cookie", "locale=en");
+        let response = get(request).await;
+        assert_eq!(response.header("content-language"), Some("fr"));
+        let vary: Vec<String> = response
+            .headers()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("vary"))
+            .flat_map(|(_, value)| value.split(','))
+            .map(|name| name.trim().to_ascii_lowercase())
+            .collect();
+        assert!(!vary.contains(&"accept-language".to_string()), "{vary:?}");
+    }
+@TESTS@}
+"#;
+
+/// With `middleware-csrf`: the post carries the token the hook set on a
+/// GET, in the cookie and in the header.
+const TEST_POST_TOKEN: &str = r#"        // The CSRF hook refuses a post without its token: send back the one
+        // it set on a GET, in the cookie and in the header.
+        let page = get(Request::new(Verb::Get, "/fr/about")).await;
+        let pair = page
+            .headers()
+            .filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie"))
+            .find(|(_, value)| value.contains("csrf"))
+            .and_then(|(_, value)| value.split(';').next())
+            .expect("the CSRF hook sets its cookie")
+            .to_string();
+        let (_, token) = pair.split_once('=').expect("name=value");
+        let request = request
+            .with_header("cookie", &pair)
+            .with_header("x-csrf-token", token);
+"#;
+
+/// With `rsx`: the root layout writes the request's language.
+const TEST_LANG: &str = r#"
+    #[tokio::test]
+    async fn the_html_element_names_the_locale() {
+        for (path, lang) in [("/fr/about", "fr"), ("/en/users/7", "en")] {
+            let page = body(&get(Request::new(Verb::Get, path)).await);
+            let html = brocanth_test::Html::new(page).tags("html");
+            assert_eq!(html[0].attr("lang"), Some(lang), "{path}");
+        }
+    }
+"#;
+
+/// With `auth-screens`: the account screens opt out of the segment.
+const TEST_ACCOUNT: &str = r#"
+    /// The account screens keep one URL (`pub const LOCALIZED: bool =
+    /// false;` in each): their cookies are scoped to `Path=/account`, and
+    /// a URL per locale would show the same page twice.
+    #[tokio::test]
+    async fn the_account_screens_keep_one_url() {
+        let response = get(Request::new(Verb::Get, "/account/signin")).await;
+        assert_eq!(response.status, 200, "no redirect to a locale");
+        // Its helper takes no locale.
+        assert_eq!(
+            crate::pages::routes::account::signin::path(),
+            "/account/signin"
+        );
+    }
 "#;
 
 const ROUTING_AGENTS: &str = "\n\
@@ -274,11 +491,39 @@ const ROUTING_AGENTS: &str = "\n\
     307 to the locale the visitor asks for. Do not add a page under\n\
     `src/pages/fr/`: the segment is not a directory.\n\
     \n\
-    Write a link with `ctx.href(\"/about\")`, which keeps the page's\n\
-    locale. A language switcher links to `/fr/about`, and the hook\n\
-    remembers the choice in the cookie. A path under an `unprefixed`\n\
-    prefix of `[i18n]` (`/api`), the routes of other modules (the admin,\n\
-    the file routes) and a file such as `/robots.txt` keep no segment.\n";
+    Link to a page with its route helper, which takes the locale first:\n\
+    `routes::about::path(ctx.locale())` is `/fr/about`, and\n\
+    `routes::users::id::path(ctx.locale(), 7)` is `/fr/users/7`. A link\n\
+    that forgets the locale does not compile. A redirect is built the same\n\
+    way. `routes::about::bare()` is `/about`, the path with no locale: a\n\
+    chooser that redirects. A template takes `locale: Locale` from its\n\
+    handler and calls the helper; a layout that declares `locale: Locale`\n\
+    gets `ctx.locale()` from `html!`, and one that declares\n\
+    `switch: &[(&str, String)]` gets this page in each locale, for the\n\
+    language switcher. `ctx.href(\"/about\")` is for a path built at run\n\
+    time, such as a Markdown link.\n\
+    \n\
+    A page keeps no segment when its file says\n\
+    `pub const LOCALIZED: bool = false;` (a health check, the account\n\
+    screens): its helper is `path(..)` with no locale, and the hook does\n\
+    not redirect it. A path under an `unprefixed` prefix of `[i18n]`\n\
+    (`/api`), the routes of other modules (the admin, the file routes) and\n\
+    a file such as `/robots.txt` keep no segment either. Do not put a\n\
+    page's prefix in `unprefixed`: the app refuses to start, and the help\n\
+    line names the page.\n\
+    \n\
+    A cookie scoped to a page prefix (`Path=/account`) reaches only a\n\
+    request to the path with no segment. A page that sets one opts out,\n\
+    or posts its forms to the bare path.\n\
+    \n\
+    `brocanth add i18n-routing` on an existing project changes the helper\n\
+    signatures: each call to `path()` of a localized page fails to compile.\n\
+    The fix is to pass `ctx.locale()` first. The compiler's list is the\n\
+    work list.\n\
+    \n\
+    `no_link_on_any_page_costs_a_redirect` in `src/pages/mod.rs` asks for\n\
+    every link on the generated pages and fails on one that answers 307:\n\
+    add a new page's path to its start list.\n";
 
 /// The `[i18n]` settings every project with the module has.
 fn settings() -> Vec<Setting> {
@@ -417,6 +662,16 @@ pub fn locale(ctx: &Ctx) -> Locale {
         .map_or(Locale::DEFAULT, |negotiated| negotiated.locale)
 }
 
+#[allow(dead_code)]
+impl Ctx {
+    /// The language of this request's page, as `<html lang>` writes it:
+    /// `fr`. `html!` passes it to a layout that declares `lang: &str`, so
+    /// no page has to remember it.
+    pub fn lang(&self) -> &'static str {
+        locale(self).tag()
+    }
+}
+@SEGMENT@
 #[cfg(test)]
 mod tests {
     use brocanth::routing::Verb;
@@ -467,6 +722,19 @@ mod tests {
 }
 "#;
 
+/// The impl the route helpers of a localized page take, in
+/// `src/plugins/i18n/mod.rs` with `i18n-routing`.
+const SEGMENT: &str = r#"
+/// The path segment of a locale, for the route helpers:
+/// `routes::about::path(Locale::Fr)` is `/fr/about`. Written by the
+/// `i18n-routing` module.
+impl brocanth::routing::LocaleSegment for Locale {
+    fn segment(&self) -> &str {
+        self.tag()
+    }
+}
+"#;
+
 /// The comment above the registration. `@TURN@` says where the settings
 /// are: the flags, which every project has.
 const PRELUDE: &str = r#"
@@ -501,8 +769,8 @@ const AGENTS: &str = "\n\
 const AGENTS_RSX: &str = "\n\
     In an `.rsx` page, take the locale as a parameter (`locale: Locale`)\n\
     and write `{t::welcome(locale)}`: rsx escapes it like any value. The\n\
-    layout cannot see the request, so it says `lang=\"en\"`; put\n\
-    `lang={locale}` on the page's own root element.\n";
+    root layout writes `<html lang>` from the request on every page: a\n\
+    layout that declares `lang: &str` gets `ctx.lang()` from `html!`.\n";
 
 const AGENTS_JT: &str = "\n\
     In a `.jt` template, `\"title\": t::welcome(locale)` writes the\n\

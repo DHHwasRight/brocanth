@@ -63,6 +63,7 @@ fn links_that_carry_the_locale_land_in_one_request() {
     client(
         r#"<a href="/en/about">About</a> <a href="/fr/about" hreflang="fr">fr</a>
         <link rel="alternate" type="application/atom+xml" href="/feed.xml">
+        <link rel="alternate" hreflang="x-default" href="/about">
         <form method="post" action="/about"></form>"#,
     )
     .assert_links_resolve(&["/en"]);

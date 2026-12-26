@@ -2778,7 +2778,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-shop"
 title = "My Shop"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["config", "webhooks", "webhooks-in"]
@@ -2813,7 +2813,7 @@ config = ["webhooks_in"]
 crates = ["brocanth-webhooks", "serde"]
 adapted_to = ["config"]
 
-# brocanth-digest: 7448686fd4fd2149
+# brocanth-digest: b18476bd06e1c836
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

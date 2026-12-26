@@ -63,6 +63,10 @@ impl Module for AuthScreens {
         .needs("flash", "a screen says what happened on the page it redirects to")
         .uses::<PgPool>("accounts are in Postgres, so the generated end-to-end test is left out")
         .adapts_to(
+            "i18n-routing",
+            "each page says `pub const LOCALIZED: bool = false;`: one URL for every locale",
+        )
+        .adapts_to(
             "auth-lockout",
             "sign-in counts wrong passwords and mails the owner of a locked account; a reset lifts the lock",
         )
@@ -79,7 +83,9 @@ impl Module for AuthScreens {
         // own form (`brocanth_test::Form`), not a body it types.
         // 3: each mail is a `Letter` inside the mail layout, and a sample
         // of it is in the mail preview.
-        .revision(3)
+        // 4: with `i18n-routing`, each page keeps one URL (docs/i18n-urls.md,
+        // U25), and its tests read a landing under the default locale.
+        .revision(4)
         .upgrade(Upgrade::to(
             2,
             "the generated tests submit the page's own form, and `brocanth-test` is a dev-dependency",
@@ -88,6 +94,7 @@ impl Module for AuthScreens {
             3,
             "the auth mails use the mail layout and declare samples for the mail preview",
         ))
+        .upgrade(Upgrade::to(4, "each page says `pub const LOCALIZED: bool = false;` with `i18n-routing`: one URL for every locale, no redirect"))
         .krate(
             Dep::brocanth("brocanth-test")
                 .for_dev()
@@ -132,10 +139,11 @@ impl Module for AuthScreens {
             plugin_rs(project, with_test),
         );
         if with_test {
-            s.file(
-                "src/plugins/auth_screens/testing.rs",
-                TESTING_RS.to_string(),
-            );
+            let mut testing = TESTING_RS.to_string();
+            if project.has("i18n-routing") {
+                testing.push_str(LANDS_RS);
+            }
+            s.file("src/plugins/auth_screens/testing.rs", testing);
         }
         s.at(Slot::PluginsMod).line("pub mod auth_screens;");
         configurable(
@@ -177,7 +185,7 @@ impl Module for AuthScreens {
                 }
                 _ => text.to_string(),
             };
-            s.file(*path, text);
+            s.file(*path, one_url(project, path, &text));
         }
         let markup = if project.has("auth-otp") {
             swap(SCREENS_RSX, &[(SIGNIN_LINKS, SIGNIN_LINKS_OTP)])
@@ -239,10 +247,87 @@ fn plugin_rs(project: &Project, with_test: bool) -> String {
         } else {
             ""
         };
-        out.push_str(&TEST_RS.replace("@LOCKOUT@", lockout));
+        let test = TEST_RS.replace("@LOCKOUT@", lockout);
+        out.push_str(&localized_landing(project, &test, "super::testing"));
     }
     out
 }
+
+/// `test` with each landing it asserts read through `lands`, with
+/// `i18n-routing`: the `i18n` hook puts a redirect to a page under the
+/// request's locale (`docs/i18n-urls.md`, U8), so `/` lands on `/en`. The
+/// account screens keep one URL, and `lands` leaves them alone. `testing`
+/// is the path of the module that holds `lands`.
+pub(super) fn localized_landing(project: &Project, test: &str, testing: &str) -> String {
+    if !project.has("i18n-routing") {
+        return test.to_string();
+    }
+    let test = test
+        .replace(
+            "Some(crate::modules::auth_screens::MODULE.after_sign_in)",
+            "Some(&*lands(crate::modules::auth_screens::MODULE.after_sign_in))",
+        )
+        .replace(
+            "header(\"location\"), Some(\"/\"));",
+            "header(\"location\"), Some(&*lands(\"/\")));",
+        )
+        .replace(
+            "assert_eq!(signed_in.header(\"location\"), Some(\"/admin/post?page=2\"));",
+            "assert_eq!(\n            signed_in.header(\"location\"),\n            \
+             Some(&*lands(\"/admin/post?page=2\"))\n        );",
+        );
+    // Its own group, after the first block of `use` lines in the test
+    // module: rustfmt sorts a group and keeps two apart.
+    let tests = test.find("mod tests {").expect("a test module");
+    let end = tests + test[tests..].find(";\n\n").expect("the imports end") + 1;
+    let (top, tail) = test.split_at(end);
+    format!("{top}\n\n    use {testing}::lands;{tail}")
+}
+
+/// The test helper for a landing, with `i18n-routing`.
+const LANDS_RS: &str = r#"
+/// Where a redirect to `path` lands. With `i18n-routing`, the `i18n` hook
+/// puts a page's path under the request's locale, the default one here (a
+/// test sends no `Accept-Language`). The account screens keep one URL.
+pub fn lands(path: &str) -> String {
+    use brocanth_i18n::Locales;
+    if path.starts_with("/account") {
+        return path.to_string();
+    }
+    brocanth_i18n::prefixed(crate::plugins::i18n::Locale::DEFAULT.tag(), path)
+}
+"#;
+
+/// A page of the account screens, with `i18n-routing` marked to keep one
+/// URL for every locale (`docs/i18n-urls.md`, U25). Their cookies are
+/// scoped to `Path=/account`, which `/fr/account/..` would leave behind,
+/// and their text has no translation, so a URL per locale would show one
+/// page twice. A template (`.rsx`) is not a page and is left alone.
+pub(super) fn one_url(project: &Project, path: &str, page: &str) -> String {
+    one_url_because(project, path, page, ONE_URL)
+}
+
+/// [`one_url`] with the const and its comment `note`: a page outside
+/// `/account` that keeps one URL for its own reason (`/api/token`).
+pub(super) fn one_url_because(project: &Project, path: &str, page: &str, note: &str) -> String {
+    if !project.has("i18n-routing") || !path.ends_with(".rs") {
+        return page.to_string();
+    }
+    let doc_end = page
+        .split_inclusive('\n')
+        .take_while(|line| line.starts_with("//!"))
+        .map(str::len)
+        .sum::<usize>();
+    let (doc, rest) = page.split_at(doc_end);
+    format!("{doc}{note}{rest}")
+}
+
+/// What [`one_url`] puts after a page's `//!` lines.
+const ONE_URL: &str = "
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+";
 
 /// `page` with each plain text swapped for the text another module wants
 /// there. Panics when a plain text is not in it, so a change to a page that

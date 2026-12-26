@@ -3343,7 +3343,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["middleware", "middleware-csrf", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression"]
@@ -3395,7 +3395,7 @@ config = ["compression"]
 crates = ["brocanth-middleware"]
 adapted_to = []
 
-# brocanth-digest: 6cefb194a8982a05
+# brocanth-digest: 6eb965e0794a13de
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

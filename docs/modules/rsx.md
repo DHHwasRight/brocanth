@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/rsx.rs`. A setting is read at run
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`rsx-tailwind`](rsx-tailwind.md): the layout links the stylesheet; [`rsx-htmx`](rsx-htmx.md): the layout loads dp-swap and marks its depth; [`meta`](meta.md): the root layout declares `meta: &Head` and writes the page's title, language and tags; [`feed`](feed.md): the root layout links the Atom feed from `<head>`; [`flash`](flash.md): the layout carries `<div id="flash">`, where the messages go |
+| Adapts to | [`rsx-tailwind`](rsx-tailwind.md): the layout links the stylesheet; [`i18n`](i18n.md): the root layout declares `lang: &str`, so `<html lang>` follows the request; [`i18n-routing`](i18n-routing.md): the layouts and the home page build their links with the route helpers, in the request's locale, and the root layout carries a language switcher; [`rsx-htmx`](rsx-htmx.md): the layout loads dp-swap and marks its depth; [`meta`](meta.md): the root layout declares `meta: &Head` and writes the page's title, language and tags; [`feed`](feed.md): the root layout links the Atom feed from `<head>`; [`flash`](flash.md): the layout carries `<div id="flash">`, where the messages go |
 | Contributes | `AgentsSection` `rsx`: how views, layouts and static files are written |
 | Collects | none |
 | Exports | none |
@@ -55,6 +55,14 @@ Slots:
 ## Settings
 
 None.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done rsx@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `i18n`, the root layout's `<html lang>` follows the request; with `i18n-routing`, the layouts and the home page link through the route helpers and the root layout has a language switcher: pass `locale` and `switch` to a layout you wrote.
+<!-- end generated: upgrading -->
 
 ## Read more
 

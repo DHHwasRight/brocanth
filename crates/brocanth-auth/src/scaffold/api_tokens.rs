@@ -39,7 +39,7 @@
 use brocanth_scaffold::snippet::{configurable_hooking, settings_derive, Hooking};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Hook, Manifest, Module, PgPool, Project, Scaffold,
-    Setting, Slot,
+    Setting, Slot, Upgrade,
 };
 
 use super::uses_postgres;
@@ -63,6 +63,17 @@ impl Module for ApiTokens {
         .category(Category::Routes)
         .category(Category::Middleware)
         .category(Category::Enhancer)
+        // 2: with `i18n-routing`, the token pages and `/api/token` keep one
+        // URL (docs/i18n-urls.md, U25 and U31).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with `i18n-routing`, `/account/tokens`, `/account/tokens/revoke` and `/api/token` say `pub const LOCALIZED: bool = false;`: one URL for every locale, no redirect",
+        ))
+        .adapts_to(
+            "i18n-routing",
+            "the token pages and `/api/token` say `pub const LOCALIZED: bool = false;`: one URL for every locale",
+        )
         .part_of_but_off("auth")
         .because("the tokens are rows in the store the `auth` plugin opens")
         .needs(
@@ -97,6 +108,11 @@ impl Module for ApiTokens {
             .replace("@PREFIX@", &prefix(project.name));
         if !uses_postgres(project) {
             plugin.push_str(TEST_RS);
+            if project.has("i18n-routing") {
+                // Inside the test module: before its closing brace.
+                plugin.truncate(plugin.trim_end().len() - 1);
+                plugin.push_str(TEST_ONE_URL);
+            }
         }
         s.file("src/plugins/api_tokens/mod.rs", plugin);
         s.at(Slot::PluginsMod).line("pub mod api_tokens;");
@@ -129,8 +145,16 @@ impl Module for ApiTokens {
                 ),
             ],
         );
+        // With `i18n-routing` each page keeps one URL (U25, U31): the
+        // account pages for their `Path=/account` cookies, `/api/token`
+        // because a program calls it, and a program follows no redirect.
         for (path, text) in PAGES {
-            s.file(*path, text.to_string());
+            let page = if *path == "src/pages/api/token.rs" {
+                super::screens::one_url_because(project, path, text, API_ONE_URL)
+            } else {
+                super::screens::one_url(project, path, text)
+            };
+            s.file(*path, page);
         }
         for route in ["/account/tokens", "/account/tokens/revoke", "/api/token"] {
             s.at(Slot::PagesRoutes).line(route);
@@ -791,6 +815,37 @@ mod tests {
         if let Err(e) = super::tokens(&auth) {
             panic!("{e}");
         }
+    }
+}
+"##;
+
+/// What `/api/token` says with `i18n-routing` (U31).
+const API_ONE_URL: &str = "
+/// One URL for every locale: no locale segment, no redirect. A program
+/// calls it, and a client that sends `Authorization` follows no 307 to
+/// another path with it.
+pub const LOCALIZED: bool = false;
+";
+
+/// With `i18n-routing`: the token page and the bearer route answer at the
+/// path with no locale segment, and only there.
+const TEST_ONE_URL: &str = r##"
+    #[tokio::test]
+    async fn the_token_page_and_the_bearer_route_keep_one_url() {
+        let mut browser = Browser::new().await;
+        let ada = elevated(&mut browser, "ada@example.com").await;
+        let page = browser.get("/account/tokens").await;
+        assert_eq!(page.status, 200, "no redirect to a locale");
+        assert_eq!(page.header("location"), None);
+        assert_eq!(
+            crate::pages::routes::account::tokens::path(),
+            "/account/tokens"
+        );
+
+        let reader = token(&browser, &ada, &["read"]).await;
+        let read = bearing(&mut browser, Verb::Get, "/api/token", &reader).await;
+        assert_eq!(read.status, 200, "no redirect to a locale");
+        assert_eq!(crate::pages::routes::api::token::path(), "/api/token");
     }
 }
 "##;

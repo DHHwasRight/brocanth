@@ -3830,7 +3830,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 2
+revision = 3
 
 [modules]
 enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "config", "commands", "docker", "ci", "ci-github", "middleware", "middleware-security-headers"]
@@ -3937,7 +3937,7 @@ config = ["security_headers", "security_headers.hsts", "security_headers.csp"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: 196e4a220db7f237
+# brocanth-digest: 2e94065f80e05720
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

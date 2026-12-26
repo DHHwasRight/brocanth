@@ -28,7 +28,7 @@ An option is set at build time in `src/modules/rsx_htmx.rs`. A setting is read a
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | none |
+| Adapts to | [`i18n-routing`](i18n-routing.md): `<Link>`'s example passes the locale to the route helper |
 | Contributes | none |
 | Collects | none |
 | Exports | none |
@@ -48,6 +48,14 @@ Files:
 ## Settings
 
 None.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done rsx-htmx@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `i18n-routing`, `<Link>`'s example passes the locale to the route helper.
+<!-- end generated: upgrading -->
 
 ## Read more
 

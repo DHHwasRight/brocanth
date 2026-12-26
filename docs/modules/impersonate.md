@@ -31,7 +31,7 @@ An option is set at build time in `src/modules/impersonate.rs`. A setting is rea
 | Provides | none |
 | Requires | none |
 | Uses | `PgPool` (a Postgres pool): accounts are in Postgres, so the generated end-to-end test is left out |
-| Adapts to | [`audit`](audit.md): each start and stop is an entry in the change history, with the operator and the reason |
+| Adapts to | [`i18n-routing`](i18n-routing.md): each page says `pub const LOCALIZED: bool = false;`: one URL for every locale; [`audit`](audit.md): each start and stop is an entry in the change history, with the operator and the reason |
 | Contributes | `AgentsSection` `impersonate`: who may act as somebody, and what an impersonated session may not do; `AdminPanel` `impersonate`, on: an Impersonate tab that lists the accounts, each with a form that starts acting as it |
 | Collects | none |
 | Exports | none |
@@ -87,8 +87,9 @@ outlives the operator's own session.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done impersonate@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done impersonate@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: each page says `pub const LOCALIZED: bool = false;` with `i18n-routing`: one URL for every locale, no redirect.
 - **Revision 2**: the route-table test lists `/impersonate` and `/impersonate/stop` as strings, beside the mail preview's mounted routes.
 <!-- end generated: upgrading -->
 

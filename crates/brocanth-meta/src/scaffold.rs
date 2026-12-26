@@ -19,6 +19,7 @@
 use brocanth_scaffold::snippet::{configurable, settings_derive};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Setting, Slot,
+    Upgrade,
 };
 
 /// A title, a description, a canonical URL and share tags for each page.
@@ -33,6 +34,14 @@ impl Module for PageMeta {
         .contributes::<AgentsSection>(Contribution::new("meta", "how a page sets its title and metadata"), true)
         .category(Category::Renderer)
         .category(Category::Enhancer)
+        // 2: with `i18n-routing`, the root layout it shares with `rsx`
+        // takes `locale` and `switch` beside `meta`, one parameter a line
+        // (docs/i18n-urls.md, phase 3; MV46).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with `i18n-routing`, the root layout takes `locale` and `switch` beside `meta: &Head`, one parameter a line",
+        ))
         .adapts_to("i18n", "`<html lang>` and `og:locale` follow the request's locale")
         .adapts_to(
             "i18n-routing",

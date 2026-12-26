@@ -261,12 +261,16 @@ impl Caught {
         let path = module.iter().map(|part| ident(part));
         let file_module = ident(&crate::naming::to_module_name(stem));
         let component = format_ident!("{component}");
-        let fields =
-            if crate::declares(&self.manifest.join(&file), &component.to_string(), "caught") {
-                quote!({ caught })
-            } else {
-                quote!({})
-            };
+        let declares =
+            |name: &str| crate::declares(&self.manifest.join(&file), &component.to_string(), name);
+        // `locale`, as a layout gets it: an error page under a locale
+        // segment builds its links with the route helpers.
+        let fields = match (declares("caught"), declares("locale")) {
+            (true, false) => quote!({ caught }),
+            (true, true) => quote!({ caught, locale: ctx.locale() }),
+            (false, true) => quote!({ locale: ctx.locale() }),
+            (false, false) => quote!({}),
+        };
         let content = quote!(crate:: #(#path ::)* #file_module :: #component #fields);
         let body = crate::expand(&layouts, &quote!(ctx), &content);
         let name = format_ident!("{prefix}_{index}");
@@ -460,6 +464,25 @@ mod tests {
         assert!(out.contains("views :: layout :: Layout"), "{out}");
         // A parameter directory is a hole any segment fills.
         assert!(out.contains("& [Some (\"users\") , None]"), "{out}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_error_page_that_declares_the_locale_is_given_it() {
+        let root = tree(&["not-found.rsx"]);
+        std::fs::write(
+            root.join("src/pages/not-found.rsx"),
+            "pub fn NotFound(caught: &Caught, locale: Locale) -> Element { <p/> }",
+        )
+        .unwrap();
+        let out = read(Path::new("src/pages"), &root)
+            .expect("read")
+            .items()
+            .to_string();
+        assert!(
+            out.contains("NotFound { caught , locale : ctx . locale () }"),
+            "{out}"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

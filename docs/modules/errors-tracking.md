@@ -149,6 +149,14 @@ Environment variable: `$<APP>_ERROR_TRACKING__<KEY>`. Flag:
 | `repeats_per_minute` | integer | `1` | `--error_tracking.repeats_per_minute` | Events of one failure sent per minute. The rest are counted. |
 | `flush_secs` | integer | `2` | `--error_tracking.flush_secs` | Seconds a stop waits to send what is queued, inside the grace period. |
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done errors-tracking@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: no change to its own files: its parent `errors` moved to revision 3, and the record and the lock move with it.
+<!-- end generated: upgrading -->
+
 ## Decisions
 
 **Decision (2026-12-26): a small envelope client on reqwest, not the

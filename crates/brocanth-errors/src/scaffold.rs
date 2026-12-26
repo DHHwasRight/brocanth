@@ -30,7 +30,9 @@ impl Module for ErrorPages {
         )
         // 2: a report carries the route pattern, the request id and, for a
         // panic, the method; it is built with `Report::new`.
-        .revision(2)
+        // 3: with `i18n-routing`, the error pages link home through the
+        // route helper, in the request's locale (docs/i18n-urls.md, phase 4).
+        .revision(3)
         // No manual step: an unedited `src/plugins/errors/mod.rs` is
         // rewritten by `brocanth upgrade`, and an edited one gets its diff.
         // Code of the project's own that builds a `Report` literal is a
@@ -39,6 +41,10 @@ impl Module for ErrorPages {
         .upgrade(Upgrade::to(
             2,
             "a report carries the route pattern and the request id, and a panic's report the method",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "with `i18n-routing`, the error pages take `locale` and link home with `routes::root::path(locale)`",
         ))
         .contributes::<AgentsSection>(
             Contribution::new("errors", "how an error page is shown and reported"),
@@ -52,7 +58,8 @@ impl Module for ErrorPages {
         )
         .adapts_to(
             "i18n-routing",
-            "its tests ask for paths under the `/en` segment, which the redirect leaves alone",
+            "its tests ask for paths under the `/en` segment, which the redirect leaves alone, \
+             and the error pages link home in the request's locale",
         )
         // The name the plugin registers its error hook under. On: a hook's
         // failure is a 5xx a reporter must hear about.
@@ -82,8 +89,11 @@ impl Module for ErrorPages {
         s.at(Slot::PagesItems)
             .block(PAGES_ITEMS.replace("@CAUGHT@", caught));
         if project.has("rsx") {
-            s.file("src/pages/not-found.rsx", NOT_FOUND_RSX);
-            s.file("src/pages/error.rsx", ERROR_RSX);
+            s.file(
+                "src/pages/not-found.rsx",
+                localized_home(project, NOT_FOUND_RSX),
+            );
+            s.file("src/pages/error.rsx", localized_home(project, ERROR_RSX));
         }
 
         // A flag works in every project; a config file is one more place.
@@ -506,6 +516,21 @@ mod tests {
 }
 "#;
 
+/// An error page with `i18n-routing`: the home link through its route
+/// helper, with the locale `pages!` gives a page that declares it, so the
+/// link costs no redirect.
+fn localized_home(project: &Project, page: &str) -> String {
+    if !project.has("i18n-routing") {
+        return page.to_string();
+    }
+    page.replace(
+        "use crate::pages::Caught;\n",
+        "use crate::pages::{routes, Caught};\nuse crate::plugins::i18n::Locale;\n",
+    )
+    .replace("(caught: &Caught)", "(caught: &Caught, locale: Locale)")
+    .replace("<a href=\"/\">", "<a href={routes::root::path(locale)}>")
+}
+
 const NOT_FOUND_RSX: &str = r#"// The page for a 404: a path nothing answers, or a page that returned
 // `Error::new(404, ..)`. The layouts above this file wrap it, as they wrap a
 // page. A `not-found.rsx` in a directory below answers for that directory.
@@ -592,6 +617,14 @@ impl Module for Tracking {
         )
         .category(Category::Enhancer)
         .category(Category::External)
+        // 2: its parent `errors` went to revision 3 (the error pages take
+        // `locale` with `i18n-routing`), which moves the lines the record
+        // and the lock write beside this module's (MV46).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "no change to its own files: its parent `errors` moved to revision 3, and the record and the lock move with it",
+        ))
         .part_of_but_off("errors")
         .because("it is a reporter on the list the `errors` plugin publishes; without it nothing hears a 5xx")
         .after("errors")
