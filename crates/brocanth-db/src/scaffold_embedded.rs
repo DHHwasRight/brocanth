@@ -32,6 +32,7 @@
 use brocanth_scaffold::snippet::{configurable, redact_secrets, settings_derive};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Setting, Slot,
+    Upgrade,
 };
 
 /// A development Postgres in the binary, as a child of `db` on the menu.
@@ -77,6 +78,10 @@ impl Module for DbEmbeddedProd {
         // 2: the commands are named `db-backup` and `db-restore` in the
         // files it writes, the names `#[cmd]` derives.
         .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "the generated text names the commands in kebab-case: `db-backup` and `db-restore`",
+        ))
         .contributes::<AgentsSection>(Contribution::new("db-embedded-prod", "the database runs in the binary, in production too"), true)
         .category(Category::Enhancer)
         .part_of_but_off("db")

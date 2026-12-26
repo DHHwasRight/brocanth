@@ -40,7 +40,7 @@
 //! name with `_` replaced by `-`, because a Kubernetes object name and a
 //! container name must be DNS labels and `blog_2` is not one.
 
-use brocanth_scaffold::{Category, Manifest, Module, Project, Scaffold};
+use brocanth_scaffold::{Category, Manifest, Module, Project, Scaffold, Upgrade};
 
 pub struct Docker;
 
@@ -52,6 +52,10 @@ impl Module for Docker {
         )
         // 2: the volume comment names `db-backup`, the name `#[cmd]` derives.
         .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "the generated text names the commands in kebab-case: the volume comment says `db-backup`",
+        ))
         .category(Category::External)
         .asked_in("operations", "A container image")
         .recommends(

@@ -30,10 +30,10 @@ content = { revision = 1, fingerprint = "1433afe9f439a5f3" }
 core = { revision = 2, fingerprint = "b0bebd738e3659d7" }
 db = { revision = 1, fingerprint = "f228fa59cac46e56" }
 db-embedded = { revision = 1, fingerprint = "fe7cbcfe0c61779b" }
-db-embedded-prod = { revision = 1, fingerprint = "62ebcc4c2f766b65" }
+db-embedded-prod = { revision = 2, fingerprint = "ecd9e2c8320f095d" }
 debug = { revision = 1, fingerprint = "a154e22486cdf01a" }
 debug-toolbar = { revision = 1, fingerprint = "7bb9eff834361f0a" }
-docker = { revision = 1, fingerprint = "cb88b860f8d00d95" }
+docker = { revision = 2, fingerprint = "beed831fc429aba7" }
 docker-kubernetes = { revision = 1, fingerprint = "adeac661a4d28efa" }
 errors = { revision = 1, fingerprint = "dd15f33960a5f677" }
 feed = { revision = 1, fingerprint = "aefc31d31d401acd" }

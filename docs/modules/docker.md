@@ -84,6 +84,14 @@ See [`db-embedded-prod`](db-embedded-prod.md#with-docker).
 
 None.
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done docker@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the generated text names the commands in kebab-case: the volume comment says `db-backup`.
+<!-- end generated: upgrading -->
+
 ## Read more
 
 - [Getting started](../getting-started.md)
