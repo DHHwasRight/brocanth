@@ -1,20 +1,53 @@
 #!/usr/bin/env bash
-# `mise run generated`: builds and tests the generated projects. That is
-# each crate test that calls `brocanth_scaffold::testing::build`, and each
-# golden shape of the CLI.
+# `mise run generated [-- <unit>...]`: builds and tests the generated
+# projects. That is each crate test that calls
+# `brocanth_scaffold::testing::build`, and each golden shape of the CLI.
 #
-# Every test runs. A failure is collected, not fatal, so one broken crate
-# does not hide the next. The task fails at the end if any test failed.
+# The work is cut into units, one generated project build or a few each,
+# so the scheduler can spread them:
+#
+#   <crate>:<file>:<test>   one test of a crate's test file, run alone
+#                           (`cargo test -p <crate> --test <file> -- --exact
+#                           <test>`). A test file builds its projects one at
+#                           a time under a process-wide lock, so one
+#                           process per test lets them run side by side.
+#   shape:<name>            one golden shape of the CLI.
+#
+# The arguments filter the units. An argument picks each unit that it
+# names or that starts with it and a colon: `brocanth-auth` picks every
+# test of that crate, `brocanth-storage:scaffold_index` one file, `shape`
+# every golden shape, `shape:model` one shape. No argument picks every
+# unit. `mise run golden` is `mise run generated -- shape`.
+#
+# Every unit runs. A failure is collected, not fatal, so one broken crate
+# does not hide the next. The task fails at the end if any unit failed.
 #
 # The builds share one warm target directory, the seed: `target/generated`.
 #
-# On macOS the tests run on `BROCANTH_GENERATED_JOBS` workers (default: 4).
-# Cargo locks a target directory, and two builds in one take turns, so each
-# worker has its own. Worker 1 builds in the seed itself. Each other worker
-# builds in a copy-on-write clone of the seed (APFS `clonefile`), taken
-# before any build starts: a clone takes seconds and no disk until a build
-# rewrites a file. The cores are shared out: each worker gets
-# CARGO_BUILD_JOBS (default: the core count) divided by the worker count.
+# On macOS the units run on workers. Cargo locks a target directory, and
+# two builds in one take turns, so each worker has its own. Worker 1 builds
+# in the seed itself. Each other worker builds in a copy-on-write clone of
+# the seed (APFS `clonefile`), taken before the workers start: a clone takes
+# seconds and no disk until a build rewrites a file. A seed that has never
+# built anything is primed first: worker 1 runs the first unit alone, with
+# every build job, so the clones start from a built framework and do not
+# each build it again.
+#
+# The worker count is `BROCANTH_GENERATED_JOBS`, or else half the cores, as
+# many as the free disk allows: each worker other than the first takes up
+# to `BROCANTH_GENERATED_WORKER_GB` (default: 3) for what it rebuilds, over
+# a floor of `BROCANTH_GENERATED_MIN_FREE_GB` (default: 25) left free. A
+# worker other than the first stops taking units, and deletes its clone,
+# when the free disk falls under that floor; worker 1 does the rest. The
+# build jobs are shared out: each worker gets twice CARGO_BUILD_JOBS
+# (default: the core count) divided by the worker count. Twice: a build in
+# a warm target compiles a few crates one after another and rarely uses
+# all its jobs, and a long unit that runs alone at the end (`everything`)
+# gets more than one core.
+#
+# The slowest units start first, by the times of the last run
+# (`target/generated-times`), so a long unit does not start last while the
+# other workers sit idle. A unit with no time goes first.
 #
 # The seed stays warm: what did not change stays built, and worker 1 keeps
 # what it rebuilt. The clones are deleted at the end, with what they
@@ -22,76 +55,113 @@
 # directories mixed file by file gave cargo a fingerprint without its
 # `.rmeta`. `BROCANTH_SHAPES_KEEP=1` keeps the clones to debug.
 #
-# Elsewhere (Linux, CI) a clone is a full copy, so the tests run one after
-# another in the seed itself, and the golden shapes build on
-# `BROCANTH_SHAPES_JOBS` workers (default: 2) inside the test.
+# Elsewhere (Linux, CI) a clone is a full copy, so the units run one after
+# another in the seed itself.
 set -u
 root=$PWD
 seed="$root/target/generated"
 golden=the_golden_shapes_build_and_pass_their_own_tests
 export BROCANTH_BUILD=1
 mkdir -p "$seed"
+started=$(date +%s)
 
-# `crate:test` for each test file that builds a project.
-tests=""
-for file in $(grep -l 'testing::build' crates/*/tests/*.rs); do
-  tests="$tests $(echo "$file" | cut -d/ -f2):$(basename "$file" .rs)"
-done
-
-# Prints each failed test and its output, then fails. Takes the failed
-# tests and the directory of their logs (empty: the logs went to the
-# terminal).
-report() {
-  [ -z "$1" ] && exit 0
-  if [ -n "$2" ]; then
-    for item in $1; do
-      printf '\n===== %s =====\n' "$item" >&2
-      cat "$2/$item.log" >&2
-    done
-  fi
-  echo "generated: these tests failed:" >&2
-  for item in $1; do echo "  $item" >&2; done
-  exit 1
-}
-
-if [ "$(uname)" != Darwin ]; then
-  export BROCANTH_BUILD_TARGET="$seed"
-  failed=""
-  for item in $tests; do
-    cargo test -p "${item%%:*}" --test "${item#*:}" || failed="$failed $item"
+# Whether an argument picks the unit: it names it, or a group above it.
+picks() {
+  local w
+  [ -z "$wanted" ] && return 0
+  for w in $wanted; do
+    case $1 in "$w" | "$w":*) return 0 ;; esac
   done
-  cargo test -p brocanth-cli --bin brocanth -- --ignored "$golden" \
-    || failed="$failed brocanth-cli:$golden"
-  report "$failed" ""
+  return 1
+}
+wanted="$*"
+
+cores=$(sysctl -n hw.ncpu 2>/dev/null || nproc)
+
+# The test binaries first, with every core. One package at a time: built
+# together, cargo unifies their features and builds other variants. Each
+# binary lists its tests, and each test is a unit. A binary that does not
+# build lists nothing; it stays one unit, which fails and shows the error.
+echo "generated: building the test binaries"
+units=""
+for file in $(grep -l 'testing::build' crates/*/tests/*.rs); do
+  krate=$(echo "$file" | cut -d/ -f2)
+  bin="$krate:$(basename "$file" .rs)"
+  # Built only when an argument picks it or one of its tests.
+  if [ -n "$wanted" ]; then
+    hit=""
+    for w in $wanted; do
+      case $bin: in "$w":*) hit=1 ;; esac
+      case $w in "$bin":*) hit=1 ;; esac
+    done
+    [ -n "$hit" ] || continue
+  fi
+  names=$(cargo test -q -p "$krate" --test "${bin#*:}" -- --list 2>/dev/null | sed -n 's/: test$//p')
+  if [ -z "$names" ]; then
+    picks "$bin" && units="$units $bin"
+    continue
+  fi
+  for name in $names; do
+    picks "$bin:$name" && units="$units $bin:$name"
+  done
+done
+shaped=""
+[ -z "$wanted" ] && shaped=1
+for w in $wanted; do case $w in shape | shape:*) shaped=1 ;; esac; done
+if [ -n "$shaped" ]; then
+  shapes=$(env BROCANTH_SHAPES_LIST=1 cargo test -q -p brocanth-cli --bin brocanth \
+    -- --ignored --nocapture "$golden" 2>/dev/null | sed -n 's/^shape /shape:/p')
+  # No list: the CLI test does not build. It runs whole, to show the error.
+  [ -n "$shapes" ] || shapes="shapes"
+  # Before the crates' tests: with no times yet, the largest shape goes
+  # first, and primes an empty seed with the most of the framework.
+  first=""
+  for item in $shapes; do
+    { [ "$item" = shapes ] || picks "$item"; } && first="$first $item"
+  done
+  units="$first$units"
+fi
+# An argument that picks nothing is a typing error, not an empty run.
+for w in $wanted; do
+  hit=""
+  for item in $units; do case $item in "$w" | "$w":* | shapes) hit=1 ;; esac; done
+  if [ -z "$hit" ]; then
+    echo "error: generated: \`$w\` names no unit" >&2
+    echo "help: name a crate (brocanth-auth), a test file (brocanth-auth:scaffold), a test (brocanth-auth:scaffold:<test>), \`shape\` or a shape (shape:model)" >&2
+    exit 2
+  fi
+done
+count=$(echo "$units" | wc -w | tr -d ' ')
+if [ "$count" -eq 0 ]; then
+  echo "generated: no unit to run"
+  exit 0
 fi
 
-cores=$(sysctl -n hw.ncpu)
-workers=${BROCANTH_GENERATED_JOBS:-4}
-jobs=$(( ${CARGO_BUILD_JOBS:-$cores} / workers ))
-[ "$jobs" -ge 1 ] || jobs=1
-
-# The test binaries first, with every core. One package at a time, as the
-# workers ask for them: built together, cargo unifies their features and
-# builds other variants. A binary that does not build fails again on its
-# worker, which shows the error.
-echo "generated: building the test binaries"
-for item in $tests; do
-  cargo test --no-run -q -p "${item%%:*}" --test "${item#*:}" 2>/dev/null
-done
-cargo test --no-run -q -p brocanth-cli --bin brocanth 2>/dev/null
-shapes=$(env BROCANTH_SHAPES_LIST=1 cargo test -q -p brocanth-cli --bin brocanth \
-  -- --ignored --nocapture "$golden" 2>/dev/null | sed -n 's/^shape /shape:/p')
-# No list: the CLI test does not build. It runs whole, to show the error.
-[ -n "$shapes" ] || shapes="shapes"
-
-# The slowest tests first, by the times of the last run, so a long test
-# does not start last while the other workers sit idle. A test with no time
-# goes first.
+# The slowest units first, by the times of the last run.
 times="$root/target/generated-times"
-order=$(for item in $tests $shapes; do
+order=$(for item in $units; do
   t=$(awk -v i="$item" '$2 == i { print $1 }' "$times" 2>/dev/null)
   echo "${t:-100000} $item"
-done | sort -rn | cut -d' ' -f2)
+done | sort -rn -s -k1,1 | cut -d' ' -f2)
+
+# The workers: half the cores, no more than the free disk allows, no more
+# than the units.
+free_gb() { df -k "$root" | awk 'NR == 2 { print int($4 / 1048576) }'; }
+floor=${BROCANTH_GENERATED_MIN_FREE_GB:-25}
+per=${BROCANTH_GENERATED_WORKER_GB:-3}
+if [ "$(uname)" != Darwin ]; then
+  workers=1
+elif [ -n "${BROCANTH_GENERATED_JOBS:-}" ]; then
+  workers=$BROCANTH_GENERATED_JOBS
+else
+  workers=$(( cores / 2 ))
+  room=$(( ($(free_gb) - floor) / per + 1 ))
+  [ "$room" -lt "$workers" ] && workers=$room
+fi
+[ "$workers" -gt "$count" ] && workers=$count
+[ "$workers" -ge 1 ] || workers=1
+jobs=$(( 2 * ${CARGO_BUILD_JOBS:-$cores} / workers ))
+[ "$jobs" -ge 1 ] || jobs=1
 
 run="$root/target/generated-run"
 rm -rf "$run"
@@ -99,48 +169,86 @@ mkdir -p "$run/claims" "$run/logs" "$run/failed"
 if [ -z "${BROCANTH_SHAPES_KEEP:-}" ]; then
   trap 'rm -rf "$run"' EXIT
 fi
-# Every clone is taken before worker 1 writes to the seed.
-for w in $(seq 2 "$workers"); do cp -c -R "$seed" "$run/$w" & done
-wait
-echo "generated: $(echo "$order" | wc -w | tr -d ' ') tests on $workers workers, $jobs build jobs each"
 
-# Runs the tests in order. Each worker takes the next test no other worker
-# took: `mkdir` claims it, and fails when the claim exists.
+# Runs one unit in a target directory, with a number of build jobs.
+unit() {
+  local item=$1 target=$2 jobs=$3 start rc secs
+  start=$(date +%s)
+  case $item in
+    shapes)
+      env BROCANTH_BUILD_TARGET="$target" CARGO_BUILD_JOBS="$jobs" BROCANTH_SHAPES_JOBS=1 \
+        cargo test -p brocanth-cli --bin brocanth -- --ignored "$golden" ;;
+    shape:*)
+      env BROCANTH_BUILD_TARGET="$target" CARGO_BUILD_JOBS="$jobs" \
+        BROCANTH_SHAPES="${item#shape:}" BROCANTH_SHAPES_JOBS=1 \
+        cargo test -p brocanth-cli --bin brocanth -- --ignored "$golden" ;;
+    *:*:*)
+      local krate=${item%%:*} rest=${item#*:}
+      env BROCANTH_BUILD_TARGET="$target" CARGO_BUILD_JOBS="$jobs" \
+        cargo test -p "$krate" --test "${rest%%:*}" -- --exact "${rest#*:}" ;;
+    *)
+      env BROCANTH_BUILD_TARGET="$target" CARGO_BUILD_JOBS="$jobs" \
+        cargo test -p "${item%%:*}" --test "${item#*:}" ;;
+  esac > "$run/logs/$item.log" 2>&1
+  rc=$?
+  secs=$(( $(date +%s) - start ))
+  echo "$secs $item" >> "$run/times"
+  if [ "$rc" -eq 0 ]; then
+    printf 'ok    %4ss  %s\n' "$secs" "$item"
+  else
+    printf 'FAIL  %4ss  %s\n' "$secs" "$item"
+    touch "$run/failed/$item"
+  fi
+}
+
+# A seed that never built anything: the units run alone in it, with every
+# build job, until one builds a project there. The clones then copy a built
+# framework.
+if [ "$workers" -gt 1 ]; then
+  for item in $order; do
+    [ -d "$seed/debug" ] && break
+    echo "generated: priming the empty seed with $item"
+    mkdir "$run/claims/$item"
+    unit "$item" "$seed" "${CARGO_BUILD_JOBS:-$cores}"
+  done
+fi
+
+# `seq 2 1` counts down on macOS.
+for w in $(seq 1 "$workers"); do [ "$w" -gt 1 ] && cp -c -R "$seed" "$run/$w" & done
+wait
+echo "generated: $count units on $workers workers, $jobs build jobs each, $(free_gb) GB free"
+
+# Each worker takes the next unit no other worker took: `mkdir` claims it,
+# and fails when the claim exists.
 worker() {
-  local w=$1 item start rc secs target="$run/$1"
+  local w=$1 item target="$run/$1"
   [ "$w" -eq 1 ] && target=$seed
   for item in $order; do
-    mkdir "$run/claims/$item" 2>/dev/null || continue
-    start=$(date +%s)
-    case $item in
-      shapes)
-        env BROCANTH_BUILD_TARGET="$target" CARGO_BUILD_JOBS="$jobs" BROCANTH_SHAPES_JOBS=1 \
-          cargo test -p brocanth-cli --bin brocanth -- --ignored "$golden" ;;
-      shape:*)
-        env BROCANTH_BUILD_TARGET="$target" CARGO_BUILD_JOBS="$jobs" \
-          BROCANTH_SHAPES="${item#shape:}" BROCANTH_SHAPES_JOBS=1 \
-          cargo test -p brocanth-cli --bin brocanth -- --ignored "$golden" ;;
-      *)
-        env BROCANTH_BUILD_TARGET="$target" CARGO_BUILD_JOBS="$jobs" \
-          cargo test -p "${item%%:*}" --test "${item#*:}" ;;
-    esac > "$run/logs/$item.log" 2>&1
-    rc=$?
-    secs=$(( $(date +%s) - start ))
-    echo "$secs $item" >> "$run/times"
-    if [ "$rc" -eq 0 ]; then
-      printf 'ok    %4ss  %s\n' "$secs" "$item"
-    else
-      printf 'FAIL  %4ss  %s\n' "$secs" "$item"
-      touch "$run/failed/$item"
+    if [ "$w" -gt 1 ] && [ "$(free_gb)" -lt "$floor" ]; then
+      echo "generated: worker $w stops: under $floor GB free"
+      rm -rf "$target"
+      return
     fi
+    mkdir "$run/claims/$item" 2>/dev/null || continue
+    unit "$item" "$target" "$jobs"
   done
 }
 for w in $(seq 1 "$workers"); do worker "$w" & done
 wait
 
-# This run's times, and the older ones of the tests it did not run.
+# This run's times, and the older ones of the units it did not run.
 touch "$times"
 awk 'NR == FNR { seen[$2] = 1; print; next } !($2 in seen)' "$run/times" "$times" > "$times.new"
 mv "$times.new" "$times"
+echo "generated: $count units in $(( $(date +%s) - started ))s, $(free_gb) GB free"
 
-report "$(ls "$run/failed")" "$run/logs"
+# Prints each failed unit and its output, then fails.
+failed=$(ls "$run/failed")
+[ -z "$failed" ] && exit 0
+for item in $failed; do
+  printf '\n===== %s =====\n' "$item" >&2
+  cat "$run/logs/$item.log" >&2
+done
+echo "generated: these units failed:" >&2
+for item in $failed; do echo "  $item" >&2; done
+exit 1

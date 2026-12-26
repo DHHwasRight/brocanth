@@ -71,14 +71,19 @@ for toml in crates/*/Cargo.toml; do
 done
 """
 # Generated projects, built and tested: each crate test that calls
-# `brocanth_scaffold::testing::build`, and each golden shape of the CLI. This
-# takes many minutes. The builds start from one warm target directory,
-# `target/generated`. On macOS the tests run on `BROCANTH_GENERATED_JOBS`
-# workers (default: 4): worker 1 in that directory, each other worker in a
-# copy-on-write clone of it, deleted at the end. Elsewhere they run one after
-# another in it. See `scripts/generated.sh`.
+# `brocanth_scaffold::testing::build`, and each golden shape of the CLI, one
+# unit per test and per shape. `mise run generated -- brocanth-auth shape`
+# runs only the units the arguments name. The builds start from one warm
+# target directory, `target/generated`. On macOS the units run on workers
+# (default: half the cores, as the free disk allows): worker 1 in that
+# directory, each other worker in a copy-on-write clone of it, deleted at
+# the end. Elsewhere they run one after another in it. See
+# `scripts/generated.sh`.
 [tasks.generated]
 run = "bash scripts/generated.sh"
+# The golden shapes of the CLI alone, on the same workers.
+[tasks.golden]
+run = "bash scripts/generated.sh shape"
 # The standalone backoffice binary, live (docs/backoffice.md §8.9.9): both
 # binaries of the `backoffice-standalone` shape against Postgres in a
 # container, then the image. Opt-in and local, like `embedded`: run it

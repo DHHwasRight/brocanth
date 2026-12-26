@@ -28,6 +28,8 @@ mise run test      # cargo nextest run --workspace, then the doctests
 mise run scaffold  # the scaffold side of each module crate
 mise run database  # the Postgres, Redis and object store tests (needs Docker)
 mise run build     # cargo build --workspace
+mise run generated -- <crate>... shape   # generated projects, scoped
+mise run golden    # the golden shapes alone
 ```
 
 The local gate is the merge gate. Run `mise run ci` and merge when it
@@ -39,7 +41,9 @@ after another and prints a table (gate, result, time) at the end;
 its own process (about 3 minutes, against 9 with `cargo test`). nextest
 does not run doctests, so the task runs them after with `cargo test
 --doc`. mise installs nextest from `mise.toml`; `mise.lock` pins its hash
-per platform. One crate: `cargo nextest run -p <crate>`.
+per platform. One crate: `cargo nextest run -p <crate>`. The longest
+tests start first (`priority` in `.config/nextest.toml`): the trybuild
+chain and the CLI's `upgrade` and `remove` tests.
 
 CI: `.github/workflows/ci.yml` checks each push to `main` and each pull
 request again, after the fact. Each job runs the mise task of its name
@@ -82,16 +86,38 @@ skips the image.
 
 `mise run generated` (`scripts/generated.sh`) builds and tests the
 generated projects: each crate test that calls `testing::build`, and each
-golden shape. The warm target directory is `target/generated` (the seed).
-On macOS the tests run on `BROCANTH_GENERATED_JOBS` workers (default 4),
-with the cores shared out between them. Worker 1 builds in the seed; each
-other worker builds in a copy-on-write clone of it (`cp -c`), taken before
-the builds start and deleted at the end (`BROCANTH_SHAPES_KEEP=1` keeps
-them). Never merge a clone back into the seed file by file: cargo then
-finds a fingerprint without its `.rmeta`. The slowest tests start first,
-by the times of the last run (`target/generated-times`). Peak extra disk:
-about 10 GB when warm, 34 GB from an empty seed (measured 2026-11-30).
-Elsewhere a clone is a full copy, so the tests run one after another in
+golden shape. The work is cut into units: one per test
+(`<crate>:<file>:<test>`, run alone with `cargo test -- --exact`) and one
+per shape (`shape:<name>`). A test file builds its projects one at a time
+under a process-wide lock, so one process per test is what lets them run
+side by side. The arguments pick units: an argument picks each unit it
+names or that starts with it and a colon. `mise run generated --
+brocanth-auth` runs auth's tests, `-- shape` every golden shape (that is
+`mise run golden`), `-- shape:model` one shape. An argument that picks
+nothing is an error.
+
+The agents' gate is `mise run generated -- <each touched crate> shape`:
+the generated tests of the crates the change touches, and every golden
+shape. A change to a crate that every project uses (`brocanth`,
+`brocanth-scaffold`, `brocanth-cli`) runs it all: `mise run generated`.
+
+The warm target directory is `target/generated` (the seed). On macOS the
+units run on workers, each with twice its share of `CARGO_BUILD_JOBS`
+(a warm build seldom uses all its jobs). Worker 1
+builds in the seed; each other worker builds in a copy-on-write clone of
+it (`cp -c`), taken before the builds start and deleted at the end
+(`BROCANTH_SHAPES_KEEP=1` keeps them). An empty seed is primed first: the
+units run alone in it, with every job, until one has built a project
+there, so the clones do not each build the framework. Never merge a clone back into the seed file by file: cargo then
+finds a fingerprint without its `.rmeta`. The slowest units start first,
+by the times of the last run (`target/generated-times`).
+
+Workers: `BROCANTH_GENERATED_JOBS`, or half the cores, as many as the free
+disk allows. A worker other than the first takes up to
+`BROCANTH_GENERATED_WORKER_GB` (default 3) for what it rebuilds, and the
+run keeps `BROCANTH_GENERATED_MIN_FREE_GB` (default 25) free: a worker
+other than the first stops, and deletes its clone, under that floor.
+Elsewhere a clone is a full copy, so the units run one after another in
 the seed. A cargo that a test starts goes through
 `brocanth_scaffold::testing::cargo()`: it drops the test's `CARGO_PKG_*`
 and `CARGO_MANIFEST_*` variables, so a build script such as `ring`'s does
@@ -149,9 +175,11 @@ not rerun at each crate.
   archive sweep lock that a queue test waits for.
 - `brocanth_scaffold::testing::build` with `BROCANTH_BUILD_TARGET` builds one
   project at a time under a process-wide lock. `mise run generated` runs
-  those tests with `cargo test`, one binary per target directory; do not
-  move them to nextest without a group. Two processes must never share
-  one `BROCANTH_BUILD_TARGET`.
+  each of those tests alone with `cargo test`, one process per target
+  directory at a time; do not move them to nextest without a group. Two
+  processes must never share one `BROCANTH_BUILD_TARGET`.
+- The trybuild tests share one target directory (`target/tests/trybuild`)
+  and run in the nextest group `trybuild`, one at a time.
 - CLI golden files live in `crates/brocanth-cli/tests/golden/`. When the
   generator changes, run
   `BROCANTH_BLESS=1 cargo test -p brocanth-cli --bin brocanth -- generator_writes`
