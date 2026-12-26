@@ -156,6 +156,22 @@ impl TestRequest {
         self.follow
     }
 
+    /// The headers this request carries, in the order they were added.
+    ///
+    /// With [`TestRequest::body_bytes`], what a test needs to send this
+    /// request some other way: a generated project drives its application
+    /// through `brocanth_server`'s own `Request`.
+    #[must_use]
+    pub fn headers(&self) -> &[(String, String)] {
+        &self.headers
+    }
+
+    /// The body this request carries.
+    #[must_use]
+    pub fn body_bytes(&self) -> &[u8] {
+        &self.body
+    }
+
     /// The same request, aimed somewhere else, which is what following a
     /// redirect produces.
     pub(crate) fn redirected_to(&self, location: &str, keep_method: bool) -> Self {
@@ -428,7 +444,7 @@ impl CookieJar {
 /// Twenty lines rather than a dependency, and the rule is the narrow one the
 /// encoding states: unreserved characters pass, a space is `+`, everything
 /// else is `%XX` over the UTF-8 bytes.
-fn urlencode(pairs: &[(&str, &str)]) -> String {
+pub(crate) fn urlencode(pairs: &[(&str, &str)]) -> String {
     let mut out = String::new();
     for (index, (name, value)) in pairs.iter().enumerate() {
         if index > 0 {

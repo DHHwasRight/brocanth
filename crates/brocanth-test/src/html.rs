@@ -429,7 +429,7 @@ impl Html {
 }
 
 /// `no link to X. the 3 links here are: ...`, or `there are no links here.`
-fn listing(what: &str, found: Vec<String>) -> String {
+pub(crate) fn listing(what: &str, found: Vec<String>) -> String {
     if found.is_empty() {
         return format!("there are no {what}s here.");
     }
@@ -515,7 +515,7 @@ fn breaks_text(name: &str) -> bool {
 }
 
 /// Every element whose name `want` accepts, in source order.
-fn scan(source: &str, want: &dyn Fn(&str) -> bool) -> Vec<Element> {
+pub(crate) fn scan(source: &str, want: &dyn Fn(&str) -> bool) -> Vec<Element> {
     let bytes = source.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;
@@ -825,7 +825,7 @@ fn collapse(text: &str) -> String {
 }
 
 /// The character references a server-rendered page actually emits.
-fn decode(text: &str) -> String {
+pub(crate) fn decode(text: &str) -> String {
     if !text.contains('&') {
         return text.to_string();
     }

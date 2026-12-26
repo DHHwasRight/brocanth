@@ -85,6 +85,9 @@ brocanth-pages = { git = "https://github.com/DHHwasRight/brocanth.git" }
 brocanth-server = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["bridge"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "sync", "time"] }  # the reactor `serve` runs on, and the signals that stop it
 serde = { version = "1", features = ["derive"] }  # the config plugin reads typed sections
+
+[dev-dependencies]
+brocanth-test = { git = "https://github.com/DHHwasRight/brocanth.git" }  # the page tests read the HTML by element
 ===== .gitignore =====
 /target
 /tmp/mail
@@ -5652,6 +5655,7 @@ mod tests {
 
 use brocanth::routing::Verb;
 use brocanth_server::{Body, Request, Response};
+use brocanth_test::{Form, Html, TestRequest};
 
 use crate::plugins::auth::Services;
 
@@ -5751,6 +5755,32 @@ impl Browser {
         self.send(request).await
     }
 
+    /// Opens the page at `path`, fills in the form whose button is
+    /// `button`, and presses it. The action, the hidden fields and the
+    /// CSRF token come from the page, so the test checks what the page
+    /// draws (`brocanth_test::Form`).
+    pub async fn submit(&mut self, path: &str, button: &str, fields: &[(&str, &str)]) -> Response {
+        let page = self.get(path).await;
+        assert_eq!(page.status, 200, "{path}");
+        let mut form = Form::from_page(&Html::new(text(&page)), path, button);
+        for (name, value) in fields {
+            form = form.fill(name, value);
+        }
+        self.send_form(form.submit_with(button)).await
+    }
+
+    /// A request a `Form` built, sent with this browser's cookies.
+    pub async fn send_form(&mut self, sent: TestRequest) -> Response {
+        let (path, query) = sent.target().split_once('?').unwrap_or((sent.target(), ""));
+        let mut request = Request::new(sent.verb(), path);
+        request.query = query.to_string();
+        for (name, value) in sent.headers() {
+            request = request.with_header(name, value);
+        }
+        request.body = sent.body_bytes().to_vec().into();
+        self.send(request).await
+    }
+
     /// The page a redirect points at, as the browser asks for it next.
     pub async fn follow(&mut self, response: &Response) -> String {
         assert_eq!(response.status, 303, "a redirect");
@@ -5760,13 +5790,14 @@ impl Browser {
     }
 
     pub async fn sign_up(&mut self, email: &str) -> Response {
-        self.post("/account/signup", &credentials(email, PASSWORD))
+        let fields = [("email", email), ("password", PASSWORD)];
+        self.submit("/account/signup", "Create the account", &fields)
             .await
     }
 
     pub async fn sign_in(&mut self, email: &str, password: &str) -> Response {
-        self.post("/account/signin", &credentials(email, password))
-            .await
+        let fields = [("email", email), ("password", password)];
+        self.submit("/account/signin", "Sign in", &fields).await
     }
 
     /// Whether the jar holds a session.
@@ -6535,11 +6566,11 @@ adapted_to = []
 
 [modules.auth-screens]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_screens.rs", "src/pages/account/code.rs", "src/pages/account/elevate.rs", "src/pages/account/forgot.rs", "src/pages/account/reset/[token].rs", "src/pages/account/screens.rsx", "src/pages/account/signin.rs", "src/pages/account/signout.rs", "src/pages/account/signup.rs", "src/pages/account/totp.rs", "src/pages/account/verify/[token].rs", "src/plugins/auth_screens/"]
 config = ["auth_screens"]
-crates = []
+crates = ["brocanth-test"]
 adapted_to = []
 
 [modules.rsx]
@@ -6596,7 +6627,7 @@ config = ["flash"]
 crates = ["brocanth-middleware"]
 adapted_to = []
 
-# brocanth-digest: cdf51e0259fb9a15
+# brocanth-digest: 6c9e1cbf241acdee
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -6640,9 +6671,9 @@ generator = "0.1.0"
 "src/pages/users/layout.rsx" = { hash = "64ef05ce087a4bdb", by = ["rsx"] }
 "src/plugins/auth/mod.rs" = { hash = "25d56ec0d03d5c61", by = ["config", "auth"] }
 "src/plugins/auth_screens/mod.rs" = { hash = "90943a667aca62bf", by = ["config", "auth-screens"] }
-"src/plugins/auth_screens/testing.rs" = { hash = "2d751b3c685a1e76", by = ["auth-screens"] }
+"src/plugins/auth_screens/testing.rs" = { hash = "a6c1a1adf83d1a97", by = ["auth-screens"] }
 "src/plugins/mail/mod.rs" = { hash = "3401a1e5a1ea6c73", by = ["config", "mail"] }
 
 [pending]
 
-# brocanth-digest: c40dd864491a438e
+# brocanth-digest: 234908e21b5476df

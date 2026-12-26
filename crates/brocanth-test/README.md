@@ -202,6 +202,102 @@ client
 `no_run`: the routes are not written out here. The first example shows the
 setup.
 
+### Fill in a form and submit it
+
+Do not type the action URL, the CSRF token or the hidden fields of a
+form. Read them from the page: `TestResponse::form` finds the form, and
+`submit` builds the request a browser sends.
+
+```rust
+use brocanth::plugin_app::AppBuilder;
+use brocanth::plugin_body::Body;
+use brocanth::plugin_context::Base;
+use brocanth::plugin_routes::{Handler, RouteCx};
+use brocanth::routing::{Router, Verb};
+use brocanth_test::TestClient;
+
+fn page() -> Handler<Base> {
+    Box::new(|_cx: &mut RouteCx<'_, Base>| {
+        let html = r#"<form method="post" action="/posts">
+            <input type="hidden" name="draft" value="1">
+            <input name="title">
+            <select name="tone"><option>plain</option><option>warm</option></select>
+            <input type="checkbox" name="pinned">
+            <button name="then" value="publish">Publish</button>
+        </form>"#;
+        Ok(http::Response::builder()
+            .header("content-type", "text/html; charset=utf-8")
+            .body(Body::from(html.as_bytes().to_vec()))
+            .unwrap())
+    })
+}
+
+fn create() -> Handler<Base> {
+    Box::new(|cx: &mut RouteCx<'_, Base>| {
+        let body = String::from_utf8_lossy(cx.request().body()).into_owned();
+        Ok(http::Response::builder().body(Body::from(body.into_bytes())).unwrap())
+    })
+}
+
+let app = AppBuilder::new().build().expect("an application");
+let mut routes = Router::builder();
+routes.route("/posts/new", Verb::Get, page()).unwrap();
+routes.route("/posts", Verb::Post, create()).unwrap();
+let client = TestClient::serving(app, routes.build().unwrap());
+
+let page = client.get("/posts/new");
+let form = page
+    .form("Publish") // the form's id, name, action, or a button's text
+    .fill("title", "Hello")
+    .select("tone", "warm")
+    .check("pinned");
+let sent = client.send(form.submit());
+assert_eq!(
+    sent.text(),
+    "draft=1&title=Hello&tone=warm&pinned=on&then=publish"
+);
+```
+
+What it does:
+
+- **The page decides.** The action resolves against the page URL. The
+  method, the `enctype` (urlencoded, multipart, text/plain), the hidden
+  fields and the defaults (`value`, `checked`, `selected`, a textarea's
+  text) come from the markup. `form.values()` shows what the form sends
+  before you change anything.
+- **The cookies come with the form.** The form sends back the cookies
+  that its page's request sent and set. A CSRF double-submit check
+  passes with the token read from the page. A form from
+  `Form::from_page(&html, path, which)` has no cookies: use it when the
+  test drives the application some other way, as a generated project
+  does through `brocanth_server`.
+- **A person's actions only.** `fill` types into a text field or a
+  textarea. `check` and `uncheck` work on a checkbox. `select` picks an
+  option, a radio button, or one checkbox of a group. `attach(name,
+  filename, bytes, mime)` puts a file in a file field. `fill` refuses a
+  hidden, read-only or disabled field. `set_hidden` changes a hidden
+  value on purpose, to forge a token in a test.
+- **A button is pressed.** `submit()` presses the default button (the
+  first submit button), as Enter does, and sends its `name=value`.
+  `submit_with("Save as draft")` presses another. Its `formaction`,
+  `formmethod` and `formenctype` apply.
+- **`_method`.** `form.method()` is the verb on the wire (`GET` or
+  `POST`). `form.method_override()` is the `_method` value. The field is
+  sent like any hidden field, and the method override middleware reads
+  it.
+- **Redirects.** `submit()` returns a `TestRequest`. Add `.following()`
+  to land on the final page: a 303 continues with a `GET`, a 307 or a
+  308 keeps the verb and the body.
+- **Errors say what is there.** An unknown field, a disabled field, a
+  missing button and a missing form panic. The message lists the
+  fields, buttons or forms on the page and ends with a `help:` line.
+  `try_form` returns the error instead.
+
+It does not run scripts or constraint validation (`required`,
+`minlength`): the server must refuse a bad value, and a test sends one to
+prove it. It does not read a field outside the form (`form="id"`) or a
+`<fieldset disabled>`.
+
 ## Sync or async
 
 `client.get` and `client.send` run on the test thread. A route that waits
@@ -222,7 +318,9 @@ cargo test -p brocanth-test
 
 No environment variable is needed. `tests/pipeline.rs` checks the pipeline:
 hooks, router, 404, 405, redirects, sync and async routes.
-`tests/panels.rs` drives the real admin panels.
+`tests/panels.rs` drives the real admin panels. `tests/form.rs` fills in
+and submits forms; `brocanth-middleware/tests/form.rs` sends them through
+the real CSRF check and method override.
 
 ## Why no HTML parser
 

@@ -77,8 +77,8 @@ serde = { version = "1", features = ["derive"] }  # build.rs reads the front mat
 brocanth-i18n = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["build"], default-features = false }  # build.rs compiles locales/; no CLDR data in the build script
 
 [dev-dependencies]
-brocanth-rls = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["agreement"] }  # the agreement test of the `#[db]` policy
 brocanth-test = { git = "https://github.com/DHHwasRight/brocanth.git" }  # the page tests read the HTML by element
+brocanth-rls = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["agreement"] }  # the agreement test of the `#[db]` policy
 
 [[bin]]
 name = "backoffice"
@@ -30046,11 +30046,11 @@ adapted_to = ["middleware-csrf"]
 
 [modules.auth-screens]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_screens.rs", "src/pages/account/code.rs", "src/pages/account/elevate.rs", "src/pages/account/forgot.rs", "src/pages/account/reset/[token].rs", "src/pages/account/screens.rsx", "src/pages/account/signin.rs", "src/pages/account/signout.rs", "src/pages/account/signup.rs", "src/pages/account/totp.rs", "src/pages/account/verify/[token].rs", "src/plugins/auth_screens/"]
 config = ["auth_screens"]
-crates = []
+crates = ["brocanth-test"]
 adapted_to = ["auth-lockout", "auth-otp", "auth-mfa", "db"]
 
 [modules.auth-lockout]
@@ -30656,7 +30656,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: dd820d0f784cab65
+# brocanth-digest: 33ac9e552d07ad14
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

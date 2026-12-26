@@ -301,7 +301,7 @@ impl<E: 'static, H: HookFamilies, R: TestRoute<E>> TestClient<E, H, R> {
             let response = self.once(&current);
             jar.update(response.headers());
             match self.next_hop(&current, &response, &chain, &jar) {
-                None => return response.with_chain(chain),
+                None => return response.landed(current.target(), chain, jar),
                 Some(next) => {
                     chain.push(next.target().to_string());
                     current = next;
@@ -345,7 +345,7 @@ impl<E: 'static, H: HookFamilies, R: TestRoute<E>> TestClient<E, H, R> {
             let response = self.once_async(&current).await;
             jar.update(response.headers());
             match self.next_hop(&current, &response, &chain, &jar) {
-                None => return response.with_chain(chain),
+                None => return response.landed(current.target(), chain, jar),
                 Some(next) => {
                     chain.push(next.target().to_string());
                     current = next;

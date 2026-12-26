@@ -378,6 +378,13 @@ A model cannot infer these from the source, so they are written here.
 - **A limit gets written down rather than discovered.** If something cannot be
   done, say so in the docs where someone would look for it, with what it would
   take.
+- **A test submits the page's own form.** Do not type a form's action URL,
+  its CSRF token or its hidden fields into a test. Use
+  `brocanth_test::TestResponse::form` (or `Form::from_page` on markup),
+  then `fill`, `check`, `select`, `attach` and `submit`. The form reads
+  the action, the method, the hidden fields and the defaults from the
+  page, so the test fails when the page is wrong. See
+  `crates/brocanth-test/README.md`.
 - **Assert on work done, not on wall-clock time.** A test that measures
   elapsed milliseconds flakes on a loaded machine. Count reads, count
   allocations, use a barrier so the test deadlocks instead of flaking.

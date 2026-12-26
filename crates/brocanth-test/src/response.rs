@@ -9,7 +9,9 @@
 //! that became a stream would change this one function — collect the stream,
 //! or hand back a future — and no assertion above it.
 
+use crate::form::{Form, FormError};
 use crate::html::Html;
+use crate::request::CookieJar;
 use brocanth::plugin_hooks::Response;
 
 /// What a request produced.
@@ -21,6 +23,11 @@ pub struct TestResponse {
     /// The error a streaming body ended with, if it ended with one.
     body_error: Option<String>,
     chain: Vec<String>,
+    /// The target that answered: the last hop of a followed request.
+    url: String,
+    /// The cookies the request sent and the responses set, which a form
+    /// on this page sends back.
+    cookies: CookieJar,
 }
 
 impl TestResponse {
@@ -62,11 +69,16 @@ impl TestResponse {
             body,
             body_error,
             chain: Vec::new(),
+            url: String::new(),
+            cookies: CookieJar::default(),
         }
     }
 
-    pub(crate) fn with_chain(mut self, chain: Vec<String>) -> Self {
+    /// Where the request ended, how it got there, and the cookies it holds.
+    pub(crate) fn landed(mut self, url: &str, chain: Vec<String>, cookies: CookieJar) -> Self {
+        self.url = url.to_string();
         self.chain = chain;
+        self.cookies = cookies;
         self
     }
 
@@ -158,6 +170,45 @@ impl TestResponse {
     #[must_use]
     pub fn is_redirect(&self) -> bool {
         matches!(self.status, 301 | 302 | 303 | 307 | 308)
+    }
+
+    /// The path and query that answered: the request's own target, or the
+    /// last hop of a followed one.
+    #[must_use]
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// The form on this page that `which` names, to fill in and submit:
+    /// its `id`, its `name`, its `action`, or the text of one of its
+    /// submit buttons.
+    ///
+    /// The form resolves its action against [`TestResponse::url`], and
+    /// sends back the cookies this response's request sent and set, so a
+    /// CSRF cookie set with the page reaches the check with the field.
+    /// See [`crate::form`].
+    ///
+    /// # Panics
+    ///
+    /// When no form matches, or two do, listing the forms on the page; and
+    /// as [`TestResponse::text`].
+    #[must_use]
+    pub fn form(&self, which: &str) -> Form {
+        self.try_form(which).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// [`TestResponse::form`], for a test that expects no such form.
+    ///
+    /// # Errors
+    ///
+    /// As [`Form::try_from_page`].
+    ///
+    /// # Panics
+    ///
+    /// As [`TestResponse::text`].
+    pub fn try_form(&self, which: &str) -> Result<Form, FormError> {
+        let page = if self.url.is_empty() { "/" } else { &self.url };
+        Form::try_from_page(&self.html(), page, which).map(|f| f.with_cookies(self.cookies.clone()))
     }
 
     /// Everywhere a followed request went, in order, ending at this response.

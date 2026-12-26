@@ -88,6 +88,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "syn
 serde = { version = "1", features = ["derive"] }  # the config plugin reads typed sections
 
 [dev-dependencies]
+brocanth-test = { git = "https://github.com/DHHwasRight/brocanth.git" }  # the page tests read the HTML by element
 brocanth-rls = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["agreement"] }  # the agreement test of the `#[db]` policy
 
 [[bin]]
@@ -13206,11 +13207,11 @@ adapted_to = ["db"]
 
 [modules.auth-screens]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_screens.rs", "src/pages/account/code.rs", "src/pages/account/elevate.rs", "src/pages/account/forgot.rs", "src/pages/account/reset/[token].rs", "src/pages/account/screens.rsx", "src/pages/account/signin.rs", "src/pages/account/signout.rs", "src/pages/account/signup.rs", "src/pages/account/totp.rs", "src/pages/account/verify/[token].rs", "src/plugins/auth_screens/"]
 config = ["auth_screens"]
-crates = []
+crates = ["brocanth-test"]
 adapted_to = ["db"]
 
 [modules.rsx]
@@ -13393,7 +13394,7 @@ config = []
 crates = []
 adapted_to = ["admin-model", "db", "roles", "config"]
 
-# brocanth-digest: 3caf8c7a9f1dbe30
+# brocanth-digest: f1bf86ffbb01cdf7
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

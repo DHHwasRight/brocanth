@@ -33,7 +33,7 @@
 
 use brocanth_scaffold::snippet::{configurable, module_ref, settings_derive};
 use brocanth_scaffold::{
-    AgentsSection, Category, Contribution, Manifest, Module, Opt, PgPool, Project, Scaffold,
+    AgentsSection, Category, Contribution, Dep, Manifest, Module, Opt, PgPool, Project, Scaffold,
     Setting, Slot,
 };
 
@@ -75,6 +75,14 @@ impl Module for AuthScreens {
             "`[auth_mfa] require` decides who owes a second factor, a sign-in that owes one it lacks sets it up first, a sign-in from a new network mails the owner, and the TOTP page draws a QR code",
         )
         .asked_in("doors", "Sign-up, sign-in and reset pages")
+        // 2: the generated test signs up and signs in through the page's
+        // own form (`brocanth_test::Form`), not a body it types.
+        .revision(2)
+        .krate(
+            Dep::brocanth("brocanth-test")
+                .for_dev()
+                .note("the page tests read the HTML by element"),
+        )
         // Pages, so routes and not settings. A reader (the rate-limit
         // example) reads them here and copies nothing.
         .exports(
@@ -1149,6 +1157,7 @@ const TESTING_RS: &str = r##"//! A browser for the account screens' tests: one a
 
 use brocanth::routing::Verb;
 use brocanth_server::{Body, Request, Response};
+use brocanth_test::{Form, Html, TestRequest};
 
 use crate::plugins::auth::Services;
 
@@ -1248,6 +1257,32 @@ impl Browser {
         self.send(request).await
     }
 
+    /// Opens the page at `path`, fills in the form whose button is
+    /// `button`, and presses it. The action, the hidden fields and the
+    /// CSRF token come from the page, so the test checks what the page
+    /// draws (`brocanth_test::Form`).
+    pub async fn submit(&mut self, path: &str, button: &str, fields: &[(&str, &str)]) -> Response {
+        let page = self.get(path).await;
+        assert_eq!(page.status, 200, "{path}");
+        let mut form = Form::from_page(&Html::new(text(&page)), path, button);
+        for (name, value) in fields {
+            form = form.fill(name, value);
+        }
+        self.send_form(form.submit_with(button)).await
+    }
+
+    /// A request a `Form` built, sent with this browser's cookies.
+    pub async fn send_form(&mut self, sent: TestRequest) -> Response {
+        let (path, query) = sent.target().split_once('?').unwrap_or((sent.target(), ""));
+        let mut request = Request::new(sent.verb(), path);
+        request.query = query.to_string();
+        for (name, value) in sent.headers() {
+            request = request.with_header(name, value);
+        }
+        request.body = sent.body_bytes().to_vec().into();
+        self.send(request).await
+    }
+
     /// The page a redirect points at, as the browser asks for it next.
     pub async fn follow(&mut self, response: &Response) -> String {
         assert_eq!(response.status, 303, "a redirect");
@@ -1257,13 +1292,14 @@ impl Browser {
     }
 
     pub async fn sign_up(&mut self, email: &str) -> Response {
-        self.post("/account/signup", &credentials(email, PASSWORD))
+        let fields = [("email", email), ("password", PASSWORD)];
+        self.submit("/account/signup", "Create the account", &fields)
             .await
     }
 
     pub async fn sign_in(&mut self, email: &str, password: &str) -> Response {
-        self.post("/account/signin", &credentials(email, password))
-            .await
+        let fields = [("email", email), ("password", password)];
+        self.submit("/account/signin", "Sign in", &fields).await
     }
 
     /// Whether the jar holds a session.
