@@ -222,9 +222,13 @@ that differs from what this brocanth writes reads as edited: nothing
 records what the older brocanth wrote.
 
 Each row has a class. `auto`: a file nobody edited, an owned file, a new
-file, or a key, dependency or feature a shared file lacks. `manual`: an
-edit of yours that brocanth also changed, a file with no record, or a
-migration, with the diff and a `help:` line. `yours` and `kept`: a file
+file, or a key, dependency or feature a shared file lacks. `merge`: an
+edit of yours that brocanth also changed, whose base (what the older
+brocanth wrote) a commit in git holds, proved by the hash in
+`brocanth.lock`. `manual`: such an edit with no base, a file with no
+record, a migration, or a step the module declares, with the diff and a
+`help:` line. `run`: a command the module declares, such as `brocanth
+rls make <name>`. `yours` and `kept`: a file
 you changed or deleted that brocanth did not change. `pending`: a manual
 step an earlier `--apply` recorded.
 
@@ -232,11 +236,18 @@ step an earlier `--apply` recorded.
   rewrites an edit or a config key, and has no `--force`. The list of what
   the project lacks, above `[dependencies]` in `Cargo.toml`, is brocanth's
   text: `--apply` rewrites it. Each manual row
-  goes into `[pending]` in `brocanth.lock`.
+  goes into `[pending]` in `brocanth.lock`. A module with a `merge` row
+  keeps its revision.
+- `--apply --merge` also merges each `merge` row with `git merge-file`:
+  your edit, the base and brocanth's new text. A clean merge is written.
+  A conflict is written with its markers, the report gives their lines,
+  and `[pending]` says to resolve them.
 - `--done <module>@<rev>` marks the manual steps of that module done,
   once you made them: the file then reads as yours.
 - `--json` prints the same report, one object per row (`module`, `from`,
-  `to`, `class`, `path` or `step`, `what`, `help`, `diff`).
+  `to`, `class`, `path` or `step`, `what`, `why`, `help`, `diff`, and
+  `base` on a merge row). An agent reads the classes; the generated
+  `AGENTS.md` tells it to run this first after a brocanth change.
 - `--check` writes nothing, and exits 1 while a revision is behind, or an
   auto, manual or pending row is left: for CI.
 
@@ -296,7 +307,7 @@ when an error remains. See [docs/tooling.md](../../docs/tooling.md).
 ### `brocanth explain`
 
 Says why the project is made the way it is, in plain text, one section
-per question: why each module is in (chosen, part of a parent, needed by
+per question: why each module is in, with its version and revision (chosen, part of a parent, needed by
 another, or added because a module requires a Kind), the provider of each
 Kind and why, each contribution and the module that collects it, each
 hook with its phase and whether it is required, and each setting with its
@@ -316,7 +327,7 @@ bumps `version`; a new field does not. Version 1:
 |---|---|
 | `version` | `1` |
 | `project` | the project name in `brocanth.toml` |
-| `modules[]` | `key`, and `why[]`: `chosen`, `part of <parent>`, `<module> needs it: <why>`, `provides <Kind>: <why>` |
+| `modules[]` | `key`, `version` (the crate version, for a person), `revision` (which output of the module this CLI writes; `brocanth upgrade` compares it with the record), and `why[]`: `chosen`, `part of <parent>`, `<module> needs it: <why>`, `provides <Kind>: <why>` |
 | `kinds[]` | each Kind of cardinality one a module provides, requires or uses: `kind`, `gist`, `provider` and `why` (both `null` when no module is bound), `read_by[]` |
 | `named[]` | each named binding of `[named_bindings]`: `kind`, `name`, `provider`. Left out when the project has none |
 | `bindings` | `recorded`: `brocanth.toml` has a `[bindings]` table (without one, `kinds` holds the computed bindings); `unrecorded[]`: `{kind, provider}` the modules bind and the table misses |

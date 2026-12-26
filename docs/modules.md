@@ -792,6 +792,9 @@ difference. Three rules decide what it may touch:
 4. **A module file is written once.** `src/modules/<key>.rs` is the
    project's from the day it lands. `add` writes it when it is missing,
    also for a module that was already there, and never rewrites it.
+   `brocanth upgrade` does rewrite it while it holds the text
+   `brocanth.lock` records, so a new option arrives with a new revision
+   (`docs/module-versions.md`, MV21); an edited one stays.
    `src/modules/mod.rs` and `src/plugins/shape.rs` are the generator's,
    rewritten whole. A project from before `src/modules/` has a
    `src/flags.rs`: the next `add` moves its `WITH_CONFIG` and `RENAMES`
@@ -942,16 +945,34 @@ the code that writes the module:
 
 The version does not say what changed. Between two commits with one
 workspace version, a template can change and the number does not. So the
-tools compare a **revision** instead (`docs/module-versions.md`, built in
-phase 1): `revision` under `[modules.<key>]` and under `[project]` for
-the core, a whole number on the manifest (`Manifest::revision`) that goes
-up each time the module's output changes. `brocanth check` warns
-(`check/module-version`) when the installed CLI writes another revision,
-or when none is recorded. A warning, because the project builds and runs.
+tools compare a **revision**, and `docs/module-versions.md` is the
+design; this is the summary:
 
-`brocanth.lock` records what the generator wrote: the hash of the
-generator's text for each file of the developer's. `create`, `add` and
-`remove` write it.
+- **The record.** `revision` under `[modules.<key>]`, and under
+  `[project]` for the core, is which output of the module the project
+  holds. A module declares it with `Manifest::revision(n)`, the core with
+  `CORE_REVISION`. `brocanth.lock` holds the hash of the text the
+  generator wrote into each file of the developer's, so a later run can
+  tell an edit from a change of brocanth. `create`, `add`, `remove` and
+  `upgrade` write both. Neither is edited by hand.
+- **A bump is forced.** `crates/brocanth-cli/tests/revisions.toml` holds a
+  fingerprint of each module's output. An output that changes at the same
+  revision fails the test, with `help: bump .revision() and add
+  Upgrade::to(n, ..)`. A module crate outside this repository gets the
+  same test through `brocanth_scaffold::testing::revisions`.
+- **What a regeneration cannot find is declared.**
+  `Upgrade::to(n, why)` on the manifest, with `run`, `default_changed`,
+  `moved` and `manual` steps, each optionally `.only_with(<module>)`. The
+  module page's "Upgrading" section is generated from it.
+- **`brocanth upgrade`** brings a project to what the installed brocanth
+  writes: a report by default, `--apply` to write what is safe, `--merge`
+  to three-way merge an edit whose base git holds, `--json` for an agent,
+  `--check` for CI, `--done <module>@<rev>` to clear a step recorded in
+  `[pending]`. `add` and `remove` refuse a project that is behind, with
+  `help: run brocanth upgrade first`.
+- **`brocanth check`** warns (`check/module-version`) when the installed
+  CLI writes another revision, and (`check/upgrade-pending`) while a step
+  is pending. Warnings, because the project builds and runs.
 
 ---
 

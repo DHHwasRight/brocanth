@@ -1,13 +1,16 @@
 # Module versions and `brocanth upgrade`
 
-Status: **accepted** (2026-12-06): the owner took every recommendation in
-section 10. Written against `main` at `ddf45a7a`. **Phases 1 to 6 are
-built** (section 11): the revisions, `brocanth.lock`, one "unedited"
-test for `add` and `remove`, the `brocanth upgrade` report, `--apply`
-with `[pending]` and `--done`, the declared steps with the revision
-fingerprint test, and `--apply --merge`. The decisions number MV1 to MV22, and MV23 on are the
-changes the build made. Section 10 holds the
-questions for the owner, each with a recommendation first.
+Status: **accepted and built** (accepted 2026-12-06, built 2026-12):
+the owner took every recommendation in section 10. Written against
+`main` at `ddf45a7a`. **Phases 1 to 7 are built** (section 11): the
+revisions, `brocanth.lock`, one "unedited" test for `add` and `remove`,
+the `brocanth upgrade` report, `--apply` with `[pending]` and `--done`,
+the declared steps with the revision fingerprint test, `--apply
+--merge`, and the docs (the `AGENTS.md` section, the revisions in
+`brocanth explain`, the record headers that name `upgrade`). The
+decisions number MV1 to MV22, and MV23 on are the changes the build
+made. Section 10 holds the questions for the owner, each with a
+recommendation first.
 
 A generated project records which modules it has and which revision of
 each module wrote it. After the developer moves to a newer brocanth,
@@ -128,9 +131,8 @@ into each copy. `revision` is what the tools compare (MV1).
 A new owned file beside `brocanth.toml` (MV4):
 
 ```toml
-# Written by `brocanth`. Do not edit -- `create`, `add`, `remove` and `upgrade` rewrite this file.
-# What the generator wrote into each file, so a later run can tell an edit
-# from a change of brocanth. Commit it.
+# Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
+# What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
 
 format = 1
 generator = "0.1.0+ddf45a7a"   # CLI version and the commit it was built from
@@ -560,8 +562,9 @@ upgrade missed a change, or a change needs a declared step.
 | MV40 | The fingerprint test is `revisions::tests::revision_fingerprints_generator_writes_one_output_per_revision`: its name holds `generator_writes`, so the CLI's bless records a bumped revision with the goldens. A bless never records a changed output at the same revision. | One bless command after a generator change, as today. A bless that recorded any change would make MV3 a formality. | Its own bless command: one more step to forget. |
 | MV41 | A declared `Run` step is a `run` row, and a `Manual` or `DefaultChanged` step a `manual` row with no path; each carries `step = <module>@<n>` of the revision that declared it, and `why`, and `--apply` records it in `[pending]` under that key. A `Moved` step is no row of its own: it names the new path on the old file's row, which belongs to the module that moved it. | The pending key says which revision asked for the step, as `storage-index@3` in §6.3. An unedited old file is deleted and the new one written by the computed rows; only an edit needs words. | A `moved` class: a row that says what the file rows already show. |
 | MV42 | The generated "Upgrading" section is a block of its own, `<!-- generated: upgrading -->`, above `## Decisions` or `## Read more`, only on a page whose manifest declares an upgrade. A hand-written `## Upgrading` heading fails `docs_check`. | A page without declarations stays as it is, and the capabilities table does not grow a row on every page. | A row in the capabilities table: 99 pages change, and a revision bump touches the table. |
-| MV43 | A conflicting merge settles its module, as a manual row does (MV34): the file is written with the markers, the revision moves, and `[pending]` gets `resolve the conflict markers `git merge-file` left in <path>` under `<module>@<rev>`. §6.4 said the row "stays `manual`". | After the merge the markers are in the file and the lock holds the new base, so a second run has nothing more to merge; only the person can finish it. Holding the revision would make MV18 refuse every `add` until the markers go, with no command to say so. `[pending]` keeps the step visible, and `check/upgrade-pending` warns. | Hold the revision until the markers go: the upgrade cannot tell a resolved file from an edit. |
+| MV43 | A conflicting merge settles its module, as a manual row does (MV34): the file is written with the markers, the revision moves, and `[pending]` gets "resolve the conflict markers `git merge-file` left in `<path>`" under `<module>@<rev>`. §6.4 said the row "stays `manual`". | After the merge the markers are in the file and the lock holds the new base, so a second run has nothing more to merge; only the person can finish it. Holding the revision would make MV18 refuse every `add` until the markers go, with no command to say so. `[pending]` keeps the step visible, and `check/upgrade-pending` warns. | Hold the revision until the markers go: the upgrade cannot tell a resolved file from an edit. |
 | MV44 | A project with no lock has no merge base: its edited rows are `manual`. §6.4 step 2 offered the file at the last commit of `brocanth.toml` as an "unverified" base. | Without a hash nothing proves that text is the generator's. When the developer's edit is in that commit, the base equals their file, and `git merge-file` returns brocanth's text with the edit gone and no conflict. The first `--apply` writes the lock, so the next upgrade has a proved base. | The unverified base, marked in the report: a silent loss of an edit for a word in a report. |
+| MV45 | The `AGENTS.md` section and the headers of `brocanth.toml` and `brocanth.lock` that name `brocanth upgrade` are core revision 2, with `Upgrade::to(2, ..)` and no step. The other owned files keep their header. `brocanth explain` shows the revision this CLI writes, not the project's record. | Both change the core's output, so MV3 asks for the bump. An owned file is an `auto` row, so no step is needed. The two record files are the ones a person or an agent is tempted to edit when a module is behind; the other headers already name a command that rewrites them. The record's revision is `brocanth upgrade`'s report, and `explain` reads the CLI's manifests. | Every owned header names `upgrade`: every golden and every project churns for no new fact. |
 
 ## 10. Questions for the owner
 
@@ -608,7 +611,7 @@ upgrade missed a change, or a change needs a declared step.
 | 4 | **Built.** `--apply`. Writes the auto rows through `add`'s writers (owned, theirs, shared), updates the lock, bumps settled modules, `[pending]` and `--done`. MV18 refusal in `add` and `remove`. Record upgrades move in (MV19). `check/upgrade-pending`. | The three fixtures of §8 upgrade to a fresh generation, byte for byte (`upgrade::tests::the_*_upgrades_to_a_fresh_generation`); the edit, delete and refusal tests; the full CLI test suite. | 8-10 |
 | 5 | **Built.** Steps. `Upgrade` and `Step` in `brocanth-scaffold`; `check_module` checks the `to` chain (`testing::upgrade_declarations`). Port today's notes: `storage-index` (rls), `storage-routes` (`server_max_body`, D102), both at revision 1 (MV37). Generated "Upgrading" sections (MV22, MV42). The fingerprint test (`crates/brocanth-cli/tests/revisions.toml`, MV39, MV40) and, for a module crate, `brocanth_cli::testing::fingerprints` with `brocanth_scaffold::testing::revisions`. | An unbumped output change fails the fingerprint test (`testing::tests::an_output_change_without_a_bump_fails_even_with_a_bless`, and by hand on `storage-index`); each ported step shows with its `when` module and hides without it (`upgrade::tests::a_declared_step_shows_with_its_module_and_hides_without_it`, `a_moved_file_and_a_changed_default_are_reported`); `docs_check` passes. | 6-8 |
 | 6 | **Built.** `--merge`. Base search in git, proof by hash, `git merge-file`, conflict reporting. | Tests in a temporary git repository: a clean merge, a conflict, no git, a commit whose text does not match the hash. | 5-7 |
-| 7 | Docs. `AGENTS.md` section, `docs/llm-authoring.md`, `docs/module-authoring.md` (`revision`, `upgrade`), `docs/tooling.md` check table, `docs/modules.md` §7 rewritten to point here, a row in `docs/framework-gaps.md`, this page to "accepted and built". | `docs_check`; the readme test; a scoped `mise run generated` on the golden shapes. | 2-3 |
+| 7 | **Built.** Docs. `AGENTS.md` section (core revision 2, MV45), `docs/llm-authoring.md`, `docs/module-authoring.md` (`revision`, `upgrade`), `docs/tooling.md` check table, `docs/modules.md` §7 rewritten to point here, a row in `docs/framework-gaps.md`, this page to "accepted and built". | `docs_check`; the readme test; a scoped `mise run generated` on the golden shapes. | 2-3 |
 | | Total | | 39-52 |
 
 Phases 1 and 2 ship alone: they fix today's false "edited" after a bump,

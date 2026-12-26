@@ -120,6 +120,11 @@ pub struct Explained {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModuleIn {
     pub key: String,
+    /// The crate version of the code that writes it, for a person.
+    pub version: String,
+    /// Which output of the module this brocanth writes; `brocanth upgrade`
+    /// compares it with the project's record (`docs/module-versions.md`).
+    pub revision: u32,
     /// `chosen`, `part of <parent>`, `<module> needs it: <why>`, or
     /// `provides <Kind>: <why>`.
     pub why: Vec<String>,
@@ -302,6 +307,8 @@ pub fn facts_named(
         .iter()
         .map(|key| ModuleIn {
             key: key.to_string(),
+            version: crate::commands::create::module_version(key).to_string(),
+            revision: about(key).revision,
             why: why_in(key, picks, bindings, named),
         })
         .collect();
@@ -521,7 +528,15 @@ pub fn text(e: &Explained) -> String {
         &format!("Modules: why each is in ({} modules)", e.modules.len()),
         e.modules
             .iter()
-            .map(|m| format!("{:width$}  {}", m.key, m.why.join("; ")))
+            .map(|m| {
+                format!(
+                    "{:width$}  {} revision {}  {}",
+                    m.key,
+                    m.version,
+                    m.revision,
+                    m.why.join("; ")
+                )
+            })
             .collect(),
     );
 

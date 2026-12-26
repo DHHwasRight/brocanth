@@ -3958,6 +3958,19 @@ Not chosen, and recommended by a module that is here. Ask about each:
 
 - `observability-health`, for `db`: its readiness check, `Db::ping`, is read only by /readyz; without it a deploy sends traffic to an instance whose database is down
 
+## After brocanth changes
+
+Run `brocanth upgrade --json` and read every row before you change code.
+
+- `auto` rows: run `brocanth upgrade --apply`.
+- `merge` rows: run `brocanth upgrade --apply --merge`, then resolve each
+  conflict marker it leaves.
+- `run` and `manual` rows: show them to the person. Do not run a database
+  command without them. Mark each one done with `brocanth upgrade --done
+  <module>@<rev>`.
+
+Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
+
 ## House style
 
 - A comment says **why**, next to the decision, and what was chosen
@@ -3974,9 +3987,9 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 57aa996c2c1d021c -->
+<!-- brocanth-digest: b3e7accc490156db -->
 ===== brocanth.toml =====
-# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
 #
 # What this project is made of. Every other generated file follows from it.
@@ -3984,7 +3997,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 1
+revision = 2
 
 [modules]
 enabled = ["rsx", "db", "policy", "pagination", "filters", "search"]
@@ -4046,9 +4059,9 @@ config = []
 crates = ["brocanth-search"]
 adapted_to = ["rsx"]
 
-# brocanth-digest: 84834fa21ae61c98
+# brocanth-digest: 09f2482ca2ebd45a
 ===== brocanth.lock =====
-# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
 #
 format = 1
@@ -4084,4 +4097,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 4295f237876899a1
+# brocanth-digest: 6ee245dc14142342

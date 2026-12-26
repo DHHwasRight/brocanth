@@ -108,6 +108,40 @@ module that a chosen module `recommends` and the selection lacks:
 the cost and the command that adds it. Show the warnings to the person.
 `brocanth check` repeats them as `check/recommended`.
 
+## After brocanth changes
+
+A newer brocanth can write a project differently. `brocanth upgrade`
+brings a project to what the installed brocanth writes, and the
+generated `AGENTS.md` carries the same rule as this section.
+
+**The rule.** Run `brocanth upgrade --json` and read every row before
+you change code.
+
+- `auto` rows: run `brocanth upgrade --apply`.
+- `merge` rows: run `brocanth upgrade --apply --merge`, then resolve each
+  conflict marker it leaves.
+- `run` and `manual` rows: show them to the person. Do not run a database
+  command without them. Mark each one done with `brocanth upgrade --done
+  <module>@<rev>`.
+
+Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
+
+The JSON has one object per row: `module`, `from`, `to`, `class`, `path`
+or `step`, `what`, `why`, `help`, `diff`, and `base` on a `merge` row.
+Read the classes, not the prose: the prose may change, the classes do
+not. `yours` and `kept` rows need nothing: a file the developer changed
+or deleted that brocanth did not change. `pending` rows are steps an
+earlier `--apply` recorded and nobody marked done.
+
+`brocanth add` and `brocanth remove` refuse a project that is behind,
+with `help: run brocanth upgrade first`. Do the upgrade as its own
+change, then the add: a reviewer then reads two diffs, each of one kind.
+
+When you change a module of this repository, what it writes changes too.
+Bump its `.revision()` and declare `Upgrade::to(n, why)`
+(`docs/module-authoring.md`, "Bumping a revision"); a test fails the
+change without it. `docs/module-versions.md` is the design.
+
 ## What cannot compile
 
 This is the part to rely on. Each of these is a mistake that fails at build

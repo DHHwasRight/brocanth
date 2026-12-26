@@ -1656,14 +1656,18 @@ pub fn module_version(key: &str) -> &'static str {
 /// writes outside any module (`src/main.rs`, `src/pages/`, `Cargo.toml`,
 /// ...). Add one each time that output changes, as a module adds one to
 /// its `Manifest::revision` (`docs/module-versions.md`, MV2).
-pub const CORE_REVISION: u32 = 1;
+pub const CORE_REVISION: u32 = 2;
 
 /// What a project at an older core revision must do that a regeneration
 /// cannot find: the core's [`Upgrade`](brocanth_scaffold::Upgrade)s, as a
 /// module declares its own on its manifest (`docs/module-versions.md`, §5).
 /// One per revision from 2 to [`CORE_REVISION`].
 pub fn core_upgrades() -> Vec<brocanth_scaffold::Upgrade> {
-    Vec::new()
+    vec![brocanth_scaffold::Upgrade::to(
+        2,
+        "AGENTS.md tells an agent to read `brocanth upgrade --json` first, and the \
+         headers of brocanth.toml and brocanth.lock name `brocanth upgrade`",
+    )]
 }
 
 /// The upgrades `key` declares (`core` for the core), with its revision.
@@ -1990,6 +1994,19 @@ fn agents_md(a: &Answers, built: &Built) -> String {
          unlikely.\n\
          {sections}\
          {decisions}\
+         \n\
+         ## After brocanth changes\n\
+         \n\
+         Run `brocanth upgrade --json` and read every row before you change code.\n\
+         \n\
+         - `auto` rows: run `brocanth upgrade --apply`.\n\
+         - `merge` rows: run `brocanth upgrade --apply --merge`, then resolve each\n\
+         \x20 conflict marker it leaves.\n\
+         - `run` and `manual` rows: show them to the person. Do not run a database\n\
+         \x20 command without them. Mark each one done with `brocanth upgrade --done\n\
+         \x20 <module>@<rev>`.\n\
+         \n\
+         Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.\n\
          \n\
          ## House style\n\
          \n\

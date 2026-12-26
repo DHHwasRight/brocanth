@@ -131,6 +131,9 @@ pub const MIGRATOR: &str = "migrations/mod.rs";
 fn rewriter(path: &str) -> &'static str {
     match path {
         MIGRATOR => "the `migrate` tool rewrites",
+        "brocanth.toml" | crate::lock::PATH => {
+            "`brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite"
+        }
         _ => "`brocanth add` and `brocanth remove` rewrite",
     }
 }

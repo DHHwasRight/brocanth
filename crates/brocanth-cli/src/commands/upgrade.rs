@@ -2272,7 +2272,11 @@ mod tests {
         // The core is behind, so its yours and kept rows show.
         let record = read(&root, "brocanth.toml");
         let body = owned::unstamp(&record).expect("stamped").0;
-        let older = body.replacen("revision = 1\n", "revision = 0\n", 1);
+        let older = body.replacen(
+            &format!("revision = {}\n", create::CORE_REVISION),
+            "revision = 0\n",
+            1,
+        );
         std::fs::write(
             root.join("brocanth.toml"),
             owned::stamp("brocanth.toml", &older),
@@ -2330,10 +2334,11 @@ mod tests {
         );
         assert_eq!(owned::unedited(&record), Some(true));
         let l = lock(&root);
-        assert_eq!(l.pending.keys().collect::<Vec<_>>(), ["core@1"]);
-        assert!(l.pending["core@1"].contains("src/pages/about.rs"));
-        assert!(l.pending["core@1"].contains("src/older.rs"));
-        assert!(!l.pending["core@1"].contains("src/main.rs"));
+        let core = format!("core@{}", create::CORE_REVISION);
+        assert_eq!(l.pending.keys().collect::<Vec<_>>(), [&core]);
+        assert!(l.pending[&core].contains("src/pages/about.rs"));
+        assert!(l.pending[&core].contains("src/older.rs"));
+        assert!(!l.pending[&core].contains("src/main.rs"));
         assert!(!l.files.contains_key("src/old.rs"));
 
         // The next report: the core still behind, for the owned edit.
@@ -2390,7 +2395,7 @@ mod tests {
         let refused = said(&add_cache(&root, true).expect_err("behind"));
         assert!(refused.contains("run brocanth upgrade first"), "{refused}");
         assert!(refused.contains("db 0 -> 1"), "{refused}");
-        assert!(refused.contains("core 0 -> 1"), "{refused}");
+        assert!(refused.contains("core 0 -> 2"), "{refused}");
         let refused = said(&remove(&root).expect_err("behind"));
         assert!(refused.contains("brocanth remove"), "{refused}");
         assert_eq!(tree(&root), before, "a refused command wrote something");
@@ -2551,7 +2556,11 @@ mod tests {
 
         // A newer brocanth wrote it.
         let body = owned::unstamp(&record).expect("stamped").0;
-        let newer = body.replacen("revision = 1\n", "revision = 99\n", 1);
+        let newer = body.replacen(
+            &format!("revision = {}\n", create::CORE_REVISION),
+            "revision = 99\n",
+            1,
+        );
         std::fs::write(
             root.join("brocanth.toml"),
             owned::stamp("brocanth.toml", &newer),
@@ -2956,7 +2965,7 @@ mod tests {
         assert!(merged.contains(">>>>>>> brocanth\n"), "{merged}");
         let l = lock(&root);
         assert!(
-            l.pending["core@1"].contains(
+            l.pending[&format!("core@{}", create::CORE_REVISION)].contains(
                 "resolve the conflict markers `git merge-file` left in src/pages/about.rs"
             ),
             "{:?}",

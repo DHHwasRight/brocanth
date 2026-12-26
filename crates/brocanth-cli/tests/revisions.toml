@@ -27,7 +27,7 @@ client = { revision = 1, fingerprint = "52021ca51ad2569d" }
 commands = { revision = 1, fingerprint = "a57fdc254c513e17" }
 config = { revision = 1, fingerprint = "47e4bd446e6a43f3" }
 content = { revision = 1, fingerprint = "1433afe9f439a5f3" }
-core = { revision = 1, fingerprint = "069bf65a6a769d56" }
+core = { revision = 2, fingerprint = "b0bebd738e3659d7" }
 db = { revision = 1, fingerprint = "f228fa59cac46e56" }
 db-embedded = { revision = 1, fingerprint = "fe7cbcfe0c61779b" }
 db-embedded-prod = { revision = 1, fingerprint = "62ebcc4c2f766b65" }
@@ -44,7 +44,7 @@ gtag = { revision = 1, fingerprint = "e32929762c9394c3" }
 humanize = { revision = 1, fingerprint = "831609f789ca3e1a" }
 i18n = { revision = 1, fingerprint = "9502002509c95243" }
 i18n-routing = { revision = 1, fingerprint = "16965bbf191e6880" }
-image = { revision = 1, fingerprint = "541dfb83c3c05ca6" }
+image = { revision = 2, fingerprint = "38203215427f240f" }
 image-avif = { revision = 1, fingerprint = "39c59c06f660d82d" }
 impersonate = { revision = 1, fingerprint = "daa57061f9592a60" }
 input = { revision = 1, fingerprint = "0ac114ca7e7cff53" }
@@ -95,7 +95,7 @@ storage-db = { revision = 1, fingerprint = "b725ec72ee5f8b44" }
 storage-fs = { revision = 1, fingerprint = "d6644c9e58dec5ca" }
 storage-gcs = { revision = 1, fingerprint = "6ad34391efde43a2" }
 storage-index = { revision = 1, fingerprint = "7b3a80f9004fb324" }
-storage-routes = { revision = 1, fingerprint = "17113a8f4c9db1fe" }
+storage-routes = { revision = 2, fingerprint = "17113a8f4c9db1fe" }
 storage-s3 = { revision = 1, fingerprint = "e2a138ad5e9079c7" }
 storage-thumbnails = { revision = 1, fingerprint = "9f26b527ce778a95" }
 superuser = { revision = 1, fingerprint = "aaa07a5a4fd7210f" }

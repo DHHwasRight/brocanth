@@ -2471,6 +2471,19 @@ the question: `brocanth add --questions` lists each module with its
 default, what it needs and what it recommends. Give your
 recommendation, and wait for the answer.
 
+## After brocanth changes
+
+Run `brocanth upgrade --json` and read every row before you change code.
+
+- `auto` rows: run `brocanth upgrade --apply`.
+- `merge` rows: run `brocanth upgrade --apply --merge`, then resolve each
+  conflict marker it leaves.
+- `run` and `manual` rows: show them to the person. Do not run a database
+  command without them. Mark each one done with `brocanth upgrade --done
+  <module>@<rev>`.
+
+Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
+
 ## House style
 
 - A comment says **why**, next to the decision, and what was chosen
@@ -2487,9 +2500,9 @@ recommendation, and wait for the answer.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 596f8e6de0e4ee5d -->
+<!-- brocanth-digest: 185adf8e46d683ae -->
 ===== brocanth.toml =====
-# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
 #
 # What this project is made of. Every other generated file follows from it.
@@ -2497,7 +2510,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 1
+revision = 2
 
 [modules]
 enabled = ["observability"]
@@ -2513,9 +2526,9 @@ config = []
 crates = ["brocanth-observe"]
 adapted_to = []
 
-# brocanth-digest: cdccddc5178c157b
+# brocanth-digest: 0a0b6ea6e6ce2b25
 ===== brocanth.lock =====
-# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
 #
 format = 1
@@ -2537,4 +2550,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 9b8272865de50cea
+# brocanth-digest: de38175484fef1cb

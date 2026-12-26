@@ -16,14 +16,17 @@
     {
       "module": "core",
       "from": 0,
-      "to": 1
+      "to": 2,
+      "why": [
+        "AGENTS.md tells an agent to read `brocanth upgrade --json` first, and the headers of brocanth.toml and brocanth.lock name `brocanth upgrade`"
+      ]
     }
   ],
   "rows": [
     {
       "module": "core",
       "from": 0,
-      "to": 1,
+      "to": 2,
       "class": "auto",
       "path": "AGENTS.md",
       "what": "owned; rewritten"
@@ -31,7 +34,7 @@
     {
       "module": "core",
       "from": 0,
-      "to": 1,
+      "to": 2,
       "class": "auto",
       "path": "Cargo.toml",
       "what": "rewrites the `# Not here` list"
@@ -39,7 +42,7 @@
     {
       "module": "core",
       "from": 0,
-      "to": 1,
+      "to": 2,
       "class": "auto",
       "path": "brocanth.lock",
       "what": "written: the record of what brocanth wrote into each file"

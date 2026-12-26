@@ -72,7 +72,8 @@ builders set two fields at once on purpose.
 | `adapts_to` | `adapts_to(k, what_changes)` | It writes different code when `k` is chosen: the optional dependency. Every `project.has(k)` in `contribute` must be declared here, in `needs`, or be the parent. A test checks both directions. |
 | `recommends` | `recommends(k, why)` | A deployed project with this module usually wants `k`. Advice only: nothing refuses. `create` and `add` warn when `k` is absent, `brocanth check` warns (`check/recommended`), and `--questions` lists the edge. `why` names the cost in production. Not for a module already in `needs`. |
 | `version` | `version(env!("CARGO_PKG_VERSION"))` | The version of the code that writes the module, for a person. `brocanth.toml` records it. `None` is the CLI's version, which is right for a crate in the brocanth workspace: they all take the workspace version. A module from another repository sets it. |
-| `revision` | `revision(n)` | Which output of the module the generator writes: 1 by default, one more each time the files the module writes change. `brocanth.toml` records it, and `brocanth check` warns (`check/module-version`) when the installed CLI writes another. The tools compare it, not `version` (`docs/module-versions.md`, MV1). |
+| `revision` | `revision(n)` | Which output of the module the generator writes: 1 by default, one more each time the files the module writes change. `brocanth.toml` records it, and `brocanth check` warns (`check/module-version`) when the installed CLI writes another. The tools compare it, not `version` (`docs/module-versions.md`, MV1). A test fails an output change without a bump (see "Bumping a revision" below). |
+| `upgrades` | `upgrade(Upgrade::to(n, why))`, one per revision from 2 | What a project at an older revision must do that a regeneration cannot find: `.run(command, why)`, `.default_changed(section, key, was, now, why)`, `.moved(from, to)`, `.manual(what, why)`, each followed by `.only_with(key)` when it applies only with that module. `brocanth upgrade` prints the steps, and `--apply` records the `run` and `manual` ones in `[pending]`. The module page's "Upgrading" section is generated from them. `Upgrade::to(1, ..)` holds steps for a project from before revisions. |
 | `development_only` | `development_only(why)` | The module is for tests and development: a memory backend, for example. `brocanth check --deploy` reports it as an error (`deploy/development-only`) and prints `why`. A deploy that is not production passes `--env development` or `--allow deploy/development-only`. `cache-memory`, `jobs-memory` and `db-embedded` set it. It is the only such flag: do not add a second one for the same finding. |
 
 `Dep` (`lib.rs:313`) names a crate and leaves the source to the CLI for
@@ -1373,6 +1374,43 @@ cd try && cargo build && cargo test && cargo clippy --all-targets -- -D warnings
 `--brocanth-path` names the core crate's directory, `crates/brocanth`,
 not the checkout.
 
+### Bumping a revision
+
+Each change to what a module writes moves its revision, so `brocanth
+upgrade` can tell an old project from a current one
+(`docs/module-versions.md`). A test holds it:
+`crates/brocanth-cli/tests/revisions.toml` has a fingerprint of each
+module's output. When the output changes at the same revision, the test
+fails with `help: bump .revision() and add Upgrade::to(n, ..)`.
+
+1. Bump `.revision(n)` on the manifest.
+2. Add `.upgrade(Upgrade::to(n, "<what changed, in one line>"))`. Add a
+   step only for what a regeneration cannot find: a command to run, a
+   changed config default, a moved file, a change by hand. Files and new
+   config keys need no step: `brocanth upgrade` computes them.
+3. Run `BROCANTH_BLESS=1 cargo test -p brocanth-cli --bin brocanth --
+   generator_writes`. It writes the new fingerprint with the goldens. A
+   bless never records a changed output at the same revision.
+4. When the module has steps, its page's "Upgrading" section changes:
+   `BROCANTH_BLESS=1 cargo test -p brocanth-cli --bin brocanth --
+   docs_check` writes it.
+
+A module crate outside this repository keeps its own `tests/revisions.toml`:
+
+```rust
+#[test]
+fn the_revision_moves_with_the_output() {
+    brocanth_scaffold::testing::revisions(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/revisions.toml"),
+        &brocanth_cli::testing::fingerprints(&[&brocanth_correlation::scaffold::Correlation]),
+    );
+}
+```
+
+`testing::check_module` also checks the `Upgrade::to` chain: one per
+revision from 2 to the module's, none above it, and each `only_with` key
+declared with `adapts_to`, `needs` or `parent`.
+
 ### Optional behaviour: `project.has`
 
 A module adapts to another module with `project.has(key)` in
@@ -1442,7 +1480,9 @@ without a change to the CLI.
     for a compile-time value (§3.9).
 10. No stage waits for async work: a lazy pool and a readiness check.
 11. Two lines in the CLI, the goldens blessed and read, a generated
-    project built and tested. Outside this repository: `brocanth_scaffold::testing`
+    project built and tested.
+12. A change to what the module writes: `.revision(n + 1)` and an
+    `Upgrade::to(n + 1, why)`, then the bless (see "Bumping a revision"). Outside this repository: `brocanth_scaffold::testing`
     in the module's own tests.
 
 ## 5. Gaps

@@ -3926,6 +3926,19 @@ Not chosen, and recommended by a module that is here. Ask about each:
 - `observability-health`, for `db`: its readiness check, `Db::ping`, is read only by /readyz; without it a deploy sends traffic to an instance whose database is down
 - `middleware-csrf`, for `admin`: the admin checks no CSRF token itself; without the hook only the session cookie's SameSite=Lax stands between another site and a POST that edits or deletes a row
 
+## After brocanth changes
+
+Run `brocanth upgrade --json` and read every row before you change code.
+
+- `auto` rows: run `brocanth upgrade --apply`.
+- `merge` rows: run `brocanth upgrade --apply --merge`, then resolve each
+  conflict marker it leaves.
+- `run` and `manual` rows: show them to the person. Do not run a database
+  command without them. Mark each one done with `brocanth upgrade --done
+  <module>@<rev>`.
+
+Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
+
 ## House style
 
 - A comment says **why**, next to the decision, and what was chosen
@@ -3942,9 +3955,9 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: b3aa45f9f14df7b8 -->
+<!-- brocanth-digest: 6187b66bdc35c8a7 -->
 ===== brocanth.toml =====
-# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
 #
 # What this project is made of. Every other generated file follows from it.
@@ -3952,7 +3965,7 @@ and therefore needs a test, and the crate map.
 [project]
 name = "my-blog"
 title = "My Blog"
-revision = 1
+revision = 2
 
 [modules]
 enabled = ["config", "db", "analytics", "admin"]
@@ -3997,9 +4010,9 @@ config = ["admin"]
 crates = ["brocanth-admin"]
 adapted_to = []
 
-# brocanth-digest: ee1ec18ce0668fc3
+# brocanth-digest: 1a2985df83695145
 ===== brocanth.lock =====
-# Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
+# Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
 #
 format = 1
@@ -4024,4 +4037,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: f652e6657c0444aa
+# brocanth-digest: 1cab1702ae59e357

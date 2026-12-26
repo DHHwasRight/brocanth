@@ -4,72 +4,96 @@
   "modules": [
     {
       "key": "observability",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "chosen"
       ]
     },
     {
       "key": "config",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "chosen"
       ]
     },
     {
       "key": "db",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "provides PgPool: cache requires PgPool"
       ]
     },
     {
       "key": "cache",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "chosen"
       ]
     },
     {
       "key": "jobs",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "chosen"
       ]
     },
     {
       "key": "mail",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "chosen"
       ]
     },
     {
       "key": "policy",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "chosen"
       ]
     },
     {
       "key": "rls",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "chosen"
       ]
     },
     {
       "key": "middleware",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "chosen"
       ]
     },
     {
       "key": "middleware-csrf",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "part of middleware"
       ]
     },
     {
       "key": "admin",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "chosen"
       ]
     },
     {
       "key": "commands",
+      "version": "0.1.0",
+      "revision": 1,
       "why": [
         "rls needs it: the migration is written by `rls make`, a command of the project's binary that runs `schema()`"
       ]

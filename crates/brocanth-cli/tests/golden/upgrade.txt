@@ -1,6 +1,6 @@
 my-blog: 2 modules and the core are behind this brocanth (0.1.0)
 
-core 0 -> 1
+core 0 -> 2: AGENTS.md tells an agent to read `brocanth upgrade --json` first, and the headers of brocanth.toml and brocanth.lock name `brocanth upgrade`
   auto     AGENTS.md      owned; rewritten
   auto     Cargo.toml     rewrites the `# Not here` list
   auto     brocanth.lock  written: the record of what brocanth wrote into each file
