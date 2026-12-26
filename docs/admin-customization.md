@@ -849,6 +849,17 @@ The alternative was to fold the filter into the row policy's condition.
 That makes the policy carry something that is not a policy, and the
 fixture applies no condition.
 
+### A unique violation is a field error
+
+*2026-12-26.* `brocanth-admin-model` reported every database refusal as a
+backend error, so a unique index rolled the save back and answered 500.
+`db_error` now goes through `brocanth_model::Error::from`, which reads
+SQLSTATE 23505 and the first column of the key from the server's detail
+(`Key (email)=(…) already exists.`): the save answers 422 with "has
+already been taken" beside that field, on a top-level form and on an
+inline row. An expression index (`lower(email)`) names no column and is
+still a backend error. `tests/inlines.rs` checks both forms on Postgres.
+
 ## Open
 
 - **Per-app overrides.** No app grouping exists.
@@ -858,11 +869,6 @@ fixture applies no condition.
 - **An async `AdminConfig::page`.** `ModelAdmin::page_async` exists. A
   top-level page that awaits something still implements `Panel`, which
   is async already.
-- **Typed field errors from SeaORM.** `brocanth-admin-model` reports every
-  database refusal as a backend error, so a unique index on an inline row
-  rolls the save back and answers 500, not 422 with the message beside
-  the field. The fix is to map `DbErr::sql_err()` (a unique violation) to
-  `DataError::Invalid`.
 - **More blocks.** `brand` and `userlinks` exist. `nav-global` and
   `footer` follow the same pattern when an application needs them.
 - **dp-swap's `main`.** The vendored build is `f80aeeb` plus the head

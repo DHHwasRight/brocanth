@@ -569,7 +569,8 @@ where
 /// A validation hook of `brocanth-model` fails with a `DbErr` that carries
 /// its per-field errors ([`brocanth_model::Errors::from_db_err`]). Those
 /// become [`DataError::Invalid`], so each message lands beside its own
-/// input. Every other error is a backend error.
+/// input. A unique violation becomes one too, beside the key's column.
+/// Every other error is a backend error.
 fn invalid(error: brocanth_model::sea_orm::DbErr) -> DataError {
     crate::db_error(error)
 }

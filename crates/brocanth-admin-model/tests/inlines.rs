@@ -328,10 +328,17 @@ async fn a_refused_child_row_undoes_the_parent_and_the_rows_before_it() {
             ],
         )
         .await;
-    assert!(
-        response.status() >= 500,
+    // A value the person can change: 422 and the form again, not 500.
+    assert_eq!(
+        response.status(),
+        422,
         "the database refused the row: {}",
         response.status()
+    );
+    assert!(
+        response.text().contains("has already been taken"),
+        "{}",
+        response.text()
     );
     assert_eq!(person_name(conn).await, "Ada", "the parent is not kept");
     assert_eq!(posts(conn).await, before, "no child write is kept");
@@ -355,4 +362,57 @@ async fn a_refused_child_row_undoes_the_parent_and_the_rows_before_it() {
     let now = posts(conn).await;
     assert_eq!(now[0].2, "Draft, changed");
     assert_eq!(now.len(), 4);
+}
+
+/// A unique index on the parent: a save that repeats another row's value
+/// answers 422 with the message beside the field, and writes nothing.
+#[tokio::test]
+async fn a_taken_value_is_a_field_error_and_not_a_server_error() {
+    let Some(harness) = database(&[
+        "CREATE UNIQUE INDEX person_name ON person (name)",
+        "CREATE UNIQUE INDEX post_title ON post (title)",
+    ])
+    .await
+    else {
+        return;
+    };
+    let conn = harness.conn();
+    let data: Arc<dyn AdminData> = Arc::new(Models::new(conn.clone()));
+    let config = AdminConfig::new().resource(People).resource(Posts);
+    let client = client(config, data);
+
+    // Person 2 takes person 1's name.
+    let response = client
+        .post_async("/admin/person/2", &[("name", "Ada")])
+        .await;
+    assert_eq!(response.status(), 422, "{}", response.text());
+    beside(response.text(), "name");
+
+    // A new row with a taken title: the same, and no row is added.
+    let before = posts(conn).await;
+    let response = client
+        .post_async(
+            "/admin/post",
+            &[
+                ("author_id", "1"),
+                ("title", "Out already"),
+                ("status", "draft"),
+            ],
+        )
+        .await;
+    assert_eq!(response.status(), 422, "{}", response.text());
+    beside(response.text(), "title");
+    assert_eq!(posts(conn).await, before);
+}
+
+/// The message comes after the `field` input: under the field, not at
+/// the top of the form.
+fn beside(page: &str, field: &str) {
+    let input = page
+        .find(&format!(r#"name="{field}""#))
+        .unwrap_or_else(|| panic!("no `{field}` input: {page}"));
+    let message = page
+        .find("has already been taken")
+        .unwrap_or_else(|| panic!("no message: {page}"));
+    assert!(input < message, "the message is above the field: {page}");
 }

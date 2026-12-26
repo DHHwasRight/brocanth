@@ -143,11 +143,15 @@ pub fn unknown_model(module_path: &str) -> DataError {
 ///
 /// A validation failure of the model layer is not a database error: it
 /// becomes [`DataError::Invalid`], so the form shows each message beside
-/// its own field.
+/// its own field. A unique violation (SQLSTATE 23505) is one too: the
+/// person typed a value another row holds, so the form says "has already
+/// been taken" beside the first column of the key, and answers 422, not
+/// 500. `brocanth_model::Error::from` reads the column from the server's
+/// detail; an expression index names none, and stays a backend error.
 pub fn db_error(error: brocanth_model::sea_orm::DbErr) -> DataError {
-    match brocanth_model::Errors::from_db_err(&error) {
-        Some(errors) => DataError::Invalid(field_errors(&errors)),
-        None => DataError::backend(error.to_string()),
+    match brocanth_model::Error::from(error) {
+        brocanth_model::Error::Invalid(errors) => DataError::Invalid(field_errors(&errors)),
+        brocanth_model::Error::Db(error) => DataError::backend(error.to_string()),
     }
 }
 
