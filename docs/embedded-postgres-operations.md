@@ -1,7 +1,8 @@
 # Embedded Postgres operations: PITR, replicas, major upgrades
 
 **Status:** accepted (2026-12-07): the owner took every recommendation in
-§12, including ADR 18. Phases 0 and 1 are built (§1.4, §3.9). It
+§12, including ADR 18. Phases 0, 1 and 2 are built (§1.4, §3.9,
+§3.10). It
 answers the three items deferred in
 [`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
 point-in-time recovery, replication and `pg_upgrade` in place.
@@ -62,6 +63,12 @@ stores) and §13 (streaming).
 | E35 | E11 compares the SHA-256 of the **plaintext**, stored as the metadata `plainsha256`, beside `sha256` of the stored bytes. (Phase 1.) | `age` picks a new file key at each encryption, so a retry of one file makes other ciphertext, and a ciphertext hash would call every retry a split brain. No `-` in the name: Azure takes a metadata name only as a C# identifier (`InvalidMetadata`), found on Azurite. |
 | E36 | The uploader reads the spool every second; no file-system watch. (Phase 1.) | One directory read a second costs nothing beside a 60 s RPO, and a watch needs one more dependency with a backend per system. |
 | E37 | A stored WAL object without `plainsha256` is written again (a plain put), with a log line. (Phase 1.) | `FsBucket` links the object, then writes its metadata: a crash between the two leaves an object with no hash. The layout is the archiver's alone, so the object is its own cut-short put. A halt would need a person for a crash that lost nothing. |
+| E38 | The timeout on `pg_basebackup` is a stall timeout: 30 minutes with no byte on its stdout kill it. There is no bound on the whole run. (Phase 2.) | A bound on the whole run cuts the backup of a large cluster. The stream has two quiet times: the spread checkpoint at the start (up to 4.5 minutes with the defaults) and the wait for the last segment in the spool at the end (§1.4). A broken spool stalls the second one without end. |
+| E39 | The base backup's tar object carries no `sha256` metadata. The SHA-256 of its stored bytes is in `backup.json` only. (Phase 2; amends E10 for the tar.) | A streamed put sends its metadata before the first byte, and the hash is known after the last one. `backup.json` is written after the tar and is the commit marker, so a reader that trusts the tar has read it already. |
+| E40 | The scheduler counts only the base backups on the server's timeline or a later one. A new timeline takes a base backup at once. (Phase 2.) | A point-in-time recovery keeps the system identifier, so the chain is the same, and the newest base backup is on the old timeline. "The newest is older than `base_backup_every`" would skip the backup §3.5 step 8 asks for. |
+| E41 | Retention dates a base backup by its stop time, and keeps one it cannot date. `retain_min = 0` is refused at start. A dropped backup loses its `backup.json` before its tar. Retention runs after each successful base backup, and then deletes every directory without `backup.json`. (Phase 2.) | The stop time is where a restore from it can start. A time that does not read is no reason to delete data. A crash between two deletions then leaves an incomplete directory, never a marker without its tar. After a success no other base backup runs, so a directory without its marker is a cut one. |
+| E42 | The WAL range wait asks the store for each segment of the range (`head`) every second, for up to `max_archive_lag`. (Phase 2.) | A range is one to three segments; a listing of `wal/` is a week of segments. `max_archive_lag` is the delay past which the archive is already late. A wait past it fails the backup with no `backup.json`, and the next run tries again. |
+| E43 | `db-backups` is the library call `db_backups(bucket, prefix)`, which returns the text the command prints. The `#[cmd]` file comes with the module in phase 4. (Phase 2.) | The generated commands, the settings layering and the `backups` binding are the module's (§8.2). No generated project uses the crate before phase 4. |
 
 ## 1. What exists today
 
@@ -377,7 +384,7 @@ What works now, as a library. The module, its plugin file and the
   flags) is the generated config's, with the module in phase 4.
 - **Not yet:** `NamedStore::bucket` (phase 4; the archiver takes any
   `Arc<dyn Bucket>`), the metrics exposition and the tab (phase 5), base
-  backups (phase 2).
+  backups (phase 2, built: §3.10).
 
 Tests. Each pull request: the settings, the codec round trips, the
 names and the layout (unit tests); the uploader over `FsBucket` with
@@ -400,6 +407,94 @@ With the store's root unreadable, two more segments waited in the spool,
 the lag grew past a 3 s `max_archive_lag` with an error every 5 s, and
 `SELECT` through the application's pool kept answering. With the store
 back, the backlog drained in 2.7 s, one object per segment.
+
+### 3.10 Built: phase 2, base backups (2026-12-26)
+
+What works now, as a library. The plugin that starts the scheduler, the
+`db-backups` command file and the `[db_embedded_backup]` section come in
+phase 4 (E43).
+
+- **The server** (`brocanth-db`): `EmbeddedPostgres::superuser_client`
+  gives a `SuperuserClient`, whose `command("pg_basebackup")` connects to
+  that server as the superuser, the password in `PGPASSWORD` (never on
+  the command line). `pg_basebackup` joins the binaries a complete
+  install must hold, so an older copy without it is extracted again.
+- **One base backup** (`BaseBackup::run`, `brocanth-db-backup`): the
+  source (`BaseSource::pg_basebackup`, with the arguments of §3.3 step 2)
+  runs as a child. Its stdout goes through zstd and `age` (the archiver's
+  `Encryption`) into one create-only streamed put of
+  `base/<id>/base.tar.zst[.age]`, in 1 MiB chunks with four in flight.
+  The id is the start time in UTC (`20261226T180308Z`). A tar reader on
+  the same bytes keeps the `backup_manifest` member and checks each
+  header's checksum. The stream ends only after the child exits 0 and the
+  manifest is found; otherwise an error goes down the stream, and the put
+  stores nothing. 30 minutes with no byte kill the child (E38). Then it
+  checks the manifest's system identifier against the chain, waits until
+  the store holds each segment from the start LSN's to the one before the
+  stop LSN (E42), and writes `backup.json` (create-only) last. A stop kills
+  the child and drops the put.
+- **`backup.json`** holds the fields of §3.2: the id and label, the tar's
+  object name, the Postgres version, the system identifier (as text), the
+  timeline, the start and stop LSN, the first and last WAL segment, the
+  start and stop times (RFC 3339, UTC), the plaintext and stored sizes,
+  the SHA-256 of the stored bytes (E39), `age` or `none`, and the
+  fingerprint of each recipient (the first 16 hex digits of the SHA-256 of
+  its `age1…` text). It carries `format: 1`.
+- **The scheduler** (`BaseBackups::start`): a thread of its own, with
+  its own runtime. Every minute it lists the chain; a base backup is due
+  when there is none on the server's timeline or a later one, or the
+  newest started `base_backup_every` ago or more (`due`, E13, E40). After
+  a success, retention runs; after a failure, it waits 15 minutes.
+  `BaseBackupStatus` gives the running flag, the newest backup, the last
+  duration and error, and the counts: the values of the two base backup
+  metrics of §8.5.
+- **Retention** (`Retention::plan`, a pure function of one listing, then
+  `RetentionPlan::apply`): E12 with the rules of E41. The WAL before the
+  start segment of the oldest kept backup goes, `.backup` labels and
+  `.partial` files included; every `.history` file stays.
+- **`db-backups`** (`db_backups(bucket, prefix)`, E43): every chain under
+  the prefix, from one listing, with no identity: each base backup (id,
+  timeline, WAL range, times, sizes, recipients), each directory without
+  `backup.json`, each `backup.json` that does not read, the WAL count and
+  range, and the recovery window from the oldest backup's stop to the end
+  of the WAL with no gap. A gap is named, with a `help:` line.
+- **Settings:** `base_backup_every` (at least one minute), `retain_days`
+  and `retain_min` (at least 1) join `BackupSettings::parse`, each refusal
+  with its key and a `help:` line.
+- **The WAL segment size** is 16 MiB: the embedded `initdb` passes no
+  `--wal-segsize`, so the segment names of a range are computed, not read.
+- **Not yet:** the fence check before each base backup (§4.3): the
+  archiver's check every 30 s covers the chain, and its `on_fence` stops
+  the plugin's tasks in phase 4. The base backup tests over S3, GCS and
+  Azure (the streamed put is object-storage's, tested there, §13). The
+  `backup_now` call of the tab (phase 5).
+
+Tests. Each pull request: `backup.json`'s times and ids, the manifest
+reader, the arguments, the LSN and segment names, the streamed codec, the
+`due` rule (empty chain, fresh and old backups, a new timeline, a clock
+that went back), the retention planner (the window, the minimum, `0`
+days, incomplete directories, the order of deletions, a time that does
+not read), and the settings (unit tests). `tests/base.rs` over `FsBucket`
+with a synthetic tar from `cat` in place of `pg_basebackup`: the tar
+stored whole and decrypted back, `backup.json` only after the last WAL
+segment arrives, `encryption = "none"`, a source that fails (its stderr in
+the error), no manifest, not a tar, another cluster's manifest, a stall,
+WAL that never arrives and the incomplete directory the next retention
+deletes, the scheduler taking a due backup and dropping two old ones and
+their WAL, the scheduler waiting while the newest is fresh, a prompt stop
+during a backup, and the `db-backups` text (an empty store, a gap, an
+incomplete directory). The `embedded-postgres` group (`tests/embedded.rs`,
+`mise run embedded`), the nightly test of §10: a real production server
+archives to a disk store; the scheduler takes the first base backup at
+once; `pg_verifybackup --no-parse-wal` accepts its decrypted tar; a second
+one follows; retention with `retain_days = 0` and `retain_min = 1` drops
+the first and the WAL before the second's start; `db-backups` names the
+second only.
+
+Measured on a laptop (2026-12-26), the first base backup of a new cluster
+with 1,000 rows: 33 MB of tar, 3.8 MB stored. Its spread checkpoint took
+102 s for 1,001 dirty buffers, with no byte on the stream: the quiet time
+E38 allows for. The test forces a `CHECKPOINT` first.
 
 ## 4. Replication
 
@@ -826,7 +921,7 @@ today. The AGENTS section says so.
 |---|---|---|---|
 | 0 (**built** 2026-12-07, §1.4) | Spikes on the real archive: the manifest in the stdout tar; `pg_verifybackup` on a decrypted `.tar.zst`; the size of an idle zstd segment with and without `wal_recycle = off`; data checksums after `postgresql_embedded`'s `initdb`; `pg_upgrade` over a socket with `PGPASSWORD` and `scram-sha-256`; the system identifier after `pg_upgrade`; the Linux archives hold the §1.3 binaries | a note per spike in this doc; each answer changes a decision or confirms it | 5-7 |
 | 1 (**built** 2026-12-07, §3.9) | Archiver: settings on the command line, owned settings, the spool uploader, the layout, zstd, `age`, create-only with hash, the fence check, status | PR tests on `FsBucket` and the clouds; nightly: a real server archives and a restart resumes | 16-20 |
-| 2 | Base backups: the streamed `pg_basebackup`, the WAL range wait, `backup.json`, the scheduler, retention, `db-backups` | nightly: a chain with two base backups and retention that drops the first | 12-16 |
+| 2 (**built** 2026-12-26, §3.10) | Base backups: the streamed `pg_basebackup`, the WAL range wait, `backup.json`, the scheduler, retention, `db-backups` | nightly: a chain with two base backups and retention that drops the first | 12-16 |
 | 3 | Restore: `db-recover` (time, LSN, latest), the single-user password, the swap and its recovery; `db-backup-verify` | nightly: the PITR row test; a target past the end; a wrong identity | 16-20 |
 | 4 | Modules: `db-embedded-backup` manifest, settings, secrets, plugin file, commands, `NamedStore::bucket`, `check --deploy` rules, AGENTS text, `docs/modules/db-embedded-backup.md`, goldens | `mise run scaffold`, goldens, `docs_check`, the generated shape builds and its tests pass | 10-14 |
 | 5 | Backoffice `backups` tab and metrics | panel tests over `Loopback`; the tab in the standalone run (`mise run standalone`) | 8-10 |
