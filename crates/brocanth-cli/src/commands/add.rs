@@ -917,6 +917,16 @@ pub(crate) fn merge_manifest(
                 }
                 have.insert(key, same_source(&pins, item));
             }
+            // The order is the order of the modules that declare each
+            // crate, first one first. A module that starts to declare a
+            // crate another module already brought moves its line up in a
+            // fresh generation, and an upgraded project must equal one.
+            // Only a table that holds nothing but brocanth's lines is put
+            // in that order: a developer's own lines keep where they are.
+            if have.iter().all(|(key, _)| deps.contains_key(key)) {
+                let at = |key: &str| deps.iter().position(|(k, _)| k == key);
+                have.sort_values_by(|a, _, b, _| at(a.get()).cmp(&at(b.get())));
+            }
         }
     }
 
@@ -1742,6 +1752,24 @@ mod tests {
         // The new module's own files still arrive.
         assert!(root.join("src/plugins/observability/mod.rs").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dev_dependencies_take_the_generated_order_unless_the_developer_added_one() {
+        let generated = "[dev-dependencies]\nb = \"1\"  # now first\na = \"1\"  # a\n";
+        let merged = merge_manifest(
+            "Cargo.toml",
+            "[dev-dependencies]\na = \"1\"  # a\nb = \"1\"  # was second\n",
+            generated,
+        )
+        .expect("a manifest");
+        assert_eq!(
+            merged,
+            "[dev-dependencies]\nb = \"1\"  # was second\na = \"1\"  # a\n"
+        );
+        let theirs = "[dev-dependencies]\na = \"1\"\nmine = \"1\"\nb = \"1\"\n";
+        let merged = merge_manifest("Cargo.toml", theirs, generated).expect("a manifest");
+        assert_eq!(merged, theirs, "a developer's table keeps its order");
     }
 
     #[test]
