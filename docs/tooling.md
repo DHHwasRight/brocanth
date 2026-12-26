@@ -206,6 +206,7 @@ error[deploy/cookie-insecure]: `[auth] secure` is false, so the cookie also trav
 | `check/module-version` | warning | the installed CLI writes a module, or the core, at another revision than `brocanth.toml` records, or no revision is recorded (the CLI's half); `help:` run `brocanth upgrade` to see what changed |
 | `check/upgrade-pending` | warning | `brocanth.lock` holds a `[pending]` step an earlier `brocanth upgrade --apply` recorded and nobody marked done with `--done <module>@<rev>` (the CLI's half) |
 | `deploy/development-only` | error | `--deploy` for production, and the project has a module for tests and development only, such as `cache-memory` or `jobs-memory` (the CLI's half) |
+| `deploy/rate-limit` | warning | `--deploy`, and a module serves POSTs a caller without a session can send that hash a password, check a code or send a mail (`auth-screens`, `auth-otp`: their `sign_in_posts` and `costly_posts` exports), with no `middleware-rate-limit` (the CLI's half) |
 | `check/db-url` | error | `[db] url` is not a `postgres://` or `postgresql://` URL (every environment) |
 | `deploy/env` | warning | `--deploy` reads `development` or `test` |
 | `deploy/no-config` | warning | no file and no variable configures the environment |

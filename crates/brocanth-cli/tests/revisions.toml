@@ -59,7 +59,7 @@ middleware = { revision = 1, fingerprint = "40edae1cccb07e9b" }
 middleware-compression = { revision = 1, fingerprint = "27d2ddbeca0e960e" }
 middleware-conditional-get = { revision = 1, fingerprint = "f119997d722b4aa6" }
 middleware-csrf = { revision = 1, fingerprint = "3ea3af86ada29084" }
-middleware-rate-limit = { revision = 1, fingerprint = "70a20c9979c1ce44" }
+middleware-rate-limit = { revision = 2, fingerprint = "7a3138e23955bfe5" }
 middleware-security-headers = { revision = 1, fingerprint = "7ab12f8234f6a64b" }
 model = { revision = 1, fingerprint = "9688acf8eaf78a8d" }
 notifications = { revision = 2, fingerprint = "34f7d31211109ec8" }

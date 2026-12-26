@@ -2458,9 +2458,20 @@ macro_rules! register {
         //
         // This counts in this process. With more than one process, use
         // `SharedRateLimit` and `rate_limit::PgStore` (feature `postgres`).
+        // The sign-up, the reset request and the mailed code hash or send a
+        // mail. A rule of the generator's, here and not in the file, so an
+        // upgrade keeps it. Change its numbers here.
+        let costly = brocanth_middleware::Rule::new("costly", 5, 60)
+            .paths([
+                "/account/signup",
+                "/account/forgot",
+                "/account/otp",
+                "/account/otp/code",
+            ])
+            .methods(["POST"]);
         let builder = builder.plugin_hooking(
             <brocanth_middleware::RateLimit as brocanth::plugin_api::Plugin>::new(
-                crate::plugins::rate_limit_settings(&layers)?,
+                crate::plugins::rate_limit_settings(&layers)?.rule(costly),
             ),
         );
         let builder = builder.hooks_off_from(
@@ -6899,7 +6910,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 711761002b794d1c
+// brocanth-digest: e7269e5f6849dd02
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -29525,8 +29536,10 @@ opinion, and the two would disagree the first time a rule changed.
 ## Rate limit
 
 `brocanth_middleware::RateLimit` is registered in
-`src/plugins/mod.rs`. It has one example rule (`login`, 5 per 60 s,
-POST `/account/signin`).
+`src/plugins/mod.rs`. Its example rules (5 per 60 s) cover POST
+`/account/signin` and each other POST that hashes a
+password, checks a code or sends a mail. A new
+POST of that kind goes in a rule too.
 The numbers are an example. Do not invent limits: ask for the limit
 and the window of each route group.
 
@@ -30179,7 +30192,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 5480b88cdf3d975b -->
+<!-- brocanth-digest: 77716315e6250e08 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -30555,12 +30568,12 @@ adapted_to = ["admin", "gtag"]
 
 [modules.middleware-rate-limit]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware"]
 files = ["src/modules/middleware_rate_limit.rs"]
 config = ["rate_limit"]
 crates = []
-adapted_to = ["auth-screens", "config"]
+adapted_to = ["auth-screens", "auth-otp", "config"]
 
 [modules.middleware-conditional-get]
 version = "0.1.0"
@@ -30985,7 +30998,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 83cdf3c71dda9c6d
+# brocanth-digest: 2e0df767c1f6c3fc
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

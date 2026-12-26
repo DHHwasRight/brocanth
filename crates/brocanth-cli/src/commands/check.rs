@@ -20,6 +20,11 @@
 //!   module for tests and development (`cache-memory`, `jobs-memory`) is in a project
 //!   about to run in production. An error: the project runs,
 //!   and loses what that module holds at every restart.
+//!   `deploy/rate-limit`, with `--deploy`: a module serves POSTs that hash a
+//!   password, check a code or send a mail (its `sign_in_posts` and
+//!   `costly_posts` exports), and
+//!   the project has no `middleware-rate-limit`. A warning: the project
+//!   runs, and a stranger can send them as fast as it answers.
 //! * **The configuration and source checks are the project's.** A project
 //!   with `config` and `commands` has a `check` command that loads the
 //!   configuration the way the application does (`brocanth_config::check`
@@ -141,6 +146,9 @@ fn findings(project: &Project, args: &CheckArgs, runs_project_checks: bool) -> V
     found.extend(module_files(project));
     if args.for_production() {
         found.extend(development_only(project));
+    }
+    if args.deploy {
+        found.extend(unlimited_posts(project));
     }
     if !runs_project_checks {
         found.push(skipped(project));
@@ -324,6 +332,51 @@ pub fn development_only(project: &Project) -> Vec<Diagnostic> {
         .collect()
 }
 
+/// The exports that name the POST paths a caller without a session can
+/// send that hash a password, check a code or send a mail.
+const COSTLY_POSTS: &[&str] = &["sign_in_posts", "costly_posts"];
+
+/// Each chosen module that serves such POSTs, when the project has no
+/// `middleware-rate-limit`: a stranger can then guess passwords or send
+/// mail as fast as the server answers. Asked for every deploy.
+pub fn unlimited_posts(project: &Project) -> Vec<Diagnostic> {
+    if project.has("middleware-rate-limit") {
+        return Vec::new();
+    }
+    project
+        .modules
+        .iter()
+        .filter_map(|key| {
+            let manifest = crate::modules::find(key)?.manifest();
+            let paths: Vec<&str> = manifest
+                .exports
+                .iter()
+                .filter(|e| COSTLY_POSTS.contains(&e.name))
+                .flat_map(|e| e.values.iter().copied())
+                .collect();
+            if paths.is_empty() {
+                return None;
+            }
+            Some(
+                Diagnostic::warning(
+                    "deploy/rate-limit",
+                    format!(
+                        "`{key}` serves POSTs that hash or send mail, and no rate limit covers them"
+                    ),
+                )
+                .note(format!(
+                    "{}: each one a stranger can send as fast as the server answers",
+                    paths.join(", ")
+                ))
+                .help(
+                    "run `brocanth add middleware-rate-limit`: its example rule covers these paths",
+                )
+                .at("brocanth.toml"),
+            )
+        })
+        .collect()
+}
+
 /// The note for a project that has no `check` command of its own.
 fn skipped(project: &Project) -> Diagnostic {
     let missing: Vec<&str> = ["config", "commands"]
@@ -469,6 +522,45 @@ mod tests {
         assert!(args(true, Some("staging")).for_production());
         assert!(!args(true, Some("development")).for_production());
         assert!(!args(false, None).for_production());
+    }
+
+    #[test]
+    fn a_deploy_without_a_rate_limit_warns_for_each_module_that_mails_or_hashes() {
+        let screens = ["auth", "auth-screens", "auth-otp"];
+        let found = unlimited_posts(&project(&screens));
+        let ids: Vec<&str> = found.iter().filter_map(|d| d.code.as_deref()).collect();
+        assert_eq!(ids, ["deploy/rate-limit", "deploy/rate-limit"]);
+        assert!(found
+            .iter()
+            .all(|d| d.severity == crate::ui::Severity::Warning));
+        let said: String = found.iter().map(Diagnostic::render).collect();
+        assert!(said.contains("`auth-otp`"), "{said}");
+        assert!(said.contains("/account/forgot"), "{said}");
+        assert!(said.contains("/account/otp"), "{said}");
+        assert!(
+            said.contains("brocanth add middleware-rate-limit"),
+            "{said}"
+        );
+
+        let mut limited = screens.to_vec();
+        limited.push("middleware-rate-limit");
+        assert!(unlimited_posts(&project(&limited)).is_empty());
+        assert!(unlimited_posts(&project(&["auth"])).is_empty());
+
+        // Only with --deploy.
+        let args = |deploy: bool| CheckArgs {
+            deploy,
+            env: None,
+            allow: Vec::new(),
+            strict: false,
+        };
+        let id = |d: &Diagnostic| d.code.as_deref() == Some("deploy/rate-limit");
+        assert!(findings(&project(&screens), &args(true), true)
+            .iter()
+            .any(id));
+        assert!(!findings(&project(&screens), &args(false), true)
+            .iter()
+            .any(id));
     }
 
     #[test]

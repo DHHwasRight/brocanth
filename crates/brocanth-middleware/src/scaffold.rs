@@ -58,7 +58,7 @@
 use brocanth_scaffold::snippet::{configurable_hooking, Hooking};
 use brocanth_scaffold::{
     AgentsSection, Category, ConfigSource, Contribution, Dep, Hook, Manifest, Module, Project,
-    Scaffold, Setting, Slot,
+    Scaffold, Setting, Slot, Upgrade,
 };
 
 /// The edge hooks, as a choice on the `brocanth create` menu.
@@ -480,6 +480,11 @@ impl Module for RateLimit {
             "middleware-rate-limit",
             "a fixed window per address, session or user, per group of routes; 429 with Retry-After",
         )
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "a rule covers every POST of `auth-screens` and `auth-otp` that hashes or mails: with a config file, the `costly` rule beside the registration",
+        ))
         .contributes::<AgentsSection>(Contribution::new("middleware-rate-limit", "the example rule, and that a limit is asked for, not invented"), true)
         .category(Category::Middleware)
         .uses::<ConfigSource>(
@@ -487,7 +492,11 @@ impl Module for RateLimit {
         )
         .adapts_to(
             "auth-screens",
-            "the example rule covers the paths `auth-screens` exports as `sign_in_posts`; without it the rule is written commented out",
+            "the example rule covers the paths `auth-screens` exports as `sign_in_posts`, and a rule covers its `costly_posts`; without it the rule is written commented out",
+        )
+        .adapts_to(
+            "auth-otp",
+            "a rule also covers the mailed-code paths `auth-otp` exports as `costly_posts`",
         )
         .asked_in("doors", "Limit how often one caller may hit a route")
         .part_of_but_off("middleware")
@@ -513,23 +522,51 @@ impl Module for RateLimit {
         // serves one: it exports the paths, so none is copied here. Without
         // it the rule would count a path nothing answers, so it is written
         // commented out, for the form the project adds.
+        //
+        // Every other POST a stranger can send that hashes or mails
+        // (`costly_posts`: the sign-up, the reset request, the mailed code)
+        // is in a rule too: one left out is a door for a guesser or a mail
+        // bomb. Without a file it joins the `login` rule. With a file it is
+        // a second rule, `costly`, in code beside the registration: the
+        // file is the developer's and an upgrade only adds to it, while the
+        // registration is the generator's, so `brocanth upgrade` brings the
+        // rule to a project written before it. `auth-otp` needs
+        // `auth-screens`, so its paths come after the form's.
         let posts = project.export("auth-screens", "sign_in_posts");
-        let screen_paths = posts.map(|paths| {
+        let screen_costly = project
+            .export("auth-screens", "costly_posts")
+            .unwrap_or_default();
+        let otp_costly = project
+            .export("auth-otp", "costly_posts")
+            .unwrap_or_default();
+        let quoted = |paths: &mut dyn Iterator<Item = &&str>| {
             paths
-                .iter()
                 .map(|path| format!("{path:?}"))
                 .collect::<Vec<_>>()
                 .join(", ")
-        });
+        };
+        let costly: Vec<&&str> = screen_costly.iter().chain(otp_costly).collect();
         // The rules are records, so they live in the file when there is
         // one. Without it they are code: a list of records has no flag.
         let file = project.provider::<ConfigSource>().is_some();
+        let screen_paths = posts.map(|paths| quoted(&mut paths.iter()));
         let (prelude, adjust) = if file {
-            (RATE_LIMIT_PRELUDE.replace("@RULES@", RULES_IN_FILE), None)
-        } else if let Some(paths) = &screen_paths {
+            let prelude = RATE_LIMIT_PRELUDE.replace("@RULES@", RULES_IN_FILE);
+            if posts.is_some() && !costly.is_empty() {
+                (
+                    prelude
+                        + &COSTLY_RULE
+                            .replace("@PATHS@", &in_code(&quoted(&mut costly.iter().copied()))),
+                    Some(".rule(costly)".to_string()),
+                )
+            } else {
+                (prelude, None)
+            }
+        } else if let Some(paths) = posts {
+            let all = quoted(&mut paths.iter().chain(costly.iter().copied()));
             (
                 RATE_LIMIT_PRELUDE.replace("@RULES@", RULES_IN_CODE)
-                    + &LOGIN_RULE.replace("@PATHS@", paths),
+                    + &LOGIN_RULE.replace("@PATHS@", &in_code(&all)),
                 Some(".rule(login)".to_string()),
             )
         } else {
@@ -601,6 +638,21 @@ impl Module for RateLimit {
     }
 }
 
+/// A list of quoted paths as rustfmt writes it inside `.paths([..])` at
+/// the rule's indentation: on one line while the array fits rustfmt's
+/// `array_width` (60), else one path per line.
+fn in_code(list: &str) -> String {
+    if list.len() + 2 <= 60 {
+        return list.to_string();
+    }
+    let mut out = String::from("\n");
+    for path in list.split(", ") {
+        out.push_str(&format!("                {path},\n"));
+    }
+    out.push_str("            ");
+    out
+}
+
 /// Each line of `text` behind `prefix`. The prefix goes at the first
 /// line's indentation, as rustfmt puts a comment; a deeper line keeps the
 /// rest of its indentation after the prefix.
@@ -667,6 +719,16 @@ const LOGIN_RULE: &str = r#"        let login = brocanth_middleware::Rule::new("
             .methods(["POST"]);
 "#;
 
+/// With a file: the rule for the other POSTs that hash or mail, as code
+/// beside the registration, so an upgrade brings it (see `contribute`).
+const COSTLY_RULE: &str = r#"        // The sign-up, the reset request and the mailed code hash or send a
+        // mail. A rule of the generator's, here and not in the file, so an
+        // upgrade keeps it. Change its numbers here.
+        let costly = brocanth_middleware::Rule::new("costly", 5, 60)
+            .paths([@PATHS@])
+            .methods(["POST"]);
+"#;
+
 /// The example rule, as the file holds it. An array of tables: a rule is a
 /// record of six fields, and this is how TOML writes a list of records.
 /// `key` and `paths` default to the client address and every path.
@@ -701,7 +763,7 @@ const RATE_LIMIT_AGENTS: &str = "\n\
 
 /// The example sentence when `auth-screens` serves the sign-in form.
 const RATE_LIMIT_AGENTS_RULE: &str =
-    "It has one example rule (`login`, 5 per 60 s,\nPOST `@PATH@`).";
+    "Its example rules (5 per 60 s) cover POST\n`@PATH@` and each other POST that hashes a\npassword, checks a code or sends a mail. A new\nPOST of that kind goes in a rule too.";
 
 /// The example sentence when nothing does.
 const RATE_LIMIT_AGENTS_NO_RULE: &str =

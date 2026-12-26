@@ -32,7 +32,7 @@ An option is set at build time in `src/modules/auth_screens.rs`. A setting is re
 | Adapts to | [`auth-lockout`](auth-lockout.md): sign-in counts wrong passwords and mails the owner of a locked account; a reset lifts the lock; [`auth-otp`](auth-otp.md): sign-in links to the mailed-code page, and a mailed code stands in for the password; [`auth-mfa`](auth-mfa.md): `[auth_mfa] require` decides who owes a second factor, a sign-in that owes one it lacks sets it up first, a sign-in from a new network mails the owner, and the TOTP page draws a QR code |
 | Contributes | `AgentsSection` `auth-screens`: which pages the account screens own, and how they are changed |
 | Collects | none |
-| Exports | `sign_in_posts` (`/account/signin`, `/account/code`, `/account/elevate`): the POST paths that check a password or a code: the sign-in form first, then the second factor and the password check before a sensitive change |
+| Exports | `sign_in_posts` (`/account/signin`, `/account/code`, `/account/elevate`): the POST paths that check a password or a code: the sign-in form first, then the second factor and the password check before a sensitive change; `costly_posts` (`/account/signup`, `/account/forgot`): the other POST paths a caller without a session can send that hash a password or send a mail: the sign-up and the reset request |
 | Hooks | none |
 | Options (build time) | `after_sign_in` = `"/"`: Where a person lands after signing in.; `pending_secs` = `300`: How long a sign-in waits for its second factor, in seconds. |
 | Settings (run time) | `[auth_screens]`: `base_url`, `issuer` |

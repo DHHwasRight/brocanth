@@ -100,6 +100,11 @@ impl Module for AuthScreens {
             &["/account/signin", "/account/code", "/account/elevate"],
             "the POST paths that check a password or a code: the sign-in form first, then the second factor and the password check before a sensitive change",
         )
+        .exports(
+            "costly_posts",
+            &["/account/signup", "/account/forgot"],
+            "the other POST paths a caller without a session can send that hash a password or send a mail: the sign-up and the reset request",
+        )
         .after("auth")
         .after("flash")
         .after("mail")

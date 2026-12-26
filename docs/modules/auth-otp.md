@@ -33,7 +33,7 @@ An option is set at build time in `src/modules/auth_otp.rs`. A setting is read a
 | Adapts to | none |
 | Contributes | `AgentsSection` `auth-otp`: how a mailed code signs somebody in, and what keeps it safe |
 | Collects | none |
-| Exports | none |
+| Exports | `costly_posts` (`/account/otp`, `/account/otp/code`): the POST paths that hash and mail a code, then check it |
 | Hooks | none |
 | Options (build time) | none |
 | Settings (run time) | `[auth_otp]`: `digits`, `ttl_secs`, `max_attempts` |
@@ -106,8 +106,11 @@ Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upg
   production, so they are settings, checked at start with the crate's own
   ranges. The defaults are the crate's arithmetic: 5 guesses against 10^8.
 - **A rate limit is recommended, not built in.** Each request costs an
-  argon2id hash and sends a mail. `middleware-rate-limit` has an example
-  rule for the sign-in paths; add `/account/otp` to it.
+  argon2id hash and sends a mail. The module exports both paths as
+  `costly_posts`, and `middleware-rate-limit` writes a rule that covers
+  them: nothing to add by hand. Without
+  `middleware-rate-limit`, `brocanth check --deploy` warns
+  (`deploy/rate-limit`).
 - **No generated test with Postgres.** With `db`, accounts are in
   Postgres, and a test of the pages would need a database.
 

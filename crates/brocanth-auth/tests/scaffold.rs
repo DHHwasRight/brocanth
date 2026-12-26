@@ -260,6 +260,69 @@ fn a_mailed_code_signs_in_through_the_screens() {
     assert!(file(&files, "src/plugins/auth_otp/mod.rs").contains("mod tests"));
 }
 
+/// With the rate limit, a rule covers every POST a stranger can send that
+/// hashes a password, checks a code or sends a mail: the screens' and the
+/// mailed code's. One left out is a door for mail bombing. With a config
+/// file the sign-in paths are its example rule and the others a rule in
+/// the registration, which an upgrade rewrites; without one, all are in
+/// the `login` rule in code.
+#[test]
+fn the_rate_limit_covers_every_post_that_hashes_or_mails() {
+    const ALL: [&str; 7] = [
+        "/account/signin",
+        "/account/code",
+        "/account/elevate",
+        "/account/signup",
+        "/account/forgot",
+        "/account/otp",
+        "/account/otp/code",
+    ];
+    // Each line that lists a rule's paths, in the file and in the code.
+    let rule_paths = |picks: &[&'static str]| {
+        let files = brocanth_cli::testing::generate("my-blog", picks, MODULES)
+            .unwrap_or_else(|e| panic!("{e}"));
+        testing::assert_formatted(&files);
+        let mut lines = String::new();
+        for path in ["config/development.toml", "src/plugins/mod.rs"] {
+            let text = files
+                .iter()
+                .find(|(p, _)| p == path)
+                .map_or("", |(_, t)| t.as_str());
+            for line in text.lines() {
+                let line = line.trim_start();
+                // One path per line once rustfmt breaks the array.
+                if line.starts_with("paths = [")
+                    || line.starts_with(".paths([")
+                    || line.starts_with("\"/")
+                {
+                    lines.push_str(line);
+                    lines.push('\n');
+                }
+            }
+        }
+        lines
+    };
+
+    let mut picks = SCREENS.to_vec();
+    picks.extend(["auth-otp", "middleware-rate-limit"]);
+    for picks in [
+        picks.clone(),
+        picks.into_iter().filter(|p| *p != "config").collect(),
+    ] {
+        let lines = rule_paths(&picks);
+        for path in ALL {
+            assert!(lines.contains(&format!("{path:?}")), "{path} in {lines}");
+        }
+    }
+
+    // Without the mailed code, its paths are in no rule.
+    let mut picks = SCREENS.to_vec();
+    picks.push("middleware-rate-limit");
+    let lines = rule_paths(&picks);
+    assert!(lines.contains("\"/account/forgot\""), "{lines}");
+    assert!(!lines.contains("/account/otp"), "{lines}");
+}
+
 /// Second factors as a policy: the hook, the pages, the QR code on the
 /// TOTP page, and the policy in the screens' sign-in.
 #[test]

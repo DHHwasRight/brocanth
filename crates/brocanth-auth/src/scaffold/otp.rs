@@ -65,6 +65,11 @@ impl Module for AuthOtp {
         )
         .uses::<PgPool>("accounts are in Postgres, so the generated end-to-end test is left out")
         .asked_in("doors", "Sign in with a code sent by mail")
+        .exports(
+            "costly_posts",
+            &["/account/otp", "/account/otp/code"],
+            "the POST paths that hash and mail a code, then check it",
+        )
         .after("auth-screens")
         .absent(
             "auth-otp",
