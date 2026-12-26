@@ -132,6 +132,9 @@ jobs:
       # under a lock that only one process holds.
       BROCANTH_QUEUE_TEST_DATABASE_URL: postgres://brocanth:brocanth@localhost:5433/queue
       BROCANTH_QUEUE_REQUIRE_POSTGRES: "1"
+      # The same guard for the auth store: a missing database fails the run
+      # instead of skipping it.
+      BROCANTH_AUTH_REQUIRE_POSTGRES: "1"
       BROCANTH_CACHE_TEST_REDIS: redis://localhost:6379
       # The object store conformance runs (docs/object-storage.md §7).
       BROCANTH_STORAGE_TEST_S3: http://minioadmin:minioadmin@localhost:9000/brocanth-test
@@ -139,13 +142,19 @@ jobs:
       # Azurite's well-known account and key (public, the same in every
       # Azurite), percent-encoded.
       BROCANTH_STORAGE_TEST_AZURE: http://devstoreaccount1:Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq%2FK1SZFPTOtr%2FKBHBeksoGMGw%3D%3D@localhost:10000/brocanth-test
-      # The crates whose tests read the variables above.
+      # The crates whose tests read the variables above. To check the list:
+      # grep crates/*/tests and crates/*/src for the variable names; each
+      # crate a match names belongs here (brocanth-cli's only match is an
+      # ignored test that builds a generated project).
       DB_CRATES: >-
         brocanth-admin-model brocanth-analytics brocanth-audit
-        brocanth-auth brocanth-cache brocanth-cache-redis brocanth-db
+        brocanth-auth brocanth-backoffice brocanth-cache
+        brocanth-cache-redis brocanth-db
         brocanth-db-backup
-        brocanth-filters brocanth-flags brocanth-jobs brocanth-middleware
-        brocanth-migrate brocanth-model brocanth-oauth-client
+        brocanth-filters brocanth-flags brocanth-jobs brocanth-mail
+        brocanth-middleware
+        brocanth-migrate brocanth-model brocanth-notifications
+        brocanth-oauth-client
         brocanth-pagination brocanth-policy brocanth-policy-macros
         brocanth-queue-postgres brocanth-resource brocanth-rls
         brocanth-search brocanth-storage brocanth-webhooks
