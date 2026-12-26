@@ -49,6 +49,9 @@ pub struct UpgradeArgs {
     /// Write the auto changes, and record the revisions; manual steps go to `[pending]`
     #[arg(long, conflicts_with_all = ["check", "done"])]
     pub apply: bool,
+    /// With --apply: three-way merge each edited file whose base the lock proves in git
+    #[arg(long, requires = "apply")]
+    pub merge: bool,
     /// Print the report as JSON, one object per row
     #[arg(long)]
     pub json: bool,
@@ -103,9 +106,28 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: UpgradeArgs) -> Outcome {
     }
 
     if args.apply {
-        apply(&plan)?;
+        apply_with(&plan, args.merge)?;
         let mut report = plan.report;
         report.written = true;
+        if args.merge {
+            for (row, action) in report.rows.iter_mut().zip(&plan.actions) {
+                if let Action::Merge { text, conflicts } = action {
+                    (row.what, row.help) = match conflicts {
+                        0 => ("merged: your edit and brocanth's change".to_string(), None),
+                        n => (
+                            format!(
+                                "merged with {}; resolve the markers",
+                                conflicts_at(text, *n)
+                            ),
+                            Some(format!(
+                                "resolve each marker, then run `brocanth upgrade --done {}@{}`",
+                                row.module, row.to
+                            )),
+                        ),
+                    };
+                }
+            }
+        }
         if args.json {
             ui.result(json(&report));
         } else {
@@ -133,6 +155,9 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: UpgradeArgs) -> Outcome {
 pub enum Class {
     /// `--apply` writes it.
     Auto,
+    /// An edit of the developer's that brocanth also changed, with the
+    /// base proved in git: `--apply --merge` merges it (§6.4).
+    Merge,
     /// The developer does it; `--apply` records it in `[pending]`.
     Manual,
     /// A command the developer runs, declared by the module; `--apply`
@@ -150,6 +175,7 @@ impl Class {
     fn word(self) -> &'static str {
         match self {
             Class::Auto => "auto",
+            Class::Merge => "merge",
             Class::Manual => "manual",
             Class::Run => "run",
             Class::Yours => "yours",
@@ -185,9 +211,13 @@ pub struct Row {
     pub why: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub help: Option<String>,
-    /// The change brocanth would make, on a manual row.
+    /// The change brocanth would make, on a manual row; brocanth's own
+    /// change since the base, on a merge row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diff: Option<String>,
+    /// The commit that holds the base, on a merge row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 /// A module, or the core, whose recorded revision is older than this
@@ -238,7 +268,7 @@ impl Report {
             || self.rows.iter().any(|r| {
                 matches!(
                     r.class,
-                    Class::Auto | Class::Manual | Class::Run | Class::Pending
+                    Class::Auto | Class::Merge | Class::Manual | Class::Run | Class::Pending
                 )
             })
     }
@@ -253,10 +283,12 @@ pub fn text(report: &Report) -> String {
     let mut out = String::new();
     let modules: Vec<&Behind> = report.behind.iter().filter(|b| b.module != CORE).collect();
     let core = report.behind.iter().any(|b| b.module == CORE);
-    let differ = report
-        .rows
-        .iter()
-        .any(|r| matches!(r.class, Class::Auto | Class::Manual | Class::Run));
+    let differ = report.rows.iter().any(|r| {
+        matches!(
+            r.class,
+            Class::Auto | Class::Merge | Class::Manual | Class::Run
+        )
+    });
     let gen = &report.generator;
     let name = &report.project;
     let plural = |n: usize| if n == 1 { "module" } else { "modules" };
@@ -385,15 +417,21 @@ pub fn text(report: &Report) -> String {
         report.count(Class::Pending),
     );
     let run = report.count(Class::Run);
+    let merge = report.count(Class::Merge);
     let runs = if run > 0 {
         format!(", {run} run")
+    } else {
+        String::new()
+    };
+    let merges = if merge > 0 {
+        format!(", {merge} merge")
     } else {
         String::new()
     };
     out.push('\n');
     if report.written {
         out.push_str(&format!(
-            "{auto} auto written. {manual} manual{runs}, {pending} pending.\n"
+            "{auto} auto written{merges}. {manual} manual{runs}, {pending} pending.\n"
         ));
         if manual + run > 0 {
             out.push_str(
@@ -403,7 +441,7 @@ pub fn text(report: &Report) -> String {
         }
     } else {
         out.push_str(&format!(
-            "{auto} auto, {manual} manual{runs}, {pending} pending. Nothing written.\n"
+            "{auto} auto{merges}, {manual} manual{runs}, {pending} pending. Nothing written.\n"
         ));
         if auto > 0 {
             out.push_str(&format!(
@@ -417,6 +455,13 @@ pub fn text(report: &Report) -> String {
             ));
         } else if !report.behind.is_empty() {
             out.push_str("help: run `brocanth upgrade --apply` to record the revisions\n");
+        }
+        if merge > 0 {
+            out.push_str(&format!(
+                "help: add `--merge` to `--apply` to merge the {merge} edited {}; a conflict \
+                 leaves markers for you to resolve, and without `--merge` the module keeps its revision\n",
+                if merge == 1 { "file" } else { "files" }
+            ));
         }
         if manual + run > 0 {
             out.push_str(
@@ -437,6 +482,11 @@ enum Action {
     Nothing,
     Write(String),
     Delete,
+    /// `git merge-file`'s result, written only with `--merge`.
+    Merge {
+        text: String,
+        conflicts: usize,
+    },
 }
 
 /// The report, and what `--apply` and `--done` need to act on it.
@@ -512,6 +562,8 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
         }
     }
     let rows_of = old_lock.as_ref().map(|(_, lock)| lock);
+    // The commits that wrote the record, newest first: where a base lives.
+    let history = old_lock.as_ref().and_then(|_| record_history(root));
 
     // An old `src/flags.rs`: its values go into the module files.
     let moved = legacy_flags(root, &create::module_shapes(&answers)?)?;
@@ -533,6 +585,7 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
             why: None,
             help: None,
             diff: None,
+            base: None,
         }
     };
     let done_help = |module: &str| {
@@ -768,6 +821,42 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
                         ),
                         Action::Nothing,
                     ));
+                } else if let Some((commit, base)) = recorded_row
+                    .zip(history.as_deref())
+                    .and_then(|(r, history)| base_in_git(root, history, path, &r.hash))
+                {
+                    let short = &commit[..commit.len().min(8)];
+                    let mut r = row(path, Class::Merge, "");
+                    let action = match merge_file(&current, &base, new) {
+                        Some((text, 0)) => {
+                            r.what = format!("you edited it, and brocanth changed it; base in git ({short}); merges cleanly");
+                            Action::Merge { text, conflicts: 0 }
+                        }
+                        Some((text, n)) => {
+                            r.what = format!(
+                                "you edited it, and brocanth changed it; base in git ({short}); {}",
+                                conflicts_at(&text, n)
+                            );
+                            Action::Merge { text, conflicts: n }
+                        }
+                        None => {
+                            r.class = Class::Manual;
+                            r.what =
+                                "you edited it, and brocanth changed it; `git merge-file` failed"
+                                    .to_string();
+                            r.help = Some(done_help(&r.module));
+                            r.diff = Some(lines_diff(&current, new));
+                            planned.push((r, Action::Nothing));
+                            continue;
+                        }
+                    };
+                    r.help = Some(
+                        "run `brocanth upgrade --apply --merge`; the diff is brocanth's change since the base"
+                            .to_string(),
+                    );
+                    r.diff = Some(lines_diff(&base, new));
+                    r.base = Some(short.to_string());
+                    planned.push((r, action));
                 } else {
                     let what = match (recorded_row, &old_lock) {
                         (Some(_), _) => "you edited it, and brocanth changed it",
@@ -833,6 +922,7 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
                 why: Some(why.to_string()),
                 help: Some(help),
                 diff: None,
+                base: None,
             },
             Action::Nothing,
         ));
@@ -893,6 +983,7 @@ pub(crate) fn plan(root: &Path, cli: Option<&str>) -> Result<Plan, Vec<Diagnosti
                     "run `brocanth upgrade --done {step}` once it is done"
                 )),
                 diff: None,
+                base: None,
             },
             Action::Nothing,
         ));
@@ -1329,6 +1420,115 @@ fn cargo_lock_warning(root: &Path, cli: Option<&str>) -> Option<Warning> {
     })
 }
 
+// -- --merge ----------------------------------------------------------------
+
+/// The commits that changed `brocanth.toml` or `brocanth.lock`, newest
+/// first: each is a run of brocanth that may hold a base. `None` outside a
+/// git repository, or where git is missing.
+fn record_history(root: &Path) -> Option<Vec<String>> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["log", "--format=%H", "--", "brocanth.lock", "brocanth.toml"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let commits: Vec<String> = String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (!commits.is_empty()).then_some(commits)
+}
+
+/// The base of `path`: the text at the newest commit of `history` whose
+/// hash is `hash`, the lock's record of what the old generator wrote
+/// (MV10). A commit whose text does not match proves nothing, so the
+/// search goes on; none matching is `None`.
+fn base_in_git(
+    root: &Path,
+    history: &[String],
+    path: &str,
+    hash: &str,
+) -> Option<(String, String)> {
+    history.iter().find_map(|commit| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .arg("show")
+            .arg(format!("{commit}:./{path}"))
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?;
+        (out.status.success() && crate::lock::hash(&text) == hash).then(|| (commit.clone(), text))
+    })
+}
+
+/// `git merge-file -p` of the developer's text, the base and brocanth's
+/// new text (MV11): the merged text and its number of conflicts. `None`
+/// when git cannot run the merge.
+fn merge_file(yours: &str, base: &str, brocanth: &str) -> Option<(String, usize)> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "brocanth-merge-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).ok()?;
+    let files = [("yours", yours), ("base", base), ("brocanth", brocanth)];
+    for (name, text) in files {
+        if std::fs::write(dir.join(name), text).is_err() {
+            let _ = std::fs::remove_dir_all(&dir);
+            return None;
+        }
+    }
+    let out = std::process::Command::new("git")
+        .current_dir(&dir)
+        .args([
+            "merge-file",
+            "-p",
+            "-L",
+            "yours",
+            "-L",
+            "base",
+            "-L",
+            "brocanth",
+            "yours",
+            "base",
+            "brocanth",
+        ])
+        .output();
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = out.ok()?;
+    // 0: clean; 1 to 127: that many conflicts; above: an error.
+    let code = out.status.code()?;
+    if !(0..=127).contains(&code) {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?;
+    let conflicts = usize::try_from(code).ok()?;
+    Some((text, conflicts))
+}
+
+/// "2 conflicts (lines 4, 18)": the count, and the line of each
+/// `<<<<<<< yours` marker in the merged text.
+fn conflicts_at(merged: &str, n: usize) -> String {
+    let lines: Vec<String> = merged
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| *l == "<<<<<<< yours")
+        .map(|(i, _)| (i + 1).to_string())
+        .collect();
+    let (word, at) = if n == 1 {
+        ("conflict", "line")
+    } else {
+        ("conflicts", "lines")
+    };
+    format!("{n} {word} ({at} {})", lines.join(", "))
+}
+
 // -- --apply ----------------------------------------------------------------
 
 /// Write the plan's auto rows, `brocanth.toml` with the revisions of each
@@ -1336,8 +1536,20 @@ fn cargo_lock_warning(root: &Path, cli: Option<&str>) -> Option<Warning> {
 ///
 /// Every module settles: a manual row goes into `[pending]` (MV34). The
 /// core does not while an owned file is edited: the digest refuses `add`
-/// and `remove` too until the edit moves out.
+/// and `remove` too until the edit moves out. The tests' `--apply`
+/// without `--merge`; the command calls [`apply_with`].
+#[cfg(test)]
 pub(crate) fn apply(plan: &Plan) -> Result<(), Vec<Diagnostic>> {
+    apply_with(plan, false)
+}
+
+/// [`apply`], and with `merge` each merge row written with `git
+/// merge-file`'s result (§6.4). Without `merge`, a module with a merge row
+/// keeps its revision (MV15). A merge with conflicts is written with its
+/// markers, and a `[pending]` row says to resolve them. Either way the
+/// lock records the new generator's text, so the merged file reads as an
+/// edit against the new base.
+pub(crate) fn apply_with(plan: &Plan, merge: bool) -> Result<(), Vec<Diagnostic>> {
     let root = &plan.root;
     let mut writes: Vec<(PathBuf, String, &'static str)> = Vec::new();
     let mut deletes: Vec<PathBuf> = Vec::new();
@@ -1348,6 +1560,20 @@ pub(crate) fn apply(plan: &Plan) -> Result<(), Vec<Diagnostic>> {
         match action {
             Action::Write(text) => writes.push((root.join(path), text.clone(), "rewritten")),
             Action::Delete => deletes.push(root.join(path)),
+            Action::Merge { text, conflicts } if merge => {
+                writes.push((root.join(path), text.clone(), "merged"));
+                if *conflicts > 0 {
+                    manual
+                        .entry(format!("{}@{}", row.module, row.to))
+                        .or_default()
+                        .push(format!(
+                            "resolve the conflict markers `git merge-file` left in {path}"
+                        ));
+                }
+            }
+            Action::Merge { .. } => {
+                unsettled.insert(&row.module);
+            }
             Action::Nothing => {}
         }
         if matches!(row.class, Class::Manual | Class::Run) && row.path.is_none() {
@@ -2312,6 +2538,7 @@ mod tests {
                 Some(&root),
                 UpgradeArgs {
                     apply: true,
+                    merge: false,
                     json: false,
                     check: false,
                     done: None,
@@ -2347,6 +2574,7 @@ mod tests {
                 Some(root),
                 UpgradeArgs {
                     apply: false,
+                    merge: false,
                     json: false,
                     check: true,
                     done: None,
@@ -2608,6 +2836,160 @@ mod tests {
             assert!(pending.contains("max_connections"), "{pending}");
             let _ = std::fs::remove_dir_all(&root);
         });
+    }
+
+    /// `git` in `root`, with an identity and no hooks or signing of the
+    /// person running the tests.
+    fn git(root: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args([
+                "-c",
+                "user.name=brocanth",
+                "-c",
+                "user.email=brocanth@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.hooksPath=/dev/null",
+            ])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// A project whose `src/pages/about.rs` an older template wrote, with
+    /// the core one revision behind; in one git commit when `in_git`.
+    /// Answers the older text.
+    fn merge_project(name: &str, in_git: bool) -> (PathBuf, String) {
+        let root = project(name, &["config", "db"]);
+        let old = written_by_an_older_template(&root, "src/pages/about.rs");
+        record_revisions(&root, &[("core", 0)]);
+        if in_git {
+            git(&root, &["init", "-q"]);
+            git(&root, &["add", "-A"]);
+            git(&root, &["commit", "-q", "-m", "brocanth create"]);
+        }
+        (root, old)
+    }
+
+    fn about(plan: &Plan) -> &Row {
+        plan.report
+            .rows
+            .iter()
+            .find(|r| r.path.as_deref() == Some("src/pages/about.rs"))
+            .expect("a row for about.rs")
+    }
+
+    /// §6.4: an edit brocanth also changed merges with the base the lock
+    /// proves in git. A clean merge is written with `--merge` only, and
+    /// until then the core keeps its revision (MV15).
+    #[test]
+    fn an_edit_merges_cleanly_with_its_base_from_git() {
+        let (root, old) = merge_project("merge-clean", true);
+        let fresh = fresh_of(&root)["src/pages/about.rs"].clone();
+        let mine = format!("{old}// mine\n");
+        std::fs::write(root.join("src/pages/about.rs"), &mine).expect("edit");
+
+        let plan = plan_of(&root);
+        let row = about(&plan);
+        assert_eq!(row.class, Class::Merge, "{}", text(&plan.report));
+        assert!(row.what.contains("merges cleanly"), "{row:?}");
+        assert_eq!(row.base.as_deref().map(str::len), Some(8));
+        assert!(row
+            .diff
+            .as_deref()
+            .unwrap_or("")
+            .contains("- // An older template."));
+        let report = text(&plan.report);
+        assert!(report.contains("1 merge"), "{report}");
+        assert!(report.contains("add `--merge` to `--apply`"), "{report}");
+        assert!(json(&plan.report).contains("\"class\": \"merge\""));
+
+        // `--apply` alone: the file stays, and so does the core's revision.
+        apply_with(&plan, false).unwrap_or_else(|e| panic!("{}", said(&e)));
+        assert_eq!(read(&root, "src/pages/about.rs"), mine);
+        assert!(read(&root, "brocanth.toml").contains("revision = 0"));
+
+        let plan = plan_of(&root);
+        apply_with(&plan, true).unwrap_or_else(|e| panic!("{}", said(&e)));
+        assert_eq!(
+            read(&root, "src/pages/about.rs"),
+            format!("{fresh}// mine\n")
+        );
+        assert!(!read(&root, "brocanth.toml").contains("revision = 0"));
+        let l = lock(&root);
+        assert_eq!(
+            l.files["src/pages/about.rs"].hash,
+            crate::lock::hash(&fresh)
+        );
+        assert!(l.pending.is_empty(), "{:?}", l.pending);
+        let again = plan_of(&root);
+        assert!(!again.report.behind_or_pending(), "{}", text(&again.report));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A conflicting edit is written with its markers, and `[pending]`
+    /// says to resolve them.
+    #[test]
+    fn a_conflicting_edit_is_written_with_markers_and_pends() {
+        let (root, old) = merge_project("merge-conflict", true);
+        let mine = old.replacen("// An older template.", "// An older template, mine.", 1);
+        std::fs::write(root.join("src/pages/about.rs"), &mine).expect("edit");
+
+        let plan = plan_of(&root);
+        let row = about(&plan);
+        assert_eq!(row.class, Class::Merge);
+        assert!(row.what.contains("1 conflict (line "), "{row:?}");
+        apply_with(&plan, true).unwrap_or_else(|e| panic!("{}", said(&e)));
+        let merged = read(&root, "src/pages/about.rs");
+        assert!(
+            merged.contains("<<<<<<< yours\n// An older template, mine.\n"),
+            "{merged}"
+        );
+        assert!(merged.contains(">>>>>>> brocanth\n"), "{merged}");
+        let l = lock(&root);
+        assert!(
+            l.pending["core@1"].contains(
+                "resolve the conflict markers `git merge-file` left in src/pages/about.rs"
+            ),
+            "{:?}",
+            l.pending
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// No git, or a commit whose text is not the one the lock records: no
+    /// base, so a manual row with the two-way diff.
+    #[test]
+    fn without_git_or_a_proved_base_an_edit_is_manual() {
+        let (root, old) = merge_project("merge-nogit", false);
+        std::fs::write(root.join("src/pages/about.rs"), format!("{old}// mine\n")).expect("edit");
+        let plan = plan_of(&root);
+        let row = about(&plan);
+        assert_eq!(row.class, Class::Manual, "{row:?}");
+        assert!(row.base.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+
+        // The edit was committed with the lock: the committed text does not
+        // match the recorded hash, so it is no base.
+        let root = project("merge-mismatch", &["config", "db"]);
+        let old = written_by_an_older_template(&root, "src/pages/about.rs");
+        std::fs::write(root.join("src/pages/about.rs"), format!("{old}// mine\n")).expect("edit");
+        git(&root, &["init", "-q"]);
+        git(&root, &["add", "-A"]);
+        git(&root, &["commit", "-q", "-m", "brocanth create, edited"]);
+        let plan = plan_of(&root);
+        let row = about(&plan);
+        assert_eq!(row.class, Class::Manual, "{row:?}");
+        assert!(row.base.is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

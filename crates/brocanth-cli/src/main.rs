@@ -125,8 +125,10 @@ enum Command {
     /// compares, file by file, with brocanth.lock as the record of what the
     /// generator wrote. The report says what `--apply` writes (unedited and
     /// owned files, missing config keys and dependencies) and what you do by
-    /// hand. It never rewrites an edit or a config key. `--json` for agents,
-    /// `--check` for CI, `--done <module>@<rev>` to clear a manual step.
+    /// hand. It never rewrites an edit or a config key. `--apply --merge`
+    /// three-way merges an edited file whose base the lock proves in git.
+    /// `--json` for agents, `--check` for CI, `--done <module>@<rev>` to
+    /// clear a manual step.
     Upgrade(commands::upgrade::UpgradeArgs),
     /// Find what is wrong with the modules, the configuration and the source
     ///
