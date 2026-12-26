@@ -264,6 +264,44 @@ or the handler) is not in the key, and its `Vary` stops the write. A
 handler that reads a header itself still writes its own `Vary`, judged
 as before.
 
+### Decision C3: `DpSwap` drops `DP-Target` from a GET
+
+*2026-12-26.*
+
+**The bug.** `DpRequest::target` hands the handler the `DP-Target`
+header. `DpSwap` declared `DP-Request` and `DP-Partial` as a `Variance`
+input and named them in `Vary`, but not `DP-Target`. A handler that drew
+the target into a GET page (an id in a fragment, say) let one client
+choose the bytes of the copy every later visitor got: a GET with a
+crafted `DP-Target` poisoned the route cache. No shipped handler does
+this yet, so the hole was latent.
+
+**The fix.** `DpSwap` removes `DP-Target` from a `GET` or `HEAD` request
+before the handler, so `DpRequest::target` is `None` there, and
+`DpRequest::from_headers` in a handler reads nothing either. A mutating
+verb keeps it. `crates/brocanth-cache/tests/route.rs`
+(`a_crafted_dp_target_on_a_get_cannot_poison_the_cache`) proves it with
+the real hook and the real cache.
+
+**Why not an input, the C2 way.** Only `assets/dpmutate.js` sends
+`DP-Target`, and only on `POST`, `PUT`, `PATCH` and `DELETE`; dp-swap's
+own GET does not. The route cache stores only a GET. So on a GET the
+header is either absent or crafted, and keying on it buys no hit for a
+real client. The value is also a free-form element id: to key on it,
+the hook must bound it (a length cap, an alphabet), and each distinct
+value is still an entry a client can mint to fill the cache.
+`Variance::unkeyed` for every GET that sends it is safe, but it only
+turns a crafted header into a miss, and it leaves a handler free to draw
+a value that nothing legitimate sends.
+
+**Rejected.**
+
+- *Declare it as an input with a bounded value.* See above: no real hit
+  to gain, and a key space a client controls.
+- *Add `DP-Target` to `Vary` only.* The final `Vary` of every page would
+  name a header no hook declared as an input, and C2 stops the write:
+  safe, but no page behind `DpSwap` would cache any more.
+
 ## 3. Fragments
 
 ```rust

@@ -50,7 +50,8 @@ pub const PREFETCH: &str = include_str!("../assets/dpprefetch.js");
 pub const REQUEST: &str = "dp-request";
 /// How many layout layers the client already holds.
 pub const PARTIAL: &str = "dp-partial";
-/// The id of the element the client will swap, when it has one.
+/// The id of the element the client will swap, when it has one. Sent only
+/// with a mutating verb; [`DpSwap`] drops it from a GET or a HEAD.
 pub const TARGET: &str = "dp-target";
 
 /// The deepest `DP-Partial` a store of whole responses keys on. A deeper
@@ -67,7 +68,9 @@ pub struct DpRequest {
     /// How many layout layers to leave out, counted from the root. Zero
     /// sends the whole document.
     pub partial: u32,
-    /// The id of the element the client will swap, if it has one.
+    /// The id of the element the client will swap, if it has one. Always
+    /// `None` on a GET or a HEAD when [`DpSwap`] is installed: the cache
+    /// keys on neither (`docs/cache.md`, decision C3).
     pub target: Option<String>,
 }
 
@@ -404,6 +407,15 @@ impl RequestHook for Hook {
         request: &mut Request,
         state: &mut RequestState,
     ) -> Result<Flow, PluginError> {
+        // dp-swap sends `DP-Target` only with a mutating verb, and a store
+        // of whole responses keeps only a GET. On a GET or a HEAD the
+        // header is crafted, and is in neither the key nor `Vary`: a
+        // handler that drew it would let one client write the copy every
+        // other visitor gets. So it goes before the handler sees it
+        // (`docs/cache.md`, decision C3).
+        if matches!(*request.method(), http::Method::GET | http::Method::HEAD) {
+            request.headers_mut().remove(TARGET);
+        }
         let dp = DpRequest::from_headers(request.headers());
         let read = [
             http::HeaderName::from_static(REQUEST),

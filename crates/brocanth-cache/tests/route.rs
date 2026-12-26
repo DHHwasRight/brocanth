@@ -852,6 +852,55 @@ async fn a_dp_swap_partial_and_the_whole_page_are_two_entries() {
     assert_eq!(handler.runs(), 4);
 }
 
+/// A page that draws the `DP-Target` it was handed, as a handler that
+/// trusts `DpRequest::target` would.
+fn dp_target_page(state: &RequestState) -> Response {
+    let target = state
+        .get::<brocanth_middleware::DpRequest>()
+        .and_then(|dp| dp.target.clone())
+        .unwrap_or_default();
+    page(&format!("<section>target [{target}]</section>"))
+}
+
+/// `DP-Target` is in neither the key nor `Vary`. dp-swap sends it only on
+/// a mutating verb, which is never stored, so `DpSwap` drops it from a GET
+/// (`docs/cache.md`, decision C3): a crafted one cannot reach the copy
+/// that the next visitor gets.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_crafted_dp_target_on_a_get_cannot_poison_the_cache() {
+    use brocanth_middleware::DpSwap;
+
+    let map = Arc::new(Map::default());
+    let app = AppBuilder::new()
+        .plugin_hooking(DpSwap::new(()))
+        .plugin_hooking(RouteCache::new(
+            RouteCacheConfig::new(map.clone()).rule(RouteRule::prefix("/", MINUTE)),
+        ))
+        .build()
+        .expect("an application");
+    let handler = Handler::default();
+    let clean = "<section>target []</section>";
+
+    let crafted = [
+        ("dp-request", "true"),
+        ("dp-partial", "1"),
+        ("dp-target", "\"><script>alert(1)</script>"),
+    ];
+    let attacker = serve_reading(&app, with_headers("/", &crafted), &handler, dp_target_page).await;
+    assert_eq!(
+        attacker.body().buffered(),
+        Some(clean.as_bytes()),
+        "the handler saw the target of a GET"
+    );
+    stored(&map, 1).await;
+
+    // The next dp-swap visitor gets the clean copy.
+    let visitor = serve_reading(&app, with_headers("/", DP), &handler, |_| page("wrong")).await;
+    assert_eq!(status(&visitor), Some("hit"));
+    assert_eq!(visitor.body().buffered(), Some(clean.as_bytes()));
+    assert_eq!(handler.runs(), 1);
+}
+
 /// A localized page with no locale segment: the i18n hook chooses from
 /// `Accept-Language` and says `Vary` in `Identify`, after the copy. Two
 /// locales are two entries; two ways to ask for one locale share one.
