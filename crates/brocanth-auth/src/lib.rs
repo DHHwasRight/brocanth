@@ -112,6 +112,8 @@
 
 #[cfg(feature = "runtime")]
 pub mod accounts;
+#[cfg(feature = "runtime")]
+pub mod api_tokens;
 
 /// The **Accounts** tab in `brocanth-admin`.
 ///
@@ -213,6 +215,10 @@ pub use accounts::{Accounts, Authenticated, LoginRejection, RegistrationAccepted
 #[cfg(feature = "runtime")]
 pub use alerts::{LoginAlert, LoginAlerts};
 #[cfg(feature = "runtime")]
+pub use api_tokens::{
+    bearer_token, ApiTokenInfo, ApiTokenSecret, ApiTokens, Bearer, IssuedApiToken, NewApiToken,
+};
+#[cfg(feature = "runtime")]
 pub use clock::{Clock, SystemClock, TestClock, UnixTime};
 #[cfg(feature = "runtime")]
 pub use error::AuthError;
@@ -259,9 +265,9 @@ pub use session::{Privilege, SameSite, SessionConfig, SessionId, Sessions, SetCo
 pub use staff::{ensure_superuser, ResolvedStaff, Staff, SuperuserOutcome};
 #[cfg(feature = "runtime")]
 pub use storage::{
-    AccountDirectory, AuthStore, LockoutStore, MfaStore, NewAccount, NewProviderLink,
-    OtpChallengeRecord, OtpStore, Role, SessionRecord, SignInLocationStore, StaffStore, StoreError,
-    TokenRecord, TotpSecretRecord,
+    AccountDirectory, ApiTokenRecord, ApiTokenStore, AuthStore, LockoutStore, MfaStore, NewAccount,
+    NewProviderLink, OtpChallengeRecord, OtpStore, Role, SessionRecord, SignInLocationStore,
+    StaffStore, StoreError, TokenRecord, TotpSecretRecord,
 };
 #[cfg(feature = "runtime")]
 pub use tokens::{IssuedToken, TokenPurpose, Tokens};

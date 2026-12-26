@@ -58,6 +58,8 @@
 //!   login alerts are the child `auth-mfa`.
 //! * **No impersonation.** It is an operator tool and it needs an operator:
 //!   the module `impersonate`, which needs `superuser`.
+//! * **No API tokens.** A program's credential is the child `auth-api-tokens`,
+//!   which needs the screens: a token is made on a page.
 //!
 //! # Where the store lives
 //!
@@ -75,6 +77,7 @@ use brocanth_scaffold::{
     Category, Dep, Manifest, Module, PgPool, Project, Scaffold, SessionCookie, Setting, Slot,
 };
 
+mod api_tokens;
 mod impersonate;
 mod lockout;
 mod mfa;
@@ -83,6 +86,7 @@ mod otp;
 mod screens;
 mod staff;
 
+pub use api_tokens::ApiTokens;
 pub use impersonate::Impersonate;
 pub use lockout::AuthLockout;
 pub use mfa::AuthMfa;
@@ -106,6 +110,7 @@ impl Module for Auth {
         .tables(&[
             "brocanth_auth_account_roles",
             "brocanth_auth_accounts",
+            "brocanth_auth_api_tokens",
             "brocanth_auth_failed_logins",
             "brocanth_auth_otp_challenges",
             "brocanth_auth_provider_links",

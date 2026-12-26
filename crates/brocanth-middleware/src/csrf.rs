@@ -78,6 +78,19 @@
 //! The mark is read when this hook runs, in `Guard` on the way out. A hook
 //! in `Identify` that writes the token into the body runs after it, so it
 //! says `Cache-Control: private` itself.
+//!
+//! # A request with no cookie is not a forgery
+//!
+//! A forged request rides on a credential the browser attaches by itself:
+//! a cookie. A program that sends `Authorization: Bearer` attaches its
+//! credential itself, and a page on another site cannot make a browser
+//! send that header without the application's CORS consent. So a hook
+//! that authenticated a request by such a header, before this one, puts
+//! [`CsrfExempt`] on the request state, and this check lets the request
+//! through. It does so only when the request carries no `Cookie` header:
+//! the hook removes it, so no handler can act on a session the request
+//! did not prove. A marker on a request that still has a cookie is
+//! ignored.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -98,6 +111,17 @@ const TOKEN_BYTES: usize = 32;
 
 /// How long that is written in hex, which is the only form a token takes.
 const TOKEN_CHARS: usize = TOKEN_BYTES * 2;
+
+/// The request proved who sent it with a credential a browser does not
+/// attach on its own, such as `Authorization: Bearer`, and carries no
+/// cookie. See [the module](self).
+///
+/// A hook that runs before the check puts it on the request state, after it
+/// checked the credential and removed the `Cookie` header. The check lets
+/// such a request through without a token. With a `Cookie` header still on
+/// the request the marker counts for nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CsrfExempt;
 
 /// The token for this request.
 ///
@@ -552,6 +576,10 @@ impl RequestHook for Hook {
         if safe(request.method()) || self.exempt(request.uri().path()) {
             return Ok(Flow::Continue);
         }
+        let cookieless = !request.headers().contains_key(http::header::COOKIE);
+        if cookieless && state.get::<CsrfExempt>().is_some() {
+            return Ok(Flow::Continue);
+        }
         let Some(sent) = self.submitted(request) else {
             if is_multipart(request) {
                 // An upload reads its body once, as it arrives, so the
@@ -981,6 +1009,33 @@ mod tests {
             // render is the page that holds the form.
             assert!(ours(&minted(&state)), "{verb} got no token to render");
         }
+    }
+
+    #[test]
+    fn a_request_marked_exempt_and_without_a_cookie_needs_no_token() {
+        let mut request = request(
+            http::Method::POST,
+            "/api/posts",
+            &[("authorization", "Bearer abc")],
+            "",
+        );
+        let mut state = RequestState::new();
+        state.insert(CsrfExempt);
+        let flow = hook()
+            .before_dispatch(&mut request, &mut state)
+            .expect("the hook answers");
+        assert_eq!(status(&flow), None);
+    }
+
+    #[test]
+    fn the_exempt_marker_counts_for_nothing_beside_a_cookie() {
+        let mut request = form(Some(&token()), None);
+        let mut state = RequestState::new();
+        state.insert(CsrfExempt);
+        let flow = hook()
+            .before_dispatch(&mut request, &mut state)
+            .expect("the hook answers");
+        assert_eq!(status(&flow), Some(http::StatusCode::FORBIDDEN));
     }
 
     #[test]

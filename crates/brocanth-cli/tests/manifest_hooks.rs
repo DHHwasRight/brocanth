@@ -164,6 +164,26 @@ const PLUGINS: &[Row] = &[
         },
     },
     Row {
+        key: "auth-api-tokens",
+        ty: "crate::plugins::api_tokens::BearerTokens",
+        registered: || {
+            written(
+                &[
+                    "auth",
+                    "auth-screens",
+                    "rsx",
+                    "input",
+                    "middleware",
+                    "middleware-csrf",
+                    "mail",
+                    "flash",
+                    "auth-api-tokens",
+                ],
+                "src/plugins/api_tokens/mod.rs",
+            )
+        },
+    },
+    Row {
         key: "impersonate",
         ty: "crate::plugins::impersonate::Impersonate",
         registered: || {

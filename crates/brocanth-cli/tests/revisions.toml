@@ -9,6 +9,7 @@ admin-model = { revision = 1, fingerprint = "d8b6e7689e33133c" }
 analytics = { revision = 1, fingerprint = "0cfc2f18ada4fc11" }
 audit = { revision = 1, fingerprint = "fb4340faaf706e98" }
 auth = { revision = 1, fingerprint = "6cd1f4a5baeb9707" }
+auth-api-tokens = { revision = 1, fingerprint = "5396acdc280aff2a" }
 auth-lockout = { revision = 1, fingerprint = "8955123646c1b193" }
 auth-mfa = { revision = 2, fingerprint = "20f6a3e75fba976f" }
 auth-oauth = { revision = 1, fingerprint = "11350e80be80b6ca" }

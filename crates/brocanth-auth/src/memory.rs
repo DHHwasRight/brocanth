@@ -16,9 +16,9 @@ use crate::identity::{Account, AccountId, EmailAddress, ProviderLink};
 use crate::otp::OtpChallengeId;
 use crate::session::SessionId;
 use crate::storage::{
-    AccountDirectory, AuthStore, LockoutStore, MfaStore, NewAccount, NewProviderLink,
-    OtpChallengeRecord, OtpStore, Role, SessionRecord, SignInLocationStore, StaffStore, StoreError,
-    TokenRecord, TotpSecretRecord,
+    AccountDirectory, ApiTokenRecord, ApiTokenStore, AuthStore, LockoutStore, MfaStore, NewAccount,
+    NewProviderLink, OtpChallengeRecord, OtpStore, Role, SessionRecord, SignInLocationStore,
+    StaffStore, StoreError, TokenRecord, TotpSecretRecord,
 };
 use crate::tokens::TokenPurpose;
 
@@ -39,6 +39,7 @@ struct State {
     failed_logins: HashMap<AccountId, FailedLogins>,
     /// Wrong second-factor codes: the count and when its window began.
     second_factor_failures: HashMap<AccountId, (u32, UnixTime)>,
+    api_tokens: HashMap<String, ApiTokenRecord>,
 }
 
 /// One account's row for [`LockoutStore`].
@@ -790,6 +791,69 @@ impl LockoutStore for MemoryStore {
             .expect("memory store lock")
             .failed_logins
             .remove(account);
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl ApiTokenStore for MemoryStore {
+    async fn create_api_token(&self, token: ApiTokenRecord) -> Result<(), StoreError> {
+        let mut state = self.state.lock().expect("memory store lock");
+        if state.api_tokens.contains_key(&token.id) {
+            return Err(StoreError::backend(format!(
+                "an API token with the id {} exists",
+                token.id
+            )));
+        }
+        state.api_tokens.insert(token.id.clone(), token);
+        Ok(())
+    }
+
+    async fn api_token(&self, id: &str) -> Result<Option<ApiTokenRecord>, StoreError> {
+        Ok(self
+            .state
+            .lock()
+            .expect("memory store lock")
+            .api_tokens
+            .get(id)
+            .cloned())
+    }
+
+    async fn api_tokens_of(&self, account: &AccountId) -> Result<Vec<ApiTokenRecord>, StoreError> {
+        let state = self.state.lock().expect("memory store lock");
+        let mut tokens: Vec<ApiTokenRecord> = state
+            .api_tokens
+            .values()
+            .filter(|t| &t.account == account)
+            .cloned()
+            .collect();
+        tokens.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(a.id.cmp(&b.id)));
+        Ok(tokens)
+    }
+
+    async fn revoke_api_token(
+        &self,
+        account: &AccountId,
+        id: &str,
+        at: UnixTime,
+    ) -> Result<bool, StoreError> {
+        let mut state = self.state.lock().expect("memory store lock");
+        match state.api_tokens.get_mut(id) {
+            Some(token) if &token.account == account && token.revoked_at.is_none() => {
+                token.revoked_at = Some(at);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    async fn touch_api_token(&self, id: &str, at: UnixTime) -> Result<(), StoreError> {
+        let mut state = self.state.lock().expect("memory store lock");
+        if let Some(token) = state.api_tokens.get_mut(id) {
+            if token.last_used_at.is_none_or(|last| last < at) {
+                token.last_used_at = Some(at);
+            }
+        }
         Ok(())
     }
 }

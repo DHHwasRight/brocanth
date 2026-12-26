@@ -6,7 +6,8 @@
 //! project and run its tests too with `BROCANTH_BUILD=1`.
 
 use brocanth_auth::scaffold::{
-    Auth, AuthLockout, AuthMfa, AuthOauth, AuthOtp, AuthScreens, Impersonate, Roles, Superuser,
+    ApiTokens, Auth, AuthLockout, AuthMfa, AuthOauth, AuthOtp, AuthScreens, Impersonate, Roles,
+    Superuser,
 };
 use brocanth_scaffold::testing;
 use brocanth_scaffold::Module;
@@ -21,6 +22,7 @@ const MODULES: &[&'static dyn Module] = &[
     &AuthOtp,
     &AuthMfa,
     &Impersonate,
+    &ApiTokens,
 ];
 
 /// What `auth-screens` needs, and the config file.
@@ -377,5 +379,42 @@ fn staff_act_as_a_customer_with_a_banner() {
     assert_eq!(
         markup.matches("<form method=\"post\"").count(),
         markup.matches("{! csrf}").count()
+    );
+}
+
+/// Personal API tokens: the page under /account/tokens, the bearer hook,
+/// the example route, and a test that walks them in memory.
+#[test]
+fn programs_send_a_bearer_token_made_on_a_page() {
+    let mut picks = SCREENS.to_vec();
+    picks.push("auth-api-tokens");
+    let files = shape("auth-api-tokens", &picks);
+    let plugins = file(&files, "src/plugins/mod.rs");
+    assert!(plugins.contains("crate::plugins::api_tokens::BearerTokens"));
+    let plugin = file(&files, "src/plugins/api_tokens/mod.rs");
+    assert!(plugin.contains("pub const PREFIX: &str = \"my_blog\";"));
+    assert!(plugin.contains("mod tests"));
+    assert!(plugin.contains("fn a_bearer_request_needs_no_csrf_token_and_carries_no_session"));
+    let markup = file(&files, "src/pages/account/tokens/screens.rsx");
+    assert_eq!(
+        markup.matches("<form method=\"post\"").count(),
+        markup.matches("{! csrf}").count()
+    );
+    assert!(file(&files, "config/development.toml").contains("[api_tokens]"));
+
+    // With the project's pool the tokens are rows, and the walk-through,
+    // which wants the memory store, is left out.
+    let mut pooled = picks.clone();
+    pooled.push("db");
+    let files = brocanth_cli::testing::generate("my-blog", &pooled, MODULES)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert!(!file(&files, "src/plugins/api_tokens/mod.rs").contains("mod tests"));
+
+    // Without the screens there is no page to make a token on.
+    let refused =
+        brocanth_cli::testing::generate("my-blog", &["config", "auth", "auth-api-tokens"], MODULES);
+    assert!(
+        refused.is_err(),
+        "auth-api-tokens was written without auth-screens"
     );
 }

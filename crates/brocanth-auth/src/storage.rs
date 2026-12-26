@@ -12,7 +12,7 @@
 //! nothing above them. The `conformance` feature holds the suite that every
 //! implementation must pass.
 //!
-//! # Why there are five traits and not one
+//! # Why there are several traits and not one
 //!
 //! [`AuthStore`] is what every application needs. The rest are not:
 //!
@@ -23,6 +23,8 @@
 //!   operator looking at a backoffice.
 //! * [`StaffStore`] — superusers, roles and the permissions a role grants,
 //!   for the people who operate the application.
+//! * [`LockoutStore`] — failed sign-ins per account.
+//! * [`ApiTokenStore`] — personal API tokens, as digests.
 //!
 //! §8 of the plan says a capability that was not asked for must be *absent*,
 //! not merely switched off, and a trait is where that rule lands for storage: a
@@ -689,6 +691,67 @@ pub trait LockoutStore: AuthStore {
 
     /// Forgets the failures and the lock of the account.
     async fn clear_failed_logins(&self, account: &AccountId) -> Result<(), StoreError>;
+}
+
+/// One personal API token, as the store keeps it: a digest, never the token.
+///
+/// See [`crate::api_tokens`]. The id is the lookup key and is not a secret:
+/// the list page shows it and a log line may carry it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiTokenRecord {
+    /// The short id inside the token: 16 lowercase hex digits.
+    pub id: String,
+    /// Whose token it is.
+    pub account: AccountId,
+    /// The name its owner gave it, to tell two tokens apart.
+    pub name: String,
+    /// What it may do, sorted and without duplicates.
+    pub scopes: Vec<String>,
+    /// SHA-256 of the whole token.
+    pub digest: [u8; 32],
+    /// When it was made.
+    pub created_at: UnixTime,
+    /// When it last authenticated a request, to within
+    /// [`TOUCH_EVERY`](crate::api_tokens::TOUCH_EVERY) seconds.
+    pub last_used_at: Option<UnixTime>,
+    /// When it stops working, or `None` for never.
+    pub expires_at: Option<UnixTime>,
+    /// When its owner revoked it, or `None`.
+    pub revoked_at: Option<UnixTime>,
+}
+
+/// Personal API tokens, for [`crate::api_tokens`].
+///
+/// A revoked or expired token keeps its row, so its owner still sees it in
+/// the list, marked. Nothing here deletes a token.
+#[async_trait]
+pub trait ApiTokenStore: AuthStore {
+    /// Stores a new token.
+    ///
+    /// # Errors
+    /// [`StoreError::Backend`] when a token with that id exists.
+    async fn create_api_token(&self, token: ApiTokenRecord) -> Result<(), StoreError>;
+
+    /// The token with this id, or `None`.
+    async fn api_token(&self, id: &str) -> Result<Option<ApiTokenRecord>, StoreError>;
+
+    /// Every token of the account, revoked and expired ones too: the newest
+    /// first, and by id between two of the same second.
+    async fn api_tokens_of(&self, account: &AccountId) -> Result<Vec<ApiTokenRecord>, StoreError>;
+
+    /// Marks the token revoked at `at`, when it belongs to `account` and is
+    /// not revoked yet. Answers whether it did, so a second revoke and
+    /// somebody else's token both answer `false`.
+    async fn revoke_api_token(
+        &self,
+        account: &AccountId,
+        id: &str,
+        at: UnixTime,
+    ) -> Result<bool, StoreError>;
+
+    /// Sets the token's last use to `at`, unless it holds a later time. A
+    /// slow request that ends after a fast one does not move it back.
+    async fn touch_api_token(&self, id: &str, at: UnixTime) -> Result<(), StoreError>;
 }
 
 impl From<StoreError> for crate::error::AuthError {

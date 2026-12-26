@@ -50,6 +50,7 @@ brocanth add auth-lockout   # an account locks for minutes after wrong passwords
 brocanth add auth-otp       # sign in with a code mailed to the address
 brocanth add auth-mfa       # who must use a second factor, recovery codes, login alerts
 brocanth add impersonate    # staff act as a customer, with a banner (needs superuser)
+brocanth add auth-api-tokens # personal API tokens, sent as Authorization: Bearer
 ```
 
 `auth-screens` needs `rsx`, `input`, `middleware-csrf`, `mail` and

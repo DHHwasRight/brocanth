@@ -67,6 +67,7 @@ use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
 
 use crate::accounts::Accounts;
 use crate::alerts::LoginAlerts;
+use crate::api_tokens::ApiTokens;
 use crate::clock::Clock;
 use crate::error::AuthError;
 use crate::http_client::HttpClient;
@@ -80,7 +81,7 @@ use crate::providers::Provider;
 use crate::secret_key::SecretKey;
 use crate::session::{SessionConfig, Sessions, SigningKey};
 use crate::storage::AuthStore;
-use crate::storage::{LockoutStore, MfaStore, OtpStore, SignInLocationStore};
+use crate::storage::{ApiTokenStore, LockoutStore, MfaStore, OtpStore, SignInLocationStore};
 
 /// One provider, configured for this application.
 #[derive(Clone, Debug)]
@@ -172,6 +173,25 @@ impl<S: LockoutStore, H: HttpClient, C: Clock> Auth<S, H, C> {
     /// state of its own, so build one per request.
     pub fn lockout(&self, policy: LockoutPolicy) -> Lockout<S, C> {
         Lockout::new(self.0.store.clone(), self.0.clock.clone(), policy)
+    }
+}
+
+impl<S: ApiTokenStore, H: HttpClient, C: Clock> Auth<S, H, C> {
+    /// Personal API tokens over the same store and clock: tokens that start
+    /// with `<prefix>_pat_` and may hold the `scopes`.
+    ///
+    /// Not a field, for the reason [`Auth::mfa`] is not one. It holds no
+    /// state of its own, so build one per request.
+    ///
+    /// # Errors
+    /// [`AuthError::Misconfigured`] for a prefix or a scope
+    /// [`ApiTokens::new`] refuses.
+    pub fn api_tokens<'a>(
+        &self,
+        prefix: &str,
+        scopes: impl IntoIterator<Item = &'a str>,
+    ) -> Result<ApiTokens<S, C>, AuthError> {
+        ApiTokens::new(self.0.store.clone(), self.0.clock.clone(), prefix, scopes)
     }
 }
 

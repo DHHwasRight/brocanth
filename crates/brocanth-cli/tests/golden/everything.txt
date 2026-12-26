@@ -30,6 +30,7 @@ brocanth-audit = { git = "https://github.com/DHHwasRight/brocanth.git", features
 brocanth-mail = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["smtp", "serde", "postgres"] }  # the `Outbox` in src/plugins/mail, and SMTP with rustls
 brocanth-auth = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["reqwest-client", "policy", "postgres", "admin"] }  # the provider requests: a token exchange and a profile read
 qrcode = { version = "0.14", features = ["svg"], default-features = false }  # the QR code of a new TOTP key, as SVG; no image crate
+http = { version = "1" }  # the 401 and the 429 the bearer hook answers
 brocanth-policy = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["macro"] }
 brocanth-rls = { git = "https://github.com/DHHwasRight/brocanth.git" }  # roles, grants and policies in Rust, diffed into migrations
 brocanth-storage = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["postgres", "routes", "variants", "avif"] }
@@ -1974,8 +1975,11 @@ mod tests {
             "/account/signin".to_string(),
             "/account/signout".to_string(),
             "/account/signup".to_string(),
+            "/account/tokens".to_string(),
+            "/account/tokens/revoke".to_string(),
             "/account/totp".to_string(),
             "/account/verify/{token}".to_string(),
+            "/api/token".to_string(),
             "/feed.xml".to_string(),
             "/impersonate".to_string(),
             "/impersonate/stop".to_string(),
@@ -2112,6 +2116,7 @@ pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
 //! is yours.
 
 pub mod admin;
+pub mod api_tokens;
 pub mod audit;
 pub mod auth;
 pub mod auth_lockout;
@@ -2698,6 +2703,11 @@ macro_rules! register {
             "src/modules/impersonate.rs",
             crate::modules::impersonate::MODULE.hooks.off(),
         );
+        let builder = builder.plugin_hooking(
+            <crate::plugins::api_tokens::BearerTokens as brocanth::plugin_api::Plugin>::new(
+                crate::plugins::api_tokens_settings(&layers)?,
+            ),
+        );
         let builder = builder.plugin(
             <crate::plugins::image::Images as brocanth::plugin_api::Plugin>::new(
                 crate::plugins::image_settings(&layers)?,
@@ -2768,7 +2778,8 @@ type WithStorageRoutes = After<crate::plugins::storage_routes::StorageRoutes, Wi
 type WithAuthOtp = After<crate::plugins::auth_otp::AuthOtp, WithStorageRoutes>;
 type WithAuthMfa = After<crate::plugins::auth_mfa::AuthMfa, WithAuthOtp>;
 type WithImpersonate = After<crate::plugins::impersonate::Impersonate, WithAuthMfa>;
-type WithImage = After<crate::plugins::image::Images, WithImpersonate>;
+type WithAuthApiTokens = After<crate::plugins::api_tokens::BearerTokens, WithImpersonate>;
+type WithImage = After<crate::plugins::image::Images, WithAuthApiTokens>;
 pub type Installed = WithImage;
 
 type HookedCsrf = Both<<brocanth_middleware::Csrf as HookSource>::Families, NoHooks>;
@@ -2801,6 +2812,8 @@ type HookedAuthMfa =
     Both<<crate::plugins::auth_mfa::AuthMfa as HookSource>::Families, HookedStorageRoutes>;
 type HookedImpersonate =
     Both<<crate::plugins::impersonate::Impersonate as HookSource>::Families, HookedAuthMfa>;
+type HookedBearerTokens =
+    Both<<crate::plugins::api_tokens::BearerTokens as HookSource>::Families, HookedImpersonate>;
 
 /// Which hook families this binary installed, as a type.
 ///
@@ -2808,7 +2821,7 @@ type HookedImpersonate =
 /// which is exactly the record `register!` builds. A hook family nobody
 /// installed costs nothing, and this type is how the compiler knows: every
 /// hook entry point opens with a constant `if` on this record.
-pub type Hooks = HookedImpersonate;
+pub type Hooks = HookedBearerTokens;
 /// What this binary puts on the context, said once at startup.
 ///
 /// The lines are a demonstration and they are load-bearing: the installed
@@ -5347,6 +5360,26 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "api_tokens.max_failures",
+        help: "Bad tokens one address may send in a window, 1 to 10000.",
+        flag: true,
+        file: "src/modules/auth_api_tokens.rs",
+        flags: crate::modules::auth_api_tokens::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
+        path: "api_tokens.window_secs",
+        help: "The window those bad tokens count in, in seconds, 1 to 86400.",
+        flag: true,
+        file: "src/modules/auth_api_tokens.rs",
+        flags: crate::modules::auth_api_tokens::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
         path: "image.max_renders",
         help: "Renders at once; each may hold 256 MiB while it decodes.",
         flag: true,
@@ -5564,6 +5597,9 @@ fn renames() -> Vec<(&'static str, Flag)> {
     for (key, flag) in crate::modules::superuser::MODULE.rename {
         renames.push((key.path(), *flag));
     }
+    for (key, flag) in crate::modules::auth_api_tokens::MODULE.rename {
+        renames.push((key.path(), *flag));
+    }
     for (key, flag) in crate::modules::storage::MODULE.rename {
         renames.push((key.path(), *flag));
     }
@@ -5702,6 +5738,9 @@ fn code() -> Vec<(&'static str, &'static str, &'static str)> {
     }
     for (key, value) in crate::modules::superuser::MODULE.set {
         code.push((key.path(), *value, "src/modules/superuser.rs"));
+    }
+    for (key, value) in crate::modules::auth_api_tokens::MODULE.set {
+        code.push((key.path(), *value, "src/modules/auth_api_tokens.rs"));
     }
     for (key, value) in crate::modules::storage::MODULE.set {
         code.push((key.path(), *value, "src/modules/storage.rs"));
@@ -6069,6 +6108,7 @@ fn defaults() -> Vec<(&'static str, String)> {
     let storage_routes = crate::plugins::storage_routes::Settings::default();
     let auth_otp = crate::plugins::auth_otp::Settings::default();
     let auth_mfa = crate::plugins::auth_mfa::Settings::default();
+    let api_tokens = crate::plugins::api_tokens::Settings::default();
     let image = crate::plugins::image::Settings::default();
     let server = crate::plugins::ServerSettings::default();
     vec![
@@ -6598,6 +6638,14 @@ fn defaults() -> Vec<(&'static str, String)> {
         ),
         ("auth_mfa.require", format!("{:?}", auth_mfa.require)),
         ("auth_mfa.alerts", format!("{:?}", auth_mfa.alerts)),
+        (
+            "api_tokens.max_failures",
+            format!("{:?}", api_tokens.max_failures),
+        ),
+        (
+            "api_tokens.window_secs",
+            format!("{:?}", api_tokens.window_secs),
+        ),
         ("image.max_renders", format!("{:?}", image.max_renders)),
         ("image.render_wait", format!("{:?}", image.render_wait)),
         ("image.deadline", format!("{:?}", image.deadline)),
@@ -6862,6 +6910,13 @@ pub fn auth_mfa_settings(layers: &Layers) -> Result<crate::plugins::auth_mfa::Se
     layers.section("auth_mfa").map_err(|e| e.to_string())
 }
 
+/// `[api_tokens]`, from every settings layer.
+pub fn api_tokens_settings(
+    layers: &Layers,
+) -> Result<crate::plugins::api_tokens::Settings, String> {
+    layers.section("api_tokens").map_err(|e| e.to_string())
+}
+
 /// `[image]`, from every settings layer.
 pub fn image_settings(layers: &Layers) -> Result<crate::plugins::image::Settings, String> {
     layers.section("image").map_err(|e| e.to_string())
@@ -7088,7 +7143,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 87094aebf9099757
+// brocanth-digest: 1d98ebead309a3ae
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -8247,6 +8302,49 @@ pub mod impersonate {
         pub const DEFAULT: Self = Self {
             hooks: Hooks::DEFAULT,
             integrate: Integrate::DEFAULT,
+        };
+    }
+}
+
+/// The shape of src/modules/auth_api_tokens.rs.
+pub mod auth_api_tokens {
+    pub use super::{Flag, Flags};
+
+    /// A setting of `[api_tokens]` that has a flag. A secret has two pointer
+    /// flags and no variant here: it cannot be renamed or set in code.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Key {
+        MaxFailures,
+        WindowSecs,
+    }
+
+    impl Key {
+        /// The setting, as `config/<env>.toml` and the flag spell it.
+        pub const fn path(self) -> &'static str {
+            match self {
+                Key::MaxFailures => "api_tokens.max_failures",
+                Key::WindowSecs => "api_tokens.window_secs",
+            }
+        }
+    }
+
+    /// What src/modules/auth_api_tokens.rs holds.
+    pub struct Module {
+        /// Whether the settings of this module have flags.
+        pub flags: Flags,
+        /// Flags under another name, or no flag.
+        pub rename: &'static [(Key, Flag)],
+        /// Values in code, as a flag spells them: over the default, under the
+        /// config file, the environment and the flags.
+        pub set: &'static [(Key, &'static str)],
+    }
+
+    impl Module {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self {
+            flags: Flags::Project,
+            rename: &[],
+            set: &[],
         };
     }
 }
@@ -10293,7 +10391,7 @@ pub mod ci_security {
     }
 }
 
-// brocanth-digest: ec0591b71bf82a91
+// brocanth-digest: f995e59ef36b3754
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -10317,6 +10415,7 @@ pub mod admin_model;
 pub mod analytics;
 pub mod audit;
 pub mod auth;
+pub mod auth_api_tokens;
 pub mod auth_lockout;
 pub mod auth_mfa;
 pub mod auth_oauth;
@@ -10430,6 +10529,7 @@ pub const ALL: &[&str] = &[
     "superuser",
     "roles",
     "impersonate",
+    "auth-api-tokens",
     "policy",
     "rls",
     "storage",
@@ -10495,7 +10595,7 @@ pub const ALL: &[&str] = &[
     "ci-security",
 ];
 
-// brocanth-digest: d3b0a1e683ac3f6e
+// brocanth-digest: c98a1a4556ba66c6
 ===== src/modules/brocanth.rs =====
 //! The framework itself: `[server]`.
 //!
@@ -11290,6 +11390,46 @@ pub const MODULE: Module = Module {
         admin: true,
         ..Integrate::DEFAULT
     },
+
+    ..Module::DEFAULT
+};
+===== src/modules/auth_api_tokens.rs =====
+//! `auth-api-tokens`: personal API tokens: made at /account/tokens, shown once,
+//! kept as a digest, sent as Authorization: Bearer.
+//!
+//! Written once by `brocanth`. This file is yours: no command rewrites it.
+//! A change here takes effect on the next `cargo build`.
+//!
+//! A value that differs per deployment is a setting, not a choice: [api_tokens]
+//! in the config file, an environment variable, or a flag.
+//!
+//! No field turns this hook off, because the module needs it:
+//! - `api_tokens.bearer`: read `Authorization: Bearer`: 401 for a bad token,
+//!   429 after too many, the account and its scopes on the request for a good
+//!   one.
+
+// `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
+#[allow(unused_imports)]
+use crate::plugins::shape::auth_api_tokens::{Flag, Flags, Key, Module};
+
+// Every field is written out so you can read the choices. The last line
+// gives a default to a field that a later version of the module adds.
+#[allow(clippy::needless_update)]
+pub const MODULE: Module = Module {
+    // The command-line flags of [api_tokens]: on, beside a config file too.
+    // `Flags::Off` turns them off; the variables still work.
+    flags: Flags::Project,
+
+    // Another name for a flag, or no flag. The variable and the config key
+    // keep the declared name. Examples:
+    //   (Key::MaxFailures, Flag::As("max-failures")),
+    //   (Key::MaxFailures, Flag::Hidden),
+    rename: &[],
+
+    // A value in code, spelled as a flag spells it: over the default,
+    // under the config file, the environment and the flags. Example:
+    //   (Key::MaxFailures, "value"),
+    set: &[],
 
     ..Module::DEFAULT
 };
@@ -13684,6 +13824,15 @@ max_attempts = 5
 require = "enrolled"
 # Mail the owner when a sign-in comes from a new network.
 alerts = true
+
+[api_tokens]
+# Bad tokens one address may send in a window, 1 to 10000.
+# Past it, every bearer request from that address answers 429 until
+# the window ends. Behind a proxy, add `middleware` with trusted proxy
+# headers, or every client shares the proxy's address.
+max_failures = 20
+# The window those bad tokens count in, in seconds, 1 to 86400.
+window_secs = 60
 
 [image]
 # Renders at once; each may hold 256 MiB while it decodes.
@@ -16753,6 +16902,225 @@ fn again(ctx: &mut Ctx, email: &str, error: &str, status: u16) -> Result<Respons
     page.status = status;
     Ok(page)
 }
+===== src/pages/account/tokens/index.rs =====
+//! `/account/tokens` -- personal API tokens: the list, a form for a new
+//! one, and a new token, shown once.
+//!
+//! A new token wants a session that typed its password in the last few
+//! minutes (`/account/elevate`): a token outlives every session, so a
+//! stolen cookie must not mint one. The answer that shows the token is the
+//! answer to the form: no redirect, no flash, `Cache-Control: no-store`.
+
+use brocanth_auth::{AccountHolder, AccountId, AuthError, NewApiToken};
+use brocanth_middleware::Level;
+
+use crate::pages::{html, views, Ctx, Error, Response};
+use crate::plugins::api_tokens::{self as tokens, SCOPES};
+use crate::plugins::auth::Services;
+use crate::plugins::auth_screens::{self as screens, csrf_field, see_other};
+
+#[derive(zod::Entry)]
+pub struct NewToken {
+    #[check(zod::Text::new().min(1).max(100))]
+    name: String,
+    scope: Vec<String>,
+    #[text(max = 8)]
+    expires: Option<String>,
+}
+
+const UNFIT: &str = "Give the token a name, at least one scope and a life.";
+
+pub async fn handle(ctx: &mut Ctx) -> Result<Response, Error> {
+    let auth = screens::services(ctx)?;
+    let Some(session) = screens::signed_in(ctx, &auth).await else {
+        screens::flash(ctx, Level::Info, "Sign in first.");
+        return Ok(see_other("/account/signin"));
+    };
+    page(ctx, &auth, &session.account, "", "", 200).await
+}
+
+pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
+    let auth = screens::services(ctx)?;
+    let Some(session) = screens::signed_in(ctx, &auth).await else {
+        screens::flash(ctx, Level::Info, "Sign in first.");
+        return Ok(see_other("/account/signin"));
+    };
+    let Ok(holder) = AccountHolder::of(&session) else {
+        return Err(Error::new(
+            403,
+            "an impersonated session cannot make an API token\n\
+             help: stop acting as this account first",
+        ));
+    };
+    let Some(form) = screens::form::<NewToken>(ctx)? else {
+        return page(ctx, &auth, &session.account, "", UNFIT, 422).await;
+    };
+    let known = |scope: &String| SCOPES.iter().any(|(name, _)| name == scope);
+    let expires_in = match form.expires.as_deref() {
+        None | Some("never") => Some(None),
+        Some("30") => Some(Some(30 * 86_400)),
+        Some("90") => Some(Some(90 * 86_400)),
+        Some("365") => Some(Some(365 * 86_400)),
+        Some(_) => None,
+    };
+    let (Some(expires_in), false, true) = (
+        expires_in,
+        form.name.trim().is_empty(),
+        !form.scope.is_empty() && form.scope.iter().all(known),
+    ) else {
+        return page(ctx, &auth, &session.account, "", UNFIT, 422).await;
+    };
+    let new = NewApiToken {
+        name: form.name,
+        scopes: form.scope,
+        expires_in,
+    };
+    match tokens::tokens(&auth)?.issue(&holder, new).await {
+        Ok(issued) => {
+            let shown = page(ctx, &auth, &session.account, issued.token.as_str(), "", 200).await?;
+            Ok(shown.set_header("cache-control", "no-store"))
+        }
+        Err(AuthError::ElevationRequired) => Ok(see_other("/account/elevate?then=/account/tokens")),
+        Err(other) => Err(other.into()),
+    }
+}
+
+async fn page(
+    ctx: &mut Ctx,
+    auth: &Services,
+    account: &AccountId,
+    token: &str,
+    error: &str,
+    status: u16,
+) -> Result<Response, Error> {
+    let rows = tokens::rows(auth, account).await?;
+    let csrf = csrf_field(ctx);
+    let mut page = html!(
+        ctx,
+        views::account::tokens::screens::Tokens {
+            csrf: &csrf,
+            token,
+            error,
+            rows: &rows,
+            scopes: SCOPES
+        }
+    )?;
+    page.status = status;
+    Ok(page)
+}
+===== src/pages/account/tokens/revoke.rs =====
+//! `/account/tokens/revoke` -- a token stops working, now.
+
+use brocanth_middleware::Level;
+
+use crate::pages::{Ctx, Error, Response};
+use crate::plugins::api_tokens as tokens;
+use crate::plugins::auth_screens::{self as screens, see_other};
+
+#[derive(zod::Entry)]
+pub struct Revoke {
+    #[check(zod::Text::new().min(1).max(32))]
+    id: String,
+}
+
+pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
+    let auth = screens::services(ctx)?;
+    let Some(session) = screens::signed_in(ctx, &auth).await else {
+        screens::flash(ctx, Level::Info, "Sign in first.");
+        return Ok(see_other("/account/signin"));
+    };
+    let revoked = match screens::form::<Revoke>(ctx)? {
+        Some(form) => {
+            tokens::tokens(&auth)?
+                .revoke(&session.account, &form.id)
+                .await?
+        }
+        None => false,
+    };
+    if revoked {
+        screens::flash(
+            ctx,
+            Level::Success,
+            "The token is revoked. A program that sends it gets 401 from now on.",
+        );
+    } else {
+        screens::flash(ctx, Level::Info, "That token was revoked already.");
+    }
+    Ok(see_other("/account/tokens"))
+}
+===== src/pages/account/tokens/screens.rsx =====
+// The markup of the token page. `csrf` is the hidden input the CSRF hook
+// minted for this request, already HTML, so it goes in with `{! }`.
+
+use crate::plugins::api_tokens::Row;
+
+fn Problem(text: &str) -> Element {
+    if !text.is_empty() {
+        <p role="alert">{text}</p>
+    }
+}
+
+pub fn Tokens(csrf: &str, token: &str, error: &str, rows: &[Row], scopes: &[(&str, &str)]) -> Element {
+    <section>
+        <h1>API tokens</h1>
+        if !token.is_empty() {
+            <p role="status">Your new token. Copy it now: this page will not show it again.</p>
+            <p><code>{token}</code></p>
+        }
+        <Problem text={error} />
+        <p>A program sends a token as <code>Authorization: Bearer</code>. It acts as you, and only with the scopes it holds.</p>
+        if rows.is_empty() {
+            <p>No token yet.</p>
+        } else {
+            <table>
+                <thead>
+                    <tr><th>Name</th><th>Id</th><th>Scopes</th><th>Made</th><th>Last used</th><th>State</th><th></th></tr>
+                </thead>
+                <tbody>
+                    for row in rows {
+                        <tr>
+                            <td>{&row.name}</td>
+                            <td><code>{&row.id}</code></td>
+                            <td>{&row.scopes}</td>
+                            <td>{&row.created}</td>
+                            <td>{&row.used}</td>
+                            <td>{&row.state}</td>
+                            <td>
+                                if row.active {
+                                    <form method="post" action="/account/tokens/revoke">
+                                        {! csrf}
+                                        <input type="hidden" name="id" value={&row.id}>
+                                        <button>Revoke</button>
+                                    </form>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+        <h2>A new token</h2>
+        <form method="post" action="/account/tokens">
+            {! csrf}
+            <label>Name <input name="name" maxlength="100" required></label>
+            <fieldset>
+                <legend>Scopes</legend>
+                for (name, what) in scopes {
+                    <label><input type="checkbox" name="scope" value={name}> <code>{name}</code>: {what}</label>
+                }
+            </fieldset>
+            <label>Works for
+                <select name="expires">
+                    <option value="30">30 days</option>
+                    <option value="90" selected>90 days</option>
+                    <option value="365">a year</option>
+                    <option value="never">until I revoke it</option>
+                </select>
+            </label>
+            <button>Make the token</button>
+        </form>
+    </section>
+}
 ===== src/pages/account/totp.rs =====
 //! `/account/totp` -- turn on two-step sign-in with an authenticator app.
 //!
@@ -16911,6 +17279,43 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
         Err(other) => return Err(other.into()),
     }
     Ok(see_other("/account/signin"))
+}
+===== src/pages/api/token.rs =====
+//! `/api/token` -- the token of this request: a route a program reaches
+//! with `Authorization: Bearer`, to copy for routes of your own.
+//!
+//! GET wants the `read` scope and answers the account and the scopes as
+//! JSON. DELETE revokes the token that sent it, whatever its scopes: a
+//! program that finds its token leaked can end it. Neither reads the
+//! session: a bearer request carries none.
+
+use crate::pages::{Ctx, Error, Response};
+use crate::plugins::api_tokens as tokens;
+use crate::plugins::auth_screens as screens;
+
+pub fn handle(ctx: &mut Ctx) -> Result<Response, Error> {
+    let bearer = tokens::require(ctx, "read")?;
+    // Ids and scope names hold no character JSON escapes, so `{:?}` quotes
+    // them as JSON does.
+    let scopes: Vec<String> = bearer.scopes().map(|s| format!("{s:?}")).collect();
+    let body = format!(
+        "{{\"account\":{:?},\"token\":{:?},\"scopes\":[{}]}}\n",
+        bearer.account().as_str(),
+        bearer.token_id(),
+        scopes.join(",")
+    );
+    Ok(Response::ok(body)
+        .with_header("content-type", "application/json")
+        .with_header("cache-control", "no-store"))
+}
+
+pub async fn handle_delete(ctx: &mut Ctx) -> Result<Response, Error> {
+    let bearer = tokens::bearer(ctx).ok_or_else(tokens::unauthenticated)?;
+    let auth = screens::services(ctx)?;
+    tokens::tokens(&auth)?
+        .revoke(bearer.account(), bearer.token_id())
+        .await?;
+    Ok(Response::empty(204))
 }
 ===== src/pages/error.rsx =====
 // The page for every failure but a 404: a page that returned an error, a
@@ -18810,6 +19215,365 @@ mod tests {
 brocanth_admin_model::admin_source! {
     /// Every model this admin shows, over the ORM's connection.
     pub struct Models;
+}
+===== src/plugins/api_tokens/mod.rs =====
+//! Personal API tokens: the `bearer` hook that reads
+//! `Authorization: Bearer`, the scopes a token may hold, and what a handler
+//! calls to ask for one.
+//!
+//! The pages are `src/pages/account/tokens/`; `src/pages/api/token.rs` is
+//! a route a token reaches. Keep three rules when you change them:
+//!
+//! 1. Show a new token once, in the answer to the form. Never put it in a
+//!    link, a log line, a flash message or a mail.
+//! 2. Decide what the account may do as for a session, then narrow it with
+//!    [`require`] or `Bearer::gate`. A scope never adds to the account.
+//! 3. A bearer request carries no cookie: the hook removes it. A route a
+//!    token reaches reads [`bearer`], never the session.
+
+use std::net::IpAddr;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
+use brocanth::plugin_body::Body;
+use brocanth::plugin_context::NoContext;
+use brocanth::plugin_hooks::{
+    AsyncRequestHook, Flow, HookRegistrar, HookSource, OnAsyncRequest, Request, RequestState,
+    Response,
+};
+use brocanth::plugin_order::{Order, Phase};
+use brocanth::plugin_routes::BoxFuture;
+use brocanth_auth::{AccountId, ApiTokenInfo, AuthError, Bearer};
+use brocanth_middleware::rate_limit::MemoryStore as Counter;
+
+use crate::pages::{Ctx, Error};
+use crate::plugins::auth::{Clock, Services, Store};
+
+/// The start of every token, before `_pat_`: a secret scanner finds a
+/// leaked token by it. Changing it ends every token made before.
+pub const PREFIX: &str = "my_blog";
+
+/// The scopes a token may hold, and what each lets a program do. The page
+/// offers them in this order. A scope removed here stops working on the
+/// tokens that hold it.
+pub const SCOPES: &[(&str, &str)] = &[
+    ("read", "read what this account can read"),
+    ("write", "change what this account can change"),
+];
+
+/// How many bad tokens an address may send before it waits.
+///
+/// It derives `Deserialize` because this application reads it from
+/// `[api_tokens]` in a TOML file. Drop the config plugin and the derive goes
+/// with it: `Plugin::Config` carries no bounds the core imposes.
+#[derive(Debug, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// Bad tokens one address may send in a window, 1 to 10000.
+    pub max_failures: i64,
+    /// The window those bad tokens count in, in seconds, 1 to 86400.
+    pub window_secs: i64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            max_failures: 20,
+            window_secs: 60,
+        }
+    }
+}
+
+/// The tokens of this application, over the auth store.
+///
+/// # Errors
+/// [`AuthError::Misconfigured`] when [`PREFIX`] or a scope in [`SCOPES`]
+/// is not a name a token can carry.
+pub fn tokens(auth: &Services) -> Result<brocanth_auth::ApiTokens<Store, Clock>, AuthError> {
+    auth.api_tokens(PREFIX, SCOPES.iter().map(|(name, _)| *name))
+}
+
+/// The bearer of this request, when it sent a valid token.
+pub fn bearer(ctx: &Ctx) -> Option<Bearer> {
+    ctx.hooked::<Bearer>().cloned()
+}
+
+/// The bearer of this request, when its token holds `scope`: 401 without a
+/// token, 403 with one that lacks the scope, each with the
+/// `WWW-Authenticate` header RFC 6750 asks for.
+pub fn require(ctx: &Ctx, scope: &str) -> Result<Bearer, Error> {
+    let Some(bearer) = bearer(ctx) else {
+        return Err(unauthenticated());
+    };
+    if !bearer.allows(scope) {
+        return Err(Error::new(
+            403,
+            format!(
+                "this token does not hold the `{scope}` scope\n\
+                 help: make a token with it at /account/tokens"
+            ),
+        )
+        .with_header(
+            "www-authenticate",
+            format!("Bearer realm=\"{PREFIX}\", error=\"insufficient_scope\", scope=\"{scope}\""),
+        ));
+    }
+    Ok(bearer)
+}
+
+/// The 401 of a route that wants a token and got none.
+pub fn unauthenticated() -> Error {
+    Error::new(
+        401,
+        "this route wants `Authorization: Bearer <token>`\n\
+         help: make a token at /account/tokens",
+    )
+    .with_header("www-authenticate", format!("Bearer realm=\"{PREFIX}\""))
+}
+
+/// One token as the list page shows it.
+#[derive(Clone, Debug)]
+pub struct Row {
+    pub id: String,
+    pub name: String,
+    pub scopes: String,
+    pub created: String,
+    pub used: String,
+    pub state: String,
+    /// Whether it still works, so the page offers to revoke it.
+    pub active: bool,
+}
+
+/// The account's tokens, newest first, as the list page shows them.
+pub async fn rows(auth: &Services, account: &AccountId) -> Result<Vec<Row>, Error> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+    Ok(tokens(auth)?
+        .list(account)
+        .await?
+        .iter()
+        .map(|token| row(token, now))
+        .collect())
+}
+
+fn row(token: &ApiTokenInfo, now: i64) -> Row {
+    let state = match (token.revoked_at, token.expires_at) {
+        (Some(at), _) => format!("revoked {}", date(at)),
+        (None, Some(at)) if at <= now => format!("expired {}", date(at)),
+        (None, Some(at)) => format!("works until {}", date(at)),
+        (None, None) => "works until revoked".to_string(),
+    };
+    Row {
+        id: token.id.clone(),
+        name: token.name.clone(),
+        scopes: token.scopes.join(", "),
+        created: date(token.created_at),
+        used: token.last_used_at.map_or_else(|| "never".to_string(), date),
+        state,
+        active: token.is_active(now),
+    }
+}
+
+/// A Unix time as a UTC date, `2026-12-26`.
+fn date(at: i64) -> String {
+    // Howard Hinnant's `civil_from_days`.
+    let z = at.div_euclid(86_400) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+pub struct BearerTokens {
+    /// The auth services, set in `before_start`: with accounts in Postgres
+    /// they exist only from then, and the hook is installed before.
+    services: Arc<OnceLock<Services>>,
+    failures: Arc<Counter>,
+    max_failures: u64,
+    window: Duration,
+}
+
+impl Plugin for BearerTokens {
+    type Config = Settings;
+    type Provides = NoContext;
+    const NAME: &'static str = "api_tokens";
+    const INSTALLS_HOOKS: bool = true;
+
+    fn new(config: Settings) -> Self {
+        // Out of range is caught in `configure`; a negative value reads as
+        // 0 here, which it refuses.
+        Self {
+            services: Arc::new(OnceLock::new()),
+            failures: Arc::new(Counter::new()),
+            max_failures: u64::try_from(config.max_failures).unwrap_or(0),
+            window: Duration::from_secs(u64::try_from(config.window_secs).unwrap_or(0)),
+        }
+    }
+
+    fn configure(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        if !(1..=10_000).contains(&self.max_failures)
+            || !(1..=86_400).contains(&self.window.as_secs())
+        {
+            return Err(PluginError::new(
+                "[api_tokens] max_failures or window_secs is out of range\n\
+                 help: set max_failures (1 to 10000) and window_secs (1 to 86400) under \
+                 [api_tokens]",
+            ));
+        }
+        Ok(())
+    }
+
+    fn before_start(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        let services = lc.require_service::<Services>()?.clone();
+        // The prefix and the scopes, checked once before the first request.
+        if let Err(e) = tokens(&services) {
+            return Err(PluginError::new(format!("[api_tokens] {e}")));
+        }
+        let _ = self.services.set(services);
+        Ok(())
+    }
+}
+
+impl HookSource for BearerTokens {
+    type Families = OnAsyncRequest;
+
+    fn install_hooks(&self, registrar: &mut HookRegistrar<'_>) -> Result<(), PluginError> {
+        // First in `Identify`, so the cookie is gone before any hook reads
+        // a session; after the proxy reader, so the client address is the
+        // one a trusted proxy reported. `Guard`, where the CSRF check runs,
+        // comes after.
+        registrar.request_async(
+            "bearer",
+            Phase::Identify,
+            Order::new().first().after_if_present("proxy-headers.read"),
+            Check {
+                services: Arc::clone(&self.services),
+                failures: Arc::clone(&self.failures),
+                max_failures: self.max_failures,
+                window: self.window,
+            },
+        );
+        Ok(())
+    }
+}
+
+/// Reads `Authorization: Bearer`. Nothing to do without one.
+struct Check {
+    services: Arc<OnceLock<Services>>,
+    failures: Arc<Counter>,
+    max_failures: u64,
+    window: Duration,
+}
+
+impl AsyncRequestHook for Check {
+    fn before_dispatch<'a>(
+        &'a self,
+        request: &'a mut Request,
+        state: &'a mut RequestState,
+    ) -> BoxFuture<'a, Result<Flow, PluginError>> {
+        Box::pin(async move {
+            let Some(token) = request
+                .headers()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+                .and_then(brocanth_auth::bearer_token)
+                .map(str::to_string)
+            else {
+                return Ok(Flow::Continue);
+            };
+            let Some(auth) = self.services.get() else {
+                return Ok(Flow::Continue);
+            };
+            let client = client(request, state);
+            if let Some(key) = &client {
+                if self.failures.current(key, self.window) >= self.max_failures {
+                    return Ok(Flow::respond(too_many(self.window)));
+                }
+            }
+            let checked = tokens(auth)
+                .map_err(|e| PluginError::new(e.to_string()))?
+                .authenticate(&token)
+                .await;
+            match checked {
+                Ok(bearer) => {
+                    // No session rides along: see the rules at the top.
+                    request.headers_mut().remove("cookie");
+                    state.insert(brocanth_middleware::CsrfExempt);
+                    state.insert(bearer);
+                    Ok(Flow::Continue)
+                }
+                Err(AuthError::InvalidToken) => {
+                    if let Some(key) = &client {
+                        self.failures.count(key, self.window);
+                    }
+                    Ok(Flow::respond(invalid()))
+                }
+                Err(other) => Err(PluginError::new(other.to_string())),
+            }
+        })
+    }
+}
+
+/// The key failures count under: the address a trusted proxy reported,
+/// else the socket's peer; an IPv6 address by its `/64`, which one client
+/// holds whole. `None` when neither is known: one bucket for every unknown
+/// caller would let one of them lock out the rest.
+fn client(request: &Request, state: &RequestState) -> Option<String> {
+    let forwarded = state
+        .get::<brocanth_middleware::ClientInfo>()
+        .and_then(|info| info.address);
+    let address = forwarded.or_else(|| brocanth_middleware::PeerAddress::of(request))?;
+    Some(match address {
+        IpAddr::V4(v4) => format!("api_tokens:{v4}"),
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            format!(
+                "api_tokens:{:x}:{:x}:{:x}:{:x}::/64",
+                s[0], s[1], s[2], s[3]
+            )
+        }
+    })
+}
+
+/// 401 for a token that does not authenticate: one answer for every cause.
+fn invalid() -> Response {
+    plain(
+        401,
+        "this bearer token is not valid: unknown, revoked or expired\n\
+         help: make a new token at /account/tokens\n",
+        (
+            "www-authenticate",
+            format!("Bearer realm=\"{PREFIX}\", error=\"invalid_token\""),
+        ),
+    )
+}
+
+/// 429 for an address that sent too many bad tokens.
+fn too_many(window: Duration) -> Response {
+    plain(
+        429,
+        "too many bad bearer tokens from this address\n\
+         help: wait for the seconds in Retry-After, then send a valid token\n",
+        ("retry-after", window.as_secs().to_string()),
+    )
+}
+
+/// A text answer that no cache keeps, with one more header.
+fn plain(status: u16, text: &str, (name, value): (&str, String)) -> Response {
+    http::Response::builder()
+        .status(status)
+        .header("content-type", "text/plain; charset=utf-8")
+        .header("cache-control", "no-store")
+        .header(name, value)
+        .body(Body::from(text.as_bytes().to_vec()))
+        .expect("a known status, and header values in ASCII")
 }
 ===== src/plugins/audit/mod.rs =====
 //! The change history: who is asking, and the sink a page writes through.
@@ -29608,6 +30372,7 @@ request.
 - `superuser`  operator accounts that pass every admin check, and a createsuperuser command
 - `roles`  roles that grant permissions, stored with the accounts, for staff and the admin
 - `impersonate`  staff act as a customer, with a banner on every page, the operator on the session and an audit entry
+- `auth-api-tokens`  personal API tokens: made at /account/tokens, shown once, kept as a digest, sent as Authorization: Bearer
 - `policy`  typed predicates over an entity's columns; no ORM, no driver, no core
 - `rls`  Postgres row-level security declared in Rust; `rls make` writes the migration
 - `storage`  uploads addressed by content hash, in the project's object store: a disk, S3, GCS or Postgres
@@ -30811,6 +31576,24 @@ Rules:
 - Never impersonate a member of staff, and never clear
   `session.impersonation`: stopping deletes the session.
 
+## Personal API tokens
+
+A program sends `Authorization: Bearer <token>`. The `bearer` hook in
+`src/plugins/api_tokens/mod.rs` checks the token, answers 401 for a bad
+one, and puts a `brocanth_auth::Bearer` (the account and the scopes) on
+the request. People make and revoke tokens at `/account/tokens`;
+`src/pages/api/token.rs` is a route a token reaches.
+
+Rules when you write a route for tokens:
+
+- Call `api_tokens::require(ctx, "<scope>")` first. Decide what the
+  account may do as for a session, then narrow it by the scope
+  (`Bearer::gate` in a policy). A scope never adds to the account.
+- Read the `Bearer`, never the session: a bearer request has no cookie,
+  and needs no CSRF token.
+- Show a new token once. Never put it in a link, a log, a flash or a
+  mail. New scopes go in `SCOPES`; never change `PREFIX`.
+
 ## Images
 
 Show a stored image with `crate::plugins::image::picture(ctx, &key,
@@ -30864,7 +31647,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 51af7e8f163527ae -->
+<!-- brocanth-digest: f10830de6b0344cb -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -30877,7 +31660,7 @@ title = "My Blog"
 revision = 2
 
 [modules]
-enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "analytics", "config", "db", "db-embedded", "model", "cache", "cache-redis", "jobs", "jobs-memory", "flags", "audit", "mail", "auth", "auth-oauth", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa", "superuser", "roles", "impersonate", "policy", "rls", "storage", "storage-db", "storage-routes", "storage-thumbnails", "image", "image-avif", "input", "client", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash", "gtag", "openapi", "validation", "resource", "admin", "admin-model", "admin-actions", "backoffice", "webhooks", "webhooks-in", "webhooks-out", "oauth", "oauth-client", "oauth-client-memory", "realtime", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-tailwind", "rsx-htmx", "sanitize", "markdown", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "humanize", "meta", "errors", "errors-tracking", "debug", "debug-toolbar", "debug-reload", "docker", "docker-kubernetes", "ci", "ci-github", "ci-security"]
+enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "analytics", "config", "db", "db-embedded", "model", "cache", "cache-redis", "jobs", "jobs-memory", "flags", "audit", "mail", "auth", "auth-oauth", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa", "superuser", "roles", "impersonate", "auth-api-tokens", "policy", "rls", "storage", "storage-db", "storage-routes", "storage-thumbnails", "image", "image-avif", "input", "client", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash", "gtag", "openapi", "validation", "resource", "admin", "admin-model", "admin-actions", "backoffice", "webhooks", "webhooks-in", "webhooks-out", "oauth", "oauth-client", "oauth-client-memory", "realtime", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-tailwind", "rsx-htmx", "sanitize", "markdown", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "humanize", "meta", "errors", "errors-tracking", "debug", "debug-toolbar", "debug-reload", "docker", "docker-kubernetes", "ci", "ci-github", "ci-security"]
 
 [bindings]
 ConfigSource = { provider = "config", why = "chosen" }
@@ -31120,6 +31903,15 @@ files = ["src/modules/impersonate.rs", "src/pages/impersonate/index.rs", "src/pa
 config = []
 crates = ["brocanth-auth"]
 adapted_to = ["audit", "db"]
+
+[modules.auth-api-tokens]
+version = "0.1.0"
+revision = 1
+kind = ["routes", "middleware", "enhancer"]
+files = ["src/modules/auth_api_tokens.rs", "src/pages/account/tokens/index.rs", "src/pages/account/tokens/revoke.rs", "src/pages/account/tokens/screens.rsx", "src/pages/api/token.rs", "src/plugins/api_tokens/"]
+config = ["api_tokens"]
+crates = ["brocanth-auth", "http"]
+adapted_to = ["db"]
 
 [modules.policy]
 version = "0.1.0"
@@ -31688,7 +32480,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 951a01e83e048d55
+# brocanth-digest: 0ceb856ac0b09d51
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -31737,6 +32529,7 @@ generator = "0.1.0"
 "src/modules/analytics.rs" = { hash = "7ceddcdea7f66b77", by = ["analytics"] }
 "src/modules/audit.rs" = { hash = "77d2ff7cd11f4702", by = ["audit"] }
 "src/modules/auth.rs" = { hash = "bbfa0349e673c40f", by = ["auth"] }
+"src/modules/auth_api_tokens.rs" = { hash = "20c37e6384c8da8c", by = ["auth-api-tokens"] }
 "src/modules/auth_lockout.rs" = { hash = "460748854683851b", by = ["auth-lockout"] }
 "src/modules/auth_mfa.rs" = { hash = "f1b05efcb1f2a1b4", by = ["auth-mfa"] }
 "src/modules/auth_oauth.rs" = { hash = "903a472df22e204a", by = ["auth-oauth"] }
@@ -31839,8 +32632,12 @@ generator = "0.1.0"
 "src/pages/account/signin.rs" = { hash = "c32066efd677d610", by = ["auth-screens", "auth-lockout"] }
 "src/pages/account/signout.rs" = { hash = "409cca6a666219c9", by = ["auth-screens"] }
 "src/pages/account/signup.rs" = { hash = "b35f2132751abcfc", by = ["auth-screens"] }
+"src/pages/account/tokens/index.rs" = { hash = "6246470199b9d59e", by = ["auth-api-tokens"] }
+"src/pages/account/tokens/revoke.rs" = { hash = "ec63218497241ab1", by = ["auth-api-tokens"] }
+"src/pages/account/tokens/screens.rsx" = { hash = "bb7b288dff894015", by = ["auth-api-tokens"] }
 "src/pages/account/totp.rs" = { hash = "5a5dd7239cee2e24", by = ["auth-screens", "auth-mfa"] }
 "src/pages/account/verify/[token].rs" = { hash = "212be9986104970b", by = ["auth-screens"] }
+"src/pages/api/token.rs" = { hash = "9e97166dce19aeb6", by = ["auth-api-tokens"] }
 "src/pages/error.rsx" = { hash = "877b3a04ae778006", by = ["rsx", "errors"] }
 "src/pages/feed.xml.rs" = { hash = "d813c0ff8109408a", by = ["feed"] }
 "src/pages/impersonate/index.rs" = { hash = "9e4617f4e5f4c73b", by = ["impersonate"] }
@@ -31850,7 +32647,7 @@ generator = "0.1.0"
 "src/pages/index.rsx" = { hash = "e43e85b7007e2f59", by = ["rsx", "rsx-htmx"] }
 "src/pages/layout.rsx" = { hash = "d859740071b204e1", by = ["flash", "rsx", "rsx-tailwind", "rsx-htmx", "feed", "meta"] }
 "src/pages/link.rsx" = { hash = "f1d198241b907c96", by = ["rsx-htmx"] }
-"src/pages/mod.rs" = { hash = "6902ce123a71fb52", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "policy", "image", "input", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "meta", "errors"] }
+"src/pages/mod.rs" = { hash = "1ea985808ce6f2a2", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "meta", "errors"] }
 "src/pages/not-found.rsx" = { hash = "7e702926fc80408e", by = ["rsx", "errors"] }
 "src/pages/notifications.rs" = { hash = "f9134412756c34c0", by = ["policy", "rls", "notifications"] }
 "src/pages/openapi.json.rs" = { hash = "bc7c96783bc39672", by = ["openapi"] }
@@ -31878,6 +32675,7 @@ generator = "0.1.0"
 "src/pages/users/layout.rsx" = { hash = "8f9ef79d70f86346", by = ["rsx", "rsx-htmx"] }
 "src/plugins/admin/mod.rs" = { hash = "a226d0d5878f9934", by = ["config", "superuser", "policy", "rls", "middleware-csrf", "admin", "admin-model"] }
 "src/plugins/admin/models.rs" = { hash = "8d00964861ab176d", by = ["admin-model"] }
+"src/plugins/api_tokens/mod.rs" = { hash = "2801a11f6913ade1", by = ["config", "db", "auth-api-tokens"] }
 "src/plugins/audit/mod.rs" = { hash = "855c27539d5c333f", by = ["audit"] }
 "src/plugins/auth/mod.rs" = { hash = "51a48663a68e15b0", by = ["config", "db", "auth", "auth-oauth"] }
 "src/plugins/auth_lockout.rs" = { hash = "3a47b51e8c6c0d74", by = ["auth-lockout"] }
@@ -31932,4 +32730,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: adb0f140cdbe25c6
+# brocanth-digest: a12efadfe9822a1c

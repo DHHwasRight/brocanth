@@ -190,6 +190,23 @@ pub(crate) const SCHEMA: &[&str] = &[
         since        BIGINT  NOT NULL,
         locked_until BIGINT
     )"#,
+    // -- personal API tokens ---------------------------------------------------
+    //
+    // `digest` is the SHA-256 of the whole token. The token itself is never
+    // given to the store. A revoked or expired row stays, for the list page.
+    r#"CREATE TABLE IF NOT EXISTS brocanth_auth_api_tokens (
+        id           TEXT    PRIMARY KEY,
+        account      TEXT    NOT NULL,
+        name         TEXT    NOT NULL,
+        scopes       TEXT[]  NOT NULL DEFAULT '{}',
+        digest       BYTEA   NOT NULL CHECK (octet_length(digest) = 32),
+        created_at   BIGINT  NOT NULL,
+        last_used_at BIGINT,
+        expires_at   BIGINT,
+        revoked_at   BIGINT
+    )"#,
+    r#"CREATE INDEX IF NOT EXISTS brocanth_auth_api_tokens_account
+        ON brocanth_auth_api_tokens (account, created_at)"#,
 ];
 
 /// The name of the unique index on the email, for telling
@@ -480,6 +497,30 @@ pub(crate) const LOCKED_UNTIL: &str =
 
 pub(crate) const CLEAR_FAILED_LOGINS: &str =
     "DELETE FROM brocanth_auth_failed_logins WHERE account = $1";
+
+// ---------------------------------------------------------------------------
+// personal API tokens
+// ---------------------------------------------------------------------------
+
+pub(crate) const CREATE_API_TOKEN: &str = "INSERT INTO brocanth_auth_api_tokens \
+     (id, account, name, scopes, digest, created_at, last_used_at, expires_at, revoked_at) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)";
+
+pub(crate) const API_TOKEN: &str = "SELECT id, account, name, scopes, digest, created_at, \
+     last_used_at, expires_at, revoked_at FROM brocanth_auth_api_tokens WHERE id = $1";
+
+pub(crate) const API_TOKENS_OF: &str = r#"SELECT id, account, name, scopes, digest, created_at,
+     last_used_at, expires_at, revoked_at FROM brocanth_auth_api_tokens
+     WHERE account = $1 ORDER BY created_at DESC, id COLLATE "C""#;
+
+/// Only the owner's token, and only once.
+pub(crate) const REVOKE_API_TOKEN: &str = "UPDATE brocanth_auth_api_tokens SET revoked_at = $3 \
+     WHERE account = $1 AND id = $2 AND revoked_at IS NULL";
+
+/// Never back in time: a slow request that ends after a fast one keeps the
+/// later time.
+pub(crate) const TOUCH_API_TOKEN: &str = "UPDATE brocanth_auth_api_tokens SET last_used_at = $2 \
+     WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < $2)";
 
 // ---------------------------------------------------------------------------
 // second-factor failures

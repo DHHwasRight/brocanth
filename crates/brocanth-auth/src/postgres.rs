@@ -71,9 +71,9 @@ use crate::mfa::FactorSet;
 use crate::otp::OtpChallengeId;
 use crate::session::{Privilege, SessionId};
 use crate::storage::{
-    AccountDirectory, AuthStore, LockoutStore, MfaStore, NewAccount, NewProviderLink,
-    OtpChallengeRecord, OtpStore, Role, SessionRecord, SignInLocationStore, StaffStore, StoreError,
-    TokenRecord, TotpSecretRecord,
+    AccountDirectory, ApiTokenRecord, ApiTokenStore, AuthStore, LockoutStore, MfaStore, NewAccount,
+    NewProviderLink, OtpChallengeRecord, OtpStore, Role, SessionRecord, SignInLocationStore,
+    StaffStore, StoreError, TokenRecord, TotpSecretRecord,
 };
 use crate::tokens::TokenPurpose;
 
@@ -1154,6 +1154,94 @@ impl LockoutStore for PgStore {
     async fn clear_failed_logins(&self, account: &AccountId) -> Result<(), StoreError> {
         sqlx::query(sql::CLEAR_FAILED_LOGINS)
             .bind(account.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+}
+
+/// An [`ApiTokenRecord`] from a row of `brocanth_auth_api_tokens`.
+fn api_token_row(row: &PgRow) -> Result<ApiTokenRecord, StoreError> {
+    let digest: Vec<u8> = row.try_get("digest").map_err(backend)?;
+    let digest: [u8; 32] = digest
+        .try_into()
+        .map_err(|_| StoreError::backend("an API token digest is not 32 bytes"))?;
+    let account: String = row.try_get("account").map_err(backend)?;
+    Ok(ApiTokenRecord {
+        id: row.try_get("id").map_err(backend)?,
+        account: AccountId::new(account),
+        name: row.try_get("name").map_err(backend)?,
+        scopes: row.try_get("scopes").map_err(backend)?,
+        digest,
+        created_at: row.try_get("created_at").map_err(backend)?,
+        last_used_at: row.try_get("last_used_at").map_err(backend)?,
+        expires_at: row.try_get("expires_at").map_err(backend)?,
+        revoked_at: row.try_get("revoked_at").map_err(backend)?,
+    })
+}
+
+#[async_trait]
+impl ApiTokenStore for PgStore {
+    async fn create_api_token(&self, token: ApiTokenRecord) -> Result<(), StoreError> {
+        sqlx::query(sql::CREATE_API_TOKEN)
+            .bind(&token.id)
+            .bind(token.account.as_str())
+            .bind(&token.name)
+            .bind(&token.scopes)
+            .bind(&token.digest[..])
+            .bind(token.created_at)
+            .bind(token.last_used_at)
+            .bind(token.expires_at)
+            .bind(token.revoked_at)
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?;
+        Ok(())
+    }
+
+    async fn api_token(&self, id: &str) -> Result<Option<ApiTokenRecord>, StoreError> {
+        sqlx::query(sql::API_TOKEN)
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(backend)?
+            .as_ref()
+            .map(api_token_row)
+            .transpose()
+    }
+
+    async fn api_tokens_of(&self, account: &AccountId) -> Result<Vec<ApiTokenRecord>, StoreError> {
+        sqlx::query(sql::API_TOKENS_OF)
+            .bind(account.as_str())
+            .fetch_all(&self.pool)
+            .await
+            .map_err(backend)?
+            .iter()
+            .map(api_token_row)
+            .collect()
+    }
+
+    async fn revoke_api_token(
+        &self,
+        account: &AccountId,
+        id: &str,
+        at: UnixTime,
+    ) -> Result<bool, StoreError> {
+        let done = sqlx::query(sql::REVOKE_API_TOKEN)
+            .bind(account.as_str())
+            .bind(id)
+            .bind(at)
+            .execute(&self.pool)
+            .await
+            .map_err(backend)?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn touch_api_token(&self, id: &str, at: UnixTime) -> Result<(), StoreError> {
+        sqlx::query(sql::TOUCH_API_TOKEN)
+            .bind(id)
+            .bind(at)
             .execute(&self.pool)
             .await
             .map_err(backend)?;

@@ -82,6 +82,21 @@ impl MemoryStore {
         }
     }
 
+    /// The count of `key` in the window that holds now, without adding
+    /// one. For a hook that counts only failures and refuses before it does
+    /// the work a failure costs.
+    pub fn current(&self, key: &str, window: Duration) -> u64 {
+        let now = (self.clock)();
+        let size = window.as_secs().max(1);
+        let end = Duration::from_secs((now.as_secs() / size + 1) * size);
+        self.windows
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(key)
+            .filter(|(ends, _)| *ends == end)
+            .map_or(0, |(_, count)| *count)
+    }
+
     /// How many keys hold a window, ended or not.
     pub fn len(&self) -> usize {
         self.windows
@@ -136,6 +151,20 @@ mod tests {
                 resets_in: minute
             }
         );
+    }
+
+    #[test]
+    fn current_reads_the_window_and_adds_nothing() {
+        let now = Arc::new(AtomicU64::new(1_000));
+        let store = clock_at(&now);
+        let minute = Duration::from_secs(60);
+        assert_eq!(store.current("k", minute), 0);
+        store.count("k", minute);
+        store.count("k", minute);
+        assert_eq!(store.current("k", minute), 2);
+        assert_eq!(store.current("k", minute), 2, "reading added nothing");
+        now.store(1_020, Ordering::SeqCst);
+        assert_eq!(store.current("k", minute), 0, "an ended window is 0");
     }
 
     #[test]

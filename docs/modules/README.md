@@ -87,6 +87,7 @@ A hyphenated key (`parent-child`) is part of the module before the dash.
 | [`superuser`](superuser.md) | operator accounts that pass every admin check, and a createsuperuser command | Enhancer |  |
 | [`roles`](roles.md) | roles that grant permissions, stored with the accounts, for staff and the admin | Enhancer |  |
 | [`impersonate`](impersonate.md) | staff act as a customer, with a banner on every page, the operator on the session and an audit entry | Routes, Middleware, Enhancer |  |
+| [`auth-api-tokens`](auth-api-tokens.md) | personal API tokens: made at /account/tokens, shown once, kept as a digest, sent as Authorization: Bearer | Routes, Middleware, Enhancer | auth |
 | [`policy`](policy.md) | typed predicates over an entity's columns; no ORM, no driver, no core | Middleware |  |
 | [`rls`](rls.md) | Postgres row-level security declared in Rust; `rls make` writes the migration | Enhancer |  |
 | [`storage`](storage.md) | uploads addressed by content hash, in the project's object store: a disk, S3, GCS or Postgres | Enhancer, Middleware |  |

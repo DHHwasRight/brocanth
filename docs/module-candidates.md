@@ -47,7 +47,8 @@ Built after these: `markdown` ([page](modules/markdown.md)), `content`
 ([page](modules/debug-toolbar.md)), `notifications`
 ([page](modules/notifications.md)), `ci-security`
 ([page](modules/ci-security.md)) and `humanize`
-([page](modules/humanize.md)).
+([page](modules/humanize.md)). Then `auth-api-tokens`
+([page](modules/auth-api-tokens.md)).
 
 Next: ~~`image`~~ (built for stored images; `assets/` images wait),
 ~~`auth-otp` and `auth-mfa`~~ (built), ~~`debug-toolbar`~~ (built), ~~`impersonate`~~ (built),
@@ -165,7 +166,7 @@ Date: 2026-11-09. brocanth read at `25e908a` (44 modules, `docs/module-catalog.m
 | `tenancy` | Tenant from subdomain or path; scope every query | django-tenants, django-tenant-schemas; acts_as_tenant, apartment | no | Middleware | L | 3 | SaaS need; must go through `policy` conditions |
 | `import-export` | CSV export and import of a model in the admin | django-import-export; ActiveAdmin CSV, active_admin_import | no | Routes | M | 3 | Common admin ask; plain HTML forms |
 | `admin-actions` | Bulk actions with a confirm page; inlines | ModelAdmin actions, inlines; ActiveAdmin batch actions | yes (`admin-actions`); inlines no | Routes | M | 4 | Biggest gap of the existing admin |
-| `api-keys` | Personal API tokens: hashed, scoped, revocable | DRF TokenAuthentication, django-rest-knox, simplejwt; `has_secure_token` | no | Middleware | M | 3 | For the `client` and API users; secondary in HTML-first |
+| `api-keys` | Personal API tokens: hashed, scoped, revocable | DRF TokenAuthentication, django-rest-knox, simplejwt; `has_secure_token` | yes (key `auth-api-tokens`) | Middleware | M | 3 | Built: see `auth-api-tokens` below |
 | `passkeys` | WebAuthn sign-in and second factor | django-otp-webauthn, django-allauth MFA; devise-passkeys, webauthn-ruby | no: named `FactorKind::Passkey` | Enhancer | M | 3 | Auth crate planned for it; needs a small JS island |
 | `captcha` | Honeypot and Turnstile or hCaptcha on public forms | django-recaptcha, django-simple-captcha; invisible_captcha | no | Middleware | S | 3 | Spam on sign-up and contact forms |
 | `pg-insights` | Admin panel: slow queries, index use, bloat, locks | django-pg-extras; PgHero | no | Routes | M | 3 | Postgres is the base; read-only screens |
@@ -271,7 +272,7 @@ HTML-first Rust app.
 | `auth-impersonate` | Staff sign in as a user, with a banner and restricted actions | Clerk impersonation; PB impersonate (P24) | yes (key `impersonate`) | Enhancer | S | 3 | Built |
 | `auth-alerts` | Email on login from a new device | PB auth alerts (P47) | yes, in `auth-mfa` (`[auth_mfa] alerts`) | Enhancer | S | 2 | Built: a new /24 or /48 mails the owner |
 | `superuser` | Operator accounts apart from app users; `createsuperuser` command; admin policy uses them | PB `_superusers` (P50), `superuser upsert` CLI (P39) | partly: admin defaults to `DenyAll`; no operator account or command | Enhancer | S | 4 | Without it every new admin needs a hand-written policy |
-| `api-tokens` | Personal access tokens / API keys: hashed, scoped, revocable, `Authorization: Bearer` | Clerk M2M, Unkey, better-auth api-key plugin; PB API auth tokens | no | Middleware | M | 4 | `openapi` + `client` exist; machine callers have no credential |
+| `auth-api-tokens` | Personal access tokens / API keys: hashed, scoped, revocable, `Authorization: Bearer` | Clerk M2M, Unkey, better-auth api-key plugin; PB API auth tokens | yes (`auth-api-tokens`) | Middleware | M | 4 | **Built** ([page](modules/auth-api-tokens.md)): a page at /account/tokens, a SHA-256 digest, scopes that narrow the account, a bearer hook with a failure throttle |
 | `orgs` | Organizations, members, roles, invitations; policy subject carries the org | Clerk Organizations, better-auth organization plugin | no | Enhancer | L | 4 | Every B2B SaaS needs tenancy; fits `brocanth-policy` `Exists` |
 | `meta` | Per-page `<title>`, description, canonical, Open Graph, Twitter, JSON-LD, hreflang | Next `metadata`/`generateMetadata` (N31); next-seo | no: one `pages::TITLE` in `rsx.rs` LAYOUT_RSX | Renderer | M | 5 | A site with one title cannot ship; SEO is the HTML-first selling point |
 | `og-image` | Render a PNG social card from a template at `/og/{page}.png`, cached | `@vercel/og`, satori, `opengraph-image.tsx` (N33, N34) | no | Routes | L | 3 | High SEO value, but a text-to-raster engine is a week of work |
@@ -354,7 +355,7 @@ Ranked by value per effort, then by what each unblocks. "Partly" counts as
 15. ~~**`image`**~~ (M, 4). Built for stored images: format conversion,
     a pixel cap and `srcset`. A resize endpoint for `assets/` is not built.
 
-Next in line: `audit-log`, `api-tokens`, `orgs` (L), `storage-s3` (needs the
+Next in line: `audit-log`, ~~`auth-api-tokens`~~ (built), `orgs` (L), `storage-s3` (needs the
 PLAN.md §4 decision to change), `crons` panel, `redirects`, `icons`,
 `captcha`, `billing` (L, after `webhooks-in`), `og-image` (L).
 

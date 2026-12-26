@@ -26,6 +26,7 @@
 //! brocanth_auth::sign_in_location_store_conformance!(fresh);
 //! brocanth_auth::staff_store_conformance!(fresh);
 //! brocanth_auth::lockout_store_conformance!(fresh);
+//! brocanth_auth::api_token_store_conformance!(fresh);
 //! ```
 //!
 //! Each macro writes a module of `#[tokio::test]` functions, one per case, so
@@ -60,9 +61,9 @@ use crate::mfa::{FactorKind, FactorSet};
 use crate::otp::OtpChallengeId;
 use crate::session::{Privilege, SessionId};
 use crate::storage::{
-    AccountDirectory, AuthStore, LockoutStore, MfaStore, NewAccount, NewProviderLink,
-    OtpChallengeRecord, OtpStore, Role, SessionRecord, SignInLocationStore, StaffStore, StoreError,
-    TokenRecord, TotpSecretRecord,
+    AccountDirectory, ApiTokenRecord, ApiTokenStore, AuthStore, LockoutStore, MfaStore, NewAccount,
+    NewProviderLink, OtpChallengeRecord, OtpStore, Role, SessionRecord, SignInLocationStore,
+    StaffStore, StoreError, TokenRecord, TotpSecretRecord,
 };
 use crate::tokens::TokenPurpose;
 
@@ -284,6 +285,24 @@ macro_rules! lockout_store_conformance {
                 concurrent_failures_all_count,
                 the_first_second_of_a_window_is_inside_it,
                 an_account_with_no_row_is_not_locked_and_clears,
+            ]
+        );
+    };
+}
+
+/// Every [`ApiTokenStore`] case, as tests.
+#[macro_export]
+macro_rules! api_token_store_conformance {
+    ($fresh:ident) => {
+        $crate::__auth_conformance_cases!(
+            $fresh,
+            api_token_store,
+            [
+                a_token_round_trips_and_an_unknown_id_is_none,
+                the_list_is_the_accounts_newest_first,
+                only_the_owner_revokes_and_only_once,
+                the_last_use_never_moves_back,
+                a_second_token_with_one_id_is_refused,
             ]
         );
     };
@@ -1619,6 +1638,132 @@ pub mod lockout_store {
             store.locked_until(&ada).await.unwrap(),
             Some(T0 + 900),
             "a second lock replaces the first"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ApiTokenStore
+// ---------------------------------------------------------------------------
+
+/// The [`ApiTokenStore`] cases.
+pub mod api_token_store {
+    use super::*;
+
+    fn token(id: &str, account: &AccountId, created_at: UnixTime) -> ApiTokenRecord {
+        ApiTokenRecord {
+            id: id.to_string(),
+            account: account.clone(),
+            name: format!("token {id}"),
+            scopes: vec!["read".to_string(), "write".to_string()],
+            digest: [7; 32],
+            created_at,
+            last_used_at: None,
+            expires_at: Some(created_at + 3600),
+            revoked_at: None,
+        }
+    }
+
+    /// Every field comes back as it went in.
+    pub async fn a_token_round_trips_and_an_unknown_id_is_none<S: ApiTokenStore>(store: Arc<S>) {
+        let ada = account(&*store, None).await;
+        let made = token("0123456789abcdef", &ada, T0);
+        store.create_api_token(made.clone()).await.unwrap();
+        assert_eq!(
+            store.api_token("0123456789abcdef").await.unwrap(),
+            Some(made)
+        );
+        assert_eq!(store.api_token("fedcba9876543210").await.unwrap(), None);
+    }
+
+    /// The account's tokens only, the newest first, by id within a second.
+    pub async fn the_list_is_the_accounts_newest_first<S: ApiTokenStore>(store: Arc<S>) {
+        let ada = account(&*store, None).await;
+        let eve = account(&*store, None).await;
+        for (id, owner, at) in [
+            ("00000000000000aa", &ada, T0),
+            ("00000000000000bb", &ada, T0 + 10),
+            ("00000000000000ab", &ada, T0 + 10),
+            ("00000000000000cc", &eve, T0 + 20),
+        ] {
+            store.create_api_token(token(id, owner, at)).await.unwrap();
+        }
+        let ids: Vec<String> = store
+            .api_tokens_of(&ada)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(
+            ids,
+            ["00000000000000ab", "00000000000000bb", "00000000000000aa"]
+        );
+    }
+
+    /// Revoke answers `true` once, for the owner; the row stays.
+    pub async fn only_the_owner_revokes_and_only_once<S: ApiTokenStore>(store: Arc<S>) {
+        let ada = account(&*store, None).await;
+        let eve = account(&*store, None).await;
+        store
+            .create_api_token(token("00000000000000aa", &ada, T0))
+            .await
+            .unwrap();
+        assert!(!store
+            .revoke_api_token(&eve, "00000000000000aa", T0 + 1)
+            .await
+            .unwrap());
+        assert!(store
+            .revoke_api_token(&ada, "00000000000000aa", T0 + 2)
+            .await
+            .unwrap());
+        assert!(!store
+            .revoke_api_token(&ada, "00000000000000aa", T0 + 3)
+            .await
+            .unwrap());
+        assert!(!store
+            .revoke_api_token(&ada, "00000000000000ff", T0 + 3)
+            .await
+            .unwrap());
+        let kept = store.api_token("00000000000000aa").await.unwrap().unwrap();
+        assert_eq!(kept.revoked_at, Some(T0 + 2));
+    }
+
+    /// A later touch moves the last use; an earlier one does not.
+    pub async fn the_last_use_never_moves_back<S: ApiTokenStore>(store: Arc<S>) {
+        let ada = account(&*store, None).await;
+        store
+            .create_api_token(token("00000000000000aa", &ada, T0))
+            .await
+            .unwrap();
+        store
+            .touch_api_token("00000000000000aa", T0 + 50)
+            .await
+            .unwrap();
+        store
+            .touch_api_token("00000000000000aa", T0 + 40)
+            .await
+            .unwrap();
+        let used = store.api_token("00000000000000aa").await.unwrap().unwrap();
+        assert_eq!(used.last_used_at, Some(T0 + 50));
+        store
+            .touch_api_token("00000000000000ff", T0)
+            .await
+            .expect("touching an unknown token is no error");
+    }
+
+    /// The id is the key: a second token with it is an error, and the
+    /// first is unchanged.
+    pub async fn a_second_token_with_one_id_is_refused<S: ApiTokenStore>(store: Arc<S>) {
+        let ada = account(&*store, None).await;
+        let first = token("00000000000000aa", &ada, T0);
+        store.create_api_token(first.clone()).await.unwrap();
+        let mut second = token("00000000000000aa", &ada, T0 + 5);
+        second.digest = [9; 32];
+        assert!(store.create_api_token(second).await.is_err());
+        assert_eq!(
+            store.api_token("00000000000000aa").await.unwrap(),
+            Some(first)
         );
     }
 }
