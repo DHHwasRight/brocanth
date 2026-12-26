@@ -104,6 +104,14 @@ Section `[auth_screens]`. Environment variable: `$<APP>_AUTH_SCREENS__<KEY>`. Fl
 | `base_url` | text | `"http://localhost:3000"` | `--auth_screens.base_url` | The address links in mail start with: scheme, host, port. |
 | `issuer` | text | the project title | `--auth_screens.issuer` | The name an authenticator app shows beside the code. |
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-screens@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the generated tests submit the page's own form, and `brocanth-test` is a dev-dependency.
+<!-- end generated: upgrading -->
+
 ## Decisions
 
 - **Pages, not a mounted router.** Each screen is a file the project owns,

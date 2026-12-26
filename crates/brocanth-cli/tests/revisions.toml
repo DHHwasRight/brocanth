@@ -13,7 +13,7 @@ auth-lockout = { revision = 1, fingerprint = "5128cbadec7fc0c4" }
 auth-mfa = { revision = 1, fingerprint = "da78cfae0daab037" }
 auth-oauth = { revision = 1, fingerprint = "c3c9d4792b84d8e8" }
 auth-otp = { revision = 1, fingerprint = "8984153af472ef50" }
-auth-screens = { revision = 1, fingerprint = "09837f0efce9b5ea" }
+auth-screens = { revision = 2, fingerprint = "8e00fcb5bd5b5080" }
 backoffice = { revision = 1, fingerprint = "6769a121144f4ded" }
 backoffice-standalone = { revision = 1, fingerprint = "c4a04f9632a0ece3" }
 beacon = { revision = 1, fingerprint = "50fafbfd5ae5cf73" }

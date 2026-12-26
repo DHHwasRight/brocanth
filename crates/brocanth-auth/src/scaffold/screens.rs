@@ -34,7 +34,7 @@
 use brocanth_scaffold::snippet::{configurable, module_ref, settings_derive};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Manifest, Module, Opt, PgPool, Project, Scaffold,
-    Setting, Slot,
+    Setting, Slot, Upgrade,
 };
 
 use super::uses_postgres;
@@ -80,6 +80,14 @@ impl Module for AuthScreens {
         // 3: each mail is a `Letter` inside the mail layout, and a sample
         // of it is in the mail preview.
         .revision(3)
+        .upgrade(Upgrade::to(
+            2,
+            "the generated tests submit the page's own form, and `brocanth-test` is a dev-dependency",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "the auth mails use the mail layout and declare samples for the mail preview",
+        ))
         .krate(
             Dep::brocanth("brocanth-test")
                 .for_dev()
