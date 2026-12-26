@@ -12,7 +12,7 @@ use brocanth_db::embedded::WalArchiving;
 use crate::codec::Encryption;
 use crate::error::BackupError;
 
-/// The phase 1 settings of `[db_embedded_backup]`, checked.
+/// The settings of `[db_embedded_backup]` phases 1 and 2 read, checked.
 #[derive(Debug, Clone)]
 pub struct BackupSettings {
     /// The named `ObjectStore` binding: `backups` by default (E7).
@@ -30,6 +30,12 @@ pub struct BackupSettings {
     /// The spool size past which the archiver logs an error each minute:
     /// 2 GB by default.
     pub spool_warn: u64,
+    /// How often a base backup runs (E13): 24 hours by default.
+    pub base_backup_every: Duration,
+    /// Keep every base backup younger than this many days (E12): 7.
+    pub retain_days: u32,
+    /// Keep at least this many base backups (E12): 2.
+    pub retain_min: usize,
 }
 
 impl BackupSettings {
@@ -68,6 +74,22 @@ impl BackupSettings {
                  bounds what a lost volume loses to one minute",
             ));
         }
+        let base_backup_every = parse_duration("base_backup_every", values.base_backup_every)?;
+        if base_backup_every < Duration::from_secs(60) {
+            return Err(BackupError::config(
+                "`base_backup_every` is under one minute",
+                "set `base_backup_every` under [db_embedded_backup] to at least \"1m\"; a base \
+                 backup reads the whole cluster, and \"24h\" is the default",
+            ));
+        }
+        let retain_min = parse_count("retain_min", values.retain_min)?;
+        if retain_min == 0 {
+            return Err(BackupError::config(
+                "`retain_min` is 0: retention could delete every base backup",
+                "set `retain_min` under [db_embedded_backup] to 1 or more; 2 keeps a usable chain \
+                 when the newest base backup is damaged",
+            ));
+        }
         Ok(Self {
             store: values.store.trim().to_string(),
             prefix,
@@ -75,6 +97,9 @@ impl BackupSettings {
             encryption: Encryption::parse(values.encryption, values.recipients)?,
             max_archive_lag: parse_duration("max_archive_lag", values.max_archive_lag)?,
             spool_warn: parse_size("spool_warn", values.spool_warn)?,
+            base_backup_every,
+            retain_days: parse_count("retain_days", values.retain_days)?,
+            retain_min,
         })
     }
 
@@ -106,6 +131,12 @@ pub struct SettingsText<'a> {
     pub max_archive_lag: &'a str,
     /// `spool_warn`, such as `2GB`.
     pub spool_warn: &'a str,
+    /// `base_backup_every`, such as `24h`.
+    pub base_backup_every: &'a str,
+    /// `retain_days`, such as `7`.
+    pub retain_days: &'a str,
+    /// `retain_min`, such as `2`.
+    pub retain_min: &'a str,
 }
 
 impl Default for SettingsText<'_> {
@@ -118,6 +149,9 @@ impl Default for SettingsText<'_> {
             recipients: &[],
             max_archive_lag: "15m",
             spool_warn: "2GB",
+            base_backup_every: "24h",
+            retain_days: "7",
+            retain_min: "2",
         }
     }
 }
@@ -154,6 +188,20 @@ pub fn parse_duration(key: &str, text: &str) -> Result<Duration, BackupError> {
         _ => None,
     }
     .ok_or_else(refused)
+}
+
+/// A whole number such as `7`.
+///
+/// # Errors
+///
+/// [`BackupError::Config`] naming `key`, for anything else.
+pub fn parse_count<T: std::str::FromStr>(key: &str, text: &str) -> Result<T, BackupError> {
+    text.trim().parse().map_err(|_| {
+        BackupError::config(
+            format!("`{key}` is \"{text}\", not a whole number"),
+            format!("set `{key}` under [db_embedded_backup] to a whole number, such as \"7\""),
+        )
+    })
 }
 
 /// A size in bytes such as `2GB`, `512MB`, `64kB` or `1000`: decimal units,
@@ -215,6 +263,9 @@ mod tests {
         assert_eq!(settings.spool_warn, 2_000_000_000);
         assert!(matches!(settings.encryption, Encryption::Age(ref r) if r.len() == 1));
         assert_eq!(settings.wal_archiving().timeout, Duration::from_secs(60));
+        assert_eq!(settings.base_backup_every, Duration::from_secs(86_400));
+        assert_eq!(settings.retain_days, 7);
+        assert_eq!(settings.retain_min, 2);
     }
 
     #[test]
@@ -284,6 +335,41 @@ mod tests {
                     ..base
                 },
                 "`spool_warn`",
+            ),
+            (
+                SettingsText {
+                    base_backup_every: "daily",
+                    ..base
+                },
+                "`base_backup_every`",
+            ),
+            (
+                SettingsText {
+                    base_backup_every: "30s",
+                    ..base
+                },
+                "under one minute",
+            ),
+            (
+                SettingsText {
+                    retain_days: "-1",
+                    ..base
+                },
+                "`retain_days`",
+            ),
+            (
+                SettingsText {
+                    retain_min: "two",
+                    ..base
+                },
+                "`retain_min`",
+            ),
+            (
+                SettingsText {
+                    retain_min: "0",
+                    ..base
+                },
+                "`retain_min` is 0",
             ),
             (
                 SettingsText {

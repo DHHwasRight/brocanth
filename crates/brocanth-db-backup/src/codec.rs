@@ -1,8 +1,9 @@
 //! zstd, then `age` (E8, E9).
 //!
 //! A WAL file is at most 16 MiB, so it is encoded in memory: the plaintext,
-//! the compressed bytes and the ciphertext of one file at a time. The
-//! streamed form for base backups is phase 2.
+//! the compressed bytes and the ciphertext of one file at a time. A base
+//! backup, the size of the cluster, goes through the streamed form,
+//! `Sealer`.
 
 use std::io::{Read, Write};
 
@@ -89,6 +90,27 @@ impl Encryption {
         Ok(Self::Age(parsed))
     }
 
+    /// `age` or `none`, as `backup.json` names it.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Age(_) => "age",
+            Self::None => "none",
+        }
+    }
+
+    /// The fingerprint of each recipient, for `backup.json` (§3.6): the
+    /// first 16 hex digits of the SHA-256 of its `age1…` text. It names the
+    /// key a restore needs, and gives nothing to an attacker.
+    pub fn fingerprints(&self) -> Vec<String> {
+        match self {
+            Self::Age(recipients) => recipients
+                .iter()
+                .map(|r| sha256_hex(r.to_string().as_bytes())[..16].to_string())
+                .collect(),
+            Self::None => Vec::new(),
+        }
+    }
+
     /// The suffix of a stored object's name: `.zst.age` or `.zst`.
     pub fn suffix(&self) -> &'static str {
         match self {
@@ -118,6 +140,61 @@ impl Encryption {
         writer.write_all(&compressed).map_err(codec("encrypt"))?;
         writer.finish().map_err(codec("encrypt"))?;
         Ok(out)
+    }
+}
+
+/// [`Encryption::encode`] as a stream, for a base backup the size of the
+/// cluster: bytes written in go through zstd, then `age`, into the sink.
+/// [`Sealer::finish`] ends both frames and gives the sink back.
+pub(crate) enum Sealer<W: Write> {
+    Age(zstd::stream::write::Encoder<'static, age::stream::StreamWriter<W>>),
+    Plain(zstd::stream::write::Encoder<'static, W>),
+}
+
+impl<W: Write> Sealer<W> {
+    /// A sealer to `sink` for `encryption`.
+    pub(crate) fn new(encryption: &Encryption, sink: W) -> Result<Self, BackupError> {
+        use zstd::stream::write::Encoder;
+        Ok(match encryption {
+            Encryption::None => {
+                Self::Plain(Encoder::new(sink, ZSTD_LEVEL).map_err(codec("compress"))?)
+            }
+            Encryption::Age(recipients) => {
+                let encryptor = age::Encryptor::with_recipients(
+                    recipients.iter().map(|r| r as &dyn age::Recipient),
+                )
+                .map_err(|e| BackupError::Codec {
+                    message: format!("age could not encrypt: {e}"),
+                    help: "check `recipients` under [db_embedded_backup]".to_string(),
+                })?;
+                let writer = encryptor.wrap_output(sink).map_err(codec("encrypt"))?;
+                Self::Age(Encoder::new(writer, ZSTD_LEVEL).map_err(codec("compress"))?)
+            }
+        })
+    }
+
+    /// Ends the zstd frame, then the `age` stream, and gives the sink back.
+    pub(crate) fn finish(self) -> std::io::Result<W> {
+        match self {
+            Self::Plain(zstd) => zstd.finish(),
+            Self::Age(zstd) => zstd.finish()?.finish(),
+        }
+    }
+}
+
+impl<W: Write> Write for Sealer<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Plain(w) => w.write(buf),
+            Self::Age(w) => w.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            Self::Plain(w) => w.flush(),
+            Self::Age(w) => w.flush(),
+        }
     }
 }
 
@@ -214,6 +291,24 @@ mod tests {
         assert_eq!(Encryption::None.suffix(), ".zst");
         assert_eq!(decode(&stored, false, &[]).expect("decode"), plain);
         assert_eq!(stored, Encryption::None.encode(&plain).expect("again"));
+    }
+
+    #[test]
+    fn a_stream_sealed_in_pieces_decodes_as_one() {
+        let identity = age::x25519::Identity::generate();
+        let plain = segment();
+        for (encryption, encrypted) in [
+            (Encryption::Age(vec![identity.to_public()]), true),
+            (Encryption::None, false),
+        ] {
+            let mut sealer = Sealer::new(&encryption, Vec::new()).expect("a sealer");
+            for piece in plain.chunks(65_537) {
+                sealer.write_all(piece).expect("write");
+            }
+            let stored = sealer.finish().expect("finish");
+            let back = decode(&stored, encrypted, std::slice::from_ref(&identity)).expect("decode");
+            assert_eq!(back, plain);
+        }
     }
 
     #[test]

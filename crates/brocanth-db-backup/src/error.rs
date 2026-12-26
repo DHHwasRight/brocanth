@@ -30,6 +30,13 @@ pub enum BackupError {
         /// What to check.
         help: String,
     },
+    /// A stop ended a base backup: the child is killed, the put dropped, and
+    /// no `backup.json` is written.
+    #[error(
+        "db_embedded_backup: a stop ended the base backup\nhelp: the next start takes one when \
+         it is due; retention deletes the directory without backup.json"
+    )]
+    Stopped,
 }
 
 impl BackupError {

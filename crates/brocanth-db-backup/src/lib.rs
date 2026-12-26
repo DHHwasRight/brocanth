@@ -18,31 +18,63 @@
 //!    and the fence, for logs, metrics and the backoffice. It never fails
 //!    `/readyz` (E18).
 //!
+//! Phase 2, base backups:
+//!
+//! 5. [`BaseBackups`], a second task, takes a base backup when the chain
+//!    has none on the server's timeline, then each `base_backup_every`
+//!    (E13): `pg_basebackup` streamed through zstd and `age` into one put,
+//!    with no local copy (E5). It waits until the store holds the WAL of
+//!    the backup's range, then writes `backup.json` last (E6).
+//! 6. [`Retention`] then drops the base backups past `retain_days` beyond
+//!    the `retain_min` newest, the WAL before the oldest one kept, and each
+//!    directory a failure left without `backup.json` (E12).
+//! 7. [`db_backups`] lists every chain under a prefix with its window, with
+//!    no identity: the `db-backups` command prints it.
+//!
 //! Map:
 //!
 //! - [`BackupSettings`]: the `[db_embedded_backup]` values, parsed and
 //!   checked, each refusal with a `help:` line.
 //! - [`Encryption`]: zstd and `age`, or zstd alone when typed.
-//! - [`Chain`], [`WalName`]: the store layout and the WAL file names.
+//! - [`Chain`], [`WalName`], [`Lsn`]: the store layout, the WAL file names
+//!   and positions.
 //! - [`Uploader`]: one pass over the spool, and the fence check.
 //! - [`Archiver`]: an [`Uploader`] on a thread of its own, every second.
+//! - [`BaseBackup`]: one base backup; [`BackupJson`], its commit marker.
+//! - [`BaseBackups`]: the scheduler, on a thread of its own; [`due`], its
+//!   rule.
+//! - [`ChainListing`], [`Retention`]: what a chain holds, and what it
+//!   drops.
 //!
 //! Unix only (E32): the spool needs `basic_archive`, and the start refuses
 //! WAL archiving elsewhere.
 
 mod archiver;
+mod base;
 mod chain;
 mod codec;
 mod error;
+mod listing;
+mod retention;
+mod scheduler;
 mod settings;
 
 pub use archiver::{
     Archiver, ArchiverConfig, ArchiverState, ArchiverStatus, Log, OnFence, Pass, Uploader,
 };
-pub use chain::{Chain, WalKind, WalName};
+pub use base::{
+    backup_id, format_time, parse_time, pg_basebackup_args, BackupJson, BaseBackup,
+    BaseBackupConfig, BaseSource, Manifest, BACKUP_JSON_FORMAT,
+};
+pub use chain::{
+    segment_name, Chain, Lsn, WalKind, WalName, BACKUP_JSON, BASE_TAR, WAL_SEGMENT_SIZE,
+};
 pub use codec::{decode, sha256_hex, Encryption};
 pub use error::BackupError;
-pub use settings::{parse_duration, parse_size, BackupSettings, SettingsText};
+pub use listing::{db_backups, read_chains, render, ChainListing, StoredWal};
+pub use retention::{Retention, RetentionPlan};
+pub use scheduler::{due, BaseBackupStatus, BaseBackups};
+pub use settings::{parse_count, parse_duration, parse_size, BackupSettings, SettingsText};
 
 /// The object metadata key that holds the SHA-256 of the WAL file before
 /// compression and encryption. A retry compares it: encryption is not

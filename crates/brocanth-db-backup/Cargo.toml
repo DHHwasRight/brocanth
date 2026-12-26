@@ -4,7 +4,7 @@ version.workspace = true
 license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Backups of the embedded Postgres to an object store: WAL archived through basic_archive, compressed with zstd, encrypted with age, sent once without an overwrite."
+description = "Backups of the embedded Postgres to an object store: WAL archived through basic_archive and scheduled base backups streamed from pg_basebackup, compressed with zstd, encrypted with age, with retention."
 
 # A crate of its own, not a feature of `brocanth-db`: `brocanth-storage`
 # depends on `brocanth-db` (its `index` feature), so `brocanth-db` cannot
@@ -32,6 +32,16 @@ thiserror = "2"
 # A put body the rare second put shares with no copy. The copy
 # `brocanth-storage` takes.
 bytes = "1"
+# The stream a base backup goes up as (`Body::Stream`). The copy
+# `brocanth-storage` takes.
+futures-core = "0.3"
+# `backup.json` (E6) and the `backup_manifest` pg_basebackup writes. In the
+# tree already.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The times of `backup.json` (RFC 3339) and a base backup's id. In the
+# tree already; `std` alone, no clock or time zone database.
+chrono = { version = "0.4", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }

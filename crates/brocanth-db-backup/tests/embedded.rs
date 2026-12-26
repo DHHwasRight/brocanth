@@ -7,6 +7,7 @@
 //! time (`.config/nextest.toml`).
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,7 +17,9 @@ use brocanth_db::embedded::{
 };
 use brocanth_db::{Db, DbConfig};
 use brocanth_db_backup::{
-    decode, sha256_hex, Archiver, ArchiverConfig, ArchiverState, Chain, Encryption, PLAIN_SHA256,
+    db_backups, decode, sha256_hex, Archiver, ArchiverConfig, ArchiverState, BaseBackup,
+    BaseBackupConfig, BaseBackups, BaseSource, Chain, ChainListing, Encryption, Lsn, Retention,
+    WalKind, PLAIN_SHA256,
 };
 use brocanth_storage::{Bucket, FsBucket, ObjectPath};
 
@@ -257,4 +260,176 @@ fn a_server_setting_that_archiving_owns_is_refused_at_start() {
     );
     assert!(error.contains("help: "), "{error}");
     assert!(!dir.join("pg/data").exists(), "nothing started");
+}
+
+/// The base backup's tar, decrypted, written to `dir` with its manifest
+/// beside it, and checked by the archive's `pg_verifybackup` (§1.4: a tar
+/// backup needs `--no-parse-wal`).
+fn verify_tar(pg: &Path, dir: &Path, plain: &[u8]) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("base.tar"), plain).unwrap();
+    let extracted = Command::new("tar")
+        .arg("-xf")
+        .arg(dir.join("base.tar"))
+        .arg("-C")
+        .arg(dir)
+        .arg("backup_manifest")
+        .status()
+        .expect("tar runs");
+    assert!(extracted.success(), "the tar holds backup_manifest");
+    let bin = pg
+        .join("server")
+        .join(brocanth_db::embedded::POSTGRES_VERSION)
+        .join("bin");
+    let out = Command::new(bin.join("pg_verifybackup"))
+        .arg("--no-parse-wal")
+        .arg(dir)
+        .output()
+        .expect("pg_verifybackup runs");
+    assert!(
+        out.status.success(),
+        "pg_verifybackup: {}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+fn wait_long(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(180);
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The nightly test of phase 2 (§10): a chain with two base backups, and
+/// retention that drops the first with the WAL before the second.
+#[test]
+fn two_base_backups_make_a_chain_and_retention_drops_the_first() {
+    if !can_run("two_base_backups_make_a_chain_and_retention_drops_the_first") {
+        return;
+    }
+    let dir = fresh("base-backups");
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let store: Arc<dyn Bucket> = Arc::new(FsBucket::open(dir.join("store")).expect("a store"));
+    let key = age::x25519::Identity::generate();
+    let config_pg = production(&dir);
+    let server = EmbeddedPostgres::start(&config_pg).expect("the server starts");
+    let identity = server.cluster().expect("the identity");
+    let chain = Chain::new("app", &identity).expect("a chain");
+    let db = runtime.block_on(superuser(&dir, &server));
+    let archiver = Archiver::start(
+        store.clone(),
+        config(server.wal_spool(), chain.clone(), identity.timeline, &key),
+    )
+    .unwrap();
+    runtime.block_on(async {
+        write_and_switch(&db, 1000).await;
+        // A spread checkpoint of initdb's dirty buffers takes about 100 s
+        // (measured): a forced one now keeps the test short.
+        brocanth_db::sqlx::query("CHECKPOINT")
+            .execute(db.pool())
+            .await
+            .expect("a checkpoint");
+    });
+
+    let client = server.superuser_client(&config_pg).expect("a client");
+    let mut base = BaseBackupConfig::new(
+        chain.clone(),
+        identity.timeline,
+        Encryption::Age(vec![key.to_public()]),
+        BaseSource::pg_basebackup(client),
+    );
+    base.poll = Duration::from_millis(50);
+    base.check_every = Duration::from_millis(200);
+    base.wal_wait = Duration::from_secs(120);
+    base.retention = Retention { days: 0, min: 1 };
+
+    // The scheduler takes the first at once: the chain has none (E13).
+    let scheduler = BaseBackups::start(store.clone(), base.clone()).expect("a scheduler");
+    wait_long("the first base backup", || {
+        let status = scheduler.status();
+        assert!(status.last_error.is_none(), "{status:?}");
+        status.completed_total == 1
+    });
+    let first = scheduler.status().last.expect("the first");
+    scheduler.stop();
+    assert_eq!(
+        first.system_identifier,
+        identity.system_identifier.to_string()
+    );
+    assert_eq!(first.timeline, 1);
+    assert_eq!(first.encryption, "age");
+    let stored = runtime
+        .block_on(async {
+            store
+                .get(&chain.base_object(&first.id, &base.encryption), None)
+                .await?
+                .bytes()
+                .await
+        })
+        .expect("the tar");
+    assert_eq!(sha256_hex(&stored), first.sha256);
+    let plain = decode(&stored, true, std::slice::from_ref(&key)).expect("decode");
+    assert_eq!(plain.len() as u64, first.plain_bytes);
+    verify_tar(&dir.join("pg"), &dir.join("verify-first"), &plain);
+    drop((stored, plain));
+
+    // More rows, a second base backup; its ID is a later second.
+    runtime.block_on(write_and_switch(&db, 1000));
+    std::thread::sleep(Duration::from_millis(1100));
+    let backup = BaseBackup::new(store.clone(), base);
+    let second = backup.run().expect("the second base backup");
+    assert!(second.id > first.id);
+    assert!(Lsn::parse(&second.start_lsn) > Lsn::parse(&first.stop_lsn));
+
+    let listing = runtime
+        .block_on(ChainListing::read(&*store, &chain))
+        .expect("a listing");
+    assert_eq!(listing.backups, [first.clone(), second.clone()]);
+    let before = listing.wal.len();
+    // Every segment of each backup's range is in the store (E6).
+    for b in [&first, &second] {
+        for name in [&b.start_wal, &b.stop_wal] {
+            assert!(
+                listing.wal.iter().any(|w| w.name.as_str() == name.as_str()),
+                "{name} of {}",
+                b.id
+            );
+        }
+    }
+
+    let plan = backup.retain().expect("retention");
+    assert_eq!(plan.backups, std::slice::from_ref(&first.id));
+    assert!(!plan.wal.is_empty(), "{plan:?}");
+    let listing = runtime
+        .block_on(ChainListing::read(&*store, &chain))
+        .expect("a listing");
+    assert_eq!(listing.backups, std::slice::from_ref(&second));
+    assert!(listing.incomplete.is_empty());
+    assert!(!listing.base_objects.contains_key(&first.id));
+    assert_eq!(listing.wal.len(), before - plan.wal.len());
+    let floor = second.start_segment().expect("a start");
+    for wal in &listing.wal {
+        if wal.name.kind() != WalKind::History {
+            assert!(
+                wal.name.segment().unwrap() >= floor,
+                "{}",
+                wal.name.as_str()
+            );
+        }
+    }
+    assert!(listing
+        .wal
+        .iter()
+        .any(|w| w.name.as_str() == second.start_wal));
+
+    let report = db_backups(store.clone(), "app").expect("db-backups");
+    assert!(report.contains(&second.id), "{report}");
+    assert!(!report.contains(&first.id), "{report}");
+    assert!(report.contains("recovery window: from"), "{report}");
+
+    archiver.stop();
+    runtime.block_on(db.close());
+    server.stop().expect("the server stops");
 }

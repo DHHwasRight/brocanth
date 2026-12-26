@@ -2,9 +2,13 @@
 //!
 //! ```text
 //! <prefix>/pg18-7441892203011542817/
+//!   base/20261206T020000Z/base.tar.zst.age
+//!   base/20261206T020000Z/backup.json
 //!   wal/000000010000000000000041.zst.age
 //!   wal/00000002.history.zst.age
 //! ```
+
+use std::fmt;
 
 use brocanth_db::embedded::ClusterIdentity;
 use brocanth_storage::ObjectPath;
@@ -49,6 +53,15 @@ impl Chain {
         &self.root
     }
 
+    /// The system identifier the root's last segment names:
+    /// `pg18-7441892203011542817`.
+    pub fn system_identifier(&self) -> Option<u64> {
+        let name = self.root.rsplit('/').next()?;
+        let (major, id) = name.strip_prefix("pg")?.split_once('-')?;
+        major.parse::<u32>().ok()?;
+        id.parse().ok()
+    }
+
     /// `<root>/wal/`, for a listing.
     pub fn wal_prefix(&self) -> String {
         format!("{}/wal/", self.root)
@@ -64,6 +77,110 @@ impl Chain {
         ))
         .expect("a checked root and a WAL name make a store path")
     }
+
+    /// The chain at `root`, a store path a listing gave: `db-backups` reads
+    /// every chain under a prefix, with no server to name one.
+    pub(crate) fn at(root: &str) -> Option<Self> {
+        ObjectPath::parse(root).ok()?;
+        Some(Self {
+            root: root.to_string(),
+        })
+    }
+
+    /// `<root>/base/`, for a listing.
+    pub fn base_prefix(&self) -> String {
+        format!("{}/base/", self.root)
+    }
+
+    /// `<root>/base/<id>/`: every object of one base backup.
+    pub fn base_dir(&self, id: &str) -> String {
+        format!("{}/base/{id}/", self.root)
+    }
+
+    /// Where a base backup's tar is stored: `<root>/base/<id>/base.tar<suffix>`.
+    ///
+    /// # Panics
+    ///
+    /// When `id` is not a store path segment; a [`crate::BackupId`] is one.
+    pub fn base_object(&self, id: &str, encryption: &Encryption) -> ObjectPath {
+        ObjectPath::parse(&format!(
+            "{}/base/{id}/{BASE_TAR}{}",
+            self.root,
+            encryption.suffix()
+        ))
+        .expect("a checked root and a backup id make a store path")
+    }
+
+    /// Where a base backup's commit marker is stored:
+    /// `<root>/base/<id>/backup.json` (E6).
+    ///
+    /// # Panics
+    ///
+    /// When `id` is not a store path segment; a [`crate::BackupId`] is one.
+    pub fn backup_json(&self, id: &str) -> ObjectPath {
+        ObjectPath::parse(&format!("{}/base/{id}/{BACKUP_JSON}", self.root))
+            .expect("a checked root and a backup id make a store path")
+    }
+}
+
+/// The name of a base backup's tar, before its `.zst` or `.zst.age`.
+pub const BASE_TAR: &str = "base.tar";
+
+/// The name of a base backup's commit marker: a directory without it is
+/// not a backup (E6).
+pub const BACKUP_JSON: &str = "backup.json";
+
+/// The size of a WAL segment: `initdb`'s default, which the embedded
+/// server keeps (it passes no `--wal-segsize`).
+pub const WAL_SEGMENT_SIZE: u64 = 16 << 20;
+
+/// Segments per 4 GiB "log": the middle eight hex digits of a segment's
+/// name count these.
+const SEGMENTS_PER_LOG: u64 = 0x1_0000_0000 / WAL_SEGMENT_SIZE;
+
+/// A position in the WAL, as Postgres writes it: `0/4A000060`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Lsn(pub u64);
+
+impl Lsn {
+    /// `hi/lo` in hex, as `pg_basebackup`'s manifest and
+    /// `pg_current_wal_lsn()` write it.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (hi, lo) = text.trim().split_once('/')?;
+        let hex = |s: &str| {
+            (!s.is_empty() && s.len() <= 8)
+                .then(|| u32::from_str_radix(s, 16).ok())
+                .flatten()
+        };
+        Some(Self((u64::from(hex(hi)?) << 32) | u64::from(hex(lo)?)))
+    }
+
+    /// The segment that holds the byte at this position.
+    pub fn segment(self) -> u64 {
+        self.0 / WAL_SEGMENT_SIZE
+    }
+
+    /// The segment that holds the byte before this position: the last one
+    /// a backup that stops here needs (Postgres's `XLByteToPrevSeg`).
+    pub fn prev_segment(self) -> u64 {
+        self.0.saturating_sub(1) / WAL_SEGMENT_SIZE
+    }
+}
+
+impl fmt::Display for Lsn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:X}/{:X}", self.0 >> 32, self.0 & 0xFFFF_FFFF)
+    }
+}
+
+/// The file name of segment number `segment` on `timeline`:
+/// `000000010000000000000041`.
+pub fn segment_name(timeline: u32, segment: u64) -> String {
+    format!(
+        "{timeline:08X}{:08X}{:08X}",
+        segment / SEGMENTS_PER_LOG,
+        segment % SEGMENTS_PER_LOG
+    )
 }
 
 /// What a file in the spool or the `wal/` folder is.
@@ -149,6 +266,18 @@ impl WalName {
     /// Segment, partial, history or backup label.
     pub fn kind(&self) -> WalKind {
         self.kind
+    }
+
+    /// The segment number: the last sixteen hex digits of the name, read
+    /// as [`segment_name`] writes them. `None` for a history file, which
+    /// names a timeline and no segment.
+    pub fn segment(&self) -> Option<u64> {
+        if self.kind == WalKind::History {
+            return None;
+        }
+        let log = u64::from_str_radix(&self.text[8..16], 16).ok()?;
+        let seg = u64::from_str_radix(&self.text[16..24], 16).ok()?;
+        Some(log * SEGMENTS_PER_LOG + seg)
     }
 }
 
@@ -239,5 +368,48 @@ mod tests {
             "pg18-7441892203011542817"
         );
         assert!(Chain::new("a b", &identity).is_err());
+        assert_eq!(
+            chain.base_prefix(),
+            "prod/app/pg18-7441892203011542817/base/"
+        );
+        assert_eq!(
+            chain
+                .base_object("20261206T020000Z", &Encryption::None)
+                .as_str(),
+            "prod/app/pg18-7441892203011542817/base/20261206T020000Z/base.tar.zst"
+        );
+        assert_eq!(
+            chain.backup_json("20261206T020000Z").as_str(),
+            "prod/app/pg18-7441892203011542817/base/20261206T020000Z/backup.json"
+        );
+    }
+
+    #[test]
+    fn an_lsn_names_its_segment_both_ways() {
+        let lsn = Lsn::parse("0/4A000060").expect("an lsn");
+        assert_eq!(lsn.0, 0x4A00_0060);
+        assert_eq!(lsn.to_string(), "0/4A000060");
+        assert_eq!(segment_name(1, lsn.segment()), "00000001000000000000004A");
+        // A stop exactly on a boundary needs the segment before it.
+        let boundary = Lsn::parse("0/4B000000").expect("an lsn");
+        assert_eq!(boundary.segment(), 0x4B);
+        assert_eq!(boundary.prev_segment(), 0x4A);
+        // Past 4 GiB the middle digits count.
+        let high = Lsn::parse("1/2000028").expect("an lsn");
+        assert_eq!(high.to_string(), "1/2000028");
+        assert_eq!(segment_name(3, high.segment()), "000000030000000100000002");
+        let name = WalName::parse("000000030000000100000002").expect("a name");
+        assert_eq!(name.segment(), Some(high.segment()));
+        assert_eq!(
+            WalName::parse("000000010000000000000004.partial").and_then(|n| n.segment()),
+            Some(4)
+        );
+        assert_eq!(
+            WalName::parse("00000002.history").and_then(|n| n.segment()),
+            None
+        );
+        for bad in ["", "0", "/1", "1/", "x/1", "123456789/0", "0/1/2"] {
+            assert_eq!(Lsn::parse(bad), None, "{bad}");
+        }
     }
 }
