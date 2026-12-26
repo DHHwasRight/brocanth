@@ -615,16 +615,26 @@ impl Module for Tracking {
             "errors-tracking",
             "every 5xx and panic sent to Sentry or GlitchTip with its route and request id; off without a DSN",
         )
-        .category(Category::Enhancer)
-        .category(Category::External)
         // 2: its parent `errors` went to revision 3 (the error pages take
         // `locale` with `i18n-routing`), which moves the lines the record
         // and the lock write beside this module's (MV46).
-        .revision(2)
+        // 3: the generated test sends `Authorization: Basic`, which the
+        // `auth-api-tokens` bearer hook leaves alone; a `Bearer` there was
+        // answered 401 before the handler could fail.
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "no change to its own files: its parent `errors` moved to revision 3, and the record and the lock move with it",
         ))
+        // No manual step: an unedited `src/plugins/error_tracking/mod.rs`
+        // is rewritten by `brocanth upgrade`, and an edited one gets its
+        // diff.
+        .upgrade(Upgrade::to(
+            3,
+            "its test sends an `Authorization: Basic` header, which a bearer hook does not answer",
+        ))
+        .category(Category::Enhancer)
+        .category(Category::External)
         .part_of_but_off("errors")
         .because("it is a reporter on the list the `errors` plugin publishes; without it nothing hears a 5xx")
         .after("errors")
@@ -807,7 +817,9 @@ mod tests {
         let mut broken = Request::new(Verb::Get, "@UNDER@/users/x")
             .with_header("accept", "text/html")
             .with_header("cookie", "session=cookie-secret")
-            .with_header("authorization", "Bearer auth-secret")
+            // `Basic`, not `Bearer`: `auth-api-tokens` answers 401 to an
+            // unknown bearer token before the handler runs.
+            .with_header("authorization", "Basic auth-secret")
             .with_header("x-request-id", "req-1");
         broken.query = "token=query-secret".to_string();
         assert_eq!(crate::app::handle(&app, broken).await.status, 500);

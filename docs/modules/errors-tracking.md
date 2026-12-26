@@ -152,8 +152,9 @@ Environment variable: `$<APP>_ERROR_TRACKING__<KEY>`. Flag:
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done errors-tracking@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done errors-tracking@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: its test sends an `Authorization: Basic` header, which a bearer hook does not answer.
 - **Revision 2**: no change to its own files: its parent `errors` moved to revision 3, and the record and the lock move with it.
 <!-- end generated: upgrading -->
 

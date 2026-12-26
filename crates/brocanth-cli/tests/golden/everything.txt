@@ -23485,7 +23485,9 @@ mod tests {
         let mut broken = Request::new(Verb::Get, "/en/users/x")
             .with_header("accept", "text/html")
             .with_header("cookie", "session=cookie-secret")
-            .with_header("authorization", "Bearer auth-secret")
+            // `Basic`, not `Bearer`: `auth-api-tokens` answers 401 to an
+            // unknown bearer token before the handler runs.
+            .with_header("authorization", "Basic auth-secret")
             .with_header("x-request-id", "req-1");
         broken.query = "token=query-secret".to_string();
         assert_eq!(crate::app::handle(&app, broken).await.status, 500);
@@ -32775,7 +32777,7 @@ adapted_to = ["rsx", "i18n-routing"]
 
 [modules.errors-tracking]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["enhancer", "external"]
 files = ["src/modules/errors_tracking.rs", "src/plugins/error_tracking/"]
 config = ["error_tracking"]
@@ -32854,7 +32856,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 5c82a81c2f2b0579
+# brocanth-digest: 4d6128ba579c03a4
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -33065,7 +33067,7 @@ generator = "0.1.0"
 "src/plugins/db_embedded/mod.rs" = { hash = "09580dc702b19514", by = ["config", "db-embedded"] }
 "src/plugins/debug_reload/mod.rs" = { hash = "4850ece725ff74cb", by = ["debug-reload"] }
 "src/plugins/debug_toolbar/mod.rs" = { hash = "cfb3cd7966096fbe", by = ["model", "debug-toolbar"] }
-"src/plugins/error_tracking/mod.rs" = { hash = "1f1889f7efcf0ff5", by = ["i18n-routing", "errors-tracking"] }
+"src/plugins/error_tracking/mod.rs" = { hash = "9bf9a7777c11f2a0", by = ["i18n-routing", "errors-tracking"] }
 "src/plugins/errors/mod.rs" = { hash = "fefc1dd9b6202a86", by = ["rsx", "i18n-routing", "errors"] }
 "src/plugins/feed/mod.rs" = { hash = "933815e81a95c57b", by = ["config", "feed", "i18n-routing"] }
 "src/plugins/flags/mod.rs" = { hash = "3d3eaa1f06783aa9", by = ["flags", "auth"] }
@@ -33104,4 +33106,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: c31eb9c0c4c1b9d6
+# brocanth-digest: 1e3b8766765d8e24
