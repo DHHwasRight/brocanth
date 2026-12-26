@@ -21,10 +21,11 @@ queue-postgres = { max-threads = 1 }
 # The embedded Postgres tests (`BROCANTH_EMBEDDED_TEST`). The first run
 # downloads one archive into one place, and each test starts a server.
 embedded-postgres = { max-threads = 1 }
-# The compile-fail tests (trybuild). Each one builds its cases with cargo in
-# one shared directory, target/tests/trybuild, so the builds wait on one
-# cargo lock anyway. Run at once, each test's clock runs while it waits,
-# and on a cold directory the CI profile stops them at 600 s.
+# The compile-fail tests (trybuild). They all build in one target
+# directory, `target/tests/trybuild`, and cargo locks it, so they run one at
+# a time anyway. In a group they wait in nextest's queue and not on the
+# lock: they hold no test slot, and the slow-timeout clock of a test does
+# not run while another one builds.
 trybuild = { max-threads = 1 }
 
 [[profile.default.overrides]]
@@ -38,12 +39,21 @@ test-group = "embedded-postgres"
 [[profile.default.overrides]]
 filter = "binary(trybuild) | binary(compile_fail)"
 test-group = "trybuild"
+priority = 100
 
 # The WAL archiving tests start a real embedded server too, from the same
 # archive (docs/embedded-postgres-operations.md §8.6).
 [[profile.default.overrides]]
 filter = "package(brocanth-db-backup) & binary(embedded)"
 test-group = "embedded-postgres"
+
+# The longest tests start first, so they do not start last and run alone
+# at the end (measured 2026-12-26: the trybuild chain and the CLI's
+# upgrade and remove tests). Without a priority, nextest runs the binaries
+# in name order.
+[[profile.default.overrides]]
+filter = "package(brocanth-cli) & (test(/^commands::upgrade::tests::/) | test(/^commands::remove::tests::/))"
+priority = 50
 
 # CI: run every test, name each slow one, stop a test that hangs. The JUnit
 # file goes to target/nextest/ci/junit.xml.
