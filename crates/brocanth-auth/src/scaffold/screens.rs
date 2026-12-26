@@ -77,7 +77,9 @@ impl Module for AuthScreens {
         .asked_in("doors", "Sign-up, sign-in and reset pages")
         // 2: the generated test signs up and signs in through the page's
         // own form (`brocanth_test::Form`), not a body it types.
-        .revision(2)
+        // 3: each mail is a `Letter` inside the mail layout, and a sample
+        // of it is in the mail preview.
+        .revision(3)
         .krate(
             Dep::brocanth("brocanth-test")
                 .for_dev()
@@ -206,9 +208,18 @@ fn plugin_rs(project: &Project, with_test: bool) -> String {
     if project.has("auth-otp") {
         out = swap(&out, super::otp::ADMIT_SWAPS);
     }
+    let mut samples = String::new();
     if project.has("auth-lockout") {
         out.push_str(LOCKED_MAIL_RS);
+        samples.push_str(LOCKED_SAMPLE);
     }
+    if project.has("auth-otp") {
+        samples.push_str(super::otp::SAMPLE);
+    }
+    if project.has("auth-mfa") {
+        samples.push_str(super::mfa::SAMPLE);
+    }
+    out = out.replace("@SAMPLES@", &samples);
     if with_test {
         let lockout = if project.has("auth-lockout") {
             LOCKOUT_TEST_RS
@@ -289,6 +300,16 @@ const RESET_LOCKOUT: &str = "        Ok(account) => {
                 .await?;
 ";
 
+/// With `auth-lockout`: the locked mail in the mail preview.
+const LOCKED_SAMPLE: &str = r#"    let forgot = screens.link("/account/forgot");
+    samples.add(
+        "auth-lockout",
+        "auth-locked",
+        "Your account is locked",
+        move || locked_letter(15, &forgot),
+    );
+"#;
+
 /// With `auth-lockout`: the mail to the owner of an account that just
 /// locked.
 const LOCKED_MAIL_RS: &str = r#"
@@ -302,13 +323,19 @@ pub async fn mail_locked(
         return Ok(());
     };
     let link = screens(ctx)?.link("/account/forgot");
-    let text = format!(
-        "Somebody entered a wrong password for your account too many times, \
-         so it refuses to sign in for {} minutes. Nobody signed in.\n\n\
-         If it was you, wait, or choose a new password now:\n\n{link}\n",
-        lock_for / 60
-    );
-    mail(ctx, email.as_str(), "Your account is locked", text).await
+    mail(ctx, email.as_str(), locked_letter(lock_for / 60, &link)).await
+}
+
+/// The mail to the owner of an account that just locked.
+pub fn locked_letter(minutes: i64, link: &str) -> Letter {
+    Letter::new(
+        "Your account is locked",
+        format!(
+            "Somebody entered a wrong password for your account too many times, \
+             so it refuses to sign in for {minutes} minutes. Nobody signed in.\n\n\
+             If it was you, wait, or choose a new password now:\n\n{link}\n"
+        ),
+    )
 }
 "#;
 
@@ -326,6 +353,8 @@ const PLUGIN_RS: &str = r#"//! The account screens' plugin, and what every scree
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
 use brocanth_auth::{Admission, AuthStore, SessionRecord, Verified};
+use brocanth_mail::preview::Samples;
+use brocanth_mail::Letter;
 use brocanth_middleware::{Flash, Level};
 
 use crate::pages::{Ctx, Error, Response, Sent};
@@ -394,7 +423,7 @@ impl Plugin for AuthScreens {
         }
     }
 
-    fn before_start(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+    fn before_start(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
         let url = &self.screens.base_url;
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err(PluginError::new(format!(
@@ -402,6 +431,10 @@ impl Plugin for AuthScreens {
                  help: set it to the address people reach this site at, such as \
                  https://example.com"
             )));
+        }
+        // The mail plugin publishes the list in development only.
+        if let Some(samples) = lc.services().get::<Samples>() {
+            samples_into(samples, &self.screens);
         }
         Ok(())
     }
@@ -560,8 +593,8 @@ pub fn local_path(path: Option<&str>) -> Option<&str> {
     local.then_some(path)
 }
 
-/// A mail with a plain-text body, through the outbox.
-pub async fn mail(ctx: &Ctx, to: &str, subject: &str, text: String) -> Result<(), Error> {
+/// A letter to `to`, inside the mail layout, through the outbox.
+pub async fn mail(ctx: &Ctx, to: &str, letter: Letter) -> Result<(), Error> {
     let outbox = ctx.provided::<Outbox, _>().cloned().ok_or_else(|| {
         Error::new(
             500,
@@ -569,14 +602,63 @@ pub async fn mail(ctx: &Ctx, to: &str, subject: &str, text: String) -> Result<()
         )
     })?;
     let message = outbox
-        .message()
+        .letter(&letter)
         .to(brocanth_mail::Address::parse(to)?)
-        .subject(subject)
-        .text(text)
         .build()?;
     outbox.deliver_later(message).await?;
     Ok(())
 }
+
+/// The mail that confirms a new address.
+pub fn verify_letter(link: &str) -> Letter {
+    Letter::new(
+        "Confirm your address",
+        format!("Confirm your address with this link:\n\n{link}\n"),
+    )
+}
+
+/// The mail to the owner of an address somebody tried to sign up with.
+pub fn taken_letter(link: &str) -> Letter {
+    Letter::new(
+        "Somebody tried to create an account",
+        format!(
+            "Somebody tried to create an account with this address, which has one.\n\
+             If it was you, reset your password:\n\n{link}\n"
+        ),
+    )
+}
+
+/// The mail with a reset link.
+pub fn reset_letter(link: &str) -> Letter {
+    Letter::new(
+        "Reset your password",
+        format!(
+            "Choose a new password with this link:\n\n{link}\n\n\
+             If you did not ask for it, ignore this mail: your password stays.\n"
+        ),
+    )
+}
+
+/// The account mails, drawn with sample data for the mail preview: the
+/// same functions the pages call, with a made-up token.
+fn samples_into(samples: &Samples, screens: &Screens) {
+    const MODULE: &str = "auth-screens";
+    let verify = screens.link("/account/verify/sample-token");
+    samples.add(MODULE, "auth-verify", "Confirm your address", move || {
+        verify_letter(&verify)
+    });
+    let forgot = screens.link("/account/forgot");
+    samples.add(
+        MODULE,
+        "auth-taken",
+        "Somebody tried to create an account",
+        move || taken_letter(&forgot),
+    );
+    let reset = screens.link("/account/reset/sample-token");
+    samples.add(MODULE, "auth-reset", "Reset your password", move || {
+        reset_letter(&reset)
+    });
+@SAMPLES@}
 
 /// The email of the account a session belongs to, for a label.
 pub async fn email_of(auth: &Services, session: &SessionRecord) -> Result<String, Error> {
@@ -895,6 +977,49 @@ mod tests {
         }
         assert_eq!(pages[0], pages[1], "a known and an unknown address");
         assert_eq!(pages[0], pages[2], "a known address and an empty field");
+    }
+
+    /// In development the reset mail is in the mail preview, inside the
+    /// layout: a footer under the text, and an HTML part with the link.
+    /// Its sample is there too, sent or not.
+    #[tokio::test]
+    async fn the_reset_mail_is_in_the_mail_preview_inside_the_layout() {
+        let mut browser = Browser::new().await;
+        let preview = crate::modules::mail::MODULE.preview_at;
+        let sample = browser.get(&format!("{preview}/sample/auth-reset")).await;
+        assert_eq!(sample.status, 200);
+        assert!(text(&sample).contains("Choose a new password"));
+
+        browser.sign_up("ada@example.com").await;
+        browser
+            .post("/account/forgot", "email=ada%40example.com")
+            .await;
+        // With a queue, a worker sends it a moment later.
+        let mut id = None;
+        for _ in 0..200 {
+            let list = text(&browser.get(preview).await);
+            id = list
+                .split(&format!("{preview}/sent/"))
+                .skip(1)
+                .find(|rest| rest.contains("\">Reset your password</a>"))
+                .and_then(|rest| rest.split_once('"'))
+                .map(|(id, _)| id.to_string());
+            if id.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let id = id.expect("the reset mail in the sent list");
+        let page = text(&browser.get(&format!("{preview}/sent/{id}")).await);
+        assert!(page.contains("/account/reset/"), "{page}");
+        assert!(
+            page.contains("\n-- \n"),
+            "the text part has the footer: {page}"
+        );
+        assert!(
+            page.contains("<iframe sandbox") && page.contains("href=&quot;http"),
+            "the HTML part links the reset: {page}"
+        );
     }
 
     #[tokio::test]
@@ -1628,24 +1753,15 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
         }
         Err(other) => return Err(other.into()),
     };
-    let (subject, text) = match accepted.notice {
-        RegistrationNotice::Created { verification, .. } => (
-            "Confirm your address",
-            format!(
-                "Confirm your address with this link:\n\n{}\n",
-                links.link(&format!("/account/verify/{}", verification.secret()))
-            ),
+    let letter = match accepted.notice {
+        RegistrationNotice::Created { verification, .. } => screens::verify_letter(
+            &links.link(&format!("/account/verify/{}", verification.secret())),
         ),
-        RegistrationNotice::AlreadyRegistered { .. } => (
-            "Somebody tried to create an account",
-            format!(
-                "Somebody tried to create an account with this address, which has one.\n\
-                 If it was you, reset your password:\n\n{}\n",
-                links.link("/account/forgot")
-            ),
-        ),
+        RegistrationNotice::AlreadyRegistered { .. } => {
+            screens::taken_letter(&links.link("/account/forgot"))
+        }
     };
-    screens::mail(ctx, &form.email, subject, text).await?;
+    screens::mail(ctx, &form.email, letter).await?;
     screens::flash(
         ctx,
         Level::Info,
@@ -1779,11 +1895,7 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
         let requested = auth.accounts().request_password_reset(&form.email).await?;
         if let ResetOutcome::Issue { token, .. } = requested.outcome {
             let link = links.link(&format!("/account/reset/{}", token.secret()));
-            let text = format!(
-                "Choose a new password with this link:\n\n{link}\n\n\
-                 If you did not ask for it, ignore this mail: your password stays.\n"
-            );
-            screens::mail(ctx, &form.email, "Reset your password", text).await?;
+            screens::mail(ctx, &form.email, screens::reset_letter(&link)).await?;
         }
     }
     screens::flash(

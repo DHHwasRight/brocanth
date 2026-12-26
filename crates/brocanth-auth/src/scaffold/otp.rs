@@ -43,6 +43,8 @@ impl Module for AuthOtp {
             "auth-otp",
             "sign in with an eight-digit code mailed to the address, under /account/otp",
         )
+        // 2: the code mail is a `Letter`, inside the mail layout.
+        .revision(2)
         .contributes::<AgentsSection>(
             Contribution::new("auth-otp", "how a mailed code signs somebody in, and what keeps it safe"),
             true,
@@ -231,6 +233,18 @@ impl Plugin for AuthOtp {
     }
 }
 
+/// The mail with a sign-in code that works for `minutes`.
+pub fn code_letter(code: &str, minutes: i64) -> brocanth_mail::Letter {
+    brocanth_mail::Letter::new(
+        "Your sign-in code",
+        format!(
+            "Your sign-in code is {code}.\n\n\
+             It works once, for {minutes} minutes, in the browser that asked for it.\n\
+             If you did not ask for it, ignore this mail: nobody signs in without it.\n"
+        ),
+    )
+}
+
 /// The code settings.
 pub fn codes(ctx: &Ctx) -> Result<Codes, Error> {
     ctx.provided::<Codes, _>().cloned().ok_or_else(|| {
@@ -255,6 +269,12 @@ pub fn challenge_cookie(auth: &Services, challenge: &str, ttl_secs: i64) -> Stri
         "{CHALLENGE}={challenge}; Path=/account/otp; Max-Age={age}; HttpOnly; SameSite=Strict{secure}"
     )
 }
+"#;
+
+/// The code mail in the mail preview, in the samples of `auth-screens`.
+pub(super) const SAMPLE: &str = r#"    samples.add("auth-otp", "auth-code", "Your sign-in code", || {
+        crate::plugins::auth_otp::code_letter("482916", 10)
+    });
 "#;
 
 /// Walks the code pages through the application, with the store in memory.
@@ -502,14 +522,8 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
         .unwrap_or_default();
     let requested = codes.otp(&auth)?.request(&email).await?;
     if let OtpDelivery::Send { email, code, .. } = &requested.delivery {
-        let text = format!(
-            "Your sign-in code is {}.\n\n\
-             It works once, for {} minutes, in the browser that asked for it.\n\
-             If you did not ask for it, ignore this mail: nobody signs in without it.\n",
-            code.as_str(),
-            codes.ttl_secs() / 60
-        );
-        screens::mail(ctx, email.as_str(), "Your sign-in code", text).await?;
+        let letter = otp::code_letter(code.as_str(), codes.ttl_secs() / 60);
+        screens::mail(ctx, email.as_str(), letter).await?;
     }
     screens::flash(
         ctx,

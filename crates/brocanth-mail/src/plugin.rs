@@ -41,6 +41,7 @@ use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
 
 use crate::address::Address;
 use crate::error::MailError;
+use crate::layout::{Layout, Letter};
 use crate::mailer::Mailer;
 use crate::message::{Message, MessageBuilder};
 
@@ -61,6 +62,9 @@ pub struct MailConfig {
 struct Inner {
     mailer: Arc<dyn Mailer>,
     default_from: Address,
+    /// The frame [`Mail::letter`] puts around each letter. `None`: the
+    /// letter's own parts, as they are.
+    layout: Option<Arc<dyn Layout>>,
 }
 
 /// The service entry and the context item: the mailer, and the address it
@@ -77,6 +81,28 @@ impl Mail {
         Self(Arc::new(Inner {
             mailer,
             default_from,
+            layout: None,
+        }))
+    }
+
+    /// The same service, with `layout` around each [`Mail::letter`].
+    #[must_use]
+    pub fn with_layout(self, layout: Arc<dyn Layout>) -> Self {
+        Self(Arc::new(Inner {
+            mailer: Arc::clone(&self.0.mailer),
+            default_from: self.0.default_from.clone(),
+            layout: Some(layout),
+        }))
+    }
+
+    /// The same service, sending through `mailer`: the layout and the
+    /// sender stay.
+    #[must_use]
+    pub fn with_mailer(self, mailer: Arc<dyn Mailer>) -> Self {
+        Self(Arc::new(Inner {
+            mailer,
+            default_from: self.0.default_from.clone(),
+            layout: self.0.layout.clone(),
         }))
     }
 
@@ -98,6 +124,28 @@ impl Mail {
     /// template sends.
     pub fn message(&self) -> MessageBuilder {
         Message::builder(self.0.default_from.clone())
+    }
+
+    /// A message builder with `From`, the subject and both parts filled
+    /// in: the letter inside the layout. The caller adds the recipients.
+    ///
+    /// Without a layout the parts are the letter's own: its text, and its
+    /// HTML when it has one.
+    pub fn letter(&self, letter: &Letter) -> MessageBuilder {
+        let builder = self.message().subject(letter.subject());
+        match &self.0.layout {
+            Some(layout) => {
+                let body = layout.wrap(letter);
+                builder.text(body.text).html(body.html)
+            }
+            None => {
+                let builder = builder.text(letter.text());
+                match letter.html_body() {
+                    Some(html) => builder.html(html),
+                    None => builder,
+                }
+            }
+        }
     }
 
     /// Sends through the configured backend.

@@ -26,6 +26,8 @@ impl Module for Notifications {
             "notifications",
             "in-app notifications: an inbox per account at /notifications, unread count, mark read",
         )
+        // 2: the mail is a `Letter`, inside the mail layout.
+        .revision(2)
         .tables(&["brocanth_notifications"])
         .category(Category::Routes)
         .category(Category::Enhancer)
@@ -191,10 +193,8 @@ const MAIL_SEND: &str = r#"    // By mail too, when the caller knows the address
             let to =
                 brocanth_mail::Address::parse(email).map_err(|e| Error::new(422, e.to_string()))?;
             let message = outbox
-                .message()
+                .letter(&brocanth_mail::Letter::new(&notice.title, text))
                 .to(to)
-                .subject(&notice.title)
-                .text(text)
                 .build()
                 .map_err(|e| Error::internal(e.to_string()))?;
             outbox

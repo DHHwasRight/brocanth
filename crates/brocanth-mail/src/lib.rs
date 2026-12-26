@@ -148,6 +148,8 @@ pub mod error;
 #[cfg(feature = "runtime")]
 pub mod header;
 #[cfg(feature = "runtime")]
+pub mod layout;
+#[cfg(feature = "runtime")]
 pub mod mailer;
 #[cfg(feature = "runtime")]
 pub mod memory;
@@ -155,6 +157,8 @@ pub mod memory;
 pub mod message;
 #[cfg(feature = "runtime")]
 pub mod plugin;
+#[cfg(feature = "runtime")]
+pub mod preview;
 
 #[cfg(feature = "scaffold")]
 pub mod scaffold;
@@ -180,6 +184,8 @@ pub use dev::{Folder, Log};
 #[cfg(feature = "runtime")]
 pub use error::MailError;
 #[cfg(feature = "runtime")]
+pub use layout::{Body, Layout, Letter, Standard};
+#[cfg(feature = "runtime")]
 pub use mailer::Mailer;
 #[cfg(feature = "runtime")]
 pub use memory::{Memory, Sent};
@@ -187,6 +193,8 @@ pub use memory::{Memory, Sent};
 pub use message::{Message, MessageBuilder, Subject, MAX_SUBJECT};
 #[cfg(feature = "runtime")]
 pub use plugin::{Mail, MailConfig, MailPlugin};
+#[cfg(feature = "runtime")]
+pub use preview::{Capture, Captured, Samples};
 
 #[cfg(feature = "smtp")]
 pub use smtp::{Security, Smtp, SmtpConfig};

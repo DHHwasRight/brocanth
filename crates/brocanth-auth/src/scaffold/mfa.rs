@@ -55,6 +55,8 @@ impl Module for AuthMfa {
             "auth-mfa",
             "who must use a second factor, forced TOTP set-up, recovery codes, a QR code and login alerts",
         )
+        // 2: the new-network mail is a `Letter`, inside the mail layout.
+        .revision(2)
         .contributes::<AgentsSection>(
             Contribution::new("auth-mfa", "who must give a second factor, and the rules of the factor pages"),
             true,
@@ -141,6 +143,17 @@ impl Module for AuthMfa {
         s.at(Slot::AgentsSections).block(AGENTS.to_string());
     }
 }
+
+/// The new-network mail in the mail preview, in the samples of
+/// `auth-screens`.
+pub(super) const SAMPLE: &str = r#"    let forgot = screens.link("/account/forgot");
+    samples.add(
+        "auth-mfa",
+        "auth-new-network",
+        "A new sign-in to your account",
+        move || crate::plugins::auth_mfa::new_network_letter(&forgot),
+    );
+"#;
 
 /// What `auth_screens::admit` says with `auth-mfa`: the policy from the
 /// setting, forced enrolment, and the login alert.
@@ -428,13 +441,19 @@ pub async fn alert(ctx: &Ctx, auth: &Services, account: &AccountId) -> Result<()
         return Ok(());
     };
     let link = crate::plugins::auth_screens::screens(ctx)?.link("/account/forgot");
-    let text = format!(
-        "Your account was signed into from a network it has not used before.\n\n\
-         If it was you, there is nothing to do. If not, choose a new password now,\n\
-         which ends every session:\n\n{link}\n"
-    );
-    crate::plugins::auth_screens::mail(ctx, email.as_str(), "A new sign-in to your account", text)
-        .await
+    crate::plugins::auth_screens::mail(ctx, email.as_str(), new_network_letter(&link)).await
+}
+
+/// The mail to the owner of an account signed into from a new network.
+pub fn new_network_letter(link: &str) -> brocanth_mail::Letter {
+    brocanth_mail::Letter::new(
+        "A new sign-in to your account",
+        format!(
+            "Your account was signed into from a network it has not used before.\n\n\
+             If it was you, there is nothing to do. If not, choose a new password now,\n\
+             which ends every session:\n\n{link}\n"
+        ),
+    )
 }
 "#;
 

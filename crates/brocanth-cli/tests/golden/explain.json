@@ -227,6 +227,14 @@
     {
       "source": "mount",
       "kind": "Mount",
+      "module": "mail",
+      "option": "preview_at",
+      "default": "\"/_dev/mail\"",
+      "role": "Machine"
+    },
+    {
+      "source": "mount",
+      "kind": "Mount",
       "module": "admin",
       "option": "mount_at",
       "default": "\"/admin\"",
@@ -826,6 +834,25 @@
     {
       "module": "mail",
       "section": "mail",
+      "key": "footer",
+      "type": "text",
+      "value": "\"Sent by My App.\"",
+      "secret": false,
+      "env": "MY_APP_MAIL__FOOTER",
+      "flags": [
+        "--mail.footer"
+      ],
+      "layers": [
+        "default",
+        "src/modules/mail.rs",
+        "config/<env>.toml [mail]",
+        "$MY_APP_MAIL__FOOTER",
+        "--mail.footer"
+      ]
+    },
+    {
+      "module": "mail",
+      "section": "mail",
       "key": "folder",
       "type": "text",
       "value": "\"tmp/mail\"",
@@ -997,6 +1024,12 @@
     }
   ],
   "options": [
+    {
+      "module": "mail",
+      "key": "preview_at",
+      "default": "\"/_dev/mail\"",
+      "file": "src/modules/mail.rs"
+    },
     {
       "module": "admin",
       "key": "mount_at",

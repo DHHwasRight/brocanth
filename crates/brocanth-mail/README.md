@@ -7,7 +7,7 @@ header injection is not a value the types can hold. Every body is base64. The
 envelope comes from the recipients, never from the headers. Use this crate to
 send the mail that `brocanth-auth` produces but does not send: a password
 reset, a registration notice, a one-time code. It is a seam, not a mail
-service. It has no queue, no templates and no `Bcc`.
+service. It has no queue, no template language and no `Bcc`.
 
 ## Getting started
 
@@ -148,6 +148,36 @@ let mail = Mail::new(log, Address::parse("no-reply@example.test")?);
 # Ok(())
 # }
 ```
+
+### Put every mail in one layout
+
+A `Letter` is what one mail says: a subject and a plain-text body. A
+`Layout` puts the application's frame around it. `Standard` writes a name
+above and a footer below, in the text part and in an HTML part made from
+the text, with inline styles only (many mail clients drop a `<style>`
+block). An unsubscribe link shows only when the letter gives one.
+
+```rust
+use std::sync::Arc;
+use brocanth_mail::{Address, Letter, Mail, Memory, Standard};
+
+# fn main() -> Result<(), brocanth_mail::MailError> {
+let mail = Mail::new(Arc::new(Memory::new()), Address::parse("no-reply@example.test")?)
+    .with_layout(Arc::new(Standard::new("Example").footer("Sent by Example.")));
+let message = mail
+    .letter(&Letter::new("Reset your password", "Open https://example.test/reset/abc"))
+    .to(Address::parse("person@example.test")?)
+    .build()?;
+assert!(message.text().starts_with("Example\n\n"));
+assert!(message.html().unwrap().contains("href=\"https://example.test/reset/abc\""));
+# Ok(())
+# }
+```
+
+`preview` holds what the `mail` module's development preview needs:
+`Samples`, the mails each module can send, drawn from sample data;
+`Capture`, a transport wrapper that keeps the last 50 messages sent; and
+the two pages that show them.
 
 ### Send through a relay
 

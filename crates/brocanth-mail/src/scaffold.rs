@@ -42,10 +42,10 @@
 //!   once, and works in both shapes: adding `jobs` later moves the send off
 //!   the request with no change to the page.
 
-use brocanth_scaffold::snippet::{configurable, redact_secrets, settings_derive};
+use brocanth_scaffold::snippet::{configurable, module_ref, redact_secrets, settings_derive};
 use brocanth_scaffold::{
-    AgentsSection, Category, Contribution, Dep, JobQueue, Manifest, Module, PgPool, Project,
-    Scaffold, Setting, Slot,
+    AgentsSection, Category, Contribution, Dep, JobQueue, Manifest, Module, MountRole, Opt, PgPool,
+    Project, Scaffold, Setting, Slot,
 };
 
 /// Mail, as a choice on the `brocanth create` menu.
@@ -60,6 +60,21 @@ impl Module for Mail {
         // `PgPending` creates it on first use, when the project has a pool.
         .tables(&["brocanth_mail_pending"])
         .category(Category::Enhancer)
+        // The mail preview: three development-only routes.
+        .category(Category::Routes)
+        // 2: the layout around each letter, `[mail] footer`, and the
+        // preview at `preview_at`.
+        .revision(2)
+        .option(
+            Opt::mount(
+                "preview_at",
+                "/_dev/mail",
+                "Where the mail preview answers, in development only.",
+            )
+            // Not a page for visitors and not the backoffice: never
+            // crawled, counted or localised.
+            .role(MountRole::Machine),
+        )
         .uses::<JobQueue>(
             "`deliver_later` puts the message on the `mail` queue and a worker sends it",
         )
@@ -92,7 +107,20 @@ impl Module for Mail {
             "src/plugins/mail/mod.rs",
             redact_secrets(&plugin_rs(project), &settings(project)),
         );
+        s.file("src/plugins/mail/layout.rs", LAYOUT_RS.to_string());
+        s.file("src/plugins/mail/preview.rs", PREVIEW_RS.to_string());
         s.at(Slot::PluginsMod).line("pub mod mail;");
+        let at = module_ref("mail", "preview_at");
+        s.at(Slot::RouterMounts).line(format!(
+            "    crate::plugins::mail::preview::mount(routes, {at})?;"
+        ));
+        // Expressions that read `preview_at`, so a moved preview needs no
+        // edit in the route table test.
+        s.at(Slot::PagesRoutes).line(format!("{at}.to_string()"));
+        for route in ["{}/sample/{{key}}", "{}/sent/{{id}}"] {
+            s.at(Slot::PagesRoutes)
+                .line(format!("format!(\"{route}\", {at})"));
+        }
         // Where the `folder` transport writes. Mail holds reset links, and a
         // reset link in git is a password in git.
         s.at(Slot::GitIgnore).line("/tmp/mail");
@@ -100,6 +128,158 @@ impl Module for Mail {
         s.at(Slot::AgentsSections).block(AGENTS.to_string());
     }
 }
+
+/// The default of `[mail] footer`.
+fn footer(project: &Project) -> String {
+    format!("Sent by {}.", project.title)
+}
+
+/// `src/plugins/mail/layout.rs`: the developer's frame around each mail.
+const LAYOUT_RS: &str = r#"//! The frame around every mail this application sends. Yours: change it
+//! here, and every mail changes with it.
+//!
+//! `Standard` writes the sender's name above each mail and `[mail] footer`
+//! below it, in the text part and in an HTML part made from the text. For
+//! markup of your own, write a type that implements `brocanth_mail::Layout`
+//! and return it from `layout`. Keep the HTML to tables and `style`
+//! attributes: many mail clients drop a `<style>` block and every linked
+//! stylesheet.
+
+use std::sync::Arc;
+
+use brocanth_mail::{Layout, Standard};
+
+use super::Settings;
+
+/// The layout `Outbox::letter` puts around each mail.
+pub fn layout(settings: &Settings) -> Arc<dyn Layout> {
+    Arc::new(Standard::new(&settings.from_name).footer(&settings.footer))
+}
+"#;
+
+/// `src/plugins/mail/preview.rs`: the development-only routes.
+const PREVIEW_RS: &str = r#"//! The mail preview: each mail a module declared, drawn from its sample
+//! data, and each mail sent since this server started.
+//!
+//! Development only. `mount` adds no route unless `$<APP>_ENV` is
+//! `development`, and the mail plugin keeps the lists only then, so a route
+//! mounted by mistake answers 404. A sent mail holds reset links and
+//! sign-in codes: never serve this page anywhere else.
+
+use std::sync::Arc;
+
+use brocanth::routing::{BuildError, RouterBuilder, Verb};
+use brocanth_mail::preview::{index_page, message_page, CSP};
+use brocanth_mail::Address;
+
+use super::{Outbox, Preview};
+use crate::pages::{page, Ctx, Error, Handler, Response};
+
+/// The address each sample is drawn for.
+const SAMPLE_TO: &str = "ada@example.com";
+
+/// The preview's three routes under `prefix`, in development only.
+pub fn mount(routes: &mut RouterBuilder<Handler>, prefix: &str) -> Result<(), BuildError> {
+    mount_in(routes, prefix, &super::environment())
+}
+
+fn mount_in(
+    routes: &mut RouterBuilder<Handler>,
+    prefix: &str,
+    environment: &str,
+) -> Result<(), BuildError> {
+    if environment != "development" {
+        return Ok(());
+    }
+    let prefix: Arc<str> = prefix.trim_end_matches('/').into();
+    let at = Arc::clone(&prefix);
+    routes.route(&prefix, Verb::Get, page(move |ctx| index(ctx, &at)))?;
+    let at = Arc::clone(&prefix);
+    routes.route(
+        &format!("{prefix}/sample/{{key}}"),
+        Verb::Get,
+        page(move |ctx| sample(ctx, &at)),
+    )?;
+    let at = Arc::clone(&prefix);
+    routes.route(
+        &format!("{prefix}/sent/{{id}}"),
+        Verb::Get,
+        page(move |ctx| sent(ctx, &at)),
+    )?;
+    Ok(())
+}
+
+/// The outbox and its lists, or a 404 outside development.
+fn lists(ctx: &Ctx) -> Result<(&Outbox, &Preview), Error> {
+    let outbox = ctx
+        .provided::<Outbox, _>()
+        .ok_or_else(|| Error::new(404, "not found"))?;
+    let preview = outbox
+        .preview()
+        .ok_or_else(|| Error::new(404, "not found"))?;
+    Ok((outbox, preview))
+}
+
+/// A preview page: no cache, and nothing loaded from outside.
+fn answer(html: String) -> Response {
+    Response::ok(html)
+        .with_header("content-security-policy", CSP)
+        .with_header("cache-control", "no-store")
+}
+
+fn index(ctx: &mut Ctx, prefix: &str) -> Result<Response, Error> {
+    let (_, preview) = lists(ctx)?;
+    let html = index_page(prefix, &preview.samples.list(), &preview.sent.sent());
+    Ok(answer(html))
+}
+
+fn sample(ctx: &mut Ctx, prefix: &str) -> Result<Response, Error> {
+    let (outbox, preview) = lists(ctx)?;
+    let key = ctx.require("key")?;
+    let sample = preview
+        .samples
+        .get(key)
+        .ok_or_else(|| Error::new(404, format!("no mail sample `{key}`")))?;
+    let message = outbox
+        .letter(&sample.letter())
+        .to(Address::parse(SAMPLE_TO)?)
+        .build()?;
+    let heading = format!(
+        "A sample from `{}`, drawn with sample data. Nothing was sent.",
+        sample.module()
+    );
+    Ok(answer(message_page(prefix, &heading, &message)))
+}
+
+fn sent(ctx: &mut Ctx, prefix: &str) -> Result<Response, Error> {
+    let (_, preview) = lists(ctx)?;
+    let id = ctx.require("id")?;
+    let captured = id
+        .parse()
+        .ok()
+        .and_then(|id| preview.sent.get(id))
+        .ok_or_else(|| Error::new(404, format!("no sent mail `{id}`")))?;
+    let heading = format!("Sent by this server, number {}.", captured.id);
+    Ok(answer(message_page(prefix, &heading, &captured.message)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sent mail holds reset links: outside development there is no
+    /// route at all.
+    #[test]
+    fn the_preview_is_mounted_in_development_only() {
+        for (environment, count) in [("development", 3), ("production", 0), ("test", 0)] {
+            let mut routes = RouterBuilder::new();
+            mount_in(&mut routes, "/_dev/mail", environment).expect("the routes");
+            let table = routes.build().expect("a table");
+            assert_eq!(table.len(), count, "{environment}");
+        }
+    }
+}
+"#;
 
 /// The settings of `[mail]`.
 ///
@@ -125,6 +305,11 @@ fn settings(project: &Project) -> Vec<Setting> {
             "from_name",
             project.title,
             "The name shown beside that address.",
+        ),
+        Setting::text(
+            "footer",
+            &footer(project),
+            "The line under every mail, in both parts. Empty for none.",
         ),
         Setting::text(
             "folder",
@@ -173,8 +358,17 @@ const AGENTS: &str = "\n\
     the response. Never build an `Smtp` in a page, and never put the SMTP\n\
     password in a file that is in git or on a command line.\n\
     \n\
+    Build a mail with `outbox.letter(&brocanth_mail::Letter::new(subject,\n\
+    text))`: it puts the text inside the layout of\n\
+    `src/plugins/mail/layout.rs` and makes the HTML part from it. Change the\n\
+    frame of every mail there, not in a page. A module that sends a mail\n\
+    adds a sample of it to `brocanth_mail::Samples` in its `before_start`,\n\
+    from the function its page calls.\n\
+    \n\
     In development `[mail] transport` is `log`: each message is in the log,\n\
-    and nothing is sent. Outside development only `smtp` starts.\n";
+    and nothing is sent. The preview at `/_dev/mail` shows each sample and\n\
+    each mail sent since the start. Outside development only `smtp` starts,\n\
+    and the preview is not mounted.\n";
 
 fn plugin_rs(project: &Project) -> String {
     let (derive, note) = settings_derive(project, "mail");
@@ -184,7 +378,8 @@ fn plugin_rs(project: &Project) -> String {
     let mut text = PLUGIN
         .replace("@DERIVE@", &derive)
         .replace("@NOTE@", &note)
-        .replace("@TITLE@", &format!("{:?}", project.title));
+        .replace("@TITLE@", &format!("{:?}", project.title))
+        .replace("@FOOTER@", &format!("{:?}", footer(project)));
     for (marker, with, without) in JOBS_EDITS {
         assert!(text.contains(marker), "the mail scaffold lost `{marker}`");
         text = text.replace(marker, if jobs { with } else { without });
@@ -260,16 +455,20 @@ const JOBS_EDITS: &[(&str, &str, &str)] = &[
          use brocanth::plugin_shutdown::ShutdownCx;\n\
          use brocanth_jobs::{Job, JobContext, Queue, Worker, WorkerHandle};\n\
          use brocanth_mail::pending::{self, Delivered, Pending};\n\
+         use brocanth_mail::preview::{Capture, Samples};\n\
          use brocanth_mail::{\n\
-         \x20   Address, Folder, Log, Mail, MailError, Message, MessageBuilder, Security, Smtp, SmtpConfig,\n\
+         \x20   Address, Folder, Letter, Log, Mail, MailError, Message, MessageBuilder, Security, Smtp,\n\
+         \x20   SmtpConfig,\n\
          };\n\
          use serde::{Deserialize, Serialize};\n",
         "use std::sync::Arc;\n\
          \n\
          use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};\n\
          use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};\n\
+         use brocanth_mail::preview::{Capture, Samples};\n\
          use brocanth_mail::{\n\
-         \x20   Address, Folder, Log, Mail, MailError, Message, MessageBuilder, Security, Smtp, SmtpConfig,\n\
+         \x20   Address, Folder, Letter, Log, Mail, MailError, Message, MessageBuilder, Security, Smtp,\n\
+         \x20   SmtpConfig,\n\
          };\n",
     ),
     (
@@ -516,8 +715,25 @@ const PLUGIN: &str = r#"//! Mail, as this application sends it.
 //! The SMTP password has no flag: every user on the host can read a process's
 //! arguments. Set `$<APP>_MAIL__SMTP_PASSWORD`.
 //!
+//! # Layout
+//!
+//! `outbox.letter(&Letter::new(subject, text))` puts the text inside the
+//! layout of `layout.rs`: the sender's name above, `[mail] footer` below, and
+//! an HTML part made from the text. `outbox.message()` builds a message with
+//! no layout.
+//!
+//! # Preview
+//!
+//! In development, `preview.rs` serves each mail a module declared, drawn
+//! from sample data, and each mail sent since the server started, at
+//! `preview_at` in `src/modules/mail.rs` (`/_dev/mail`). Outside development
+//! it is not mounted, and nothing is kept.
+//!
 @HEADER@
 @USES@
+
+pub mod layout;
+pub mod preview;
 
 /// What this plugin is built from.
 ///
@@ -530,6 +746,8 @@ pub struct Settings {
     pub from: String,
     /// The name shown beside it. Empty for none.
     pub from_name: String,
+    /// The line under every mail. Empty for none.
+    pub footer: String,
     /// Where `folder` writes.
     pub folder: String,
     /// The relay.
@@ -551,6 +769,7 @@ impl Default for Settings {
             transport: "log".to_string(),
             from: "no-reply@example.com".to_string(),
             from_name: @TITLE@.to_string(),
+            footer: @FOOTER@.to_string(),
             folder: "tmp/mail".to_string(),
             smtp_host: "localhost".to_string(),
             smtp_port: 587,
@@ -567,13 +786,39 @@ impl Default for Settings {
 pub struct Outbox {
     mail: Mail,
     transport: String,
+    /// The preview's lists, in development only.
+    preview: Option<Preview>,
 @OUTBOX_FIELD@
 }
 
+/// What the mail preview shows: the samples the modules declared, and the
+/// mail sent since the start.
+#[derive(Clone)]
+pub struct Preview {
+    pub samples: Samples,
+    pub sent: Arc<Capture>,
+}
+
 impl Outbox {
-    /// A message from the configured sender.
+    /// A message from the configured sender, with no layout.
+    ///
+    /// `allow(dead_code)`: `letter` is the usual way, and a project may
+    /// never need this one.
+    #[allow(dead_code)]
     pub fn message(&self) -> MessageBuilder {
         self.mail.message()
+    }
+
+    /// A message from the configured sender: the subject, and the text inside
+    /// the layout of `layout.rs`, with an HTML part made from it. Add the
+    /// recipients and build it.
+    pub fn letter(&self, letter: &Letter) -> MessageBuilder {
+        self.mail.letter(letter)
+    }
+
+    /// The preview's lists: `None` outside development.
+    pub fn preview(&self) -> Option<&Preview> {
+        self.preview.as_ref()
     }
 
     /// Sends the message now, and waits for the transport to take it.
@@ -693,8 +938,9 @@ impl Plugin for MailPlugin {
         }
     }
 
-    fn before_start(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
-        check_transport(&self.settings.transport, &environment())?;
+    fn before_start(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        let environment = environment();
+        check_transport(&self.settings.transport, &environment)?;
         let from = self.sender()?;
         // The SMTP pool spawns its upkeep on the runtime, so it needs the
         // runtime entered. It opens no connection here.
@@ -713,10 +959,23 @@ impl Plugin for MailPlugin {
                 %transport
             );
         }
-        let mail = Mail::new(mailer, from);
+        // In development only: the capture keeps each mail sent, and a
+        // module that sends mail adds its samples to the list in its own
+        // `before_start`, which runs after this one.
+        let (mailer, preview) = if environment == "development" {
+            let samples = Samples::new();
+            lc.services_mut().insert(samples.clone());
+            let sent = Arc::new(Capture::new(mailer));
+            let mailer: Arc<dyn brocanth_mail::Mailer> = sent.clone();
+            (mailer, Some(Preview { samples, sent }))
+        } else {
+            (mailer, None)
+        };
+        let mail = Mail::new(mailer, from).with_layout(layout::layout(&self.settings));
         self.outbox = Some(Outbox {
             mail,
             transport: self.settings.transport.clone(),
+            preview,
 @OUTBOX_NEW@
         });
         Ok(())

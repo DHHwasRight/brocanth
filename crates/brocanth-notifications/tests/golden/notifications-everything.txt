@@ -733,7 +733,7 @@ pub async fn dispatch(app: &App, request: &hooks::Request, state: &mut RequestSt
 //!
 //! `brocanth_pages::pages!` and `cargo expand` is how to read the result.
 
-brocanth_pages::pages!("src/pages");
+brocanth_pages::pages!("src/pages", mounts);
 
 use brocanth::plugin_body::{BodyStream, Streaming};
 use brocanth::plugin_context::{Context, ContextItem, Has};
@@ -1285,10 +1285,38 @@ pub fn page_async(
     Box::new(handler)
 }
 
-/// Every route a module mounts, for the `routes` command. No module in this
-/// project mounts one; a module that does replaces this function.
+/// Every route this project did not read off `src/pages`.
+///
+/// One table holds all of them. A module contributes routes by offering a
+/// `mount` and the application decides the prefix, which is the same rule
+/// the core states for a plugin: a path is a decision, so a module that
+/// mounted itself would be making one on the application's behalf.
+///
+/// A prefix two sources both claim is a `BuildError` naming the pattern,
+/// rather than whichever of them happened to run last.
+fn mounted(
+    routes: &mut ::brocanth::routing::RouterBuilder<Handler>,
+) -> Result<(), ::brocanth::routing::BuildError> {
+    crate::plugins::mail::preview::mount(routes, crate::modules::mail::MODULE.preview_at)?;
+    Ok(())
+}
+
+/// Every route `mounted` adds, as `(verb, pattern)`, for the `routes`
+/// command. It runs `mounted` on an empty table, so the list is the one the
+/// server serves and not a second record of it.
 pub fn mounted_routes() -> Result<Vec<(String, String)>, ::brocanth::routing::BuildError> {
-    Ok(Vec::new())
+    let mut routes = ::brocanth::routing::Router::builder();
+    mounted(&mut routes)?;
+    let table = routes.build()?;
+    Ok(table
+        .routes()
+        .iter()
+        .flat_map(|(template, allow)| {
+            allow
+                .iter()
+                .map(move |verb| (verb.as_str().to_string(), template.pattern().to_string()))
+        })
+        .collect())
 }
 
 /// The database, on every request the application dispatches.
@@ -1334,7 +1362,18 @@ mod tests {
             .map(|(template, _)| template.pattern())
             .collect();
         patterns.sort();
-        assert_eq!(patterns, ["/", "/about", "/notifications", "/users/{id}"]);
+        // A module's mount path is read from its file in src/modules/.
+        let mut expected = vec![
+            "/".to_string(),
+            "/about".to_string(),
+            "/notifications".to_string(),
+            "/users/{id}".to_string(),
+            crate::modules::mail::MODULE.preview_at.to_string(),
+            format!("{}/sample/{{key}}", crate::modules::mail::MODULE.preview_at),
+            format!("{}/sent/{{id}}", crate::modules::mail::MODULE.preview_at),
+        ];
+        expected.sort();
+        assert_eq!(patterns, expected);
     }
 
     #[test]
@@ -2080,6 +2119,16 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "mail.footer",
+        help: "The line under every mail, in both parts. Empty for none.",
+        flag: true,
+        file: "src/modules/mail.rs",
+        flags: crate::modules::mail::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
         path: "mail.folder",
         help: "Where `folder` writes its .eml files.",
         flag: true,
@@ -2610,6 +2659,7 @@ fn defaults() -> Vec<(&'static str, String)> {
         ("mail.transport", format!("{:?}", mail.transport)),
         ("mail.from", format!("{:?}", mail.from)),
         ("mail.from_name", format!("{:?}", mail.from_name)),
+        ("mail.footer", format!("{:?}", mail.footer)),
         ("mail.folder", format!("{:?}", mail.folder)),
         ("mail.smtp_host", format!("{:?}", mail.smtp_host)),
         ("mail.smtp_port", format!("{:?}", mail.smtp_port)),
@@ -2794,7 +2844,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 02ccd021534f9c6d
+// brocanth-digest: 684a3b53b6176e40
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -3039,6 +3089,7 @@ pub mod mail {
         Transport,
         From,
         FromName,
+        Footer,
         Folder,
         SmtpHost,
         SmtpPort,
@@ -3054,6 +3105,7 @@ pub mod mail {
                 Key::Transport => "mail.transport",
                 Key::From => "mail.from",
                 Key::FromName => "mail.from_name",
+                Key::Footer => "mail.footer",
                 Key::Folder => "mail.folder",
                 Key::SmtpHost => "mail.smtp_host",
                 Key::SmtpPort => "mail.smtp_port",
@@ -3073,6 +3125,8 @@ pub mod mail {
         /// Values in code, as a flag spells them: over the default, under the
         /// config file, the environment and the flags.
         pub set: &'static [(Key, &'static str)],
+        /// Where the mail preview answers, in development only.
+        pub preview_at: &'static str,
     }
 
     impl Module {
@@ -3081,6 +3135,7 @@ pub mod mail {
             flags: Flags::Project,
             rename: &[],
             set: &[],
+            preview_at: "/_dev/mail",
         };
     }
 }
@@ -3299,7 +3354,7 @@ pub mod notifications {
     }
 }
 
-// brocanth-digest: de7d1f0166aed19b
+// brocanth-digest: 6ade2853ea78570c
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -3507,6 +3562,9 @@ pub const MODULE: Module = Module {
     // under the config file, the environment and the flags. Example:
     //   (Key::Transport, "value"),
     set: &[],
+
+    // Where the mail preview answers, in development only.
+    preview_at: "/_dev/mail",
 
     ..Module::DEFAULT
 };
@@ -3824,6 +3882,8 @@ transport = "log"
 from = "no-reply@example.com"
 # The name shown beside that address.
 from_name = "My Blog"
+# The line under every mail, in both parts. Empty for none.
+footer = "Sent by My Blog."
 # Where `folder` writes its .eml files.
 folder = "tmp/mail"
 # The SMTP relay.
@@ -5287,6 +5347,27 @@ impl Plugin for Jobs {
         }
     }
 }
+===== src/plugins/mail/layout.rs =====
+//! The frame around every mail this application sends. Yours: change it
+//! here, and every mail changes with it.
+//!
+//! `Standard` writes the sender's name above each mail and `[mail] footer`
+//! below it, in the text part and in an HTML part made from the text. For
+//! markup of your own, write a type that implements `brocanth_mail::Layout`
+//! and return it from `layout`. Keep the HTML to tables and `style`
+//! attributes: many mail clients drop a `<style>` block and every linked
+//! stylesheet.
+
+use std::sync::Arc;
+
+use brocanth_mail::{Layout, Standard};
+
+use super::Settings;
+
+/// The layout `Outbox::letter` puts around each mail.
+pub fn layout(settings: &Settings) -> Arc<dyn Layout> {
+    Arc::new(Standard::new(&settings.from_name).footer(&settings.footer))
+}
 ===== src/plugins/mail/mod.rs =====
 //! Mail, as this application sends it.
 //!
@@ -5314,6 +5395,20 @@ impl Plugin for Jobs {
 //! The SMTP password has no flag: every user on the host can read a process's
 //! arguments. Set `$<APP>_MAIL__SMTP_PASSWORD`.
 //!
+//! # Layout
+//!
+//! `outbox.letter(&Letter::new(subject, text))` puts the text inside the
+//! layout of `layout.rs`: the sender's name above, `[mail] footer` below, and
+//! an HTML part made from the text. `outbox.message()` builds a message with
+//! no layout.
+//!
+//! # Preview
+//!
+//! In development, `preview.rs` serves each mail a module declared, drawn
+//! from sample data, and each mail sent since the server started, at
+//! `preview_at` in `src/modules/mail.rs` (`/_dev/mail`). Outside development
+//! it is not mounted, and nothing is kept.
+//!
 //! # Later, on a queue
 //!
 //! With `jobs`, `deliver_later` puts the message on the `mail` queue and
@@ -5333,10 +5428,15 @@ use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
 use brocanth::plugin_shutdown::ShutdownCx;
 use brocanth_jobs::{Job, JobContext, Queue, Worker, WorkerHandle};
 use brocanth_mail::pending::{self, Delivered, Pending};
+use brocanth_mail::preview::{Capture, Samples};
 use brocanth_mail::{
-    Address, Folder, Log, Mail, MailError, Message, MessageBuilder, Security, Smtp, SmtpConfig,
+    Address, Folder, Letter, Log, Mail, MailError, Message, MessageBuilder, Security, Smtp,
+    SmtpConfig,
 };
 use serde::{Deserialize, Serialize};
+
+pub mod layout;
+pub mod preview;
 
 /// What this plugin is built from.
 ///
@@ -5352,6 +5452,8 @@ pub struct Settings {
     pub from: String,
     /// The name shown beside it. Empty for none.
     pub from_name: String,
+    /// The line under every mail. Empty for none.
+    pub footer: String,
     /// Where `folder` writes.
     pub folder: String,
     /// The relay.
@@ -5376,6 +5478,7 @@ impl std::fmt::Debug for Settings {
             .field("transport", &self.transport)
             .field("from", &self.from)
             .field("from_name", &self.from_name)
+            .field("footer", &self.footer)
             .field("folder", &self.folder)
             .field("smtp_host", &self.smtp_host)
             .field("smtp_port", &self.smtp_port)
@@ -5393,6 +5496,7 @@ impl Default for Settings {
             transport: "log".to_string(),
             from: "no-reply@example.com".to_string(),
             from_name: "My Blog".to_string(),
+            footer: "Sent by My Blog.".to_string(),
             folder: "tmp/mail".to_string(),
             smtp_host: "localhost".to_string(),
             smtp_port: 587,
@@ -5409,15 +5513,41 @@ impl Default for Settings {
 pub struct Outbox {
     mail: Mail,
     transport: String,
+    /// The preview's lists, in development only.
+    preview: Option<Preview>,
     /// The queue, once the jobs plugin opened it. Empty in a context built
     /// before `before_start`, which sends at once.
     queue: Arc<OnceLock<Queued>>,
 }
 
+/// What the mail preview shows: the samples the modules declared, and the
+/// mail sent since the start.
+#[derive(Clone)]
+pub struct Preview {
+    pub samples: Samples,
+    pub sent: Arc<Capture>,
+}
+
 impl Outbox {
-    /// A message from the configured sender.
+    /// A message from the configured sender, with no layout.
+    ///
+    /// `allow(dead_code)`: `letter` is the usual way, and a project may
+    /// never need this one.
+    #[allow(dead_code)]
     pub fn message(&self) -> MessageBuilder {
         self.mail.message()
+    }
+
+    /// A message from the configured sender: the subject, and the text inside
+    /// the layout of `layout.rs`, with an HTML part made from it. Add the
+    /// recipients and build it.
+    pub fn letter(&self, letter: &Letter) -> MessageBuilder {
+        self.mail.letter(letter)
+    }
+
+    /// The preview's lists: `None` outside development.
+    pub fn preview(&self) -> Option<&Preview> {
+        self.preview.as_ref()
     }
 
     /// Sends the message now, and waits for the transport to take it.
@@ -5645,8 +5775,9 @@ impl Plugin for MailPlugin {
         }
     }
 
-    fn before_start(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
-        check_transport(&self.settings.transport, &environment())?;
+    fn before_start(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        let environment = environment();
+        check_transport(&self.settings.transport, &environment)?;
         let from = self.sender()?;
         // The SMTP pool spawns its upkeep on the runtime, so it needs the
         // runtime entered. It opens no connection here.
@@ -5665,10 +5796,23 @@ impl Plugin for MailPlugin {
                 %transport
             );
         }
-        let mail = Mail::new(mailer, from);
+        // In development only: the capture keeps each mail sent, and a
+        // module that sends mail adds its samples to the list in its own
+        // `before_start`, which runs after this one.
+        let (mailer, preview) = if environment == "development" {
+            let samples = Samples::new();
+            lc.services_mut().insert(samples.clone());
+            let sent = Arc::new(Capture::new(mailer));
+            let mailer: Arc<dyn brocanth_mail::Mailer> = sent.clone();
+            (mailer, Some(Preview { samples, sent }))
+        } else {
+            (mailer, None)
+        };
+        let mail = Mail::new(mailer, from).with_layout(layout::layout(&self.settings));
         self.outbox = Some(Outbox {
             mail,
             transport: self.settings.transport.clone(),
+            preview,
             queue: Arc::default(),
         });
         Ok(())
@@ -5837,6 +5981,128 @@ mod tests {
         assert!(printed.contains("<redacted>"), "{printed}");
     }
 }
+===== src/plugins/mail/preview.rs =====
+//! The mail preview: each mail a module declared, drawn from its sample
+//! data, and each mail sent since this server started.
+//!
+//! Development only. `mount` adds no route unless `$<APP>_ENV` is
+//! `development`, and the mail plugin keeps the lists only then, so a route
+//! mounted by mistake answers 404. A sent mail holds reset links and
+//! sign-in codes: never serve this page anywhere else.
+
+use std::sync::Arc;
+
+use brocanth::routing::{BuildError, RouterBuilder, Verb};
+use brocanth_mail::preview::{index_page, message_page, CSP};
+use brocanth_mail::Address;
+
+use super::{Outbox, Preview};
+use crate::pages::{page, Ctx, Error, Handler, Response};
+
+/// The address each sample is drawn for.
+const SAMPLE_TO: &str = "ada@example.com";
+
+/// The preview's three routes under `prefix`, in development only.
+pub fn mount(routes: &mut RouterBuilder<Handler>, prefix: &str) -> Result<(), BuildError> {
+    mount_in(routes, prefix, &super::environment())
+}
+
+fn mount_in(
+    routes: &mut RouterBuilder<Handler>,
+    prefix: &str,
+    environment: &str,
+) -> Result<(), BuildError> {
+    if environment != "development" {
+        return Ok(());
+    }
+    let prefix: Arc<str> = prefix.trim_end_matches('/').into();
+    let at = Arc::clone(&prefix);
+    routes.route(&prefix, Verb::Get, page(move |ctx| index(ctx, &at)))?;
+    let at = Arc::clone(&prefix);
+    routes.route(
+        &format!("{prefix}/sample/{{key}}"),
+        Verb::Get,
+        page(move |ctx| sample(ctx, &at)),
+    )?;
+    let at = Arc::clone(&prefix);
+    routes.route(
+        &format!("{prefix}/sent/{{id}}"),
+        Verb::Get,
+        page(move |ctx| sent(ctx, &at)),
+    )?;
+    Ok(())
+}
+
+/// The outbox and its lists, or a 404 outside development.
+fn lists(ctx: &Ctx) -> Result<(&Outbox, &Preview), Error> {
+    let outbox = ctx
+        .provided::<Outbox, _>()
+        .ok_or_else(|| Error::new(404, "not found"))?;
+    let preview = outbox
+        .preview()
+        .ok_or_else(|| Error::new(404, "not found"))?;
+    Ok((outbox, preview))
+}
+
+/// A preview page: no cache, and nothing loaded from outside.
+fn answer(html: String) -> Response {
+    Response::ok(html)
+        .with_header("content-security-policy", CSP)
+        .with_header("cache-control", "no-store")
+}
+
+fn index(ctx: &mut Ctx, prefix: &str) -> Result<Response, Error> {
+    let (_, preview) = lists(ctx)?;
+    let html = index_page(prefix, &preview.samples.list(), &preview.sent.sent());
+    Ok(answer(html))
+}
+
+fn sample(ctx: &mut Ctx, prefix: &str) -> Result<Response, Error> {
+    let (outbox, preview) = lists(ctx)?;
+    let key = ctx.require("key")?;
+    let sample = preview
+        .samples
+        .get(key)
+        .ok_or_else(|| Error::new(404, format!("no mail sample `{key}`")))?;
+    let message = outbox
+        .letter(&sample.letter())
+        .to(Address::parse(SAMPLE_TO)?)
+        .build()?;
+    let heading = format!(
+        "A sample from `{}`, drawn with sample data. Nothing was sent.",
+        sample.module()
+    );
+    Ok(answer(message_page(prefix, &heading, &message)))
+}
+
+fn sent(ctx: &mut Ctx, prefix: &str) -> Result<Response, Error> {
+    let (_, preview) = lists(ctx)?;
+    let id = ctx.require("id")?;
+    let captured = id
+        .parse()
+        .ok()
+        .and_then(|id| preview.sent.get(id))
+        .ok_or_else(|| Error::new(404, format!("no sent mail `{id}`")))?;
+    let heading = format!("Sent by this server, number {}.", captured.id);
+    Ok(answer(message_page(prefix, &heading, &captured.message)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sent mail holds reset links: outside development there is no
+    /// route at all.
+    #[test]
+    fn the_preview_is_mounted_in_development_only() {
+        for (environment, count) in [("development", 3), ("production", 0), ("test", 0)] {
+            let mut routes = RouterBuilder::new();
+            mount_in(&mut routes, "/_dev/mail", environment).expect("the routes");
+            let table = routes.build().expect("a table");
+            assert_eq!(table.len(), count, "{environment}");
+        }
+    }
+}
 ===== src/plugins/notifications/mod.rs =====
 //! In-app notifications: the plugin, who is reading, and `notify`.
 //!
@@ -5915,10 +6181,8 @@ pub async fn notify(
             let to =
                 brocanth_mail::Address::parse(email).map_err(|e| Error::new(422, e.to_string()))?;
             let message = outbox
-                .message()
+                .letter(&brocanth_mail::Letter::new(&notice.title, text))
                 .to(to)
-                .subject(&notice.title)
-                .text(text)
                 .build()
                 .map_err(|e| Error::internal(e.to_string()))?;
             outbox
@@ -6692,8 +6956,17 @@ Use `outbox.deliver_later(message)` in a request, not `send`: with the
 the response. Never build an `Smtp` in a page, and never put the SMTP
 password in a file that is in git or on a command line.
 
+Build a mail with `outbox.letter(&brocanth_mail::Letter::new(subject,
+text))`: it puts the text inside the layout of
+`src/plugins/mail/layout.rs` and makes the HTML part from it. Change the
+frame of every mail there, not in a page. A module that sends a mail
+adds a sample of it to `brocanth_mail::Samples` in its `before_start`,
+from the function its page calls.
+
 In development `[mail] transport` is `log`: each message is in the log,
-and nothing is sent. Outside development only `smtp` starts.
+and nothing is sent. The preview at `/_dev/mail` shows each sample and
+each mail sent since the start. Outside development only `smtp` starts,
+and the preview is not mounted.
 
 ## Notifications
 
@@ -6741,7 +7014,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 487fe5d5d7bb0555 -->
+<!-- brocanth-digest: 67d29109c582d1af -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -6800,8 +7073,8 @@ adapted_to = []
 
 [modules.mail]
 version = "0.1.0"
-revision = 1
-kind = ["enhancer"]
+revision = 2
+kind = ["enhancer", "routes"]
 files = ["src/modules/mail.rs", "src/plugins/mail/"]
 config = ["mail"]
 crates = ["brocanth-mail"]
@@ -6854,14 +7127,14 @@ adapted_to = ["realtime", "notifications"]
 
 [modules.notifications]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes", "enhancer"]
 files = ["src/modules/notifications.rs", "src/pages/notifications.rs", "src/plugins/notifications/"]
 config = ["notifications"]
 crates = ["brocanth-notifications"]
 adapted_to = ["mail", "realtime", "policy"]
 
-# brocanth-digest: 4c051752b0784e14
+# brocanth-digest: e03ebb35dcb8790c
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -6886,7 +7159,7 @@ generator = "0.1.0"
 "src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
 "src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
 "src/modules/jobs.rs" = { hash = "9d0b4ab144629f51", by = ["jobs"] }
-"src/modules/mail.rs" = { hash = "f7f47c80531f38d0", by = ["mail"] }
+"src/modules/mail.rs" = { hash = "35fdf2bedec1d8f1", by = ["mail"] }
 "src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
 "src/modules/middleware_csrf.rs" = { hash = "e89ae437d15b5e60", by = ["middleware-csrf"] }
 "src/modules/notifications.rs" = { hash = "cc376e257408e8e3", by = ["notifications"] }
@@ -6894,17 +7167,19 @@ generator = "0.1.0"
 "src/modules/realtime.rs" = { hash = "792a2bb432abd957", by = ["realtime"] }
 "src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
 "src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
-"src/pages/mod.rs" = { hash = "2eaa54c61cedf278", by = ["brocanth", "commands", "db", "notifications"] }
+"src/pages/mod.rs" = { hash = "91823a1fa98c59c4", by = ["brocanth", "commands", "db", "mail", "notifications"] }
 "src/pages/notifications.rs" = { hash = "69bedd250a059877", by = ["policy", "notifications"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/auth/mod.rs" = { hash = "634a704279d8bb1f", by = ["config", "db", "auth"] }
 "src/plugins/db/mod.rs" = { hash = "8b1a5f86c457233a", by = ["config", "db"] }
 "src/plugins/jobs/mod.rs" = { hash = "0da8e0425b2d8f2e", by = ["config", "jobs"] }
-"src/plugins/mail/mod.rs" = { hash = "d3d94d7538bbb6a9", by = ["config", "db", "jobs", "mail"] }
-"src/plugins/notifications/mod.rs" = { hash = "5c789e7d2df38e97", by = ["mail", "realtime", "notifications"] }
+"src/plugins/mail/layout.rs" = { hash = "96a6a05ac1b88d1e", by = ["mail"] }
+"src/plugins/mail/mod.rs" = { hash = "87e183992bd93fad", by = ["config", "db", "jobs", "mail"] }
+"src/plugins/mail/preview.rs" = { hash = "3642932f21b7c436", by = ["mail"] }
+"src/plugins/notifications/mod.rs" = { hash = "d19ddaea42095ee5", by = ["mail", "realtime", "notifications"] }
 "src/plugins/policy/mod.rs" = { hash = "41984f933329b4b9", by = ["realtime", "policy"] }
 "src/plugins/realtime/mod.rs" = { hash = "7cb88f852a3bb871", by = ["config", "realtime"] }
 
 [pending]
 
-# brocanth-digest: 7ef35277c63bae71
+# brocanth-digest: 32544f00a5f110c6

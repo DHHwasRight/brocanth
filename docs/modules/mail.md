@@ -6,7 +6,7 @@ The wizard calls it: *Send mail*.
 
 | | |
 |---|---|
-| Categories | **Enhancer** |
+| Categories | **Enhancer**, Routes |
 | Wizard question | Behaviour |
 | Default | off |
 | Presets | none |
@@ -34,8 +34,8 @@ An option is set at build time in `src/modules/mail.rs`. A setting is read at ru
 | Collects | none |
 | Exports | none |
 | Hooks | none |
-| Options (build time) | none |
-| Settings (run time) | `[mail]`: `transport`, `from`, `from_name`, `folder`, `smtp_host`, `smtp_port`, `smtp_security`, `smtp_username`, `smtp_password` (secret) |
+| Options (build time) | `preview_at` = `"/_dev/mail"`, mount, Machine: Where the mail preview answers, in development only. |
+| Settings (run time) | `[mail]`: `transport`, `from`, `from_name`, `footer`, `folder`, `smtp_host`, `smtp_port`, `smtp_security`, `smtp_username`, `smtp_password` (secret) |
 <!-- end generated: capabilities -->
 
 ## What it writes
@@ -49,12 +49,20 @@ Files:
   security, so a default that cannot start fails
   `cargo test`, not a deploy. Without `jobs`, a test also builds the whole
   application.
+- `src/plugins/mail/layout.rs`: the layout around every mail. Yours to
+  change: return your own `brocanth_mail::Layout` from `layout` and every
+  mail changes with it.
+- `src/plugins/mail/preview.rs`: the mail preview, in development only
+  (below). Its test checks that no route is mounted outside development.
 
 Slots:
 
 - src/plugins/mod.rs (the builder chain)
 - src/plugins/mod.rs: `pub mod mail;`
 - src/plugins/mod.rs (the provider list): `mail crate::plugins::mail::MailPlugin`
+- src/pages/mod.rs (the mounted routes): `crate::plugins::mail::preview::mount(routes, <preview_at>)`
+- src/pages/mod.rs (the route table test): the three preview routes
+- src/modules/mail.rs: `preview_at`, where the preview answers (`/_dev/mail`)
 - config/<env>.toml: `[mail]`
 - .gitignore: `/tmp/mail`
 - AGENTS.md: `## Mail`
@@ -64,13 +72,30 @@ A page sends like this:
 ```rust
 let outbox = ctx.provided::<crate::plugins::mail::Outbox, _>().expect("dispatched");
 let message = outbox
-    .message() // `From` is `[mail] from`
+    // `From` is `[mail] from`; the text goes inside the layout, and the
+    // HTML part is made from it.
+    .letter(&brocanth_mail::Letter::new("Welcome", "Hello"))
     .to(brocanth_mail::Address::parse("person@example.test")?)
-    .subject("Welcome")
-    .text("Hello")
     .build()?;
 outbox.deliver_later(message).await?;
 ```
+
+`outbox.message()` still builds a message with no layout.
+
+## Preview
+
+In development, `GET /_dev/mail` lists:
+
+- each mail the application can send. A module that sends mail adds a
+  sample to `brocanth_mail::Samples` in its `before_start`, with the
+  function its page calls and made-up data. The account screens add
+  theirs: confirm the address, an address already taken, reset, and with
+  their modules the locked account, the sign-in code and the new network.
+- each mail sent since the server started, the newest first, up to 50.
+
+`/_dev/mail/sample/<key>` and `/_dev/mail/sent/<id>` show one mail: the
+subject, the addresses, the text and the HTML parts side by side, and the
+header block.
 
 `deliver_later` with `jobs` keeps the message in a pending store, puts
 its id on the `mail` queue and returns. Without `jobs` it sends at once.
@@ -85,6 +110,7 @@ Section `[mail]`. Environment variable: `$<APP>_MAIL__<KEY>`. Flag: `--mail.<key
 | `transport` | text | `"log"` | `--mail.transport` | Where mail goes: `smtp`, `log` or `folder`. |
 | `from` | text | `"no-reply@example.com"` | `--mail.from` | The address every message comes from. |
 | `from_name` | text | the project title | `--mail.from_name` | The name shown beside that address. |
+| `footer` | text | `"Sent by <title>."` | `--mail.footer` | The line under every mail, in both parts. Empty for none. |
 | `folder` | text | `"tmp/mail"` | `--mail.folder` | Where `folder` writes its .eml files. |
 | `smtp_host` | text | `"localhost"` | `--mail.smtp_host` | The SMTP relay. |
 | `smtp_port` | integer | `587` | `--mail.smtp_port` | The relay's port. |
@@ -125,6 +151,53 @@ Section `[mail]`. Environment variable: `$<APP>_MAIL__<KEY>`. Flag: `--mail.<key
   rejected: keeping the message in the payload and deleting it after the
   last attempt. The link would still wait in the jobs table for every
   retry, with no bound.
+- **The preview is part of the `mail` module, not a module of its own.**
+  It needs the outbox's transport to capture what is sent, and the
+  outbox is the mail plugin's. A separate module would have to reach into
+  that file. So it is three routes in `src/plugins/mail/preview.rs`.
+- **The preview is development only, twice over.** A sent mail holds a
+  reset link or a sign-in code. `mount` adds no route unless
+  `$<APP>_ENV` is `development`, and the plugin builds the capture and the
+  sample list only then, so a route mounted by mistake answers 404. The
+  standalone backoffice binary runs none of the application's plugins and
+  answers 404 outside the admin's mount, and the preview is no admin tab,
+  so the backoffice cannot reach it.
+- **The preview answers at `/_dev/mail`.** No other development route
+  existed to follow. The `_` keeps it apart from a page's path, and
+  `preview_at` in `src/modules/mail.rs` moves it. Its role is `Machine`:
+  it is not a page for visitors and not the backoffice. `i18n` puts no
+  language in front of it. `Backoffice` was rejected: the preview is not
+  staff-only, and a reader of that role may treat it as the admin.
+- **The sent list is in memory, for this process.** `Capture` wraps the
+  transport and keeps the last 50 messages that the transport took. A
+  restart forgets them; the `folder` transport keeps each one on disk.
+  With `jobs`, the worker sends through the same capture, so a queued
+  mail shows once it is sent.
+- **Samples are added at run time, through the services.** The mail
+  plugin publishes `Samples` in `before_start`, and a module that sends
+  mail (it runs after `mail`) adds to it. Rejected: a new build-time slot.
+  It would need a change to the CLI for each new kind of contribution,
+  and the sample must call the same function as the page, which lives in
+  the module's own file anyway.
+- **The HTML part is in a sandboxed `<iframe srcdoc>`.** The mail's markup
+  runs no script and reads no cookie of the application. The page sends
+  its own `Content-Security-Policy`, which loads nothing from outside.
+- **One layout per project, in a file the developer owns.**
+  `brocanth_mail::Standard` writes the sender's name above and `[mail]
+  footer` below, in both parts. `layout.rs` returns it; a project that
+  wants its own markup implements `brocanth_mail::Layout` there.
+- **The HTML part is made from the text, with inline styles in tables.**
+  Many mail clients drop a `<style>` block and every linked stylesheet,
+  and some keep only tables. So the layout writes a `style` attribute on
+  each element and no class, no external CSS, no image and no script. The
+  text is escaped, a blank line starts a paragraph, and each URL becomes
+  a link. A page that wants its own markup gives it with `Letter::html`;
+  the layout still wraps it.
+- **The unsubscribe link is a slot, empty by default.** A reset link or a
+  sign-in code must reach the person whatever they chose, so the auth
+  mails give none. A newsletter gives one with `Letter::unsubscribe`, and
+  the layout shows it in both parts. There is no `List-Unsubscribe`
+  header yet: `Message` takes no custom header.
 - **`deliver_later` exists without `jobs`, and sends at once.** Adding
   `jobs` later moves the send off the request with no change to a page.
 

@@ -729,7 +729,7 @@ pub async fn dispatch(app: &App, request: &hooks::Request, state: &mut RequestSt
 //!
 //! `brocanth_pages::pages!` and `cargo expand` is how to read the result.
 
-brocanth_pages::pages!("src/pages", describe);
+brocanth_pages::pages!("src/pages", describe, mounts);
 
 use brocanth::plugin_body::{BodyStream, Streaming};
 use brocanth::plugin_context::{Context, ContextItem, Has};
@@ -1435,6 +1435,22 @@ fn page_response(body: String) -> Response {
     Response::ok(body)
 }
 
+/// Every route this project did not read off `src/pages`.
+///
+/// One table holds all of them. A module contributes routes by offering a
+/// `mount` and the application decides the prefix, which is the same rule
+/// the core states for a plugin: a path is a decision, so a module that
+/// mounted itself would be making one on the application's behalf.
+///
+/// A prefix two sources both claim is a `BuildError` naming the pattern,
+/// rather than whichever of them happened to run last.
+fn mounted(
+    routes: &mut ::brocanth::routing::RouterBuilder<Handler>,
+) -> Result<(), ::brocanth::routing::BuildError> {
+    crate::plugins::mail::preview::mount(routes, crate::modules::mail::MODULE.preview_at)?;
+    Ok(())
+}
+
 // -- the entrance ----------------------------------------------------------
 //
 // Written because this project chose `input`. A body arrives as bytes and
@@ -1620,23 +1636,26 @@ mod tests {
             .map(|(template, _)| template.pattern())
             .collect();
         patterns.sort();
-        assert_eq!(
-            patterns,
-            [
-                "/",
-                "/about",
-                "/account/code",
-                "/account/elevate",
-                "/account/forgot",
-                "/account/reset/{token}",
-                "/account/signin",
-                "/account/signout",
-                "/account/signup",
-                "/account/totp",
-                "/account/verify/{token}",
-                "/users/{id}"
-            ]
-        );
+        // A module's mount path is read from its file in src/modules/.
+        let mut expected = vec![
+            "/".to_string(),
+            "/about".to_string(),
+            "/account/code".to_string(),
+            "/account/elevate".to_string(),
+            "/account/forgot".to_string(),
+            "/account/reset/{token}".to_string(),
+            "/account/signin".to_string(),
+            "/account/signout".to_string(),
+            "/account/signup".to_string(),
+            "/account/totp".to_string(),
+            "/account/verify/{token}".to_string(),
+            "/users/{id}".to_string(),
+            crate::modules::mail::MODULE.preview_at.to_string(),
+            format!("{}/sample/{{key}}", crate::modules::mail::MODULE.preview_at),
+            format!("{}/sent/{{id}}", crate::modules::mail::MODULE.preview_at),
+        ];
+        expected.sort();
+        assert_eq!(patterns, expected);
     }
 
     #[test]
@@ -2158,6 +2177,16 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "mail.footer",
+        help: "The line under every mail, in both parts. Empty for none.",
+        flag: true,
+        file: "src/modules/mail.rs",
+        flags: crate::modules::mail::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
         path: "mail.folder",
         help: "Where `folder` writes its .eml files.",
         flag: true,
@@ -2660,6 +2689,7 @@ fn defaults() -> Vec<(&'static str, String)> {
         ("mail.transport", format!("{:?}", mail.transport)),
         ("mail.from", format!("{:?}", mail.from)),
         ("mail.from_name", format!("{:?}", mail.from_name)),
+        ("mail.footer", format!("{:?}", mail.footer)),
         ("mail.folder", format!("{:?}", mail.folder)),
         ("mail.smtp_host", format!("{:?}", mail.smtp_host)),
         ("mail.smtp_port", format!("{:?}", mail.smtp_port)),
@@ -2832,7 +2862,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: fd915470857bb42a
+// brocanth-digest: 0805f78b2a7c2efd
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -3126,6 +3156,7 @@ pub mod mail {
         Transport,
         From,
         FromName,
+        Footer,
         Folder,
         SmtpHost,
         SmtpPort,
@@ -3140,6 +3171,7 @@ pub mod mail {
                 Key::Transport => "mail.transport",
                 Key::From => "mail.from",
                 Key::FromName => "mail.from_name",
+                Key::Footer => "mail.footer",
                 Key::Folder => "mail.folder",
                 Key::SmtpHost => "mail.smtp_host",
                 Key::SmtpPort => "mail.smtp_port",
@@ -3158,6 +3190,8 @@ pub mod mail {
         /// Values in code, as a flag spells them: over the default, under the
         /// config file, the environment and the flags.
         pub set: &'static [(Key, &'static str)],
+        /// Where the mail preview answers, in development only.
+        pub preview_at: &'static str,
     }
 
     impl Module {
@@ -3166,6 +3200,7 @@ pub mod mail {
             flags: Flags::Project,
             rename: &[],
             set: &[],
+            preview_at: "/_dev/mail",
         };
     }
 }
@@ -3238,7 +3273,7 @@ pub mod auth_lockout {
     }
 }
 
-// brocanth-digest: 553eab0a8673bdd2
+// brocanth-digest: 1b406d4ee3aec951
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -3514,6 +3549,9 @@ pub const MODULE: Module = Module {
     //   (Key::Transport, "value"),
     set: &[],
 
+    // Where the mail preview answers, in development only.
+    preview_at: "/_dev/mail",
+
     ..Module::DEFAULT
 };
 ===== src/modules/flash.rs =====
@@ -3657,6 +3695,8 @@ transport = "log"
 from = "no-reply@example.com"
 # The name shown beside that address.
 from_name = "My Blog"
+# The line under every mail, in both parts. Empty for none.
+footer = "Sent by My Blog."
 # Where `folder` writes its .eml files.
 folder = "tmp/mail"
 # The SMTP relay.
@@ -3906,11 +3946,7 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
         let requested = auth.accounts().request_password_reset(&form.email).await?;
         if let ResetOutcome::Issue { token, .. } = requested.outcome {
             let link = links.link(&format!("/account/reset/{}", token.secret()));
-            let text = format!(
-                "Choose a new password with this link:\n\n{link}\n\n\
-                 If you did not ask for it, ignore this mail: your password stays.\n"
-            );
-            screens::mail(ctx, &form.email, "Reset your password", text).await?;
+            screens::mail(ctx, &form.email, screens::reset_letter(&link)).await?;
         }
     }
     screens::flash(
@@ -4254,24 +4290,15 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
         }
         Err(other) => return Err(other.into()),
     };
-    let (subject, text) = match accepted.notice {
-        RegistrationNotice::Created { verification, .. } => (
-            "Confirm your address",
-            format!(
-                "Confirm your address with this link:\n\n{}\n",
-                links.link(&format!("/account/verify/{}", verification.secret()))
-            ),
+    let letter = match accepted.notice {
+        RegistrationNotice::Created { verification, .. } => screens::verify_letter(
+            &links.link(&format!("/account/verify/{}", verification.secret())),
         ),
-        RegistrationNotice::AlreadyRegistered { .. } => (
-            "Somebody tried to create an account",
-            format!(
-                "Somebody tried to create an account with this address, which has one.\n\
-                 If it was you, reset your password:\n\n{}\n",
-                links.link("/account/forgot")
-            ),
-        ),
+        RegistrationNotice::AlreadyRegistered { .. } => {
+            screens::taken_letter(&links.link("/account/forgot"))
+        }
     };
-    screens::mail(ctx, &form.email, subject, text).await?;
+    screens::mail(ctx, &form.email, letter).await?;
     screens::flash(
         ctx,
         Level::Info,
@@ -4930,6 +4957,8 @@ mod tests {
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
 use brocanth_auth::{Admission, AuthStore, SessionRecord, Verified};
+use brocanth_mail::preview::Samples;
+use brocanth_mail::Letter;
 use brocanth_middleware::{Flash, Level};
 
 use crate::pages::{Ctx, Error, Response, Sent};
@@ -5001,7 +5030,7 @@ impl Plugin for AuthScreens {
         }
     }
 
-    fn before_start(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+    fn before_start(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
         let url = &self.screens.base_url;
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             return Err(PluginError::new(format!(
@@ -5009,6 +5038,10 @@ impl Plugin for AuthScreens {
                  help: set it to the address people reach this site at, such as \
                  https://example.com"
             )));
+        }
+        // The mail plugin publishes the list in development only.
+        if let Some(samples) = lc.services().get::<Samples>() {
+            samples_into(samples, &self.screens);
         }
         Ok(())
     }
@@ -5167,8 +5200,8 @@ pub fn local_path(path: Option<&str>) -> Option<&str> {
     local.then_some(path)
 }
 
-/// A mail with a plain-text body, through the outbox.
-pub async fn mail(ctx: &Ctx, to: &str, subject: &str, text: String) -> Result<(), Error> {
+/// A letter to `to`, inside the mail layout, through the outbox.
+pub async fn mail(ctx: &Ctx, to: &str, letter: Letter) -> Result<(), Error> {
     let outbox = ctx.provided::<Outbox, _>().cloned().ok_or_else(|| {
         Error::new(
             500,
@@ -5176,13 +5209,69 @@ pub async fn mail(ctx: &Ctx, to: &str, subject: &str, text: String) -> Result<()
         )
     })?;
     let message = outbox
-        .message()
+        .letter(&letter)
         .to(brocanth_mail::Address::parse(to)?)
-        .subject(subject)
-        .text(text)
         .build()?;
     outbox.deliver_later(message).await?;
     Ok(())
+}
+
+/// The mail that confirms a new address.
+pub fn verify_letter(link: &str) -> Letter {
+    Letter::new(
+        "Confirm your address",
+        format!("Confirm your address with this link:\n\n{link}\n"),
+    )
+}
+
+/// The mail to the owner of an address somebody tried to sign up with.
+pub fn taken_letter(link: &str) -> Letter {
+    Letter::new(
+        "Somebody tried to create an account",
+        format!(
+            "Somebody tried to create an account with this address, which has one.\n\
+             If it was you, reset your password:\n\n{link}\n"
+        ),
+    )
+}
+
+/// The mail with a reset link.
+pub fn reset_letter(link: &str) -> Letter {
+    Letter::new(
+        "Reset your password",
+        format!(
+            "Choose a new password with this link:\n\n{link}\n\n\
+             If you did not ask for it, ignore this mail: your password stays.\n"
+        ),
+    )
+}
+
+/// The account mails, drawn with sample data for the mail preview: the
+/// same functions the pages call, with a made-up token.
+fn samples_into(samples: &Samples, screens: &Screens) {
+    const MODULE: &str = "auth-screens";
+    let verify = screens.link("/account/verify/sample-token");
+    samples.add(MODULE, "auth-verify", "Confirm your address", move || {
+        verify_letter(&verify)
+    });
+    let forgot = screens.link("/account/forgot");
+    samples.add(
+        MODULE,
+        "auth-taken",
+        "Somebody tried to create an account",
+        move || taken_letter(&forgot),
+    );
+    let reset = screens.link("/account/reset/sample-token");
+    samples.add(MODULE, "auth-reset", "Reset your password", move || {
+        reset_letter(&reset)
+    });
+    let forgot = screens.link("/account/forgot");
+    samples.add(
+        "auth-lockout",
+        "auth-locked",
+        "Your account is locked",
+        move || locked_letter(15, &forgot),
+    );
 }
 
 /// The email of the account a session belongs to, for a label.
@@ -5262,13 +5351,19 @@ pub async fn mail_locked(
         return Ok(());
     };
     let link = screens(ctx)?.link("/account/forgot");
-    let text = format!(
-        "Somebody entered a wrong password for your account too many times, \
-         so it refuses to sign in for {} minutes. Nobody signed in.\n\n\
-         If it was you, wait, or choose a new password now:\n\n{link}\n",
-        lock_for / 60
-    );
-    mail(ctx, email.as_str(), "Your account is locked", text).await
+    mail(ctx, email.as_str(), locked_letter(lock_for / 60, &link)).await
+}
+
+/// The mail to the owner of an account that just locked.
+pub fn locked_letter(minutes: i64, link: &str) -> Letter {
+    Letter::new(
+        "Your account is locked",
+        format!(
+            "Somebody entered a wrong password for your account too many times, \
+             so it refuses to sign in for {minutes} minutes. Nobody signed in.\n\n\
+             If it was you, wait, or choose a new password now:\n\n{link}\n"
+        ),
+    )
 }
 
 #[cfg(test)]
@@ -5517,6 +5612,49 @@ mod tests {
         }
         assert_eq!(pages[0], pages[1], "a known and an unknown address");
         assert_eq!(pages[0], pages[2], "a known address and an empty field");
+    }
+
+    /// In development the reset mail is in the mail preview, inside the
+    /// layout: a footer under the text, and an HTML part with the link.
+    /// Its sample is there too, sent or not.
+    #[tokio::test]
+    async fn the_reset_mail_is_in_the_mail_preview_inside_the_layout() {
+        let mut browser = Browser::new().await;
+        let preview = crate::modules::mail::MODULE.preview_at;
+        let sample = browser.get(&format!("{preview}/sample/auth-reset")).await;
+        assert_eq!(sample.status, 200);
+        assert!(text(&sample).contains("Choose a new password"));
+
+        browser.sign_up("ada@example.com").await;
+        browser
+            .post("/account/forgot", "email=ada%40example.com")
+            .await;
+        // With a queue, a worker sends it a moment later.
+        let mut id = None;
+        for _ in 0..200 {
+            let list = text(&browser.get(preview).await);
+            id = list
+                .split(&format!("{preview}/sent/"))
+                .skip(1)
+                .find(|rest| rest.contains("\">Reset your password</a>"))
+                .and_then(|rest| rest.split_once('"'))
+                .map(|(id, _)| id.to_string());
+            if id.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let id = id.expect("the reset mail in the sent list");
+        let page = text(&browser.get(&format!("{preview}/sent/{id}")).await);
+        assert!(page.contains("/account/reset/"), "{page}");
+        assert!(
+            page.contains("\n-- \n"),
+            "the text part has the footer: {page}"
+        );
+        assert!(
+            page.contains("<iframe sandbox") && page.contains("href=&quot;http"),
+            "the HTML part links the reset: {page}"
+        );
     }
 
     #[tokio::test]
@@ -6048,6 +6186,27 @@ pub async fn reset_token(browser: &Browser, email: &str) -> String {
         _ => panic!("{email} has an account"),
     }
 }
+===== src/plugins/mail/layout.rs =====
+//! The frame around every mail this application sends. Yours: change it
+//! here, and every mail changes with it.
+//!
+//! `Standard` writes the sender's name above each mail and `[mail] footer`
+//! below it, in the text part and in an HTML part made from the text. For
+//! markup of your own, write a type that implements `brocanth_mail::Layout`
+//! and return it from `layout`. Keep the HTML to tables and `style`
+//! attributes: many mail clients drop a `<style>` block and every linked
+//! stylesheet.
+
+use std::sync::Arc;
+
+use brocanth_mail::{Layout, Standard};
+
+use super::Settings;
+
+/// The layout `Outbox::letter` puts around each mail.
+pub fn layout(settings: &Settings) -> Arc<dyn Layout> {
+    Arc::new(Standard::new(&settings.from_name).footer(&settings.footer))
+}
 ===== src/plugins/mail/mod.rs =====
 //! Mail, as this application sends it.
 //!
@@ -6075,6 +6234,20 @@ pub async fn reset_token(browser: &Browser, email: &str) -> String {
 //! The SMTP password has no flag: every user on the host can read a process's
 //! arguments. Set `$<APP>_MAIL__SMTP_PASSWORD`.
 //!
+//! # Layout
+//!
+//! `outbox.letter(&Letter::new(subject, text))` puts the text inside the
+//! layout of `layout.rs`: the sender's name above, `[mail] footer` below, and
+//! an HTML part made from the text. `outbox.message()` builds a message with
+//! no layout.
+//!
+//! # Preview
+//!
+//! In development, `preview.rs` serves each mail a module declared, drawn
+//! from sample data, and each mail sent since the server started, at
+//! `preview_at` in `src/modules/mail.rs` (`/_dev/mail`). Outside development
+//! it is not mounted, and nothing is kept.
+//!
 //! # Later
 //!
 //! There is no queue in this project, so `deliver_later` sends at once.
@@ -6084,9 +6257,14 @@ use std::sync::Arc;
 
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
+use brocanth_mail::preview::{Capture, Samples};
 use brocanth_mail::{
-    Address, Folder, Log, Mail, MailError, Message, MessageBuilder, Security, Smtp, SmtpConfig,
+    Address, Folder, Letter, Log, Mail, MailError, Message, MessageBuilder, Security, Smtp,
+    SmtpConfig,
 };
+
+pub mod layout;
+pub mod preview;
 
 /// What this plugin is built from.
 ///
@@ -6102,6 +6280,8 @@ pub struct Settings {
     pub from: String,
     /// The name shown beside it. Empty for none.
     pub from_name: String,
+    /// The line under every mail. Empty for none.
+    pub footer: String,
     /// Where `folder` writes.
     pub folder: String,
     /// The relay.
@@ -6124,6 +6304,7 @@ impl std::fmt::Debug for Settings {
             .field("transport", &self.transport)
             .field("from", &self.from)
             .field("from_name", &self.from_name)
+            .field("footer", &self.footer)
             .field("folder", &self.folder)
             .field("smtp_host", &self.smtp_host)
             .field("smtp_port", &self.smtp_port)
@@ -6140,6 +6321,7 @@ impl Default for Settings {
             transport: "log".to_string(),
             from: "no-reply@example.com".to_string(),
             from_name: "My Blog".to_string(),
+            footer: "Sent by My Blog.".to_string(),
             folder: "tmp/mail".to_string(),
             smtp_host: "localhost".to_string(),
             smtp_port: 587,
@@ -6155,12 +6337,38 @@ impl Default for Settings {
 pub struct Outbox {
     mail: Mail,
     transport: String,
+    /// The preview's lists, in development only.
+    preview: Option<Preview>,
+}
+
+/// What the mail preview shows: the samples the modules declared, and the
+/// mail sent since the start.
+#[derive(Clone)]
+pub struct Preview {
+    pub samples: Samples,
+    pub sent: Arc<Capture>,
 }
 
 impl Outbox {
-    /// A message from the configured sender.
+    /// A message from the configured sender, with no layout.
+    ///
+    /// `allow(dead_code)`: `letter` is the usual way, and a project may
+    /// never need this one.
+    #[allow(dead_code)]
     pub fn message(&self) -> MessageBuilder {
         self.mail.message()
+    }
+
+    /// A message from the configured sender: the subject, and the text inside
+    /// the layout of `layout.rs`, with an HTML part made from it. Add the
+    /// recipients and build it.
+    pub fn letter(&self, letter: &Letter) -> MessageBuilder {
+        self.mail.letter(letter)
+    }
+
+    /// The preview's lists: `None` outside development.
+    pub fn preview(&self) -> Option<&Preview> {
+        self.preview.as_ref()
     }
 
     /// Sends the message now, and waits for the transport to take it.
@@ -6282,8 +6490,9 @@ impl Plugin for MailPlugin {
         }
     }
 
-    fn before_start(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
-        check_transport(&self.settings.transport, &environment())?;
+    fn before_start(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        let environment = environment();
+        check_transport(&self.settings.transport, &environment)?;
         let from = self.sender()?;
         // The SMTP pool spawns its upkeep on the runtime, so it needs the
         // runtime entered. It opens no connection here.
@@ -6302,10 +6511,23 @@ impl Plugin for MailPlugin {
                 %transport
             );
         }
-        let mail = Mail::new(mailer, from);
+        // In development only: the capture keeps each mail sent, and a
+        // module that sends mail adds its samples to the list in its own
+        // `before_start`, which runs after this one.
+        let (mailer, preview) = if environment == "development" {
+            let samples = Samples::new();
+            lc.services_mut().insert(samples.clone());
+            let sent = Arc::new(Capture::new(mailer));
+            let mailer: Arc<dyn brocanth_mail::Mailer> = sent.clone();
+            (mailer, Some(Preview { samples, sent }))
+        } else {
+            (mailer, None)
+        };
+        let mail = Mail::new(mailer, from).with_layout(layout::layout(&self.settings));
         self.outbox = Some(Outbox {
             mail,
             transport: self.settings.transport.clone(),
+            preview,
         });
         Ok(())
     }
@@ -6421,6 +6643,128 @@ mod tests {
         let printed = format!("{settings:?}");
         assert!(!printed.contains("not-for-the-log"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
+    }
+}
+===== src/plugins/mail/preview.rs =====
+//! The mail preview: each mail a module declared, drawn from its sample
+//! data, and each mail sent since this server started.
+//!
+//! Development only. `mount` adds no route unless `$<APP>_ENV` is
+//! `development`, and the mail plugin keeps the lists only then, so a route
+//! mounted by mistake answers 404. A sent mail holds reset links and
+//! sign-in codes: never serve this page anywhere else.
+
+use std::sync::Arc;
+
+use brocanth::routing::{BuildError, RouterBuilder, Verb};
+use brocanth_mail::preview::{index_page, message_page, CSP};
+use brocanth_mail::Address;
+
+use super::{Outbox, Preview};
+use crate::pages::{page, Ctx, Error, Handler, Response};
+
+/// The address each sample is drawn for.
+const SAMPLE_TO: &str = "ada@example.com";
+
+/// The preview's three routes under `prefix`, in development only.
+pub fn mount(routes: &mut RouterBuilder<Handler>, prefix: &str) -> Result<(), BuildError> {
+    mount_in(routes, prefix, &super::environment())
+}
+
+fn mount_in(
+    routes: &mut RouterBuilder<Handler>,
+    prefix: &str,
+    environment: &str,
+) -> Result<(), BuildError> {
+    if environment != "development" {
+        return Ok(());
+    }
+    let prefix: Arc<str> = prefix.trim_end_matches('/').into();
+    let at = Arc::clone(&prefix);
+    routes.route(&prefix, Verb::Get, page(move |ctx| index(ctx, &at)))?;
+    let at = Arc::clone(&prefix);
+    routes.route(
+        &format!("{prefix}/sample/{{key}}"),
+        Verb::Get,
+        page(move |ctx| sample(ctx, &at)),
+    )?;
+    let at = Arc::clone(&prefix);
+    routes.route(
+        &format!("{prefix}/sent/{{id}}"),
+        Verb::Get,
+        page(move |ctx| sent(ctx, &at)),
+    )?;
+    Ok(())
+}
+
+/// The outbox and its lists, or a 404 outside development.
+fn lists(ctx: &Ctx) -> Result<(&Outbox, &Preview), Error> {
+    let outbox = ctx
+        .provided::<Outbox, _>()
+        .ok_or_else(|| Error::new(404, "not found"))?;
+    let preview = outbox
+        .preview()
+        .ok_or_else(|| Error::new(404, "not found"))?;
+    Ok((outbox, preview))
+}
+
+/// A preview page: no cache, and nothing loaded from outside.
+fn answer(html: String) -> Response {
+    Response::ok(html)
+        .with_header("content-security-policy", CSP)
+        .with_header("cache-control", "no-store")
+}
+
+fn index(ctx: &mut Ctx, prefix: &str) -> Result<Response, Error> {
+    let (_, preview) = lists(ctx)?;
+    let html = index_page(prefix, &preview.samples.list(), &preview.sent.sent());
+    Ok(answer(html))
+}
+
+fn sample(ctx: &mut Ctx, prefix: &str) -> Result<Response, Error> {
+    let (outbox, preview) = lists(ctx)?;
+    let key = ctx.require("key")?;
+    let sample = preview
+        .samples
+        .get(key)
+        .ok_or_else(|| Error::new(404, format!("no mail sample `{key}`")))?;
+    let message = outbox
+        .letter(&sample.letter())
+        .to(Address::parse(SAMPLE_TO)?)
+        .build()?;
+    let heading = format!(
+        "A sample from `{}`, drawn with sample data. Nothing was sent.",
+        sample.module()
+    );
+    Ok(answer(message_page(prefix, &heading, &message)))
+}
+
+fn sent(ctx: &mut Ctx, prefix: &str) -> Result<Response, Error> {
+    let (_, preview) = lists(ctx)?;
+    let id = ctx.require("id")?;
+    let captured = id
+        .parse()
+        .ok()
+        .and_then(|id| preview.sent.get(id))
+        .ok_or_else(|| Error::new(404, format!("no sent mail `{id}`")))?;
+    let heading = format!("Sent by this server, number {}.", captured.id);
+    Ok(answer(message_page(prefix, &heading, &captured.message)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sent mail holds reset links: outside development there is no
+    /// route at all.
+    #[test]
+    fn the_preview_is_mounted_in_development_only() {
+        for (environment, count) in [("development", 3), ("production", 0), ("test", 0)] {
+            let mut routes = RouterBuilder::new();
+            mount_in(&mut routes, "/_dev/mail", environment).expect("the routes");
+            let table = routes.build().expect("a table");
+            assert_eq!(table.len(), count, "{environment}");
+        }
     }
 }
 ===== AGENTS.md =====
@@ -6622,8 +6966,17 @@ Use `outbox.deliver_later(message)` in a request, not `send`: with the
 the response. Never build an `Smtp` in a page, and never put the SMTP
 password in a file that is in git or on a command line.
 
+Build a mail with `outbox.letter(&brocanth_mail::Letter::new(subject,
+text))`: it puts the text inside the layout of
+`src/plugins/mail/layout.rs` and makes the HTML part from it. Change the
+frame of every mail there, not in a page. A module that sends a mail
+adds a sample of it to `brocanth_mail::Samples` in its `before_start`,
+from the function its page calls.
+
 In development `[mail] transport` is `log`: each message is in the log,
-and nothing is sent. Outside development only `smtp` starts.
+and nothing is sent. The preview at `/_dev/mail` shows each sample and
+each mail sent since the start. Outside development only `smtp` starts,
+and the preview is not mounted.
 
 ## Flash
 
@@ -6699,7 +7052,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: c4d94d48e29b560d -->
+<!-- brocanth-digest: 4a8aefa8eec2ebb5 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -6738,7 +7091,7 @@ adapted_to = []
 
 [modules.auth-screens]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["routes", "enhancer"]
 files = ["src/modules/auth_screens.rs", "src/pages/account/code.rs", "src/pages/account/elevate.rs", "src/pages/account/forgot.rs", "src/pages/account/reset/[token].rs", "src/pages/account/screens.rsx", "src/pages/account/signin.rs", "src/pages/account/signout.rs", "src/pages/account/signup.rs", "src/pages/account/totp.rs", "src/pages/account/verify/[token].rs", "src/plugins/auth_screens/"]
 config = ["auth_screens"]
@@ -6783,8 +7136,8 @@ adapted_to = []
 
 [modules.mail]
 version = "0.1.0"
-revision = 1
-kind = ["enhancer"]
+revision = 2
+kind = ["enhancer", "routes"]
 files = ["src/modules/mail.rs", "src/plugins/mail/"]
 config = ["mail"]
 crates = ["brocanth-mail"]
@@ -6808,7 +7161,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 246cf88032a1a6fe
+# brocanth-digest: cdef8ec01d32202c
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -6828,7 +7181,7 @@ generator = "0.1.0"
 "src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
 "src/modules/flash.rs" = { hash = "253573556113a2bb", by = ["flash"] }
 "src/modules/input.rs" = { hash = "af3f314e83a52b15", by = ["input"] }
-"src/modules/mail.rs" = { hash = "f7f47c80531f38d0", by = ["mail"] }
+"src/modules/mail.rs" = { hash = "35fdf2bedec1d8f1", by = ["mail"] }
 "src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
 "src/modules/middleware_csrf.rs" = { hash = "e89ae437d15b5e60", by = ["middleware-csrf"] }
 "src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
@@ -6836,27 +7189,29 @@ generator = "0.1.0"
 "src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
 "src/pages/account/code.rs" = { hash = "60d2d3218ad92851", by = ["auth-screens"] }
 "src/pages/account/elevate.rs" = { hash = "7a73adda857a934d", by = ["auth-screens"] }
-"src/pages/account/forgot.rs" = { hash = "b098e0407ff33706", by = ["auth-screens"] }
+"src/pages/account/forgot.rs" = { hash = "42cd80559dc56af8", by = ["auth-screens"] }
 "src/pages/account/reset/[token].rs" = { hash = "546290c91ad17aa7", by = ["auth-screens", "auth-lockout"] }
 "src/pages/account/screens.rsx" = { hash = "5b742ef1d5649124", by = ["auth-screens"] }
 "src/pages/account/signin.rs" = { hash = "c32066efd677d610", by = ["auth-screens", "auth-lockout"] }
 "src/pages/account/signout.rs" = { hash = "409cca6a666219c9", by = ["auth-screens"] }
-"src/pages/account/signup.rs" = { hash = "f18341cb1167773d", by = ["auth-screens"] }
+"src/pages/account/signup.rs" = { hash = "b35f2132751abcfc", by = ["auth-screens"] }
 "src/pages/account/totp.rs" = { hash = "024b0d25464dc80b", by = ["auth-screens"] }
 "src/pages/account/verify/[token].rs" = { hash = "212be9986104970b", by = ["auth-screens"] }
 "src/pages/index.rs" = { hash = "3daa8acbd15e8701", by = ["brocanth", "rsx"] }
 "src/pages/index.rsx" = { hash = "6d9ba8a3398acf91", by = ["rsx"] }
 "src/pages/layout.rsx" = { hash = "a6909c0b4c7eb3f8", by = ["rsx", "flash"] }
-"src/pages/mod.rs" = { hash = "51b5cc930c89edfb", by = ["brocanth", "auth-screens", "rsx", "input"] }
+"src/pages/mod.rs" = { hash = "f825c67e7f9ef2e4", by = ["brocanth", "auth-screens", "rsx", "input", "mail"] }
 "src/pages/users/[id].rs" = { hash = "85b40df144398e88", by = ["brocanth", "rsx"] }
 "src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
 "src/pages/users/layout.rsx" = { hash = "64ef05ce087a4bdb", by = ["rsx"] }
 "src/plugins/auth/mod.rs" = { hash = "25d56ec0d03d5c61", by = ["config", "auth"] }
 "src/plugins/auth_lockout.rs" = { hash = "3a47b51e8c6c0d74", by = ["auth-lockout"] }
-"src/plugins/auth_screens/mod.rs" = { hash = "6a1faea7ec0ff6a2", by = ["config", "auth-screens", "auth-lockout"] }
+"src/plugins/auth_screens/mod.rs" = { hash = "52595a70226ce8e8", by = ["config", "auth-screens", "auth-lockout"] }
 "src/plugins/auth_screens/testing.rs" = { hash = "a6c1a1adf83d1a97", by = ["auth-screens"] }
-"src/plugins/mail/mod.rs" = { hash = "3401a1e5a1ea6c73", by = ["config", "mail"] }
+"src/plugins/mail/layout.rs" = { hash = "96a6a05ac1b88d1e", by = ["mail"] }
+"src/plugins/mail/mod.rs" = { hash = "501b9b94d31965c7", by = ["config", "mail"] }
+"src/plugins/mail/preview.rs" = { hash = "3642932f21b7c436", by = ["mail"] }
 
 [pending]
 
-# brocanth-digest: 40c5c2c870a0f34a
+# brocanth-digest: 022f8cf0544a268d
