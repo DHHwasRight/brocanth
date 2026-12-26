@@ -300,9 +300,11 @@ pub const ALL: &[&dyn Module] = &[
     // build, and the reporter hook.
     &brocanth_errors::scaffold::ErrorPages,
     // Development tools, refused by `check --deploy`: a parent, and the
-    // panel on each page with its timing, SQL, hooks and settings.
+    // panel on each page with its timing, SQL, hooks and settings, and
+    // the live reload.
     &brocanth_debug::scaffold::Debug,
     &brocanth_debug::scaffold::DebugToolbar,
+    &brocanth_debug::scaffold::DebugReload,
     // Shipping: the image, a deployment of it, and the checks on every
     // push, each a choice because each is one way among several.
     &docker::Docker,

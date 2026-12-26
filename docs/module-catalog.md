@@ -29,6 +29,7 @@ nothing holds this page.
 |---|---|---|---|---|---|
 | [`debug`](modules/debug.md) | Development tools, refused by `check --deploy`; pick them below |  |  |  | development only |
 | [`debug-toolbar`](modules/debug-toolbar.md) | A panel on each HTML page in a debug build: timing, SQL statements, hooks, settings |  |  | part of `debug`, ticked with its parent | development only; inert in a release build |
+| [`debug-reload`](modules/debug-reload.md) | Each open page reloads after the server restarts, in development only |  |  | part of `debug`, ticked with its parent | development only; no route and no script outside development |
 | [`analytics`](modules/analytics.md) | Page views counted on the server: no cookie, no script, no third party; rows in your Postgres |  |  | needs `db`: the views are rows in the database the `db` module opens |  |
 | [`audit`](modules/audit.md) | Change history: who changed which row, when, and what; rows in your Postgres | Enhancer |  | needs `db`: the history is rows in the database the `db` module opens; `model`: it records the changes the model layer publishes |  |
 | [`auth`](modules/auth.md) | Argon2id accounts and signed sessions; no provider, so no HTTP client | Enhancer |  |  |  |

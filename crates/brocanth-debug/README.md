@@ -10,9 +10,15 @@ A panel at the bottom of each HTML page, in development only:
   module files turned off;
 - the settings in effect, every layer, with secrets masked.
 
+And live reload: each open page reloads after the server restarts.
+`/_dev/reload` sends the process's boot id over server-sent events, and
+`/_dev/reload.js`, loaded by each HTML page, reloads the page when the id
+changes. Only when the environment is `development`
+(`ReloadConfig::environment`), the rule the mail preview follows.
+
 In a release build (`debug_assertions` off) the plugin installs no hook and
 registers no probe: the panel cannot appear. `brocanth check --deploy`
 refuses the module as well.
 
-A generated project gets it with `brocanth add debug debug-toolbar`
-(`docs/modules/debug-toolbar.md`).
+A generated project gets them with `brocanth add debug debug-toolbar
+debug-reload` (`docs/modules/debug-toolbar.md`, `docs/modules/debug-reload.md`).

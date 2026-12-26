@@ -150,6 +150,7 @@ A hyphenated key (`parent-child`) is part of the module before the dash.
 | [`errors`](errors.md) | HTML 404 and 500 pages in your layouts, the cause in a debug build, a reporter hook | Renderer, Middleware |  |
 | [`debug`](debug.md) | development tools, refused by `check --deploy`; pick them below | Middleware |  |
 | [`debug-toolbar`](debug-toolbar.md) | a panel on each HTML page in a debug build: timing, SQL statements, hooks, settings | Middleware | debug |
+| [`debug-reload`](debug-reload.md) | each open page reloads after the server restarts, in development only | Middleware | debug |
 | [`docker`](docker.md) | a cargo-chef Dockerfile: slim Debian, a user that is not root, a HEALTHCHECK on /up | External |  |
 | [`docker-kubernetes`](docker-kubernetes.md) | deploy/kubernetes.yaml: a Deployment and a Service whose probes and grace period match the drain | External | docker |
 | [`ci`](ci.md) | fmt, clippy and the tests on every push; pick the provider below | External |  |

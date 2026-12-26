@@ -1274,6 +1274,7 @@ dependencies = [
  "brocanth",
  "brocanth-cli",
  "brocanth-debug",
+ "brocanth-middleware",
  "brocanth-model",
  "brocanth-scaffold",
  "brocanth-test",

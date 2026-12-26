@@ -40,12 +40,12 @@ An option is set at build time in `src/modules/debug.rs`. A setting is read at r
 ## What it writes
 
 Nothing. It is the line in the chooser where the development tools sit,
-as [`ci`](ci.md) is where the CI providers sit. Its child today is
-[`debug-toolbar`](debug-toolbar.md).
+as [`ci`](ci.md) is where the CI providers sit. Its children are
+[`debug-toolbar`](debug-toolbar.md) and [`debug-reload`](debug-reload.md).
 
 **Development only.** `brocanth check --deploy` reports it as
 `deploy/development-only` and prints why. Remove it before a deploy:
-`brocanth remove debug-toolbar debug`.
+`brocanth remove debug-toolbar debug-reload debug`.
 
 ## Settings
 
@@ -53,5 +53,5 @@ None.
 
 ## Read more
 
-- [`debug-toolbar`](debug-toolbar.md)
+- [`debug-toolbar`](debug-toolbar.md), [`debug-reload`](debug-reload.md)
 - Source: [`crates/brocanth-debug/src/scaffold.rs`](../../crates/brocanth-debug/src/scaffold.rs)

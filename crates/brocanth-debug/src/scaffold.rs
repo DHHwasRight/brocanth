@@ -3,9 +3,16 @@
 //! feature.
 //!
 //! `debug` is the choice in the menu, and writes nothing: it is where the
-//! development tools sit, as `ci` is where the providers sit. Its one child
-//! today is `debug-toolbar`. Both are `development_only`, so
-//! `brocanth check --deploy` refuses a project that keeps them.
+//! development tools sit, as `ci` is where the providers sit. Its children
+//! are `debug-toolbar` and `debug-reload`. All three are `development_only`,
+//! so `brocanth check --deploy` refuses a project that keeps them.
+//!
+//! `debug-reload` is a child of `debug`, not a module of its own. **Reason:**
+//! it is a development tool, and `debug` is where they sit in the menu. A
+//! key with no parent has no hyphen, and `livereload` reads worse. The
+//! deploy refusal costs it nothing: a project that deploys removes `debug`
+//! already. Its own guard, `$<APP>_ENV` is `development`, still holds when
+//! somebody passes `--allow deploy/development-only`.
 
 use brocanth_scaffold::snippet::{configurable_hooking, Hooking};
 use brocanth_scaffold::{
@@ -112,6 +119,177 @@ impl Module for DebugToolbar {
         s.at(Slot::AgentsSections).block(AGENTS.to_string());
     }
 }
+
+/// Why a deploy refuses `debug-reload`.
+const RELOAD_DEVELOPMENT_ONLY: &str = "a development tool under `debug`; outside development it mounts no route and adds no script anyway";
+
+/// Live reload: each open page reloads after the server restarts.
+pub struct DebugReload;
+
+impl Module for DebugReload {
+    fn manifest(&self) -> Manifest {
+        Manifest::new(
+            "debug-reload",
+            "each open page reloads after the server restarts, in development only",
+        )
+        .category(Category::Middleware)
+        .part_of("debug")
+        .because("it is one of the development tools `debug` stands for")
+        .development_only(RELOAD_DEVELOPMENT_ONLY)
+        .contributes::<AgentsSection>(
+            Contribution::new(
+                "debug-reload",
+                "what restarts the page, and why a stylesheet change needs a rebuild",
+            ),
+            true,
+        )
+        .hook(
+            "serve",
+            "answer `/_dev/reload` (the boot id, over SSE) and `/_dev/reload.js`, first of all request hooks",
+            Hook::on().phase(Phase::Identify),
+        )
+        .hook(
+            "script",
+            "write `<script src=\"/_dev/reload.js\">` before `</body>` of each HTML answer",
+            Hook::on().phase(Phase::Identify),
+        )
+        .asked_in("operations", "Reload the open pages after a restart, in development")
+        .krate(
+            Dep::brocanth("brocanth-debug")
+                .feature_with("config", "config")
+                .note("live reload; inert outside development"),
+        )
+        .absent(
+            "debug-reload",
+            "no live reload; after a restart, reload the page by hand",
+        )
+    }
+
+    fn contribute(&self, project: &Project, s: &mut Scaffold) {
+        s.file("src/plugins/debug_reload/mod.rs", RELOAD_RS.to_string());
+        s.at(Slot::PluginsMod).line("pub mod debug_reload;");
+        configurable_hooking(
+            s,
+            project,
+            Hooking {
+                key: "debug-reload",
+                section: "debug_reload",
+                ty: "brocanth_debug::LiveReload",
+                config_ty: "brocanth_debug::ReloadConfig",
+                prelude: RELOAD_COMMENT.to_string(),
+                adjust: Some(
+                    ".environment(crate::plugins::debug_reload::environment())".to_string(),
+                ),
+            },
+            vec![Setting::bool(
+                "enabled",
+                true,
+                "Reload the open pages after the server restarts.",
+            )
+            .note("Only in development: `$<APP>_ENV` unset or `development`.")],
+        );
+        s.at(Slot::AgentsSections).block(RELOAD_AGENTS.to_string());
+    }
+}
+
+const RELOAD_COMMENT: &str = "
+        // -- live reload ---------------------------------------------------
+        //
+        // Each HTML page loads /_dev/reload.js, which reloads it when the
+        // server restarts. Only in development; `brocanth check --deploy`
+        // refuses it.
+        //
+";
+
+/// `src/plugins/debug_reload/mod.rs`: the environment the plugin reads,
+/// and the tests that hold it to its promise. The plugin is the library's.
+const RELOAD_RS: &str = r#"//! Live reload: `brocanth_debug::LiveReload`, registered in
+//! `src/plugins/mod.rs` and set by `[debug_reload]`.
+//!
+//! In development each HTML page ends with
+//! `<script src="/_dev/reload.js" data-boot="…" defer>`. The script listens
+//! on `/_dev/reload`, an event stream that sends this process's boot id.
+//! Restart the server (`mise run serve` again, or a watcher that reruns
+//! it) and the open pages reload. A stylesheet or a template is compiled
+//! into the binary, so a change to one needs the rebuild and the restart
+//! too.
+//!
+//! Development only. The plugin installs no hook unless `$<APP>_ENV` is
+//! `development`, the rule the mail preview follows: outside development
+//! there is no route and no script.
+//!
+//! Remove it before a deploy: `brocanth remove debug-reload debug`.
+//! `brocanth check --deploy` refuses a project that still has it.
+
+/// `$<APP>_ENV`, `development` when unset: the variable the config plugin
+/// reads too.
+pub fn environment() -> String {
+    let var = format!("{}_ENV", crate::app::APP.to_uppercase().replace('-', "_"));
+    std::env::var(var).unwrap_or_else(|_| "development".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use brocanth::routing::Verb;
+    use brocanth_server::Request;
+
+    /// `path`, asked for as a browser asks for it: an `EventSource` says
+    /// it accepts `text/event-stream`.
+    async fn get(path: &str, accept: &str) -> brocanth_server::Response {
+        let app = crate::app::build().expect("the application builds");
+        let request = Request::new(Verb::Get, path).with_header("accept", accept);
+        crate::app::handle(&app, request).await
+    }
+
+    /// The page at `path`, after one redirect: a locale segment, a
+    /// trailing slash.
+    async fn page(path: &str) -> String {
+        let app = crate::app::build().expect("the application builds");
+        let mut response = crate::app::handle(&app, Request::new(Verb::Get, path)).await;
+        if (300..400).contains(&response.status) {
+            if let Some(to) = response.header("location").map(str::to_string) {
+                response = crate::app::handle(&app, Request::new(Verb::Get, to)).await;
+            }
+        }
+        String::from_utf8_lossy(response.body.bytes().expect("a whole body")).into_owned()
+    }
+
+    #[tokio::test]
+    async fn in_development_a_page_loads_the_reload_script() {
+        if super::environment() != "development" {
+            return;
+        }
+        let body = page("/").await;
+        assert_eq!(body.matches("src=\"/_dev/reload.js\"").count(), 1, "{body}");
+        let script = get("/_dev/reload.js", "*/*").await;
+        assert_eq!(script.status, 200);
+        assert_eq!(
+            script.header("content-type"),
+            Some("text/javascript; charset=utf-8")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_stream_answers_with_server_sent_events() {
+        if super::environment() != "development" {
+            return;
+        }
+        let stream = get("/_dev/reload", "text/event-stream").await;
+        assert_eq!(stream.status, 200);
+        assert_eq!(stream.header("content-type"), Some("text/event-stream"));
+    }
+}
+"#;
+
+const RELOAD_AGENTS: &str = "\n\
+    ## Live reload\n\
+    \n\
+    In development each HTML page loads `/_dev/reload.js`. It reloads the\n\
+    page when the server restarts. A stylesheet, a template and the Rust code\n\
+    are all compiled into the binary, so every change needs a rebuild and a\n\
+    restart; the reload follows. Do not add a second reload script, and do\n\
+    not read `/_dev/reload` from a page: it exists in development only.\n\
+    Run `brocanth remove debug-reload debug` before a deploy.\n";
 
 fn settings() -> Vec<Setting> {
     vec![

@@ -75,6 +75,15 @@ const PLUGINS: &[Row] = &[
         registered: || names(&brocanth_debug::DebugToolbar::new(Default::default())),
     },
     Row {
+        key: "debug-reload",
+        ty: "brocanth_debug::LiveReload",
+        registered: || {
+            names(&brocanth_debug::LiveReload::new(
+                brocanth_debug::ReloadConfig::default().environment("development"),
+            ))
+        },
+    },
+    Row {
         key: "errors",
         ty: "brocanth_errors::Errors",
         registered: || names(&brocanth_errors::Errors::new(Default::default())),

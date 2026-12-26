@@ -5,7 +5,7 @@ license.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 readme = "README.md"
-description = "Development tools for brocanth: a panel on each HTML page with the timing, the SQL statements, the hooks and the settings in effect. Inert in a release build."
+description = "Development tools for brocanth: a panel on each HTML page with the timing, the SQL statements, the hooks and the settings in effect, inert in a release build; and live reload, in development only."
 
 [dependencies]
 brocanth = { workspace = true, optional = true }
@@ -22,6 +22,8 @@ brocanth-scaffold = { workspace = true, optional = true }
 [dev-dependencies]
 brocanth-debug = { path = ".", features = ["config", "scaffold"] }
 brocanth-test.workspace = true
+brocanth-middleware.workspace = true
+http = "1"
 brocanth-scaffold = { workspace = true, features = ["testing"] }
 brocanth-cli = { path = "../brocanth-cli" }
 

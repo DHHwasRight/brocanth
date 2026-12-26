@@ -1,15 +1,15 @@
-//! The `debug` and `debug-toolbar` modules, written into a project by the
+//! The `debug`, `debug-toolbar` and `debug-reload` modules, written into a project by the
 //! CLI's generator.
 //!
 //! Bless with `BROCANTH_BLESS=1`; build each project too with
 //! `BROCANTH_BUILD=1`. See `crates/brocanth-robots/tests/scaffold.rs` for
 //! the pattern.
 
-use brocanth_debug::scaffold::{Debug, DebugToolbar};
+use brocanth_debug::scaffold::{Debug, DebugReload, DebugToolbar};
 use brocanth_scaffold::testing;
 
 fn shape(name: &str, picks: &[&'static str]) -> Vec<(String, String)> {
-    let modules: [&dyn brocanth_scaffold::Module; 2] = [&Debug, &DebugToolbar];
+    let modules: [&dyn brocanth_scaffold::Module; 3] = [&Debug, &DebugToolbar, &DebugReload];
     let files = brocanth_cli::testing::generate("my-blog", picks, &modules)
         .unwrap_or_else(|e| panic!("{e}"));
     testing::assert_formatted(&files);
@@ -72,4 +72,26 @@ fn with_the_orm_the_toolbar_counts_its_statements() {
         .find(|l| l.starts_with("brocanth-debug"))
         .expect("the dependency");
     assert!(line.contains("\"model\""), "{line}");
+}
+
+/// Live reload: registered with the environment the mail preview reads,
+/// and its tests in the project.
+#[test]
+fn live_reload_is_registered_with_the_environment_and_tested_in_the_project() {
+    let files = shape("debug-reload", &["config", "debug", "debug-reload"]);
+    let plugins = file(&files, "src/plugins/mod.rs");
+    assert!(
+        plugins.contains(".environment(crate::plugins::debug_reload::environment())"),
+        "{plugins}"
+    );
+    let module = file(&files, "src/plugins/debug_reload/mod.rs");
+    assert!(
+        module.contains("pub fn environment() -> String"),
+        "{module}"
+    );
+    assert!(module.contains("async fn the_stream_answers_with_server_sent_events"));
+    let config = file(&files, "config/development.toml");
+    assert!(config.contains("[debug_reload]"), "{config}");
+    let receipt = file(&files, "brocanth.toml");
+    assert!(receipt.contains("debug-reload"), "{receipt}");
 }

@@ -2123,6 +2123,7 @@ pub mod cache;
 pub mod content;
 pub mod db;
 pub mod db_embedded;
+pub mod debug_reload;
 pub mod debug_toolbar;
 pub mod errors;
 pub mod feed;
@@ -2431,6 +2432,24 @@ macro_rules! register {
             "src/modules/debug_toolbar.rs",
             crate::modules::debug_toolbar::MODULE.hooks.off(),
         );
+
+        // -- live reload ---------------------------------------------------
+        //
+        // Each HTML page loads /_dev/reload.js, which reloads it when the
+        // server restarts. Only in development; `brocanth check --deploy`
+        // refuses it.
+        //
+        let builder = builder.plugin_hooking(
+            <brocanth_debug::LiveReload as brocanth::plugin_api::Plugin>::new(
+                crate::plugins::debug_reload_settings(&layers)?
+                    .environment(crate::plugins::debug_reload::environment()),
+            ),
+        );
+        let builder = builder.hooks_off_from(
+            "debug_reload",
+            "src/modules/debug_reload.rs",
+            crate::modules::debug_reload::MODULE.hooks.off(),
+        );
         // PgPool <- db (analytics requires PgPool). `brocanth.toml` [bindings] records it.
         let builder = builder.plugin(
             <crate::plugins::db::Database as brocanth::plugin_api::Plugin>::new(
@@ -2712,7 +2731,8 @@ type WithRealtime = After<crate::plugins::realtime::Realtime, WithAdmin>;
 type WithI18n = After<crate::plugins::i18n::I18n, WithRealtime>;
 type WithMeta = After<crate::plugins::meta::Meta, WithI18n>;
 type WithDebugToolbar = After<brocanth_debug::DebugToolbar, WithMeta>;
-type WithDb = After<crate::plugins::db::Database, WithDebugToolbar>;
+type WithDebugReload = After<brocanth_debug::LiveReload, WithDebugToolbar>;
+type WithDb = After<crate::plugins::db::Database, WithDebugReload>;
 type WithCache = After<crate::plugins::cache::Cache, WithDb>;
 type WithMiddlewareRateLimit = After<brocanth_middleware::RateLimit, WithCache>;
 type WithBackoffice = After<crate::plugins::backoffice::Backoffice, WithMiddlewareRateLimit>;
@@ -2755,8 +2775,10 @@ type HookedFlashPlugin =
 type HookedGtag = Both<<brocanth_gtag::Gtag as HookSource>::Families, HookedFlashPlugin>;
 type HookedI18n = Both<<crate::plugins::i18n::I18n as HookSource>::Families, HookedGtag>;
 type HookedDebugToolbar = Both<<brocanth_debug::DebugToolbar as HookSource>::Families, HookedI18n>;
+type HookedLiveReload =
+    Both<<brocanth_debug::LiveReload as HookSource>::Families, HookedDebugToolbar>;
 type HookedRateLimit =
-    Both<<brocanth_middleware::RateLimit as HookSource>::Families, HookedDebugToolbar>;
+    Both<<brocanth_middleware::RateLimit as HookSource>::Families, HookedLiveReload>;
 type HookedAnalytics =
     Both<<brocanth_analytics::Analytics as HookSource>::Families, HookedRateLimit>;
 type HookedWebhooksIn =
@@ -2866,6 +2888,13 @@ pub fn warn_hookless(pipeline: &brocanth::plugin_hooks::Pipeline) {
         crate::plugins::say!(
             warn,
             "warning: debug_toolbar installs no hook; help: brocanth remove debug-toolbar"
+        );
+    }
+    // Every hook of `debug_reload` is off in src/modules/debug_reload.rs.
+    if all_off("debug_reload", &["serve", "script"]) {
+        crate::plugins::say!(
+            warn,
+            "warning: debug_reload installs no hook; help: brocanth remove debug-reload"
         );
     }
 }
@@ -3925,6 +3954,16 @@ pub const SETTINGS: &[Setting] = &[
         flag: true,
         file: "src/modules/debug_toolbar.rs",
         flags: crate::modules::debug_toolbar::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
+        path: "debug_reload.enabled",
+        help: "Reload the open pages after the server restarts.",
+        flag: true,
+        file: "src/modules/debug_reload.rs",
+        flags: crate::modules::debug_reload::MODULE.flags,
         none_as: None,
         text: false,
         list: false,
@@ -5528,6 +5567,9 @@ fn renames() -> Vec<(&'static str, Flag)> {
     for (key, flag) in crate::modules::debug_toolbar::MODULE.rename {
         renames.push((key.path(), *flag));
     }
+    for (key, flag) in crate::modules::debug_reload::MODULE.rename {
+        renames.push((key.path(), *flag));
+    }
     renames
 }
 
@@ -5668,6 +5710,9 @@ fn code() -> Vec<(&'static str, &'static str, &'static str)> {
     }
     for (key, value) in crate::modules::debug_toolbar::MODULE.set {
         code.push((key.path(), *value, "src/modules/debug_toolbar.rs"));
+    }
+    for (key, value) in crate::modules::debug_reload::MODULE.set {
+        code.push((key.path(), *value, "src/modules/debug_reload.rs"));
     }
     code
 }
@@ -5913,6 +5958,7 @@ fn defaults() -> Vec<(&'static str, String)> {
     let i18n = brocanth_i18n::NegotiatorConfig::default();
     let meta = crate::plugins::meta::Settings::default();
     let debug_toolbar = brocanth_debug::ToolbarConfig::default();
+    let debug_reload = brocanth_debug::ReloadConfig::default();
     let db = crate::plugins::db::Settings::default();
     let cache = crate::plugins::cache::Settings::default();
     let rate_limit = brocanth_middleware::RateLimitConfig::default();
@@ -6127,6 +6173,10 @@ fn defaults() -> Vec<(&'static str, String)> {
         (
             "debug_toolbar.max_statements",
             format!("{:?}", debug_toolbar.max_statements),
+        ),
+        (
+            "debug_reload.enabled",
+            format!("{:?}", debug_reload.enabled),
         ),
         ("db.url", format!("{:?}", db.url)),
         ("db.max_connections", format!("{:?}", db.max_connections)),
@@ -6547,6 +6597,11 @@ pub fn debug_toolbar_settings(layers: &Layers) -> Result<brocanth_debug::Toolbar
     layers.section("debug_toolbar").map_err(|e| e.to_string())
 }
 
+/// `[debug_reload]`, from every settings layer.
+pub fn debug_reload_settings(layers: &Layers) -> Result<brocanth_debug::ReloadConfig, String> {
+    layers.section("debug_reload").map_err(|e| e.to_string())
+}
+
 /// `[db]`, from every settings layer.
 pub fn db_settings(layers: &Layers) -> Result<crate::plugins::db::Settings, String> {
     layers.section("db").map_err(|e| e.to_string())
@@ -6756,6 +6811,12 @@ fn hooks_off_notes() -> Vec<(&'static str, String)> {
             format!("hook debug_toolbar.{name} is off in src/modules/debug_toolbar.rs"),
         ));
     }
+    for name in crate::modules::debug_reload::MODULE.hooks.off() {
+        notes.push((
+            "debug_reload.enabled",
+            format!("hook debug_reload.{name} is off in src/modules/debug_reload.rs"),
+        ));
+    }
     notes
 }
 
@@ -6910,7 +6971,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: e7269e5f6849dd02
+// brocanth-digest: 9776959ba6241ac0
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -9932,6 +9993,81 @@ pub mod debug_toolbar {
     }
 }
 
+/// The shape of src/modules/debug_reload.rs.
+pub mod debug_reload {
+    pub use super::{Flag, Flags};
+
+    /// A setting of `[debug_reload]` that has a flag. A secret has two pointer
+    /// flags and no variant here: it cannot be renamed or set in code.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Key {
+        Enabled,
+    }
+
+    impl Key {
+        /// The setting, as `config/<env>.toml` and the flag spell it.
+        pub const fn path(self) -> &'static str {
+            match self {
+                Key::Enabled => "debug_reload.enabled",
+            }
+        }
+    }
+
+    /// The hooks of `debug-reload` that a file may turn off. A hook the module
+    /// cannot work without has no field.
+    pub struct Hooks {
+        /// `debug_reload.serve`: answer `/_dev/reload` (the boot id, over SSE) and
+        /// `/_dev/reload.js`, first of all request hooks.
+        pub serve: bool,
+        /// `debug_reload.script`: write `<script src="/_dev/reload.js">` before
+        /// `</body>` of each HTML answer.
+        pub script: bool,
+    }
+
+    impl Hooks {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self {
+            serve: true,
+            script: true,
+        };
+
+        /// The hook names this file turns off, for `AppBuilder::hooks_off`.
+        pub fn off(&self) -> Vec<&'static str> {
+            let mut off = Vec::new();
+            if !self.serve {
+                off.push("serve");
+            }
+            if !self.script {
+                off.push("script");
+            }
+            off
+        }
+    }
+
+    /// What src/modules/debug_reload.rs holds.
+    pub struct Module {
+        /// Whether the settings of this module have flags.
+        pub flags: Flags,
+        /// Flags under another name, or no flag.
+        pub rename: &'static [(Key, Flag)],
+        /// Values in code, as a flag spells them: over the default, under the
+        /// config file, the environment and the flags.
+        pub set: &'static [(Key, &'static str)],
+        /// The hooks that run.
+        pub hooks: Hooks,
+    }
+
+    impl Module {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self {
+            flags: Flags::Project,
+            rename: &[],
+            set: &[],
+            hooks: Hooks::DEFAULT,
+        };
+    }
+}
+
 /// The shape of src/modules/docker.rs.
 pub mod docker {
     /// What src/modules/docker.rs holds.
@@ -9987,7 +10123,7 @@ pub mod ci_security {
     }
 }
 
-// brocanth-digest: 2c764994973c7454
+// brocanth-digest: 2e71d343b045e9f1
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -10029,6 +10165,7 @@ pub mod content;
 pub mod db;
 pub mod db_embedded;
 pub mod debug;
+pub mod debug_reload;
 pub mod debug_toolbar;
 pub mod docker;
 pub mod docker_kubernetes;
@@ -10178,6 +10315,7 @@ pub const ALL: &[&str] = &[
     "errors",
     "debug",
     "debug-toolbar",
+    "debug-reload",
     "docker",
     "docker-kubernetes",
     "ci",
@@ -10185,7 +10323,7 @@ pub const ALL: &[&str] = &[
     "ci-security",
 ];
 
-// brocanth-digest: 0d7f2c3421d92ae0
+// brocanth-digest: f2bf80a43674c4ee
 ===== src/modules/brocanth.rs =====
 //! The framework itself: `[server]`.
 //!
@@ -12472,6 +12610,51 @@ pub const MODULE: Module = Module {
 
     ..Module::DEFAULT
 };
+===== src/modules/debug_reload.rs =====
+//! `debug-reload`: each open page reloads after the server restarts, in
+//! development only.
+//!
+//! Written once by `brocanth`. This file is yours: no command rewrites it.
+//! A change here takes effect on the next `cargo build`.
+//!
+//! A value that differs per deployment is a setting, not a choice:
+//! [debug_reload] in the config file, an environment variable, or a flag.
+
+// `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
+#[allow(unused_imports)]
+use crate::plugins::shape::debug_reload::{Flag, Flags, Hooks, Key, Module};
+
+// Every field is written out so you can read the choices. The last line
+// gives a default to a field that a later version of the module adds.
+#[allow(clippy::needless_update)]
+pub const MODULE: Module = Module {
+    // The command-line flags of [debug_reload]: on, beside a config file too.
+    // `Flags::Off` turns them off; the variables still work.
+    flags: Flags::Project,
+
+    // Another name for a flag, or no flag. The variable and the config key
+    // keep the declared name. Examples:
+    //   (Key::Enabled, Flag::As("enabled")),
+    //   (Key::Enabled, Flag::Hidden),
+    rename: &[],
+
+    // A value in code, spelled as a flag spells it: over the default,
+    // under the config file, the environment and the flags. Example:
+    //   (Key::Enabled, "value"),
+    set: &[],
+
+    hooks: Hooks {
+        // `debug_reload.serve`: answer `/_dev/reload` (the boot id, over SSE)
+        // and `/_dev/reload.js`, first of all request hooks.
+        serve: true,
+        // `debug_reload.script`: write `<script src="/_dev/reload.js">` before
+        // `</body>` of each HTML answer.
+        script: true,
+        ..Hooks::DEFAULT
+    },
+
+    ..Module::DEFAULT
+};
 ===== src/modules/docker.rs =====
 //! `docker`: a cargo-chef Dockerfile: slim Debian, a user that is not root, a
 //! HEALTHCHECK on /up.
@@ -12823,6 +13006,11 @@ name = "My Blog"
 enabled = true
 # The most SQL statement shapes the panel lists.
 max_statements = 50
+
+[debug_reload]
+# Reload the open pages after the server restarts.
+# Only in development: `$<APP>_ENV` unset or `development`.
+enabled = true
 
 [db]
 # The Postgres URL: postgres://user:password@host:5432/database.
@@ -21811,6 +21999,83 @@ mod tests {
         assert!(refused.to_string().contains("help:"), "{refused}");
     }
 }
+===== src/plugins/debug_reload/mod.rs =====
+//! Live reload: `brocanth_debug::LiveReload`, registered in
+//! `src/plugins/mod.rs` and set by `[debug_reload]`.
+//!
+//! In development each HTML page ends with
+//! `<script src="/_dev/reload.js" data-boot="…" defer>`. The script listens
+//! on `/_dev/reload`, an event stream that sends this process's boot id.
+//! Restart the server (`mise run serve` again, or a watcher that reruns
+//! it) and the open pages reload. A stylesheet or a template is compiled
+//! into the binary, so a change to one needs the rebuild and the restart
+//! too.
+//!
+//! Development only. The plugin installs no hook unless `$<APP>_ENV` is
+//! `development`, the rule the mail preview follows: outside development
+//! there is no route and no script.
+//!
+//! Remove it before a deploy: `brocanth remove debug-reload debug`.
+//! `brocanth check --deploy` refuses a project that still has it.
+
+/// `$<APP>_ENV`, `development` when unset: the variable the config plugin
+/// reads too.
+pub fn environment() -> String {
+    let var = format!("{}_ENV", crate::app::APP.to_uppercase().replace('-', "_"));
+    std::env::var(var).unwrap_or_else(|_| "development".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use brocanth::routing::Verb;
+    use brocanth_server::Request;
+
+    /// `path`, asked for as a browser asks for it: an `EventSource` says
+    /// it accepts `text/event-stream`.
+    async fn get(path: &str, accept: &str) -> brocanth_server::Response {
+        let app = crate::app::build().expect("the application builds");
+        let request = Request::new(Verb::Get, path).with_header("accept", accept);
+        crate::app::handle(&app, request).await
+    }
+
+    /// The page at `path`, after one redirect: a locale segment, a
+    /// trailing slash.
+    async fn page(path: &str) -> String {
+        let app = crate::app::build().expect("the application builds");
+        let mut response = crate::app::handle(&app, Request::new(Verb::Get, path)).await;
+        if (300..400).contains(&response.status) {
+            if let Some(to) = response.header("location").map(str::to_string) {
+                response = crate::app::handle(&app, Request::new(Verb::Get, to)).await;
+            }
+        }
+        String::from_utf8_lossy(response.body.bytes().expect("a whole body")).into_owned()
+    }
+
+    #[tokio::test]
+    async fn in_development_a_page_loads_the_reload_script() {
+        if super::environment() != "development" {
+            return;
+        }
+        let body = page("/").await;
+        assert_eq!(body.matches("src=\"/_dev/reload.js\"").count(), 1, "{body}");
+        let script = get("/_dev/reload.js", "*/*").await;
+        assert_eq!(script.status, 200);
+        assert_eq!(
+            script.header("content-type"),
+            Some("text/javascript; charset=utf-8")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_stream_answers_with_server_sent_events() {
+        if super::environment() != "development" {
+            return;
+        }
+        let stream = get("/_dev/reload", "text/event-stream").await;
+        assert_eq!(stream.status, 200);
+        assert_eq!(stream.header("content-type"), Some("text/event-stream"));
+    }
+}
 ===== src/plugins/debug_toolbar/mod.rs =====
 //! The development panel: `brocanth_debug::DebugToolbar`, registered in
 //! `src/plugins/mod.rs` and set by `[debug_toolbar]`.
@@ -29013,6 +29278,7 @@ request.
 - `errors`  HTML 404 and 500 pages in your layouts, the cause in a debug build, a reporter hook
 - `debug`  development tools, refused by `check --deploy`; pick them below
 - `debug-toolbar`  a panel on each HTML page in a debug build: timing, SQL statements, hooks, settings
+- `debug-reload`  each open page reloads after the server restarts, in development only
 - `docker`  a cargo-chef Dockerfile: slim Debian, a user that is not root, a HEALTHCHECK on /up
 - `docker-kubernetes`  deploy/kubernetes.yaml: a Deployment and a Service whose probes and grace period match the drain
 - `ci`  fmt, clippy and the tests on every push; pick the provider below
@@ -29474,6 +29740,15 @@ Never rely on the panel in a test of page content, and never remove the
 `development_only` check: the panel shows every setting to whoever
 loads a page. Run `brocanth remove debug-toolbar debug` before a deploy;
 `brocanth check --deploy` refuses the project until then.
+
+## Live reload
+
+In development each HTML page loads `/_dev/reload.js`. It reloads the
+page when the server restarts. A stylesheet, a template and the Rust code
+are all compiled into the binary, so every change needs a rebuild and a
+restart; the reload follows. Do not add a second reload script, and do
+not read `/_dev/reload` from a page: it exists in development only.
+Run `brocanth remove debug-reload debug` before a deploy.
 
 ## The database
 
@@ -30192,7 +30467,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 77716315e6250e08 -->
+<!-- brocanth-digest: ab88b610789293fd -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -30205,7 +30480,7 @@ title = "My Blog"
 revision = 2
 
 [modules]
-enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "analytics", "config", "db", "db-embedded", "model", "cache", "cache-redis", "jobs", "jobs-memory", "flags", "audit", "mail", "auth", "auth-oauth", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa", "superuser", "roles", "impersonate", "policy", "rls", "storage", "storage-db", "storage-routes", "storage-thumbnails", "image", "image-avif", "input", "client", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash", "gtag", "openapi", "validation", "resource", "admin", "admin-model", "admin-actions", "backoffice", "webhooks", "webhooks-in", "webhooks-out", "oauth", "oauth-client", "oauth-client-memory", "realtime", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-tailwind", "rsx-htmx", "sanitize", "markdown", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "humanize", "meta", "errors", "debug", "debug-toolbar", "docker", "docker-kubernetes", "ci", "ci-github", "ci-security"]
+enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "analytics", "config", "db", "db-embedded", "model", "cache", "cache-redis", "jobs", "jobs-memory", "flags", "audit", "mail", "auth", "auth-oauth", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa", "superuser", "roles", "impersonate", "policy", "rls", "storage", "storage-db", "storage-routes", "storage-thumbnails", "image", "image-avif", "input", "client", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash", "gtag", "openapi", "validation", "resource", "admin", "admin-model", "admin-actions", "backoffice", "webhooks", "webhooks-in", "webhooks-out", "oauth", "oauth-client", "oauth-client-memory", "realtime", "realtime-sse", "realtime-websocket", "notifications", "commands", "rsx", "jt", "rsx-tailwind", "rsx-htmx", "sanitize", "markdown", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "humanize", "meta", "errors", "debug", "debug-toolbar", "debug-reload", "docker", "docker-kubernetes", "ci", "ci-github", "ci-security"]
 
 [bindings]
 ConfigSource = { provider = "config", why = "chosen" }
@@ -30953,6 +31228,15 @@ config = ["debug_toolbar"]
 crates = ["brocanth-debug"]
 adapted_to = ["model"]
 
+[modules.debug-reload]
+version = "0.1.0"
+revision = 1
+kind = ["middleware"]
+files = ["src/modules/debug_reload.rs", "src/plugins/debug_reload/"]
+config = ["debug_reload"]
+crates = ["brocanth-debug"]
+adapted_to = []
+
 [modules.docker]
 version = "0.1.0"
 revision = 2
@@ -30998,7 +31282,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 2e0df767c1f6c3fc
+# brocanth-digest: 6100fb23e6656e20
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -31066,6 +31350,7 @@ generator = "0.1.0"
 "src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
 "src/modules/db_embedded.rs" = { hash = "aae55a5051fe6ecb", by = ["db-embedded"] }
 "src/modules/debug.rs" = { hash = "84cbab59e3449637", by = ["debug"] }
+"src/modules/debug_reload.rs" = { hash = "5df589381bfb4ee8", by = ["debug-reload"] }
 "src/modules/debug_toolbar.rs" = { hash = "f042a28ba7d04a09", by = ["debug-toolbar"] }
 "src/modules/docker.rs" = { hash = "a307e6732b086bc9", by = ["docker"] }
 "src/modules/docker_kubernetes.rs" = { hash = "59727ef7fee65f8a", by = ["docker-kubernetes"] }
@@ -31199,6 +31484,7 @@ generator = "0.1.0"
 "src/plugins/content/posts.rs" = { hash = "e5e4b3ef736a76d7", by = ["content"] }
 "src/plugins/db/mod.rs" = { hash = "7834a132300a2ef6", by = ["config", "db", "db-embedded"] }
 "src/plugins/db_embedded/mod.rs" = { hash = "09580dc702b19514", by = ["config", "db-embedded"] }
+"src/plugins/debug_reload/mod.rs" = { hash = "4850ece725ff74cb", by = ["debug-reload"] }
 "src/plugins/debug_toolbar/mod.rs" = { hash = "cfb3cd7966096fbe", by = ["model", "debug-toolbar"] }
 "src/plugins/errors/mod.rs" = { hash = "63df772fac958b4a", by = ["rsx", "i18n-routing", "errors"] }
 "src/plugins/feed/mod.rs" = { hash = "564bf00e81a8b45c", by = ["config", "feed", "i18n-routing"] }
@@ -31238,4 +31524,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 15d77437347c484b
+# brocanth-digest: 6b44a3bca779a808

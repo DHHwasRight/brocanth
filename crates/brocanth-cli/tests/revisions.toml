@@ -32,6 +32,7 @@ db = { revision = 1, fingerprint = "5bfcfb825a6a1d56" }
 db-embedded = { revision = 1, fingerprint = "d378b86970472f8a" }
 db-embedded-prod = { revision = 2, fingerprint = "e4aecb71d9747715" }
 debug = { revision = 1, fingerprint = "5fcec280415d6ea1" }
+debug-reload = { revision = 1, fingerprint = "561aaa2aa4900a02" }
 debug-toolbar = { revision = 1, fingerprint = "8417abfddc87d5e0" }
 docker = { revision = 2, fingerprint = "c8562d20a5ec435d" }
 docker-kubernetes = { revision = 1, fingerprint = "db253296a77e9420" }
