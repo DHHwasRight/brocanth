@@ -41,7 +41,7 @@
 use brocanth_scaffold::snippet::{configurable_hooking, settings_derive, Hooking};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Hook, Manifest, Module, PgPool, Project, Scaffold,
-    Setting, Slot,
+    Setting, Slot, Upgrade,
 };
 
 use super::uses_postgres;
@@ -57,6 +57,7 @@ impl Module for AuthMfa {
         )
         // 2: the new-network mail is a `Letter`, inside the mail layout.
         .revision(2)
+        .upgrade(Upgrade::to(2, "the new-network mail uses the mail layout"))
         .contributes::<AgentsSection>(
             Contribution::new("auth-mfa", "who must give a second factor, and the rules of the factor pages"),
             true,

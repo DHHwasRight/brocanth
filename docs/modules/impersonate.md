@@ -84,6 +84,14 @@ outlives the operator's own session.
   account, the reason, and a stop button with the CSRF token. Turn it off
   in `src/modules/impersonate.rs` only if your layout draws its own.
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done impersonate@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the route-table test lists `/impersonate` and `/impersonate/stop` as strings, beside the mail preview's mounted routes.
+<!-- end generated: upgrading -->
+
 ## Decisions
 
 - **Only what the role grants.** The permission is `impersonate.edit`

@@ -78,6 +78,14 @@ Flag: `--auth_otp.<key>`. No secret.
 
 A value outside its range stops the start with a `help:` line.
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-otp@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the code mail uses the mail layout.
+<!-- end generated: upgrading -->
+
 ## Decisions
 
 - **A code, not a link.** A mail scanner opens every link in a mail, and

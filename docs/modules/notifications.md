@@ -56,6 +56,14 @@ An option is set at build time in `src/modules/notifications.rs`. A setting is r
   `POST /notifications` with `id=<n>` or `all=1` marks them and redirects
   back. A visitor with no session gets `401`.
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done notifications@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the notification mail uses the mail layout.
+<!-- end generated: upgrading -->
+
 ## Decisions
 
 - **An inbox holds one account.** Every read and write goes through

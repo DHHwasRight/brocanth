@@ -45,7 +45,7 @@
 use brocanth_scaffold::snippet::{configurable, module_ref, redact_secrets, settings_derive};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, JobQueue, Manifest, Module, MountRole, Opt, PgPool,
-    Project, Scaffold, Setting, Slot,
+    Project, Scaffold, Setting, Slot, Upgrade,
 };
 
 /// Mail, as a choice on the `brocanth create` menu.
@@ -65,6 +65,7 @@ impl Module for Mail {
         // 2: the layout around each letter, `[mail] footer`, and the
         // preview at `preview_at`.
         .revision(2)
+        .upgrade(Upgrade::to(2, "every mail gets the project layout and a /_dev/mail preview"))
         .option(
             Opt::mount(
                 "preview_at",

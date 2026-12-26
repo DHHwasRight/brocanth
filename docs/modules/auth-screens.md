@@ -107,8 +107,9 @@ Section `[auth_screens]`. Environment variable: `$<APP>_AUTH_SCREENS__<KEY>`. Fl
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-screens@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-screens@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: the auth mails use the mail layout and declare samples for the mail preview.
 - **Revision 2**: the generated tests submit the page's own form, and `brocanth-test` is a dev-dependency.
 <!-- end generated: upgrading -->
 

@@ -119,6 +119,14 @@ Section `[mail]`. Environment variable: `$<APP>_MAIL__<KEY>`. Flag: `--mail.<key
 | `smtp_password` | text, secret | `""` | none | The relay's password. Empty for none. |
 | `worker` | bool | `true` (only with `jobs`) | `--mail.worker` | Run the worker that sends queued mail in this process. |
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done mail@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: every mail gets the project layout and a /_dev/mail preview.
+<!-- end generated: upgrading -->
+
 ## Decisions
 
 - **The default transport is `log`, and only `smtp` delivers.** A

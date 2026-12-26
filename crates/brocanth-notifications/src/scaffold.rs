@@ -14,7 +14,7 @@
 use brocanth_scaffold::snippet::configurable;
 use brocanth_scaffold::{
     AgentsSection, Category, ConfigCheck, Contribution, Dep, Manifest, Module, PgPool, Project,
-    Scaffold, Setting, Slot,
+    Scaffold, Setting, Slot, Upgrade,
 };
 
 /// In-app notifications, as a choice on the menu.
@@ -28,6 +28,7 @@ impl Module for Notifications {
         )
         // 2: the mail is a `Letter`, inside the mail layout.
         .revision(2)
+        .upgrade(Upgrade::to(2, "the notification mail uses the mail layout"))
         .tables(&["brocanth_notifications"])
         .category(Category::Routes)
         .category(Category::Enhancer)

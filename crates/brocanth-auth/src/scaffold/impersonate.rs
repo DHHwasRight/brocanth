@@ -38,7 +38,7 @@
 use brocanth_scaffold::snippet::{hooking, hooking_line, integration};
 use brocanth_scaffold::{
     AdminPanel, AgentsSection, Category, Contribution, Dep, Hook, Manifest, Module, PgPool,
-    Project, Scaffold, Slot, Tab,
+    Project, Scaffold, Slot, Tab, Upgrade,
 };
 
 use super::uses_postgres;
@@ -54,6 +54,13 @@ impl Module for Impersonate {
             "impersonate",
             "staff act as a customer, with a banner on every page, the operator on the session and an audit entry",
         )
+        // 2: beside the mail preview's mounted routes, the route-table test
+        // in `src/pages/mod.rs` lists `/impersonate` as a `String`.
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "the route-table test lists `/impersonate` and `/impersonate/stop` as strings, beside the mail preview's mounted routes",
+        ))
         .contributes::<AgentsSection>(
             Contribution::new("impersonate", "who may act as somebody, and what an impersonated session may not do"),
             true,

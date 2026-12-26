@@ -93,6 +93,14 @@ Another word in `require` stops the start with a `help:` line.
 state. It runs after `proxy-headers.read` when that hook is there, and
 takes the address a trusted proxy reported; else the socket's peer.
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-mfa@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the new-network mail uses the mail layout.
+<!-- end generated: upgrading -->
+
 ## Decisions
 
 - **The pages `auth-screens` has stay there.** A project with

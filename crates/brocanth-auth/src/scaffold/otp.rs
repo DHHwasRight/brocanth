@@ -29,7 +29,7 @@
 use brocanth_scaffold::snippet::{configurable, settings_derive};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Manifest, Module, PgPool, Project, Scaffold, Setting,
-    Slot,
+    Slot, Upgrade,
 };
 
 use super::uses_postgres;
@@ -45,6 +45,7 @@ impl Module for AuthOtp {
         )
         // 2: the code mail is a `Letter`, inside the mail layout.
         .revision(2)
+        .upgrade(Upgrade::to(2, "the code mail uses the mail layout"))
         .contributes::<AgentsSection>(
             Contribution::new("auth-otp", "how a mailed code signs somebody in, and what keeps it safe"),
             true,
