@@ -5,7 +5,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use brocanth_cache::{CacheError, CacheExt, FetchError, FetchPolicy, Namespace};
 
@@ -23,6 +23,9 @@ pub(crate) struct Case {
 const SHORT: Duration = Duration::from_millis(400);
 /// Long enough for [`SHORT`] to be over on any machine.
 const PAST_SHORT: Duration = Duration::from_millis(900);
+/// How many times a case with a [`Short`] TTL runs, each time with a TTL
+/// twice as long, before it gives up: 400 ms up to 25.6 s.
+const ATTEMPTS: u32 = 7;
 /// A TTL that does not run out during a case.
 const MINUTE: Duration = Duration::from_secs(60);
 
@@ -30,7 +33,7 @@ const MINUTE: Duration = Duration::from_secs(60);
 macro_rules! ensure {
     ($cond:expr, $($why:tt)+) => {
         if !$cond {
-            return Err(format!($($why)+));
+            return Err(format!($($why)+).into());
         }
     };
 }
@@ -40,9 +43,89 @@ macro_rules! same {
     ($left:expr, $right:expr, $($why:tt)+) => {{
         let (left, right) = (&$left, &$right);
         if left != right {
-            return Err(format!("{}: got {:?}, wanted {:?}", format!($($why)+), left, right));
+            return Err(format!("{}: got {:?}, wanted {:?}", format!($($why)+), left, right).into());
         }
     }};
+}
+
+/// How one attempt of a case with a [`Short`] TTL ended, when it did not
+/// pass.
+enum Miss {
+    /// The case did not hold.
+    Fail(String),
+    /// A check that needs a live entry ran after the entry's TTL, so it
+    /// proves nothing either way.
+    Late,
+}
+
+impl From<String> for Miss {
+    fn from(why: String) -> Self {
+        Miss::Fail(why)
+    }
+}
+
+/// The short TTL of one attempt of a case that checks an entry both
+/// before and after its TTL.
+///
+/// A check before the TTL holds only if it runs before the TTL, and on a
+/// loaded machine, or against a loaded server, one round trip can take
+/// longer than [`SHORT`]. So the case reads the clock:
+/// [`Short::live_since`] answers [`Miss::Late`] when the TTL could be
+/// over, and the case runs again with fresh keys and a TTL twice as long
+/// ([`Short::attempts`]). A check that ran in time is a real check, and a miss then
+/// fails the case.
+struct Short {
+    attempt: u32,
+    ttl: Duration,
+    past: Duration,
+}
+
+impl Short {
+    /// A label unique to this attempt, so that an entry of an earlier
+    /// attempt does not meet this one.
+    fn label(&self, label: &str) -> String {
+        format!("{label}-{}", self.attempt)
+    }
+
+    /// `Ok` while an entry written after `since` with [`Short::ttl`] is
+    /// still live, [`Miss::Late`] after. Call it after the reads that need
+    /// the entry live, and before their assertions.
+    fn live_since(&self, since: Instant) -> Result<(), Miss> {
+        if since.elapsed() < self.ttl {
+            Ok(())
+        } else {
+            Err(Miss::Late)
+        }
+    }
+}
+
+impl Short {
+    /// The attempts: [`SHORT`], then twice as long each time, up to
+    /// [`ATTEMPTS`] of them.
+    fn attempts() -> impl Iterator<Item = Short> {
+        (0..ATTEMPTS).map(|attempt| Short {
+            attempt,
+            ttl: SHORT * 2u32.pow(attempt),
+            past: PAST_SHORT * 2u32.pow(attempt),
+        })
+    }
+}
+
+/// What a case answers after one attempt, or `None` to run the next.
+fn decided(attempt: Result<(), Miss>) -> Option<Result<(), String>> {
+    match attempt {
+        Ok(()) => Some(Ok(())),
+        Err(Miss::Fail(why)) => Some(Err(why)),
+        Err(Miss::Late) => None,
+    }
+}
+
+/// What a case answers when every attempt was late.
+fn gave_up() -> Result<(), String> {
+    Err(format!(
+        "no attempt read the entry before its TTL; the last TTL was {:?}",
+        SHORT * 2u32.pow(ATTEMPTS - 1)
+    ))
 }
 
 /// Turns a cache error into a case failure that names the step.
@@ -156,17 +239,26 @@ async fn get_many_keeps_the_order_of_the_keys(cx: &Ctx) -> Result<(), String> {
 }
 
 async fn an_expired_value_is_a_miss(cx: &Ctx) -> Result<(), String> {
+    for s in Short::attempts() {
+        if let Some(done) = decided(expiry_attempt(cx, &s).await) {
+            return done;
+        }
+    }
+    gave_up()
+}
+
+/// One attempt of [`an_expired_value_is_a_miss`], with the TTL of `s`.
+async fn expiry_attempt(cx: &Ctx, s: &Short) -> Result<(), Miss> {
     let c = &cx.cache;
-    let key = cx.key("expiry", "short");
-    let other = cx.key("expiry", "long");
-    step("set", c.set(&key, b"here", SHORT).await)?;
+    let key = cx.key(&s.label("expiry"), "short");
+    let other = cx.key(&s.label("expiry"), "long");
+    let since = Instant::now();
+    step("set", c.set(&key, b"here", s.ttl).await)?;
     step("set", c.set(&other, b"stays", MINUTE).await)?;
-    same!(
-        step("get", c.get(&key).await)?,
-        Some(b"here".to_vec()),
-        "before the TTL"
-    );
-    tokio::time::sleep(PAST_SHORT).await;
+    let before = step("get", c.get(&key).await)?;
+    s.live_since(since)?;
+    same!(before, Some(b"here".to_vec()), "before the TTL");
+    tokio::time::sleep(s.past).await;
     same!(step("get", c.get(&key).await)?, None, "after the TTL");
     same!(
         step("get_many", c.get_many(&[key.clone(), other.clone()]).await)?,
@@ -177,33 +269,17 @@ async fn an_expired_value_is_a_miss(cx: &Ctx) -> Result<(), String> {
 }
 
 async fn add_stores_only_when_nothing_live_is_there(cx: &Ctx) -> Result<(), String> {
-    let c = &cx.cache;
-    let key = cx.key("add", "once");
-    ensure!(
-        step("add", c.add(&key, b"first", SHORT).await)?,
-        "add on an empty key stores"
-    );
-    ensure!(
-        !step("add", c.add(&key, b"second", SHORT).await)?,
-        "a live entry blocks add"
-    );
-    same!(
-        step("get", c.get(&key).await)?,
-        Some(b"first".to_vec()),
-        "the first value stays"
-    );
-    tokio::time::sleep(PAST_SHORT).await;
-    ensure!(
-        step("add", c.add(&key, b"third", MINUTE).await)?,
-        "an expired entry is a free slot for add"
-    );
-    same!(
-        step("get", c.get(&key).await)?,
-        Some(b"third".to_vec()),
-        "add stored after expiry"
-    );
+    let mut done = None;
+    for s in Short::attempts() {
+        done = decided(add_attempt(cx, &s).await);
+        if done.is_some() {
+            break;
+        }
+    }
+    done.unwrap_or_else(gave_up)?;
 
     // Two callers racing: exactly one wins.
+    let c = &cx.cache;
     let raced = cx.key("add", "race");
     let mut tasks = Vec::new();
     for i in 0..16u8 {
@@ -221,6 +297,33 @@ async fn add_stores_only_when_nothing_live_is_there(cx: &Ctx) -> Result<(), Stri
         }
     }
     same!(winners, 1, "concurrent adds on one key");
+    Ok(())
+}
+
+/// One attempt of [`add_stores_only_when_nothing_live_is_there`], with the TTL of `s`.
+async fn add_attempt(cx: &Ctx, s: &Short) -> Result<(), Miss> {
+    let c = &cx.cache;
+    let key = cx.key(&s.label("add"), "once");
+    let since = Instant::now();
+    ensure!(
+        step("add", c.add(&key, b"first", s.ttl).await)?,
+        "add on an empty key stores"
+    );
+    let second = step("add", c.add(&key, b"second", s.ttl).await)?;
+    let first = step("get", c.get(&key).await)?;
+    s.live_since(since)?;
+    ensure!(!second, "a live entry blocks add");
+    same!(first, Some(b"first".to_vec()), "the first value stays");
+    tokio::time::sleep(s.past).await;
+    ensure!(
+        step("add", c.add(&key, b"third", MINUTE).await)?,
+        "an expired entry is a free slot for add"
+    );
+    same!(
+        step("get", c.get(&key).await)?,
+        Some(b"third".to_vec()),
+        "add stored after expiry"
+    );
     Ok(())
 }
 
@@ -783,21 +886,31 @@ async fn purge_expired_keeps_live_entries(cx: &Ctx) -> Result<(), String> {
 }
 
 async fn a_rewrite_sets_a_new_ttl(cx: &Ctx) -> Result<(), String> {
+    for s in Short::attempts() {
+        if let Some(done) = decided(rewrite_attempt(cx, &s).await) {
+            return done;
+        }
+    }
+    gave_up()
+}
+
+/// One attempt of [`a_rewrite_sets_a_new_ttl`], with the TTL of `s`.
+async fn rewrite_attempt(cx: &Ctx, s: &Short) -> Result<(), Miss> {
     let c = &cx.cache;
-    let longer = cx.key("rewrite", "longer");
-    let shorter = cx.key("rewrite", "shorter");
-    let added = cx.key("rewrite", "added");
-    step("set", c.set(&longer, b"short", SHORT).await)?;
+    let longer = cx.key(&s.label("rewrite"), "longer");
+    let shorter = cx.key(&s.label("rewrite"), "shorter");
+    let added = cx.key(&s.label("rewrite"), "added");
+    step("set", c.set(&longer, b"short", s.ttl).await)?;
     step("set", c.set(&longer, b"long", MINUTE).await)?;
     step("set", c.set(&shorter, b"long", MINUTE).await)?;
-    step("set", c.set(&shorter, b"short", SHORT).await)?;
+    step("set", c.set(&shorter, b"short", s.ttl).await)?;
     // A failed add must not touch the TTL of the live entry.
-    step("set", c.set(&added, b"first", SHORT).await)?;
-    ensure!(
-        !step("add", c.add(&added, b"second", MINUTE).await)?,
-        "a live entry blocks add"
-    );
-    tokio::time::sleep(PAST_SHORT).await;
+    let since = Instant::now();
+    step("set", c.set(&added, b"first", s.ttl).await)?;
+    let second = step("add", c.add(&added, b"second", MINUTE).await)?;
+    s.live_since(since)?;
+    ensure!(!second, "a live entry blocks add");
+    tokio::time::sleep(s.past).await;
     same!(
         step("get", c.get(&longer).await)?,
         Some(b"long".to_vec()),
