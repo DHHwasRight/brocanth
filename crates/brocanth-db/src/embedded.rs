@@ -2660,6 +2660,12 @@ impl std::fmt::Debug for SuperuserClient {
 }
 
 impl SuperuserClient {
+    /// The server's directory (`dir` of its config, canonical): the spool
+    /// is `<dir>/wal-spool`, and `pg_controldata` reads `<dir>/data`.
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// The binary `name` of `server/<version>/bin` (`pg_basebackup`, …),
     /// with `--host`, `--port`, `--username` and `--no-password` set, and
     /// the password in its environment. The caller adds its own arguments.

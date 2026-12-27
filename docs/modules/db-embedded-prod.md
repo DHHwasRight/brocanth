@@ -217,6 +217,14 @@ MY_APP_ENV=production ./my-app db-restore /backups/app.dump --db_embedded.dir=/v
 
 Library: `brocanth_db::embedded::backup` and `restore`.
 
+A dump is a copy of one moment. For WAL archiving and base backups to an
+object store, and a restore to any second of the last week, add
+[`db-embedded-backup`](db-embedded-backup.md). It asks this plugin for
+archiving through the services at registration (`WalArchiving`): the
+server then starts with `archive_mode = on` and `basic_archive` into
+`<dir>/wal-spool`, and this plugin gives the backup plugin the superuser
+client its base backups run `pg_basebackup` with.
+
 ## Server settings and log rotation
 
 With nothing set, Postgres keeps its defaults. To tune the server:
@@ -282,8 +290,9 @@ Postgres defaults.
 
 ## Not in v1
 
-Replication, point-in-time recovery, `pg_upgrade` in place, the deletion
-of old log files, Windows in production (built, not tested).
+Replication, `pg_upgrade` in place, the deletion of old log files,
+Windows in production (built, not tested). Point-in-time recovery is
+[`db-embedded-backup`](db-embedded-backup.md).
 
 ## Settings
 
@@ -321,8 +330,9 @@ Slots: the same as [`db-embedded`](db-embedded.md#what-it-writes), with
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done db-embedded-prod@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done db-embedded-prod@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: the plugin turns on WAL archiving when a backup module asks for it in the services.
 - **Revision 2**: the generated text names the commands in kebab-case: `db-backup` and `db-restore`.
 <!-- end generated: upgrading -->
 

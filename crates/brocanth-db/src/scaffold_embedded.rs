@@ -76,11 +76,17 @@ impl Module for DbEmbeddedProd {
             "a Postgres server started from the binary, in production too: one binary, one data directory, an archive pinned by hash",
         )
         // 2: the commands are named `db-backup` and `db-restore` in the
-        // files it writes, the names `#[cmd]` derives.
-        .revision(2)
+        // files it writes, the names `#[cmd]` derives. 3: the plugin
+        // archives WAL when `db-embedded-backup` asks for it, and gives that
+        // module the superuser client.
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "the generated text names the commands in kebab-case: `db-backup` and `db-restore`",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "the plugin turns on WAL archiving when a backup module asks for it in the services",
         ))
         .contributes::<AgentsSection>(Contribution::new("db-embedded-prod", "the database runs in the binary, in production too"), true)
         .category(Category::Enhancer)
@@ -586,6 +592,9 @@ pub fn config_from_layers() -> anyhow::Result<EmbeddedConfig> {
 //! (`brocanth_db::embedded::Mode::Production`): `dir` must be an absolute
 //! path, one process owns the server, the start never downloads Postgres,
 //! and the server log goes to stderr.
+//!
+//! With `db-embedded-backup`, the server archives each finished WAL file
+//! into `<dir>/wal-spool`, and the backup plugin sends it to the store.
 
 use std::time::Duration;
 
@@ -730,7 +739,15 @@ impl Plugin for DbEmbedded {{
     fn configure(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {{
         let environment = environment();
         let refused = |e: EmbeddedError| PluginError::new(format!("[db_embedded] {{e}}"));
-        let config = config(std::mem::take(&mut self.settings), &environment).map_err(refused)?;
+        let mut config =
+            config(std::mem::take(&mut self.settings), &environment).map_err(refused)?;
+        // WAL archiving into `<dir>/wal-spool`, when a backup module asked
+        // for it at registration, before any plugin configured: the server
+        // archives from its first start.
+        config.wal_archiving = lc
+            .services()
+            .get::<brocanth_db::embedded::WalArchiving>()
+            .cloned();
         // Blocks until the server answers: the first start installs the
         // binaries and runs initdb, a few seconds. A bad `dir`, a missing
         // archive, a socket path that is too long, a superuser password that
@@ -743,6 +760,12 @@ impl Plugin for DbEmbedded {{
         // For the `db` plugin, registered after this one.
         lc.services_mut()
             .insert(EmbeddedUrl(server.url().to_string()));
+        // With archiving, for the backup module: its base backups run
+        // `pg_basebackup` as the superuser through this client.
+        if config.wal_archiving.is_some() {{
+            let client = server.superuser_client(&config).map_err(refused)?;
+            lc.services_mut().insert(client);
+        }}
         self.server = Some(server);
         Ok(())
     }}

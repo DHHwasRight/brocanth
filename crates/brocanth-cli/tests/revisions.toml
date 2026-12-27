@@ -31,7 +31,7 @@ content = { revision = 2, fingerprint = "7bb3a222fb84167b" }
 core = { revision = 3, fingerprint = "975034944c538fe4" }
 db = { revision = 1, fingerprint = "5bfcfb825a6a1d56" }
 db-embedded = { revision = 1, fingerprint = "d378b86970472f8a" }
-db-embedded-prod = { revision = 2, fingerprint = "e4aecb71d9747715" }
+db-embedded-prod = { revision = 3, fingerprint = "d6f0ddffe41d595b" }
 debug = { revision = 1, fingerprint = "5fcec280415d6ea1" }
 debug-reload = { revision = 1, fingerprint = "561aaa2aa4900a02" }
 debug-toolbar = { revision = 1, fingerprint = "8417abfddc87d5e0" }
