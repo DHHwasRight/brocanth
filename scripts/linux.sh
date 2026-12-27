@@ -9,8 +9,12 @@
 #    The tag is a hash of that file.
 # 2. It runs `cargo nextest run --locked` in a container, as a user that
 #    is not root. The arguments go to nextest. Without `-p`, `--package`
-#    or `--workspace` it adds `--workspace`. NEXTEST_PROFILE and
-#    CARGO_BUILD_JOBS pass through.
+#    or `--workspace` it adds `--workspace`. NEXTEST_PROFILE passes
+#    through. The build jobs fit the Docker VM's memory: one job per
+#    3 GiB (2 on colima's 8 GiB), and no more than CARGO_BUILD_JOBS.
+#    Four jobs linking the big test binaries in 8 GiB ran the VM out of
+#    memory: the run went silent for hours. A container the kernel
+#    stopped for memory fails with a message that says so.
 # 3. The worktree is mounted read-only at its own path (and ../zod beside
 #    it, and the git directory), so paths and git answers match the host.
 #    The Linux target directory is a named volume per worktree
@@ -121,10 +125,16 @@ case "$common" in
   *) mounts+=(-v "$common:$common:ro") ;;
 esac
 
-envs=(-e CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-always}" -e RUST_BACKTRACE=1)
-for v in NEXTEST_PROFILE CARGO_BUILD_JOBS; do
-  [ -n "${!v:-}" ] && envs+=(-e "$v=${!v}")
-done
+# One build job per 3 GiB of the VM's memory, at least one, and no more
+# than CARGO_BUILD_JOBS (BROCANTH_LINUX_JOBS overrides both).
+mem=$(docker info --format '{{.MemTotal}}' 2>/dev/null || echo 0)
+jobs=$(( mem / (3 * 1024 * 1024 * 1024) ))
+[ "$jobs" -ge 1 ] || jobs=1
+[ -n "${CARGO_BUILD_JOBS:-}" ] && [ "$CARGO_BUILD_JOBS" -lt "$jobs" ] && jobs=$CARGO_BUILD_JOBS
+jobs=${BROCANTH_LINUX_JOBS:-$jobs}
+envs=(-e CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-always}" -e RUST_BACKTRACE=1
+  -e CARGO_BUILD_JOBS="$jobs")
+[ -n "${NEXTEST_PROFILE:-}" ] && envs+=(-e "NEXTEST_PROFILE=$NEXTEST_PROFILE")
 
 network=()
 if [ "$database" = 1 ]; then
@@ -175,6 +185,13 @@ script="$script; echo \"linux: target volume $target_volume: \$(du -sh target | 
 name="brocanth-linux-$id-$(date +%s)-$$"
 cleanup() {
   local code=$?
+  if [ "$code" != 0 ] && [ "$(docker inspect -f '{{.State.OOMKilled}}' "$name" 2>/dev/null)" = true ]; then
+    say "the container ran out of memory ($((mem / 1073741824)) GiB VM, $jobs build jobs)"
+    echo "help: run again with fewer jobs (BROCANTH_LINUX_JOBS=1), or give the VM more memory (colima stop; colima start --memory <GiB>)" >&2
+  elif [ "$code" = 137 ]; then
+    say "the container was killed (137): most often the VM ran out of memory"
+    echo "help: run again with BROCANTH_LINUX_JOBS=1, and read: colima ssh -- dmesg | tail" >&2
+  fi
   docker rm -f -v "$name" >/dev/null 2>&1 || true
   [ -n "${started:-}" ] && say "$( [ "$code" = 0 ] && echo passed || echo "FAILED ($code)" ) in $(( $(date +%s) - started ))s"
   exit "$code"
@@ -185,7 +202,7 @@ trap 'exit 143' TERM
 
 tty=()
 [ -t 0 ] && [ -t 1 ] && tty=(-t)
-say "runs in $name: ${nextest[*]}"
+say "runs in $name ($jobs build jobs): ${nextest[*]}"
 started=$(date +%s)
 # Not `--rm`: the trap removes the container, also when docker itself is
 # stopped. `--init` passes Ctrl-C on and reaps the tests' children.

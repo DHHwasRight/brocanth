@@ -89,6 +89,14 @@ as a user that is not root, as on a runner. The cargo registry is the
 shared volume `brocanth-linux-cargo`. Each container has a unique name
 and the label `brocanth.linux=<worktree>`; a trap removes it on exit,
 failure or Ctrl-C. The last line gives the size of the target volume.
+The build jobs fit the VM's memory: one per 3 GiB (2 on colima's
+8 GiB), no more than `CARGO_BUILD_JOBS`; `BROCANTH_LINUX_JOBS` overrides.
+Four jobs in 8 GiB ran the VM out of memory. A container stopped for
+memory fails with a message that says so. The VM is shared with every
+other container on the Mac: with them running, even 2 jobs filled it
+(a link of the full workspace takes over 2 GiB), so a full `mise run
+linux` needs a larger VM or the other containers stopped. A `-p` run
+fits.
 `mise run ci-full` runs it on a Mac;
 `mise run ci` does not: a full Linux run is not yet measured under ten
 minutes warm, and colima's VM (8 GB) is the bottleneck.
