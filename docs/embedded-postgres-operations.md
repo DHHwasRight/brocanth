@@ -1,8 +1,8 @@
 # Embedded Postgres operations: PITR, replicas, major upgrades
 
 **Status:** accepted (2026-12-07): the owner took every recommendation in
-§12, including ADR 18. Phases 0, 1 and 2 are built (§1.4, §3.9,
-§3.10). It
+§12, including ADR 18. Phases 0, 1, 2 and 3 are built (§1.4, §3.9,
+§3.10, §3.11). It
 answers the three items deferred in
 [`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
 point-in-time recovery, replication and `pg_upgrade` in place.
@@ -69,6 +69,13 @@ stores) and §13 (streaming).
 | E41 | Retention dates a base backup by its stop time, and keeps one it cannot date. `retain_min = 0` is refused at start. A dropped backup loses its `backup.json` before its tar. Retention runs after each successful base backup, and then deletes every directory without `backup.json`. (Phase 2.) | The stop time is where a restore from it can start. A time that does not read is no reason to delete data. A crash between two deletions then leaves an incomplete directory, never a marker without its tar. After a success no other base backup runs, so a directory without its marker is a cut one. |
 | E42 | The WAL range wait asks the store for each segment of the range (`head`) every second, for up to `max_archive_lag`. (Phase 2.) | A range is one to three segments; a listing of `wal/` is a week of segments. `max_archive_lag` is the delay past which the archive is already late. A wait past it fails the backup with no `backup.json`, and the next run tries again. |
 | E43 | `db-backups` is the library call `db_backups(bucket, prefix)`, which returns the text the command prints. The `#[cmd]` file comes with the module in phase 4. (Phase 2.) | The generated commands, the settings layering and the `backups` binding are the module's (§8.2). No generated project uses the crate before phase 4. |
+| E44 | `db-recover` downloads every WAL segment from the base backup's start to the end of the stored run with no gap, for every target, and every `.history` file. A gap refuses `--latest` and an `--lsn` past it; a time target replays up to the gap. (Phase 3; amends §3.5 step 4.) | A time names no segment: only the replay finds where it falls. Postgres stops at a time only on a commit past it, so a set cut at the target's segment fails as "past the end". |
+| E45 | The replaying server is `postgres` itself, a child in a process group of its own, not `pg_ctl`. It has no TCP port and its socket is in a new private directory (`0700`) in the temporary directory. `restore_command` names `../restore-wal/%f`, a path relative to the data directory. (Phase 3; amends §3.5 step 5.) | A stop or a failure ends the server and its backends by the group, and never another process (the base backup's pattern). `<dir>` can be too long for a socket path (103 bytes on macOS). A relative path needs no quoting of `dir` in the shell that runs `restore_command`. |
+| E46 | The end of the replay is read from the disk: `recovery.signal` is gone and `pg_controldata` reads `in production`. No connection. (Phase 3.) | The restored cluster has the password of the backup's day until E16 runs, and no client knows it. Found: a base backup's `pg_control` reads `in production` before the replay starts, so the state alone ends the wait at once. |
+| E47 | The replaying server of `db-recover` archives with `basic_archive` into `<dir>/wal-spool` once it promotes. (Phase 3.) | Postgres marks the new timeline's `.history` file, and the old timeline's `.partial`, for archiving only when archiving is on at the promotion. Without it, the history never reaches the store, and the fence (E23) and a later recovery across the timeline need it. |
+| E48 | `db-recover` holds `setup.lock` and `users.lock` from its start to the end of its swap. A start reads the marker `recover.swap` under `setup.lock`, and refuses while it exists, or while `data.restore/` exists without `data/`. `db-recover --resume` finishes a cut swap; a start does not. (Phase 3.) | A start that waits on `setup.lock` never sees a half-replaced cluster. A start with no `data/` would `initdb` an empty cluster beside the restored one. §7 says the start refuses; the way to finish stays a person's choice. |
+| E49 | The base backup is downloaded whole to `<dir>/restore-base.partial` and its SHA-256 checked against `backup.json`; then it is decrypted, decompressed and unpacked. Before the download, a ranged read of its first 64 KiB checks the identity against the `age` header. (Phase 3.) | E10 checks the bytes before any decryption. The file costs the stored size, a fraction of the cluster (3.8 MB for 33 MB, §3.10), for the time of the unpack. A wrong identity fails after one small read (§7). |
+| E50 | `db-backup-verify` replays the newest base backup to the end of the archive, or `--backup <id>` to its consistent point (`recovery_target = 'immediate'`). It sets a random superuser password in single-user mode and checks through `psql` on the private socket. It runs the binaries under `--db_embedded.dir`, installed there from the archive when missing, and changes no cluster there. (Phase 3.) | A named backup is proved by its own consistency, not by WAL that a newer backup also covers. The single-user step is E16's, so the check proves it too. The host that holds the identity may have no install. |
 
 ## 1. What exists today
 
@@ -275,24 +282,26 @@ my-app db-recover --lsn 0/4A000060 --identity-file …
 my-app db-backups                                # the chain and the window; no identity needed
 ```
 
-1. Refuse when a process holds `users.lock` (the application runs).
+1. Refuse when a process holds `users.lock` (the application runs). Hold
+   `setup.lock` and `users.lock` to the end of step 7 (E48).
 2. Read the chain. Choose the newest base backup whose stop time is
    before the target. Refuse a target outside the window, with the window
    in the `help:` line.
-3. Download, decrypt and decompress the base backup into
-   `<dir>/data.restore/`. Check the ciphertext SHA-256 against
-   `backup.json`. Run `pg_verifybackup --no-parse-wal` on the files.
-4. Download every WAL segment from the base's start to the segment that
-   holds the target (all of them for `--latest`), and every `.history`
-   file, into `<dir>/restore-wal/` (E15). Check each hash.
-5. Start Postgres on `data.restore/` with `port = 0`, a Unix socket in
-   `<dir>`, `recovery.signal`, and on the command line:
-   `restore_command = 'cp "<dir>/restore-wal/%f" "%p"'`,
+3. Download the base backup, check its ciphertext SHA-256 against
+   `backup.json`, then decrypt and decompress it into
+   `<dir>/data.restore/` (E49). Run `pg_verifybackup --no-parse-wal` on
+   the files.
+4. Download every WAL segment from the base's start to the end of the
+   stored run (E44), and every `.history` file, into `<dir>/restore-wal/`
+   (E15). Check each hash.
+5. Start Postgres on `data.restore/` with no TCP port, a Unix socket in a
+   private directory (E45), `recovery.signal`, and on the command line:
+   `restore_command = 'cp "../restore-wal/%f" "%p"'`,
    `recovery_target_time` (or `_lsn`), `recovery_target_timeline =
-   latest`, `recovery_target_action = promote`. A target past the end of
-   the WAL fails the recovery (Postgres 13+ refuses it), and the command
-   reports it.
-6. Wait for the promote, stop the server, set the current superuser
+   latest`, `recovery_target_action = promote`, and archiving into the
+   spool (E47). A target past the end of the WAL fails the recovery
+   (Postgres 13+ refuses it), and the command reports it.
+6. Wait for the promote (E46), stop the server, set the current superuser
    password in single-user mode (E16).
 7. Rename `data/` to `data.before-<time>/` (when it exists), and
    `data.restore/` to `data/`. Delete `restore-wal/`. Print the path and
@@ -495,6 +504,79 @@ Measured on a laptop (2026-12-26), the first base backup of a new cluster
 with 1,000 rows: 33 MB of tar, 3.8 MB stored. Its spread checkpoint took
 102 s for 1,001 dirty buffers, with no byte on the stream: the quiet time
 E38 allows for. The test forces a `CHECKPOINT` first.
+
+### 3.11 Built: phase 3, restore (2026-12-27)
+
+What works now, as library calls. The `db-recover` and `db-backup-verify`
+command files and their flags (`--identity-file`, `--resume`,
+`--backup`, `--system-identifier`) come with the module in phase 4
+(E43).
+
+- **Targets** (`RecoveryTarget::parse`): exactly one of `--to` (RFC 3339
+  with a zone, to the microsecond), `--lsn` and `--latest`. A time with
+  no zone is refused: it names no instant. Each refusal has a `help:`
+  line.
+- **The plan** (`plan_restore`, a pure function of one listing): the
+  newest base backup that stopped at or before the target (by stop time,
+  or by stop LSN), or the one `--backup <id>` names, and the WAL of E44.
+  Refused before any download: no complete base backup, a target before
+  the window (the window is in the `help:` line), a time in the future,
+  an LSN past the end of the archive, `--latest` with a gap (the `help:`
+  line gives the `--lsn` of the gap), a base backup whose own WAL is
+  missing. `choose_chain` takes the chain the system identifier names,
+  else the chain of `data/`, else the only chain of this major.
+- **`db-recover`** (`recover(bucket, RecoverConfig)`): §3.5 with E44 to
+  E49. On a new volume it installs the binaries first, from the bundled
+  or named archive. The password it sets is the one the next start
+  connects with (`superuser_password_value`): the given secret, the
+  `password` file, or a new generated one when no cluster exists. A
+  failure before the swap deletes `data.restore/`, `restore-wal/` and the
+  download, so `data/` is as it was. The server log of the last run stays
+  in `<dir>/recover.log`. `Recovered::render` prints the base backup, the
+  WAL count, the new timeline and checkpoint, and the old directory with
+  its size.
+- **The swap** (`swap_in`, `resume_swap`, `next_step`): write the marker,
+  rename `data/` to `data.before-<time>/` (with `-2` when the name is
+  taken), rename `data.restore/` to `data/`, remove the marker; an
+  `fsync` of `<dir>` follows each step. `recover_resume` is `db-recover
+  --resume`. A state that no swap leaves is refused, and nothing changes.
+- **`db-backup-verify`** (`verify_backup(bucket, VerifyConfig)`): E50, in
+  a new directory `brocanth-verify-<time>-<pid>/` (mode `0700`) under
+  `work_dir`, deleted after a success and after a failure.
+  `Verified::render` prints the base backup, the restored checkpoint and
+  timeline, the size, the time, and for each database the `pg_class`
+  count and the number of indexes `bt_index_check` passed.
+- **The server** (`brocanth-db`): `lock_stopped`, `install_binaries`,
+  `binary`, `superuser_password_value`, and
+  `set_superuser_password_single_user`, which sends the statement on
+  stdin, never on a command line, with statement logging off.
+  `pg_verifybackup` and `psql` join the binaries a complete install
+  holds. A start refuses an unfinished swap (E48).
+- **Not yet:** the commands (phase 4); WAL downloads in parallel (one
+  object at a time today); an unpack streamed from the store.
+
+Tests. Each pull request: the target parser (each flag, zones, fractions,
+each refusal), the planner (before, inside and after the window, an LSN
+past the end, a gap for `--latest` and for a time, a missing base range,
+a timeline switch, a base backup on a later timeline, a named backup),
+the chain choice, the swap's state machine, a crash after each step
+finished by `resume_swap`, a state no swap leaves, the start's refusal of
+a marker, the identity file, the replay settings, the `pg_controldata`
+reader and the socket directory (unit tests). The `embedded-postgres`
+group (`tests/embedded.rs`, `mise run embedded`), the nightly test of
+§10: a production server archives to a disk store with `age`; a base
+backup; a row, a noted time, a row. `db-recover` while the server runs is
+refused. A wrong identity and a target past the end fail, and leave
+`data/` with nothing beside it. `--latest` onto a new volume restores
+both rows. A marker left on that volume refuses the start, and
+`--resume` clears it. `--to` the noted time, with a new superuser
+password, keeps the first row only, on timeline 2, with
+`00000002.history` in the spool; the start with the new password works.
+`db-backup-verify` proves the chain and deletes its directory.
+
+Measured on a laptop (2026-12-27): each replay of the test's chain, from
+the start of `postgres` to its stop, takes about one second. The whole
+test takes about 140 s.
 
 ## 4. Replication
 
@@ -922,7 +1004,7 @@ today. The AGENTS section says so.
 | 0 (**built** 2026-12-07, §1.4) | Spikes on the real archive: the manifest in the stdout tar; `pg_verifybackup` on a decrypted `.tar.zst`; the size of an idle zstd segment with and without `wal_recycle = off`; data checksums after `postgresql_embedded`'s `initdb`; `pg_upgrade` over a socket with `PGPASSWORD` and `scram-sha-256`; the system identifier after `pg_upgrade`; the Linux archives hold the §1.3 binaries | a note per spike in this doc; each answer changes a decision or confirms it | 5-7 |
 | 1 (**built** 2026-12-07, §3.9) | Archiver: settings on the command line, owned settings, the spool uploader, the layout, zstd, `age`, create-only with hash, the fence check, status | PR tests on `FsBucket` and the clouds; nightly: a real server archives and a restart resumes | 16-20 |
 | 2 (**built** 2026-12-26, §3.10) | Base backups: the streamed `pg_basebackup`, the WAL range wait, `backup.json`, the scheduler, retention, `db-backups` | nightly: a chain with two base backups and retention that drops the first | 12-16 |
-| 3 | Restore: `db-recover` (time, LSN, latest), the single-user password, the swap and its recovery; `db-backup-verify` | nightly: the PITR row test; a target past the end; a wrong identity | 16-20 |
+| 3 (**built** 2026-12-27, §3.11) | Restore: `db-recover` (time, LSN, latest), the single-user password, the swap and its recovery; `db-backup-verify` | nightly: the PITR row test; a target past the end; a wrong identity | 16-20 |
 | 4 | Modules: `db-embedded-backup` manifest, settings, secrets, plugin file, commands, `NamedStore::bucket`, `check --deploy` rules, AGENTS text, `docs/modules/db-embedded-backup.md`, goldens | `mise run scaffold`, goldens, `docs_check`, the generated shape builds and its tests pass | 10-14 |
 | 5 | Backoffice `backups` tab and metrics | panel tests over `Loopback`; the tab in the standalone run (`mise run standalone`) | 8-10 |
 | 6 | Major upgrade: `PREVIOUS_*` pins, `verify` over a table, `db-upgrade` (check, backup, modes, swap, rollback, forget), `upgrade = "on-start"`, extensions, stats pass; minor cleanup (E30) | nightly: the upgrade test from the previous major with the pinned download; a wrong hash fails the step | 18-24 |
