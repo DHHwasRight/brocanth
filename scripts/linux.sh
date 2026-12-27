@@ -10,7 +10,9 @@
 # 2. It runs `cargo nextest run --locked` in a container, as a user that
 #    is not root. The arguments go to nextest. Without `-p`, `--package`
 #    or `--workspace` it adds `--workspace`. NEXTEST_PROFILE passes
-#    through. The build jobs fit the Docker VM's memory: one job per
+#    through, and so does BROCANTH_EMBEDDED_TEST: the embedded Postgres
+#    tests then download their archives in the container, each checked
+#    against its pin (`mise run linux --features embedded -p brocanth-db`). The build jobs fit the Docker VM's memory: one job per
 #    3 GiB (2 on colima's 8 GiB), and no more than CARGO_BUILD_JOBS.
 #    Four jobs linking the big test binaries in 8 GiB ran the VM out of
 #    memory: the run went silent for hours. A container the kernel
@@ -135,6 +137,7 @@ jobs=${BROCANTH_LINUX_JOBS:-$jobs}
 envs=(-e CARGO_TERM_COLOR="${CARGO_TERM_COLOR:-always}" -e RUST_BACKTRACE=1
   -e CARGO_BUILD_JOBS="$jobs")
 [ -n "${NEXTEST_PROFILE:-}" ] && envs+=(-e "NEXTEST_PROFILE=$NEXTEST_PROFILE")
+[ -n "${BROCANTH_EMBEDDED_TEST:-}" ] && envs+=(-e "BROCANTH_EMBEDDED_TEST=$BROCANTH_EMBEDDED_TEST")
 
 network=()
 if [ "$database" = 1 ]; then
