@@ -31,13 +31,13 @@ An option is set at build time in `src/modules/db_embedded_prod.rs`. A setting i
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`commands`](commands.md): `db-backup` and `db-restore` commands dump and restore the database with the server's own pg_dump and pg_restore |
+| Adapts to | [`commands`](commands.md): `db-backup`, `db-restore` and `db-upgrade` commands: a dump, its restore, and a major upgrade of the cluster |
 | Contributes | `AgentsSection` `db-embedded-prod`: the database runs in the binary, in production too |
 | Collects | none |
 | Exports | none |
 | Hooks | none |
 | Options (build time) | none |
-| Settings (run time) | `[db_embedded]`: `dir`, `port`, `database`, `timeout`, `archive`, `listen`, `socket_dir`, `superuser_password` (secret), `superuser_password_previous` (secret), `app_password` (secret), `shared_buffers`, `max_connections`, `work_mem`, `log_rotation_age`, `log_rotation_size`, `server_settings` |
+| Settings (run time) | `[db_embedded]`: `dir`, `port`, `database`, `timeout`, `archive`, `listen`, `socket_dir`, `superuser_password` (secret), `superuser_password_previous` (secret), `app_password` (secret), `shared_buffers`, `max_connections`, `work_mem`, `log_rotation_age`, `log_rotation_size`, `server_settings`, `upgrade`, `upgrade_archive` |
 <!-- end generated: capabilities -->
 
 It is the explicit production opt-in of [`db-embedded`](db-embedded.md),
@@ -264,21 +264,59 @@ server_settings = ["log_filename = postgresql-%a.log", "log_truncate_on_rotation
 
 | Path | What |
 |---|---|
-| `server/<version>/` | the binaries, extracted at the first start (about 100 MB on Linux) |
+| `server/<version>/` | the binaries, extracted at the first start (about 100 MB on Linux). A clean start keeps the current minor and one previous, and deletes older minors of the same major |
 | `data/` | the cluster. A copy while the server runs is not a backup: use `db-backup` |
 | `password`, `app_password` | the two passwords, mode `0600`; no `password` with `superuser_password`, no `app_password` with `app_password` given |
 | `.s.PGSQL.<port>` | the Unix socket, with `listen = "socket"` and no `socket_dir` |
 | `setup.lock`, `users.lock` | the locks; `users.lock` is held exclusive by the owner |
+| `upgrade.json`, `data.pg<old>/`, `pre-upgrade-<old>.dump` | after `db-upgrade`: the record, the old cluster and its dump, until `db-upgrade --forget-old` (the dump stays) |
 
 ## Upgrades
 
 - **Minor** (18.7.0 to 18.8.0): bump `POSTGRES_VERSION` and the pins in
   `crates/brocanth-db/src/embedded_pins.rs` together. The next start
-  extracts `server/18.8.0/` and runs it on the same `data/`. Delete the old
-  `server/<version>/` by hand.
-- **Major** (18 to 19): the start refuses the old `data/`. With the old
-  binary run `db-backup`; start the new one once on an empty `dir`, stop
-  it, and run `db-restore`.
+  extracts `server/18.8.0/` and runs it on the same `data/`. After a clean
+  start it keeps one previous `server/<version>/` of the same major (a
+  rollback is a deploy of the previous binary) and deletes older ones.
+- **Major** (17 to 18): the start refuses the old `data/` and names
+  `db-upgrade`. With `commands`, and the application stopped:
+
+  ```
+  MY_APP_ENV=production ./my-app db-upgrade --check --db_embedded.dir=/var/lib/my-app
+  MY_APP_ENV=production ./my-app db-upgrade --db_embedded.dir=/var/lib/my-app
+  MY_APP_ENV=production ./my-app db-upgrade --rollback     # back to the old cluster
+  MY_APP_ENV=production ./my-app db-upgrade --forget-old   # delete it and the old binaries
+  ```
+
+  `db-upgrade` runs `pg_upgrade --check` (nothing changes when it fails),
+  dumps the database with the old binaries to
+  `<dir>/pre-upgrade-<old>.dump`, upgrades into `data.next/` (clone when
+  the file system can, else copy, with 1.1 times `data/` free), and swaps
+  it in: the old cluster stays as `data.pg<old>/`, and `--rollback` renames
+  it back (writes on the new cluster are then only in the directory set
+  aside). `--mode=link` and `--mode=swap` need no disk and have no rollback
+  but the dump. A WAL spool that still holds files moves to
+  `wal-spool.pg<old>/`, and a rollback puts it back. The next start runs
+  `vacuumdb --missing-stats-only` in the background. A crash during the
+  swap leaves `upgrade.json`: the start refuses, and `db-upgrade --resume`
+  finishes it. `upgrade = "on-start"` runs the same steps at start, in the
+  default mode, for a platform with no shell.
+
+  The old binaries come from `server/<old>.*/` on the volume. When that is
+  gone (a volume restored without it), pass
+  `--db_embedded.upgrade_archive=<file>` with the previous release's
+  archive (`PREVIOUS_VERSION` in `embedded_pins.rs`); it is checked against
+  `PREVIOUS_ARCHIVE_SHA256` before extraction. An image adds it by hand:
+
+  ```dockerfile
+  # Bump with PREVIOUS_VERSION and PREVIOUS_ARCHIVE_SHA256 together.
+  ADD --checksum=sha256:<PREVIOUS_ARCHIVE_SHA256 for the target> \
+      https://github.com/theseus-rs/postgresql-binaries/releases/download/17.12.0/postgresql-17.12.0-x86_64-unknown-linux-gnu.tar.gz \
+      /opt/postgres-previous.tar.gz
+  ```
+
+  A cluster two majors old needs a dump: `db-backup` with the old binary,
+  `db-restore` with the new one on an empty `dir`.
 
 ## Shutdown and crashes
 
@@ -290,7 +328,7 @@ Postgres defaults.
 
 ## Not in v1
 
-Replication, `pg_upgrade` in place, the deletion of old log files,
+Replication, the deletion of old log files,
 Windows in production (built, not tested). Point-in-time recovery is
 [`db-embedded-backup`](db-embedded-backup.md).
 
@@ -316,13 +354,16 @@ Section `[db_embedded]`. Environment variable: `$<APP>_DB_EMBEDDED__<KEY>`. Flag
 | `log_rotation_age` | text | `""` | `--db_embedded.log_rotation_age` | Start a new server log file after this time, such as `"1d"`. Empty: no rotation. |
 | `log_rotation_size` | text | `""` | `--db_embedded.log_rotation_size` | Start a new server log file at this size, such as `"100MB"`. Empty: no rotation. |
 | `server_settings` | list | `[]` | `--db_embedded.server_settings` | Other Postgres settings, each `"name = value"`, such as `"effective_cache_size = 1GB"`. |
+| `upgrade` | text | `"command"` | `--db_embedded.upgrade` | A cluster of the previous Postgres major: `command` refuses to start and names db-upgrade; `on-start` upgrades it first. |
+| `upgrade_archive` | text | `""` | `--db_embedded.upgrade_archive` | The previous major's `postgresql-<version>-<target>.tar.gz`, for an upgrade when `<dir>/server/<old>/` is gone. |
 
 ## What it writes
 
 Files:
 
 - `src/plugins/db_embedded/mod.rs`
-- with `commands`: `src/commands/db_backup.rs`, `src/commands/db_restore.rs`
+- with `commands`: `src/commands/db_backup.rs`, `src/commands/db_restore.rs`,
+  `src/commands/db_upgrade.rs`
 
 Slots: the same as [`db-embedded`](db-embedded.md#what-it-writes), with
 `## The embedded database` in AGENTS.md.
@@ -330,8 +371,9 @@ Slots: the same as [`db-embedded`](db-embedded.md#what-it-writes), with
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done db-embedded-prod@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done db-embedded-prod@<revision>`. This module writes revision 4; revision 1 covers a project from before revisions.
 
+- **Revision 4**: a major upgrade of the embedded cluster: the `db-upgrade` command, and `upgrade` and `upgrade_archive` under [db_embedded].
 - **Revision 3**: the plugin turns on WAL archiving when a backup module asks for it in the services.
 - **Revision 2**: the generated text names the commands in kebab-case: `db-backup` and `db-restore`.
 <!-- end generated: upgrading -->

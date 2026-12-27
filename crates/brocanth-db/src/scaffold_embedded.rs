@@ -78,8 +78,9 @@ impl Module for DbEmbeddedProd {
         // 2: the commands are named `db-backup` and `db-restore` in the
         // files it writes, the names `#[cmd]` derives. 3: the plugin
         // archives WAL when `db-embedded-backup` asks for it, and gives that
-        // module the superuser client.
-        .revision(3)
+        // module the superuser client. 4: `db-upgrade`, and the settings
+        // `upgrade` and `upgrade_archive`.
+        .revision(4)
         .upgrade(Upgrade::to(
             2,
             "the generated text names the commands in kebab-case: `db-backup` and `db-restore`",
@@ -87,6 +88,10 @@ impl Module for DbEmbeddedProd {
         .upgrade(Upgrade::to(
             3,
             "the plugin turns on WAL archiving when a backup module asks for it in the services",
+        ))
+        .upgrade(Upgrade::to(
+            4,
+            "a major upgrade of the embedded cluster: the `db-upgrade` command, and `upgrade` and `upgrade_archive` under [db_embedded]",
         ))
         .contributes::<AgentsSection>(Contribution::new("db-embedded-prod", "the database runs in the binary, in production too"), true)
         .category(Category::Enhancer)
@@ -99,7 +104,7 @@ impl Module for DbEmbeddedProd {
         )
         .adapts_to(
             "commands",
-            "`db-backup` and `db-restore` commands dump and restore the database with the server's own pg_dump and pg_restore",
+            "`db-backup`, `db-restore` and `db-upgrade` commands: a dump, its restore, and a major upgrade of the cluster",
         )
         .krate(
             Dep::brocanth("brocanth-db")
@@ -117,6 +122,8 @@ impl Module for DbEmbeddedProd {
             s.at(Slot::CommandsMod).line("pub mod db_backup;");
             s.file("src/commands/db_restore.rs", DB_RESTORE_RS);
             s.at(Slot::CommandsMod).line("pub mod db_restore;");
+            s.file("src/commands/db_upgrade.rs", DB_UPGRADE_RS);
+            s.at(Slot::CommandsMod).line("pub mod db_upgrade;");
         }
     }
 }
@@ -269,6 +276,22 @@ fn settings(project: &Project, production: bool) -> Vec<Setting> {
             )
             .note("A value may stand in single quotes, and holds no other quote."),
         );
+        settings.push(
+            Setting::text(
+                "upgrade",
+                "command",
+                "A cluster of the previous Postgres major: `command` refuses to start and names db-upgrade; `on-start` upgrades it first.",
+            )
+            .note("on-start backs up, clones or copies, and keeps the old cluster for db-upgrade --rollback."),
+        );
+        settings.push(
+            Setting::text(
+                "upgrade_archive",
+                "",
+                "The previous major's postgresql-<version>-<target>.tar.gz, for an upgrade when <dir>/server/<old>/ is gone.",
+            )
+            .note("Checked against PREVIOUS_ARCHIVE_SHA256 in brocanth-db before extraction. Empty: none."),
+        );
     }
     settings
 }
@@ -323,7 +346,9 @@ In any other environment it runs in production mode:
   archive is checked against the SHA-256 pinned in `brocanth-db`.
 - One process owns the server. A second one is refused.
 - The server's log goes to stderr, each line prefixed `postgres: `.
-- A data directory of another Postgres major version is refused.
+- A data directory of another Postgres major version is refused. One of
+  the previous major is upgraded by `db-upgrade` (or at start with
+  `upgrade = "on-start"`).
 
 The superuser's password is generated in `<dir>/password`, unless
 `--db_embedded.superuser_password_file=PATH` or `_env=VAR` gives it. To
@@ -345,6 +370,14 @@ and nothing deletes the old files.
 Back up with `db-backup <file>` (it reads the running server) and restore
 with `db-restore <file>` (the application stopped). Do not run as root:
 Postgres refuses it. See `docs/modules/db-embedded-prod.md` in brocanth.
+
+A new major of Postgres (a brocanth release that bumps it): deploy the new
+binary, keep the application stopped, run `db-upgrade --check`, then
+`db-upgrade`. It dumps the database to `<dir>/pre-upgrade-<old>.dump`,
+upgrades with `pg_upgrade` (clone, else copy), and keeps the old cluster as
+`<dir>/data.pg<old>`: `db-upgrade --rollback` goes back to it, and
+`db-upgrade --forget-old` deletes it. `--mode=link` or `--mode=swap` needs
+no disk and has no rollback but the dump.
 "#;
 
 /// `src/commands/db_backup.rs`.
@@ -378,6 +411,72 @@ impl Command for DbBackup {
         let config = crate::plugins::db_embedded::config_from_layers()?;
         brocanth_db::embedded::backup(&config, &file)?;
         println!("db-backup: wrote {}", file.display());
+        Ok(())
+    }
+}
+"#;
+
+/// `src/commands/db_upgrade.rs`.
+const DB_UPGRADE_RS: &str = r#"//! `db-upgrade` -- the embedded cluster upgraded to this binary's Postgres
+//! major, with `pg_upgrade`.
+//!
+//! Stop the application first: the command refuses a running server. It
+//! checks first, dumps the database to `<dir>/pre-upgrade-<old>.dump`, then
+//! upgrades into a new cluster and swaps it in; the old one stays as
+//! `<dir>/data.pg<old>/`.
+//!
+//! ```text
+//! cargo run -- db-upgrade --check      # nothing changes
+//! cargo run -- db-upgrade              # clone, else copy
+//! cargo run -- db-upgrade --rollback   # back to the old cluster
+//! cargo run -- db-upgrade --forget-old # delete the old cluster and binaries
+//! ```
+//!
+//! Ordinary project code: rename it or delete it, and delete its line in
+//! `src/commands/mod.rs`.
+
+use brocanth_command::{anyhow, clap, cmd, Command, Context};
+use brocanth_db::embedded::upgrade::{self, UpgradeOptions};
+
+/// Upgrade the embedded cluster to this binary's Postgres major
+#[cmd]
+#[derive(clap::Args)]
+pub struct DbUpgrade {
+    /// Check only: the binaries, a new cluster and `pg_upgrade --check`; nothing changes
+    #[arg(long)]
+    check: bool,
+    /// clone, copy, link or swap; without it, clone when the file system can, else copy
+    #[arg(long, value_name = "MODE")]
+    mode: Option<String>,
+    /// Go back to the old cluster after a clone or copy upgrade
+    #[arg(long, conflicts_with_all = ["check", "mode", "forget_old", "resume"])]
+    rollback: bool,
+    /// Delete the old cluster and the old binaries: no rollback after it
+    #[arg(long, conflicts_with_all = ["check", "mode", "resume"])]
+    forget_old: bool,
+    /// Finish a swap a crash cut short, and nothing else
+    #[arg(long, conflicts_with_all = ["check", "mode"])]
+    resume: bool,
+}
+
+impl Command for DbUpgrade {
+    fn run(self, ctx: &mut Context) -> anyhow::Result<()> {
+        // The config files resolve from the project root.
+        std::env::set_current_dir(ctx.root())?;
+        let config = crate::plugins::db_embedded::config_from_layers()?;
+        if self.rollback {
+            print!("{}", upgrade::rollback(&config)?.render());
+        } else if self.forget_old {
+            print!("{}", upgrade::forget_old(&config)?.render());
+        } else if self.resume {
+            println!("{}", upgrade::resume(&config)?);
+        } else {
+            let options = UpgradeOptions {
+                mode: self.mode.as_deref().map(str::parse).transpose()?,
+                check_only: self.check,
+            };
+            print!("{}", upgrade::upgrade(&config, &options)?.render());
+        }
         Ok(())
     }
 }
@@ -562,8 +661,8 @@ fn plugin_prod_rs(project: &Project) -> String {
     // Only the commands read the settings outside the plugin.
     let from_layers = if project.has("commands") {
         r#"
-/// The server's config from every settings layer, for `db-backup` and
-/// `db-restore`.
+/// The server's config from every settings layer, for `db-backup`,
+/// `db-restore` and `db-upgrade`.
 pub fn config_from_layers() -> anyhow::Result<EmbeddedConfig> {
     let layers = crate::plugins::layers().map_err(anyhow::Error::msg)?;
     let settings = crate::plugins::db_embedded_settings(&layers).map_err(anyhow::Error::msg)?;
@@ -648,6 +747,12 @@ pub struct Settings {{
     pub log_rotation_size: String,
     /// Other Postgres settings, each `name = value`.
     pub server_settings: Vec<String>,
+    /// A cluster of the previous major: `command` refuses and names
+    /// `db-upgrade`; `on-start` upgrades it first.
+    pub upgrade: String,
+    /// The previous major's archive, for an upgrade when the old binaries
+    /// are gone from `dir`. Empty: none.
+    pub upgrade_archive: String,
 }}
 
 impl Default for Settings {{
@@ -669,6 +774,8 @@ impl Default for Settings {{
             log_rotation_age: String::new(),
             log_rotation_size: String::new(),
             server_settings: Vec::new(),
+            upgrade: "command".to_string(),
+            upgrade_archive: String::new(),
         }}
     }}
 }}
@@ -704,6 +811,9 @@ fn config(settings: Settings, environment: &str) -> Result<EmbeddedConfig, Embed
     config.archive = (!settings.archive.is_empty()).then(|| settings.archive.into());
     config.app_role = Some(settings.database);
     config.listen = settings.listen.parse()?;
+    config.upgrade = settings.upgrade.parse()?;
+    config.upgrade_archive =
+        (!settings.upgrade_archive.is_empty()).then(|| settings.upgrade_archive.into());
     config.socket_dir = (!settings.socket_dir.is_empty()).then(|| settings.socket_dir.into());
     config.superuser_password =
         (!settings.superuser_password.is_empty()).then_some(settings.superuser_password);
@@ -804,6 +914,30 @@ mod tests {{
         let defaults = brocanth_db::embedded::ServerSettings::default();
         assert_eq!(config.server, defaults, "the Postgres defaults");
         assert_eq!(config.listen, brocanth_db::embedded::Listen::Tcp);
+        assert_eq!(
+            config.upgrade,
+            brocanth_db::embedded::UpgradeTrigger::Command
+        );
+        assert!(config.upgrade_archive.is_none(), "an empty archive is none");
+    }}
+
+    #[test]
+    fn upgrade_is_command_or_on_start() {{
+        let on_start = super::Settings {{
+            upgrade: "on-start".to_string(),
+            ..super::Settings::default()
+        }};
+        let config = super::config(on_start, "production").expect("on-start");
+        assert_eq!(
+            config.upgrade,
+            brocanth_db::embedded::UpgradeTrigger::OnStart
+        );
+        let unknown = super::Settings {{
+            upgrade: "always".to_string(),
+            ..super::Settings::default()
+        }};
+        let refused = super::config(unknown, "production").expect_err("always");
+        assert!(refused.to_string().contains("help:"), "{{refused}}");
     }}
 
     #[test]

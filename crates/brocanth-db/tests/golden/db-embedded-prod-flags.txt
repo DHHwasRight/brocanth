@@ -1748,6 +1748,24 @@ pub const SETTINGS: &[Setting] = &[
         env: "MY_BLOG_DB_EMBEDDED__SERVER_SETTINGS",
     },
     Setting {
+        path: "db_embedded.upgrade",
+        help: "A cluster of the previous Postgres major: `command` refuses to start and names db-upgrade; `on-start` upgrades it first.",
+        flag: true,
+        file: "src/modules/db_embedded_prod.rs",
+        flags: crate::modules::db_embedded_prod::MODULE.flags,
+        none_as: None,
+        env: "MY_BLOG_DB_EMBEDDED__UPGRADE",
+    },
+    Setting {
+        path: "db_embedded.upgrade_archive",
+        help: "The previous major's postgresql-<version>-<target>.tar.gz, for an upgrade when <dir>/server/<old>/ is gone.",
+        flag: true,
+        file: "src/modules/db_embedded_prod.rs",
+        flags: crate::modules::db_embedded_prod::MODULE.flags,
+        none_as: None,
+        env: "MY_BLOG_DB_EMBEDDED__UPGRADE_ARCHIVE",
+    },
+    Setting {
         path: "db.url",
         help: "The Postgres URL: postgres://user:password@host:5432/database.",
         flag: false,
@@ -2238,6 +2256,11 @@ fn defaults() -> Vec<(&'static str, String)> {
             "db_embedded.server_settings",
             format!("{:?}", db_embedded.server_settings),
         ),
+        ("db_embedded.upgrade", format!("{:?}", db_embedded.upgrade)),
+        (
+            "db_embedded.upgrade_archive",
+            format!("{:?}", db_embedded.upgrade_archive),
+        ),
         ("db.url", format!("{:?}", db.url)),
         ("db.max_connections", format!("{:?}", db.max_connections)),
         ("db.min_connections", format!("{:?}", db.min_connections)),
@@ -2334,6 +2357,8 @@ pub fn db_embedded_settings(
             "db_embedded.log_rotation_age" => settings.log_rotation_age = parsed(given)?,
             "db_embedded.log_rotation_size" => settings.log_rotation_size = parsed(given)?,
             "db_embedded.server_settings" => settings.server_settings = listed(given)?,
+            "db_embedded.upgrade" => settings.upgrade = parsed(given)?,
+            "db_embedded.upgrade_archive" => settings.upgrade_archive = parsed(given)?,
             _ => {}
         }
     }
@@ -2431,6 +2456,11 @@ fn merged(given: &[Given]) -> Result<Vec<(&'static str, String)>, String> {
         (
             "db_embedded.server_settings",
             format!("{:?}", db_embedded.server_settings),
+        ),
+        ("db_embedded.upgrade", format!("{:?}", db_embedded.upgrade)),
+        (
+            "db_embedded.upgrade_archive",
+            format!("{:?}", db_embedded.upgrade_archive),
         ),
         ("db.url", format!("{:?}", db.url)),
         ("db.max_connections", format!("{:?}", db.max_connections)),
@@ -2593,7 +2623,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 58837f72a7f6f15a
+// brocanth-digest: a51a48dd98557041
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -2763,6 +2793,8 @@ pub mod db_embedded_prod {
         LogRotationAge,
         LogRotationSize,
         ServerSettings,
+        Upgrade,
+        UpgradeArchive,
     }
 
     impl Key {
@@ -2782,6 +2814,8 @@ pub mod db_embedded_prod {
                 Key::LogRotationAge => "db_embedded.log_rotation_age",
                 Key::LogRotationSize => "db_embedded.log_rotation_size",
                 Key::ServerSettings => "db_embedded.server_settings",
+                Key::Upgrade => "db_embedded.upgrade",
+                Key::UpgradeArchive => "db_embedded.upgrade_archive",
             }
         }
     }
@@ -2807,7 +2841,7 @@ pub mod db_embedded_prod {
     }
 }
 
-// brocanth-digest: a2717983c46bc7f2
+// brocanth-digest: 0732de935a8b9c67
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -3259,6 +3293,12 @@ pub struct Settings {
     pub log_rotation_size: String,
     /// Other Postgres settings, each `name = value`.
     pub server_settings: Vec<String>,
+    /// A cluster of the previous major: `command` refuses and names
+    /// `db-upgrade`; `on-start` upgrades it first.
+    pub upgrade: String,
+    /// The previous major's archive, for an upgrade when the old binaries
+    /// are gone from `dir`. Empty: none.
+    pub upgrade_archive: String,
 }
 
 /// Every field but a secret, which prints as `<redacted>`: a log line or
@@ -3282,6 +3322,8 @@ impl std::fmt::Debug for Settings {
             .field("log_rotation_age", &self.log_rotation_age)
             .field("log_rotation_size", &self.log_rotation_size)
             .field("server_settings", &self.server_settings)
+            .field("upgrade", &self.upgrade)
+            .field("upgrade_archive", &self.upgrade_archive)
             .finish()
     }
 }
@@ -3305,6 +3347,8 @@ impl Default for Settings {
             log_rotation_age: String::new(),
             log_rotation_size: String::new(),
             server_settings: Vec::new(),
+            upgrade: "command".to_string(),
+            upgrade_archive: String::new(),
         }
     }
 }
@@ -3340,6 +3384,9 @@ fn config(settings: Settings, environment: &str) -> Result<EmbeddedConfig, Embed
     config.archive = (!settings.archive.is_empty()).then(|| settings.archive.into());
     config.app_role = Some(settings.database);
     config.listen = settings.listen.parse()?;
+    config.upgrade = settings.upgrade.parse()?;
+    config.upgrade_archive =
+        (!settings.upgrade_archive.is_empty()).then(|| settings.upgrade_archive.into());
     config.socket_dir = (!settings.socket_dir.is_empty()).then(|| settings.socket_dir.into());
     config.superuser_password =
         (!settings.superuser_password.is_empty()).then_some(settings.superuser_password);
@@ -3440,6 +3487,30 @@ mod tests {
         let defaults = brocanth_db::embedded::ServerSettings::default();
         assert_eq!(config.server, defaults, "the Postgres defaults");
         assert_eq!(config.listen, brocanth_db::embedded::Listen::Tcp);
+        assert_eq!(
+            config.upgrade,
+            brocanth_db::embedded::UpgradeTrigger::Command
+        );
+        assert!(config.upgrade_archive.is_none(), "an empty archive is none");
+    }
+
+    #[test]
+    fn upgrade_is_command_or_on_start() {
+        let on_start = super::Settings {
+            upgrade: "on-start".to_string(),
+            ..super::Settings::default()
+        };
+        let config = super::config(on_start, "production").expect("on-start");
+        assert_eq!(
+            config.upgrade,
+            brocanth_db::embedded::UpgradeTrigger::OnStart
+        );
+        let unknown = super::Settings {
+            upgrade: "always".to_string(),
+            ..super::Settings::default()
+        };
+        let refused = super::config(unknown, "production").expect_err("always");
+        assert!(refused.to_string().contains("help:"), "{refused}");
     }
 
     #[test]
@@ -3572,7 +3643,9 @@ In any other environment it runs in production mode:
   archive is checked against the SHA-256 pinned in `brocanth-db`.
 - One process owns the server. A second one is refused.
 - The server's log goes to stderr, each line prefixed `postgres: `.
-- A data directory of another Postgres major version is refused.
+- A data directory of another Postgres major version is refused. One of
+  the previous major is upgraded by `db-upgrade` (or at start with
+  `upgrade = "on-start"`).
 
 The superuser's password is generated in `<dir>/password`, unless
 `--db_embedded.superuser_password_file=PATH` or `_env=VAR` gives it. To
@@ -3594,6 +3667,14 @@ and nothing deletes the old files.
 Back up with `db-backup <file>` (it reads the running server) and restore
 with `db-restore <file>` (the application stopped). Do not run as root:
 Postgres refuses it. See `docs/modules/db-embedded-prod.md` in brocanth.
+
+A new major of Postgres (a brocanth release that bumps it): deploy the new
+binary, keep the application stopped, run `db-upgrade --check`, then
+`db-upgrade`. It dumps the database to `<dir>/pre-upgrade-<old>.dump`,
+upgrades with `pg_upgrade` (clone, else copy), and keeps the old cluster as
+`<dir>/data.pg<old>`: `db-upgrade --rollback` goes back to it, and
+`db-upgrade --forget-old` deletes it. `--mode=link` or `--mode=swap` needs
+no disk and has no rollback but the dump.
 
 ## The database
 
@@ -3682,7 +3763,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: d8c49997e727d991 -->
+<!-- brocanth-digest: fb9a84458d2275c0 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -3711,14 +3792,14 @@ adapted_to = ["db-embedded-prod"]
 
 [modules.db-embedded-prod]
 version = "0.1.0"
-revision = 3
+revision = 4
 kind = ["enhancer"]
 files = ["src/modules/db_embedded_prod.rs", "src/plugins/db_embedded/"]
 config = ["db_embedded"]
 crates = ["brocanth-db"]
 adapted_to = []
 
-# brocanth-digest: 4d60d60f38717142
+# brocanth-digest: c1db697205fef3c5
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -3739,8 +3820,8 @@ generator = "0.1.0"
 "src/pages/mod.rs" = { hash = "d3ef1e551deb2d76", by = ["brocanth", "db"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/db/mod.rs" = { hash = "03ca585c34e9ca87", by = ["db", "db-embedded-prod"] }
-"src/plugins/db_embedded/mod.rs" = { hash = "526138c5e71a4234", by = ["db-embedded-prod"] }
+"src/plugins/db_embedded/mod.rs" = { hash = "4e1bba1cbcbd13a9", by = ["db-embedded-prod"] }
 
 [pending]
 
-# brocanth-digest: 9cb0a22160e8bf80
+# brocanth-digest: 3a0ed6d03914b814
