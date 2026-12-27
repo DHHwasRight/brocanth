@@ -1,0 +1,61 @@
+[package]
+name = "brocanth-attachments"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "A file column on a model for brocanth: one file or an ordered list per record, rows over the files index, the record's policy, purge by the sweep."
+
+[dependencies]
+brocanth = { workspace = true, optional = true }
+# Rows in the application's own Postgres, through the `db` module's pool.
+brocanth-db = { workspace = true, optional = true }
+# The record's witness (`Verified`) and read rule (`Condition`): every
+# read and write of an attachment asks the owning record's policy.
+brocanth-policy = { workspace = true, optional = true }
+# The files index: an attachment references its row, claims it, and
+# releases it for the sweep (`docs/attachments.md` A2, A5).
+brocanth-storage = { workspace = true, optional = true, features = ["index"] }
+tokio = { version = "1", default-features = false, features = ["sync"], optional = true }
+thiserror = { version = "2", optional = true }
+# The CSRF lift reads a header name and a body (`src/lift.rs`).
+http = { version = "1", optional = true }
+# `CsrfConfig`: the field and the header of the CSRF check, for the lift.
+brocanth-middleware = { workspace = true, optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
+
+# `src/scaffold.rs` is the module `brocanth create` offers under the key
+# `attachments`. Optional and off: only the CLI asks for it.
+brocanth-scaffold = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+brocanth-attachments = { path = ".", features = ["config", "scaffold"] }
+brocanth-scaffold = { workspace = true, features = ["testing"] }
+brocanth-cli = { path = "../brocanth-cli" }
+brocanth-storage = { workspace = true, features = ["index"] }
+brocanth-db.workspace = true
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[features]
+default = ["runtime"]
+# The store, the plugin and the fields. Off only in the brocanth CLI, which
+# links the scaffold side alone (`brocanth-cli/tests/lean.rs`).
+runtime = [
+    "dep:brocanth",
+    "dep:brocanth-db",
+    "dep:brocanth-policy",
+    "dep:brocanth-storage",
+    "dep:tokio",
+    "dep:thiserror",
+    "dep:http",
+    "dep:brocanth-middleware",
+]
+# `AttachmentsConfig` read from `[attachments]` in a config file.
+config = ["runtime", "dep:serde"]
+scaffold = ["dep:brocanth-scaffold"]
+
+[lints.rust]
+missing_docs = "warn"

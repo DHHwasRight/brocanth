@@ -917,13 +917,18 @@ dependencies = [
  "async-trait",
  "brocanth",
  "brocanth-admin",
+ "brocanth-admin-model",
+ "brocanth-attachments",
  "brocanth-db",
  "brocanth-model",
  "brocanth-policy",
+ "brocanth-storage",
  "brocanth-test",
+ "image",
  "sea-orm",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 
@@ -957,6 +962,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "brocanth-attachments"
+version = "0.1.0"
+dependencies = [
+ "brocanth",
+ "brocanth-attachments",
+ "brocanth-cli",
+ "brocanth-db",
+ "brocanth-middleware",
+ "brocanth-policy",
+ "brocanth-scaffold",
+ "brocanth-storage",
+ "http",
+ "image",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
@@ -1111,6 +1136,7 @@ dependencies = [
  "brocanth",
  "brocanth-admin",
  "brocanth-analytics",
+ "brocanth-attachments",
  "brocanth-audit",
  "brocanth-auth",
  "brocanth-backoffice",
