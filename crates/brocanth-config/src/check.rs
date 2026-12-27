@@ -36,7 +36,8 @@
 //! | `deploy/backup-recipients` | error | `[db_embedded_backup] encryption` is `age` (the default) and `recipients` is empty: the start refuses it |
 //! | `deploy/backup-unencrypted` | warning | `[db_embedded_backup] encryption` is `none` |
 //! | `deploy/backup-store-local` | warning | the backups' store is `storage-fs`: they may share the volume they protect |
-//! | `deploy/backup-identity-on-host` | warning | `[db_embedded_backup] identity` (or `identity_file`, `identity_env`) is set in the deployed configuration: the serving host holds the key to every backup |
+//! | `deploy/backup-identity-on-host` | warning | `[db_embedded_backup] identity` (or `identity_file`, `identity_env`) is set in the deployed configuration: the serving host holds the key to every backup; not on a standby (`db-embedded-replica` with `[db_embedded_replica] role = "standby"`), which decrypts each WAL file it replays |
+//! | `deploy/replica-settings` | error | `db-embedded-replica` is chosen, and `[db_embedded_replica] role` is not `primary` or `standby`, or `source` is not `store`: the start refuses it |
 //! | `deploy/backup-retention` | warning | `retain_days` is shorter than `base_backup_every`: retention keeps base backups by count alone, and the window is not `retain_days` |
 //! | `deploy/csrf-off` | error | `[bindings]` binds `SessionCookie` and no `Csrf` hook is registered |
 //! | `deploy/hooks-not-run` | error | hooks are registered and nothing in `src/` runs them |
@@ -775,6 +776,9 @@ fn deploy(
     if project.has("db-embedded-backup") {
         out.extend(backups(project, config, &file));
     }
+    if project.has("db-embedded-replica") {
+        out.extend(replica(project, config, &file));
+    }
     // CSRF, and whether hooks run at all.
     // A marker with no module list says nothing, so assume cookies.
     let has_cookies = project.modules.is_empty() || project.binds("SessionCookie");
@@ -1043,7 +1047,14 @@ fn backups(project: &Project, config: &Config, file: &str) -> Vec<Finding> {
             )),
         );
     }
+    // A standby decrypts each WAL file it replays: it holds the identity
+    // by design (§4.1).
+    let standby = project.has("db-embedded-replica")
+        && get(config, "db_embedded_replica.role").and_then(Value::as_str) == Some("standby");
     for key in ["identity", "identity_file", "identity_env"] {
+        if standby {
+            break;
+        }
         let Some(v) = get(config, &format!("db_embedded_backup.{key}")) else {
             continue;
         };
@@ -1080,6 +1091,37 @@ fn backups(project: &Project, config: &Config, file: &str) -> Vec<Finding> {
             }
             out.push(d);
         }
+    }
+    out
+}
+
+/// The standby of the embedded server (`db-embedded-replica`,
+/// `docs/embedded-postgres-operations.md` §8.3): a role or a source the
+/// start refuses.
+fn replica(project: &Project, config: &Config, file: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for (key, allowed, default) in [
+        ("role", &["primary", "standby"][..], "primary"),
+        ("source", &["store"][..], "store"),
+    ] {
+        let found = get(config, &format!("db_embedded_replica.{key}"));
+        let value = found.and_then(Value::as_str).unwrap_or(default);
+        if allowed.contains(&value) {
+            continue;
+        }
+        let mut finding = Finding::error(
+            "deploy/replica-settings",
+            format!("`[db_embedded_replica] {key}` is `{value}`"),
+        )
+        .note("the start refuses it: a standby replays the store, and streaming is not built")
+        .help(format!(
+            "set `{key}` under `[db_embedded_replica]` in {file} to one of: {}",
+            allowed.join(", ")
+        ));
+        if let Some(v) = found {
+            finding = finding.at(place(project, v));
+        }
+        out.push(finding);
     }
     out
 }
@@ -1607,6 +1649,43 @@ base_url = "https://shop.example/"
             &[("offsite", "storage-gcs")]
         )
         .is_empty());
+        // A standby holds the identity by design; a primary with the
+        // replica module does not.
+        let standby = |toml: &str| {
+            let config = Config::from_toml("shop", "production", toml).unwrap();
+            let mut p = project(&[
+                "db",
+                "db-embedded-prod",
+                "storage",
+                "db-embedded-backup",
+                "db-embedded-replica",
+            ]);
+            p.named_stores = vec![("backups".to_owned(), "storage-s3".to_owned())];
+            let found = deploy(&p, &config, &src, &|_| None, &[]);
+            ids(&found)
+                .into_iter()
+                .filter(|id| id.starts_with("deploy/backup-") || id.starts_with("deploy/replica-"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let identity = format!("{keyed}identity_file = \"/keys/backup.key\"\n");
+        assert!(standby(&format!(
+            "{identity}[db_embedded_replica]\nrole = \"standby\"\n"
+        ))
+        .is_empty());
+        assert_eq!(standby(&identity), ["deploy/backup-identity-on-host"]);
+        assert_eq!(
+            standby(&format!(
+                "{keyed}[db_embedded_replica]\nsource = \"stream\"\n"
+            )),
+            ["deploy/replica-settings"]
+        );
+        assert_eq!(
+            standby(&format!(
+                "{keyed}[db_embedded_replica]\nrole = \"replica\"\n"
+            )),
+            ["deploy/replica-settings"]
+        );
         // Without the module, no rule runs.
         let config = Config::from_toml("shop", "production", "").unwrap();
         let found = deploy(&project(&["db"]), &config, &src, &|_| None, &[]);
