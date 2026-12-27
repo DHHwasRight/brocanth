@@ -4415,7 +4415,7 @@ use std::sync::{Arc, OnceLock};
 use brocanth::plugin_api::{Lifecycle, PluginError};
 use brocanth::plugin_context::ContextItem;
 use brocanth_storage::named::{apart, Location};
-use brocanth_storage::{FileTokenKey, FileTokens, HashKey, LocalDisk, Storage};
+use brocanth_storage::{Bucket, FileTokenKey, FileTokens, FsBucket, HashKey, LocalDisk, Storage};
 
 /// The named stores, one field per name. A handler reads one by its
 /// name, so a store that is not there does not compile.
@@ -4447,6 +4447,10 @@ impl ContextItem for NamedStores {}
 // may.
 #[allow(dead_code)]
 pub struct NamedStore {
+    /// The bucket under the store, for a caller that writes a layout of its
+    /// own: the backups of `db-embedded-backup`. `None` for a store in
+    /// Postgres, and for a cloud store whose bucket is not set.
+    pub bucket: Option<Arc<dyn Bucket>>,
     /// The store, behind the trait, as `FileStore::store` is.
     pub store: Arc<dyn Storage>,
     /// Mints and verifies this store's tokens. A token of another store
@@ -4495,6 +4499,33 @@ pub(super) fn open(
     Ok(NamedStores { archive })
 }
 
+/// The bucket under the named store `name`, from its settings, with no
+/// request sent: for a command that runs while the server is stopped, such
+/// as `db-recover`. A running application reads `NamedStore::bucket`.
+///
+/// It fails when no store has that name, when the store keeps its objects
+/// in Postgres, or when its bucket is not set.
+#[allow(dead_code)]
+pub fn bucket(settings: &super::Settings, name: &str) -> Result<Arc<dyn Bucket>, PluginError> {
+    let opened = match name {
+        "archive" => Some(disk_bucket(name, &settings.archive)?),
+        _ => {
+            return Err(PluginError::new(format!(
+                "no named store is called `{name}`\n\
+                 help: name one of: archive"
+            )))
+        }
+    };
+    opened.ok_or_else(|| {
+        PluginError::new(format!(
+            "the store `{name}` has no bucket: it keeps its objects in Postgres, or its \
+             bucket is not set\n\
+             help: set the bucket under [storage.{name}], or name a store on a disk, S3, GCS \
+             or Azure"
+        ))
+    })
+}
+
 /// The tokens of the store `name`: the one secret, with the name in the
 /// domain separator. The default store's key does not change.
 fn tokens(name: &str, settings: &super::Settings) -> FileTokens {
@@ -4535,10 +4566,23 @@ fn open_disk(
         .with_hash_key(hash_key(settings));
     at.push((name, Location::disk(disk.root())));
     Ok(NamedStore {
+        bucket: Some(disk_bucket(name, store)?),
         store: Arc::new(disk),
         tokens: tokens(name, settings),
         path: Arc::default(),
     })
+}
+
+/// The directory of a disk store, as a bucket.
+fn disk_bucket(name: &str, store: &DiskSettings) -> Result<Arc<dyn Bucket>, PluginError> {
+    let bucket = FsBucket::open(&store.root).map_err(|e| {
+        PluginError::new(format!(
+            "[storage.{name}] opening {:?}: {e}\n\
+             help: set `root` under [storage.{name}] to a directory this process can create and write",
+            store.root
+        ))
+    })?;
+    Ok(Arc::new(bucket))
 }
 
 #[cfg(test)]
@@ -5255,7 +5299,7 @@ adapted_to = ["commands"]
 
 [modules.storage]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage", "storage.archive"]
@@ -5273,7 +5317,7 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes", "storage_routes.archive"]
@@ -5325,7 +5369,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: d60c7627eb45f9e2
+# brocanth-digest: 0765a9493df55e5c
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -5359,9 +5403,9 @@ generator = "0.1.0"
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/image/mod.rs" = { hash = "c3755cefe3c9ea59", by = ["config", "storage-fs", "image"] }
 "src/plugins/storage/mod.rs" = { hash = "86b1d97e77f0d2db", by = ["config", "storage", "storage-fs"] }
-"src/plugins/storage/stores.rs" = { hash = "7fcc661ef0e6b283", by = ["config", "storage", "storage-fs"] }
+"src/plugins/storage/stores.rs" = { hash = "e56a90d87e53d4ee", by = ["config", "storage", "storage-fs"] }
 "src/plugins/storage_routes/mod.rs" = { hash = "871f3e241aa22175", by = ["config", "storage-fs", "storage-routes", "storage-thumbnails", "image"] }
 
 [pending]
 
-# brocanth-digest: 79cbdde323b13675
+# brocanth-digest: 725270d2909ec226

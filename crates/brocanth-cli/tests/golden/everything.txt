@@ -32309,7 +32309,7 @@ adapted_to = ["model", "admin-model", "policy", "resource", "notifications"]
 
 [modules.storage]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage"]
@@ -32327,7 +32327,7 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes"]
@@ -32856,7 +32856,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 5331d9ee54813245
+# brocanth-digest: ee05a69e456b4e1f
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

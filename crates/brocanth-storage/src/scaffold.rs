@@ -114,6 +114,14 @@ impl Module for FileStorage {
             "storage",
             "uploads addressed by content hash, in the project's object store: a disk, S3, GCS or Postgres",
         )
+        // 2: with named stores, `NamedStore::bucket` and `stores::bucket`,
+        // the bucket under a store (`docs/embedded-postgres-operations.md`
+        // E7).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with named stores, `NamedStore` has a `bucket` field, and `stores::bucket` opens one from the settings",
+        ))
         .category(Category::Enhancer)
         .category(Category::Middleware)
         .requires::<ObjectStore>(
@@ -1237,8 +1245,9 @@ impl Module for StorageRoutes {
             "POST /files and GET /files/{address}?token=: uploads your guard allows, downloads behind a file token",
         )
         // 2: with `image`, the variants it serves on the services, for
-        // `image-sweep` (`docs/image-variants.md` phase 5).
-        .revision(2)
+        // `image-sweep` (`docs/image-variants.md` phase 5). 3: the
+        // `bucket` field of `NamedStore` in the redirect test.
+        .revision(3)
         .contributes::<AgentsSection>(Contribution::new("storage-routes", "which file routes exist, and how a file is served"), true)
         // The upload streams under its own body plan (D102), before
         // revisions: the generated plugin no longer sets the field, and a
@@ -1253,6 +1262,10 @@ impl Module for StorageRoutes {
         .upgrade(Upgrade::to(
             2,
             "with `image`, the services list the variants it serves, for `image-sweep`",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "with a named bucket store, its redirect test builds the store with its `bucket` field",
         ))
         .category(Category::Middleware)
         .part_of_but_off("storage")

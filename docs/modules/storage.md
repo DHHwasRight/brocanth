@@ -149,6 +149,12 @@ What the project gets:
   services, one field per name, each a `NamedStore { store, tokens }`. A
   handler reads `ctx.provided::<NamedStores, _>()?.public.store`. `FileStore`
   does not change.
+- `NamedStore::bucket`: the bucket under a disk, S3, GCS or Azure store,
+  for a caller that writes a layout of its own
+  ([`db-embedded-backup`](db-embedded-backup.md)). `None` for a store in
+  Postgres, and for a cloud store with no bucket set. `stores::bucket`
+  opens the same bucket from the settings, for a command that runs while
+  the server is stopped.
 - Settings in `[storage.<name>]`, flags `--storage.<name>.<key>`. A named
   disk store defaults to `root = "var/uploads-<name>"`. A named cloud store
   has no default bucket: with none, the start stops with a `help:` line.
@@ -163,6 +169,14 @@ What the project gets:
   ([`storage-routes`](storage-routes.md#named-stores)).
 - `check --deploy` runs `deploy/storage-local` per store, and names a named
   store on a disk.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done storage@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with named stores, `NamedStore` has a `bucket` field, and `stores::bucket` opens one from the settings.
+<!-- end generated: upgrading -->
 
 ## Read more
 

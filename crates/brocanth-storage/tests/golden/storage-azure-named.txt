@@ -3690,7 +3690,9 @@ use brocanth::plugin_api::{Lifecycle, PluginError};
 use brocanth::plugin_context::ContextItem;
 use brocanth_storage::cloud::{AzureConfig, CloudBucket};
 use brocanth_storage::named::{apart, Location};
-use brocanth_storage::{Deferred, FileTokenKey, FileTokens, HashKey, ObjectStorage, Storage};
+use brocanth_storage::{
+    Bucket, Deferred, FileTokenKey, FileTokens, HashKey, ObjectStorage, Storage,
+};
 
 /// The named stores, one field per name. A handler reads one by its
 /// name, so a store that is not there does not compile.
@@ -3722,6 +3724,10 @@ impl ContextItem for NamedStores {}
 // may.
 #[allow(dead_code)]
 pub struct NamedStore {
+    /// The bucket under the store, for a caller that writes a layout of its
+    /// own: the backups of `db-embedded-backup`. `None` for a store in
+    /// Postgres, and for a cloud store whose bucket is not set.
+    pub bucket: Option<Arc<dyn Bucket>>,
     /// The store, behind the trait, as `FileStore::store` is.
     pub store: Arc<dyn Storage>,
     /// Mints and verifies this store's tokens. A token of another store
@@ -3801,6 +3807,33 @@ pub(super) fn open(
     Ok(NamedStores { media })
 }
 
+/// The bucket under the named store `name`, from its settings, with no
+/// request sent: for a command that runs while the server is stopped, such
+/// as `db-recover`. A running application reads `NamedStore::bucket`.
+///
+/// It fails when no store has that name, when the store keeps its objects
+/// in Postgres, or when its bucket is not set.
+#[allow(dead_code)]
+pub fn bucket(settings: &super::Settings, name: &str) -> Result<Arc<dyn Bucket>, PluginError> {
+    let opened = match name {
+        "media" => azure_bucket(name, &settings.media)?,
+        _ => {
+            return Err(PluginError::new(format!(
+                "no named store is called `{name}`\n\
+                 help: name one of: media"
+            )))
+        }
+    };
+    opened.ok_or_else(|| {
+        PluginError::new(format!(
+            "the store `{name}` has no bucket: it keeps its objects in Postgres, or its \
+             bucket is not set\n\
+             help: set the bucket under [storage.{name}], or name a store on a disk, S3, GCS \
+             or Azure"
+        ))
+    })
+}
+
 /// The tokens of the store `name`: the one secret, with the name in the
 /// domain separator. The default store's key does not change.
 fn tokens(name: &str, settings: &super::Settings) -> FileTokens {
@@ -3829,7 +3862,7 @@ fn open_azure(
 ) -> Result<NamedStore, PluginError> {
     // A named store has no default container or account: the start stops
     // before the server listens, and the store refuses every call.
-    if store.account.is_empty() || store.container.is_empty() {
+    let Some(bucket) = azure_bucket(name, store)? else {
         lc.ready_when(move || async move {
             Err::<(), String>(format!(
                 "[storage.{name}] account or container is empty; a named store has no default\n\
@@ -3838,19 +3871,12 @@ fn open_azure(
             ))
         });
         return Ok(NamedStore {
+            bucket: None,
             store: Arc::new(Deferred::new()),
             tokens: tokens(name, settings),
             path: Arc::default(),
         });
-    }
-    let bucket = CloudBucket::azure(&AzureConfig {
-        account: store.account.clone(),
-        container: store.container.clone(),
-        access_key: set(&store.access_key),
-        endpoint: set(&store.endpoint),
-        prefix: set(&store.prefix),
-    })
-    .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
+    };
     at.push((
         name,
         Location::azure(
@@ -3860,17 +3886,35 @@ fn open_azure(
             Some(&store.prefix),
         ),
     ));
-    let objects = ObjectStorage::new(Arc::new(bucket))
+    let objects = ObjectStorage::new(Arc::clone(&bucket))
         .with_hash_key(hash_key(settings))
         .with_max_object_bytes(store.max_object_bytes);
     if store.probe {
         probe(name, objects.clone(), lc);
     }
     Ok(NamedStore {
+        bucket: Some(bucket),
         store: Arc::new(objects),
         tokens: tokens(name, settings),
         path: Arc::default(),
     })
+}
+
+/// The Azure container of a store, with no request sent. `None` when the
+/// account or the container is not set.
+fn azure_bucket(name: &str, store: &AzureSettings) -> Result<Option<Arc<dyn Bucket>>, PluginError> {
+    if store.account.is_empty() || store.container.is_empty() {
+        return Ok(None);
+    }
+    let bucket = CloudBucket::azure(&AzureConfig {
+        account: store.account.clone(),
+        container: store.container.clone(),
+        access_key: set(&store.access_key),
+        endpoint: set(&store.endpoint),
+        prefix: set(&store.prefix),
+    })
+    .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
+    Ok(Some(Arc::new(bucket)))
 }
 
 /// `serve` awaits this once before it listens, so a bucket that is not
@@ -4540,7 +4584,7 @@ adapted_to = []
 
 [modules.storage]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage", "storage.media"]
@@ -4558,7 +4602,7 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes", "storage_routes.media"]
@@ -4583,7 +4627,7 @@ config = ["csrf"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: 4333c46b6047079e
+# brocanth-digest: b954de63a11d3f64
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -4608,9 +4652,9 @@ generator = "0.1.0"
 "src/pages/mod.rs" = { hash = "5ccaf3f54f5674b5", by = ["brocanth"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/storage/mod.rs" = { hash = "e907321a7af501ac", by = ["config", "storage", "storage-azure"] }
-"src/plugins/storage/stores.rs" = { hash = "aa689cc51c224d73", by = ["config", "storage", "storage-azure"] }
+"src/plugins/storage/stores.rs" = { hash = "e2b1e3f709bf8cba", by = ["config", "storage", "storage-azure"] }
 "src/plugins/storage_routes/mod.rs" = { hash = "95c97c72dd590b11", by = ["config", "storage-azure", "storage-routes"] }
 
 [pending]
 
-# brocanth-digest: 6ca11125b0d56b7b
+# brocanth-digest: 6f986ec1a7000a07

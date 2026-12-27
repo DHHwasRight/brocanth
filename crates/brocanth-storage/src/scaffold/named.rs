@@ -417,11 +417,15 @@ pub(super) fn stores_rs(project: &Project, default: Backend, stores: &[Named]) -
         out.push_str(&use_line("brocanth_storage::cloud", &clouds));
     }
     out.push_str("use brocanth_storage::named::{apart, Location};\n");
-    let mut items: Vec<&str> = Vec::new();
+    let mut items: Vec<&str> = vec!["Bucket"];
     if cloud || db {
         items.push("Deferred");
     }
-    items.extend(["FileTokenKey", "FileTokens", "HashKey"]);
+    items.extend(["FileTokenKey", "FileTokens"]);
+    if uses(Backend::Fs) {
+        items.push("FsBucket");
+    }
+    items.push("HashKey");
     if uses(Backend::Fs) {
         items.push("LocalDisk");
     }
@@ -561,6 +565,23 @@ pub(super) fn stores_rs(project: &Project, default: Backend, stores: &[Named]) -
         out.push_str("    })\n");
     }
     out.push_str("}\n");
+    out.push_str(BUCKET_HEAD);
+    for store in stores {
+        let name = &store.name;
+        out.push_str(&match store.backend {
+            Backend::Fs => {
+                format!("        {name:?} => Some(disk_bucket(name, &settings.{name})?),\n")
+            }
+            Backend::S3 => format!("        {name:?} => s3_bucket(name, &settings.{name})?,\n"),
+            Backend::Gcs => format!("        {name:?} => gcs_bucket(name, &settings.{name})?,\n"),
+            Backend::Azure => {
+                format!("        {name:?} => azure_bucket(name, &settings.{name})?,\n")
+            }
+            Backend::Db => format!("        {name:?} => None,\n"),
+        });
+    }
+    let names: Vec<&str> = stores.iter().map(|s| s.name.as_str()).collect();
+    out.push_str(&BUCKET_TAIL.replace("@NAMES@", &names.join(", ")));
     out.push_str(STORES_COMMON);
     if uses(Backend::Fs) {
         out.push_str(OPEN_DISK);
@@ -639,6 +660,10 @@ impl ContextItem for NamedStores {}
 // may.
 #[allow(dead_code)]
 pub struct NamedStore {
+    /// The bucket under the store, for a caller that writes a layout of its
+    /// own: the backups of `db-embedded-backup`. `None` for a store in
+    /// Postgres, and for a cloud store whose bucket is not set.
+    pub bucket: Option<Arc<dyn Bucket>>,
     /// The store, behind the trait, as `FileStore::store` is.
     pub store: Arc<dyn Storage>,
     /// Mints and verifies this store's tokens. A token of another store
@@ -871,6 +896,38 @@ impl std::fmt::Debug for AzureSettings {
 }
 "#;
 
+/// `bucket`, up to its first arm: the bucket of a named store, from the
+/// settings alone, for a command that runs without the server.
+const BUCKET_HEAD: &str = r#"
+/// The bucket under the named store `name`, from its settings, with no
+/// request sent: for a command that runs while the server is stopped, such
+/// as `db-recover`. A running application reads `NamedStore::bucket`.
+///
+/// It fails when no store has that name, when the store keeps its objects
+/// in Postgres, or when its bucket is not set.
+#[allow(dead_code)]
+pub fn bucket(settings: &super::Settings, name: &str) -> Result<Arc<dyn Bucket>, PluginError> {
+    let opened = match name {
+"#;
+
+const BUCKET_TAIL: &str = r#"        _ => {
+            return Err(PluginError::new(format!(
+                "no named store is called `{name}`\n\
+                 help: name one of: @NAMES@"
+            )))
+        }
+    };
+    opened.ok_or_else(|| {
+        PluginError::new(format!(
+            "the store `{name}` has no bucket: it keeps its objects in Postgres, or its \
+             bucket is not set\n\
+             help: set the bucket under [storage.{name}], or name a store on a disk, S3, GCS \
+             or Azure"
+        ))
+    })
+}
+"#;
+
 const STORES_COMMON: &str = r#"
 /// The tokens of the store `name`: the one secret, with the name in the
 /// domain separator. The default store's key does not change.
@@ -914,10 +971,23 @@ fn open_disk(
         .with_hash_key(hash_key(settings));
     at.push((name, Location::disk(disk.root())));
     Ok(NamedStore {
+        bucket: Some(disk_bucket(name, store)?),
         store: Arc::new(disk),
         tokens: tokens(name, settings),
         path: Arc::default(),
     })
+}
+
+/// The directory of a disk store, as a bucket.
+fn disk_bucket(name: &str, store: &DiskSettings) -> Result<Arc<dyn Bucket>, PluginError> {
+    let bucket = FsBucket::open(&store.root).map_err(|e| {
+        PluginError::new(format!(
+            "[storage.{name}] opening {:?}: {e}\n\
+             help: set `root` under [storage.{name}] to a directory this process can create and write",
+            store.root
+        ))
+    })?;
+    Ok(Arc::new(bucket))
 }
 "#;
 
@@ -931,8 +1001,32 @@ fn open_s3(
     lc: &mut Lifecycle<'_>,
     at: &mut Vec<(&'static str, Location)>,
 ) -> Result<NamedStore, PluginError> {
-    if store.bucket.is_empty() {
+    let Some(bucket) = s3_bucket(name, store)? else {
         return Ok(no_bucket(name, settings, lc));
+    };
+    at.push((
+        name,
+        Location::s3(Some(&store.endpoint), &store.bucket, Some(&store.prefix)),
+    ));
+    let objects = ObjectStorage::new(Arc::clone(&bucket))
+        .with_hash_key(hash_key(settings))
+        .with_max_object_bytes(store.max_object_bytes);
+    if store.probe {
+        probe(name, objects.clone(), lc);
+    }
+    Ok(NamedStore {
+        bucket: Some(bucket),
+        store: Arc::new(objects),
+        tokens: tokens(name, settings),
+        path: Arc::default(),
+    })
+}
+
+/// The S3 bucket of a store, with no request sent. `None` when no bucket
+/// is set.
+fn s3_bucket(name: &str, store: &S3Settings) -> Result<Option<Arc<dyn Bucket>>, PluginError> {
+    if store.bucket.is_empty() {
+        return Ok(None);
     }
     let bucket = CloudBucket::s3(&S3Config {
         bucket: store.bucket.clone(),
@@ -949,21 +1043,7 @@ fn open_s3(
         prefix: set(&store.prefix),
     })
     .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
-    at.push((
-        name,
-        Location::s3(Some(&store.endpoint), &store.bucket, Some(&store.prefix)),
-    ));
-    let objects = ObjectStorage::new(Arc::new(bucket))
-        .with_hash_key(hash_key(settings))
-        .with_max_object_bytes(store.max_object_bytes);
-    if store.probe {
-        probe(name, objects.clone(), lc);
-    }
-    Ok(NamedStore {
-        store: Arc::new(objects),
-        tokens: tokens(name, settings),
-        path: Arc::default(),
-    })
+    Ok(Some(Arc::new(bucket)))
 }
 "#;
 
@@ -978,8 +1058,32 @@ fn open_gcs(
     lc: &mut Lifecycle<'_>,
     at: &mut Vec<(&'static str, Location)>,
 ) -> Result<NamedStore, PluginError> {
-    if store.bucket.is_empty() {
+    let Some(bucket) = gcs_bucket(name, store)? else {
         return Ok(no_bucket(name, settings, lc));
+    };
+    at.push((
+        name,
+        Location::gcs(Some(&store.endpoint), &store.bucket, Some(&store.prefix)),
+    ));
+    let objects = ObjectStorage::new(Arc::clone(&bucket))
+        .with_hash_key(hash_key(settings))
+        .with_max_object_bytes(store.max_object_bytes);
+    if store.probe {
+        probe(name, objects.clone(), lc);
+    }
+    Ok(NamedStore {
+        bucket: Some(bucket),
+        store: Arc::new(objects),
+        tokens: tokens(name, settings),
+        path: Arc::default(),
+    })
+}
+
+/// The GCS bucket of a store, with no request sent. `None` when no bucket
+/// is set.
+fn gcs_bucket(name: &str, store: &GcsSettings) -> Result<Option<Arc<dyn Bucket>>, PluginError> {
+    if store.bucket.is_empty() {
+        return Ok(None);
     }
     let bucket = CloudBucket::gcs(&GcsConfig {
         bucket: store.bucket.clone(),
@@ -988,21 +1092,7 @@ fn open_gcs(
         prefix: set(&store.prefix),
     })
     .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
-    at.push((
-        name,
-        Location::gcs(Some(&store.endpoint), &store.bucket, Some(&store.prefix)),
-    ));
-    let objects = ObjectStorage::new(Arc::new(bucket))
-        .with_hash_key(hash_key(settings))
-        .with_max_object_bytes(store.max_object_bytes);
-    if store.probe {
-        probe(name, objects.clone(), lc);
-    }
-    Ok(NamedStore {
-        store: Arc::new(objects),
-        tokens: tokens(name, settings),
-        path: Arc::default(),
-    })
+    Ok(Some(Arc::new(bucket)))
 }
 "#;
 
@@ -1019,7 +1109,7 @@ fn open_azure(
 ) -> Result<NamedStore, PluginError> {
     // A named store has no default container or account: the start stops
     // before the server listens, and the store refuses every call.
-    if store.account.is_empty() || store.container.is_empty() {
+    let Some(bucket) = azure_bucket(name, store)? else {
         lc.ready_when(move || async move {
             Err::<(), String>(format!(
                 "[storage.{name}] account or container is empty; a named store has no default\n\
@@ -1028,19 +1118,12 @@ fn open_azure(
             ))
         });
         return Ok(NamedStore {
+            bucket: None,
             store: Arc::new(Deferred::new()),
             tokens: tokens(name, settings),
             path: Arc::default(),
         });
-    }
-    let bucket = CloudBucket::azure(&AzureConfig {
-        account: store.account.clone(),
-        container: store.container.clone(),
-        access_key: set(&store.access_key),
-        endpoint: set(&store.endpoint),
-        prefix: set(&store.prefix),
-    })
-    .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
+    };
     at.push((
         name,
         Location::azure(
@@ -1050,17 +1133,35 @@ fn open_azure(
             Some(&store.prefix),
         ),
     ));
-    let objects = ObjectStorage::new(Arc::new(bucket))
+    let objects = ObjectStorage::new(Arc::clone(&bucket))
         .with_hash_key(hash_key(settings))
         .with_max_object_bytes(store.max_object_bytes);
     if store.probe {
         probe(name, objects.clone(), lc);
     }
     Ok(NamedStore {
+        bucket: Some(bucket),
         store: Arc::new(objects),
         tokens: tokens(name, settings),
         path: Arc::default(),
     })
+}
+
+/// The Azure container of a store, with no request sent. `None` when the
+/// account or the container is not set.
+fn azure_bucket(name: &str, store: &AzureSettings) -> Result<Option<Arc<dyn Bucket>>, PluginError> {
+    if store.account.is_empty() || store.container.is_empty() {
+        return Ok(None);
+    }
+    let bucket = CloudBucket::azure(&AzureConfig {
+        account: store.account.clone(),
+        container: store.container.clone(),
+        access_key: set(&store.access_key),
+        endpoint: set(&store.endpoint),
+        prefix: set(&store.prefix),
+    })
+    .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
+    Ok(Some(Arc::new(bucket)))
 }
 "#;
 
@@ -1076,6 +1177,7 @@ fn no_bucket(name: &'static str, settings: &super::Settings, lc: &mut Lifecycle<
         ))
     });
     NamedStore {
+        bucket: None,
         store: Arc::new(Deferred::new()),
         tokens: tokens(name, settings),
         path: Arc::default(),
@@ -1113,6 +1215,7 @@ fn open_db(name: &str, settings: &super::Settings, pending: &mut Option<Deferred
     let deferred = Deferred::new();
     *pending = Some(deferred.clone());
     NamedStore {
+        bucket: None,
         store: Arc::new(deferred),
         tokens: tokens(name, settings),
         path: Arc::default(),
@@ -1486,6 +1589,7 @@ fn redirect_test(bucket: &Named, stores: &[Named]) -> String {
         }})
         .expect("a client");
         let store = NamedStore {{
+            bucket: None,
             store: Arc::new(ObjectStorage::new(Arc::new(bucket))),
             tokens: FileTokens::new(FileTokenKey::from_secret_for(b"test", "{name}")),
             path: Arc::default(),
@@ -1509,6 +1613,7 @@ fn redirect_test(bucket: &Named, stores: &[Named]) -> String {
         // A disk cannot sign, so the store refuses `redirect` (D33).
         let disk = brocanth_storage::LocalDisk::open("var/uploads-{disk_name}").expect("a directory");
         let store = NamedStore {{
+            bucket: None,
             store: Arc::new(disk),
             tokens: FileTokens::new(FileTokenKey::from_secret_for(b"test", "{disk_name}")),
             path: Arc::default(),

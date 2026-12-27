@@ -8821,7 +8821,9 @@ use brocanth::plugin_context::ContextItem;
 use brocanth_storage::cloud::{CloudBucket, S3Config};
 use brocanth_storage::index::{FileIndex, Inventory};
 use brocanth_storage::named::{apart, Location};
-use brocanth_storage::{Deferred, FileTokenKey, FileTokens, HashKey, ObjectStorage, Storage};
+use brocanth_storage::{
+    Bucket, Deferred, FileTokenKey, FileTokens, HashKey, ObjectStorage, Storage,
+};
 
 /// The named stores, one field per name. A handler reads one by its
 /// name, so a store that is not there does not compile.
@@ -8853,6 +8855,10 @@ impl ContextItem for NamedStores {}
 // may.
 #[allow(dead_code)]
 pub struct NamedStore {
+    /// The bucket under the store, for a caller that writes a layout of its
+    /// own: the backups of `db-embedded-backup`. `None` for a store in
+    /// Postgres, and for a cloud store whose bucket is not set.
+    pub bucket: Option<Arc<dyn Bucket>>,
     /// The store, behind the trait, as `FileStore::store` is.
     pub store: Arc<dyn Storage>,
     /// Mints and verifies this store's tokens. A token of another store
@@ -8978,6 +8984,33 @@ pub(super) fn open(
     Ok(NamedStores { public })
 }
 
+/// The bucket under the named store `name`, from its settings, with no
+/// request sent: for a command that runs while the server is stopped, such
+/// as `db-recover`. A running application reads `NamedStore::bucket`.
+///
+/// It fails when no store has that name, when the store keeps its objects
+/// in Postgres, or when its bucket is not set.
+#[allow(dead_code)]
+pub fn bucket(settings: &super::Settings, name: &str) -> Result<Arc<dyn Bucket>, PluginError> {
+    let opened = match name {
+        "public" => s3_bucket(name, &settings.public)?,
+        _ => {
+            return Err(PluginError::new(format!(
+                "no named store is called `{name}`\n\
+                 help: name one of: public"
+            )))
+        }
+    };
+    opened.ok_or_else(|| {
+        PluginError::new(format!(
+            "the store `{name}` has no bucket: it keeps its objects in Postgres, or its \
+             bucket is not set\n\
+             help: set the bucket under [storage.{name}], or name a store on a disk, S3, GCS \
+             or Azure"
+        ))
+    })
+}
+
 /// The tokens of the store `name`: the one secret, with the name in the
 /// domain separator. The default store's key does not change.
 fn tokens(name: &str, settings: &super::Settings) -> FileTokens {
@@ -9003,8 +9036,33 @@ fn open_s3(
     lc: &mut Lifecycle<'_>,
     at: &mut Vec<(&'static str, Location)>,
 ) -> Result<NamedStore, PluginError> {
-    if store.bucket.is_empty() {
+    let Some(bucket) = s3_bucket(name, store)? else {
         return Ok(no_bucket(name, settings, lc));
+    };
+    at.push((
+        name,
+        Location::s3(Some(&store.endpoint), &store.bucket, Some(&store.prefix)),
+    ));
+    let objects = ObjectStorage::new(Arc::clone(&bucket))
+        .with_hash_key(hash_key(settings))
+        .with_max_object_bytes(store.max_object_bytes);
+    if store.probe {
+        probe(name, objects.clone(), lc);
+    }
+    Ok(NamedStore {
+        bucket: Some(bucket),
+        inventory: Some(Inventory::bucket(Arc::clone(objects.bucket()))),
+        store: Arc::new(objects),
+        tokens: tokens(name, settings),
+        path: Arc::default(),
+    })
+}
+
+/// The S3 bucket of a store, with no request sent. `None` when no bucket
+/// is set.
+fn s3_bucket(name: &str, store: &S3Settings) -> Result<Option<Arc<dyn Bucket>>, PluginError> {
+    if store.bucket.is_empty() {
+        return Ok(None);
     }
     let bucket = CloudBucket::s3(&S3Config {
         bucket: store.bucket.clone(),
@@ -9021,22 +9079,7 @@ fn open_s3(
         prefix: set(&store.prefix),
     })
     .map_err(|e| PluginError::new(format!("[storage.{name}] {e}")))?;
-    at.push((
-        name,
-        Location::s3(Some(&store.endpoint), &store.bucket, Some(&store.prefix)),
-    ));
-    let objects = ObjectStorage::new(Arc::new(bucket))
-        .with_hash_key(hash_key(settings))
-        .with_max_object_bytes(store.max_object_bytes);
-    if store.probe {
-        probe(name, objects.clone(), lc);
-    }
-    Ok(NamedStore {
-        inventory: Some(Inventory::bucket(Arc::clone(objects.bucket()))),
-        store: Arc::new(objects),
-        tokens: tokens(name, settings),
-        path: Arc::default(),
-    })
+    Ok(Some(Arc::new(bucket)))
 }
 
 /// A cloud store with no bucket. A named store has no default bucket, so
@@ -9050,6 +9093,7 @@ fn no_bucket(name: &'static str, settings: &super::Settings, lc: &mut Lifecycle<
         ))
     });
     NamedStore {
+        bucket: None,
         store: Arc::new(Deferred::new()),
         tokens: tokens(name, settings),
         path: Arc::default(),
@@ -9923,6 +9967,7 @@ mod tests {
         })
         .expect("a client");
         let store = NamedStore {
+            bucket: None,
             store: Arc::new(ObjectStorage::new(Arc::new(bucket))),
             tokens: FileTokens::new(FileTokenKey::from_secret_for(b"test", "public")),
             path: Arc::default(),
@@ -10548,7 +10593,7 @@ adapted_to = ["policy", "storage-index"]
 
 [modules.storage]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage", "storage.public"]
@@ -10575,7 +10620,7 @@ adapted_to = []
 
 [modules.storage-routes]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes", "storage_routes.public"]
@@ -10645,7 +10690,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: 851e4c9e36b29707
+# brocanth-digest: c0e55d9bbd59cd53
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -10698,11 +10743,11 @@ generator = "0.1.0"
 "src/plugins/policy/mod.rs" = { hash = "4344634bfe850289", by = ["policy", "rls", "storage-index"] }
 "src/plugins/rls/mod.rs" = { hash = "557aa54bc74c0285", by = ["policy", "rls", "storage-index"] }
 "src/plugins/storage/mod.rs" = { hash = "f897649b0ddd1938", by = ["config", "storage", "storage-s3", "storage-index"] }
-"src/plugins/storage/stores.rs" = { hash = "ccbd89e7259cf863", by = ["config", "storage", "storage-s3", "storage-index"] }
+"src/plugins/storage/stores.rs" = { hash = "e78320aaf6b627a2", by = ["config", "storage", "storage-s3", "storage-index"] }
 "src/plugins/storage_index/mod.rs" = { hash = "a5579c7853cf14a6", by = ["config", "auth", "policy", "rls", "storage-s3", "storage-routes", "storage-thumbnails", "storage-index", "admin"] }
-"src/plugins/storage_routes/mod.rs" = { hash = "b2d873bff2e26e14", by = ["config", "storage-s3", "storage-routes", "storage-thumbnails", "storage-index"] }
+"src/plugins/storage_routes/mod.rs" = { hash = "8e5ef2f61f8ed57c", by = ["config", "storage-s3", "storage-routes", "storage-thumbnails", "storage-index"] }
 "src/plugins/superuser/mod.rs" = { hash = "8d5208b0919dce46", by = ["config", "superuser"] }
 
 [pending]
 
-# brocanth-digest: 77ff5f40b4ddb573
+# brocanth-digest: d290542278d869b0

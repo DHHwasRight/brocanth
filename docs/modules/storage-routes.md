@@ -220,8 +220,9 @@ Section `[storage_routes]`, the plugin's instance name, not the module key. Envi
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done storage-routes@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done storage-routes@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: with a named bucket store, its redirect test builds the store with its `bucket` field.
 - **Revision 2**: with `image`, the services list the variants it serves, for `image-sweep`.
 - **Revision 1**: uploads stream to the store under their own body plan (D102).
   - **By hand**: delete each `server_max_body` your code sets on `RoutesConfig`: it is deprecated and no longer read. Why: the upload streams under its own body plan; `src/main.rs` now calls `.with_body_plans(..)` on the server, which `brocanth upgrade` writes into an unedited main.
