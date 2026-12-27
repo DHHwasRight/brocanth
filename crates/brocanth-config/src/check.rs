@@ -37,8 +37,9 @@
 //! | `deploy/backup-unencrypted` | warning | `[db_embedded_backup] encryption` is `none` |
 //! | `deploy/backup-store-local` | warning | the backups' store is `storage-fs`: they may share the volume they protect |
 //! | `deploy/backup-identity-on-host` | warning | `[db_embedded_backup] identity` (or `identity_file`, `identity_env`) is set in the deployed configuration: the serving host holds the key to every backup; not on a standby (`db-embedded-replica` with `[db_embedded_replica] role = "standby"`), which decrypts each WAL file it replays |
-//! | `deploy/replica-settings` | error | `db-embedded-replica` is chosen, and `[db_embedded_replica] role` is not `primary` or `standby`, or `source` is not `store`: the start refuses it |
+//! | `deploy/replica-settings` | error | `db-embedded-replica` is chosen, and `[db_embedded_replica] role` is not `primary` or `standby`, or `source` is not `store` or `stream`: the start refuses it |
 //! | `deploy/backup-retention` | warning | `retain_days` is shorter than `base_backup_every`: retention keeps base backups by count alone, and the window is not `retain_days` |
+//! | `deploy/replica-plain` | error | `[db_embedded_replica] listen` is set without `tls_cert_file` and `tls_key_file`, or a standby streams (`source = "stream"`) without `tls_ca_file`: the start refuses streaming in clear text |
 //! | `deploy/csrf-off` | error | `[bindings]` binds `SessionCookie` and no `Csrf` hook is registered |
 //! | `deploy/hooks-not-run` | error | hooks are registered and nothing in `src/` runs them |
 //! | `deploy/hsts` | warning | no `SecurityHeaders` hook and no `Strict-Transport-Security` in `src/`, or the hook has HSTS off, or nothing tells it a request came over TLS |
@@ -1102,7 +1103,7 @@ fn replica(project: &Project, config: &Config, file: &str) -> Vec<Finding> {
     let mut out = Vec::new();
     for (key, allowed, default) in [
         ("role", &["primary", "standby"][..], "primary"),
-        ("source", &["store"][..], "store"),
+        ("source", &["store", "stream"][..], "store"),
     ] {
         let found = get(config, &format!("db_embedded_replica.{key}"));
         let value = found.and_then(Value::as_str).unwrap_or(default);
@@ -1113,7 +1114,7 @@ fn replica(project: &Project, config: &Config, file: &str) -> Vec<Finding> {
             "deploy/replica-settings",
             format!("`[db_embedded_replica] {key}` is `{value}`"),
         )
-        .note("the start refuses it: a standby replays the store, and streaming is not built")
+        .note("the start refuses it: a standby replays the store, or streams from the primary")
         .help(format!(
             "set `{key}` under `[db_embedded_replica]` in {file} to one of: {}",
             allowed.join(", ")
@@ -1122,6 +1123,57 @@ fn replica(project: &Project, config: &Config, file: &str) -> Vec<Finding> {
             finding = finding.at(place(project, v));
         }
         out.push(finding);
+    }
+    out.extend(streaming(project, config, file));
+    out
+}
+
+/// Streaming replication (`docs/embedded-postgres-operations.md` §4.2,
+/// §8.3): a replication address or a streaming standby without its TLS
+/// files. The start refuses both; the check finds them before the deploy.
+fn streaming(project: &Project, config: &Config, file: &str) -> Vec<Finding> {
+    let value = |key: &str| get(config, &format!("db_embedded_replica.{key}"));
+    let set = |key: &str| {
+        value(key)
+            .and_then(Value::as_str)
+            .is_some_and(|v| !v.trim().is_empty())
+    };
+    let mut out = Vec::new();
+    let missing: Vec<&str> = ["tls_cert_file", "tls_key_file"]
+        .into_iter()
+        .filter(|key| !set(key))
+        .collect();
+    if set("listen") && !missing.is_empty() {
+        let mut d = Finding::error(
+            "deploy/replica-plain",
+            format!(
+                "`[db_embedded_replica] listen` opens a replication address, and `{}` is not set",
+                missing.join("` and `")
+            ),
+        )
+        .note("a standby would stream every row in clear text: the start refuses it")
+        .help(format!(
+            "set `tls_cert_file` and `tls_key_file` under `[db_embedded_replica]` in {file} to the server's certificate and key (PEM), or unset `listen`"
+        ));
+        if let Some(v) = value("listen") {
+            d = d.at(place(project, v));
+        }
+        out.push(d);
+    }
+    let streams = value("source").and_then(Value::as_str) == Some("stream");
+    if streams && !set("tls_ca_file") {
+        let mut d = Finding::error(
+            "deploy/replica-plain",
+            "the standby streams (`source = \"stream\"`), and `[db_embedded_replica] tls_ca_file` is not set",
+        )
+        .note("the standby checks the primary's certificate against that CA (`sslmode=verify-full`): the start refuses without it")
+        .help(format!(
+            "set `tls_ca_file` under `[db_embedded_replica]` in {file} to the CA (PEM) that signed the primary's certificate"
+        ));
+        if let Some(v) = value("source") {
+            d = d.at(place(project, v));
+        }
+        out.push(d);
     }
     out
 }
@@ -1674,9 +1726,16 @@ base_url = "https://shop.example/"
         ))
         .is_empty());
         assert_eq!(standby(&identity), ["deploy/backup-identity-on-host"]);
+        // `stream` is a source since phase 8; without its CA it is plain.
         assert_eq!(
             standby(&format!(
                 "{keyed}[db_embedded_replica]\nsource = \"stream\"\n"
+            )),
+            ["deploy/replica-plain"]
+        );
+        assert_eq!(
+            standby(&format!(
+                "{keyed}[db_embedded_replica]\nsource = \"carrier\"\n"
             )),
             ["deploy/replica-settings"]
         );
@@ -1696,6 +1755,64 @@ base_url = "https://shop.example/"
         assert_eq!(duration_seconds("2d"), Some(172_800));
         assert_eq!(duration_seconds("1500ms"), Some(1));
         assert_eq!(duration_seconds("soon"), None);
+    }
+
+    /// Streaming replication without TLS: `deploy/replica-plain`, on the
+    /// primary's side and the standby's.
+    #[test]
+    fn the_replica_rule_refuses_streaming_in_clear_text() {
+        let src = sources(&[]);
+        let replica = |toml: &str| {
+            let config = Config::from_toml("shop", "production", toml).unwrap();
+            let p = project(&[
+                "db",
+                "db-embedded-prod",
+                "storage",
+                "db-embedded-backup",
+                "db-embedded-replica",
+            ]);
+            let found = deploy(&p, &config, &src, &|_| None, &[]);
+            found
+                .into_iter()
+                .filter(|f| f.id.starts_with("deploy/replica-"))
+                .collect::<Vec<_>>()
+        };
+        let tls = "tls_cert_file = \"/etc/app/tls.crt\"\ntls_key_file = \"/etc/app/tls.key\"\n";
+        // The store source, or an address with its files: nothing to say.
+        assert!(replica("[db_embedded_replica]\nrole = \"standby\"\n").is_empty());
+        assert!(replica(&format!(
+            "[db_embedded_replica]\nlisten = \"10.0.0.5\"\n{tls}"
+        ))
+        .is_empty());
+        let plain =
+            replica("[db_embedded_replica]\nlisten = \"10.0.0.5\"\ntls_cert_file = \"/x\"\n");
+        assert_eq!(plain.len(), 1);
+        assert_eq!(plain[0].id, "deploy/replica-plain");
+        assert!(
+            plain[0].message.contains("`tls_key_file`"),
+            "{}",
+            plain[0].message
+        );
+        let standby = replica(
+            "[db_embedded_replica]\nrole = \"standby\"\nsource = \"stream\"\nprimary = \"db1:5432\"\n",
+        );
+        assert_eq!(standby.len(), 1);
+        assert!(
+            standby[0].message.contains("tls_ca_file"),
+            "{}",
+            standby[0].message
+        );
+        // Without the module, no rule runs.
+        let config = Config::from_toml(
+            "shop",
+            "production",
+            "[db_embedded_replica]\nlisten = \"10.0.0.5\"\n",
+        )
+        .unwrap();
+        let found = deploy(&project(&["db"]), &config, &src, &|_| None, &[]);
+        assert!(!ids(&found)
+            .iter()
+            .any(|id| id.starts_with("deploy/replica-")));
     }
 
     #[test]
