@@ -460,7 +460,10 @@ fn run(
         match record.state {
             State::Upgrading if record.mode.keeps_old() => {
                 // A clone or copy upgrade cut during `pg_upgrade`: `data/` is
-                // whole. Start again.
+                // whole. Start again, with no server `pg_upgrade` left on
+                // either cluster (E86).
+                no_users(&dir)?;
+                stop_left_servers(&dir, config.timeout)?;
                 remove_dir(&dir.join(DATA_NEXT))?;
                 remove_file(&dir.join(UPGRADE_RECORD))?;
             }
@@ -653,7 +656,13 @@ pub fn resume(config: &EmbeddedConfig) -> Result<String, EmbeddedError> {
     let dir = canonical_dir(config)?;
     let setup = lock_file(&dir.join("setup.lock"))?;
     let _held = hold(&dir, setup)?;
+    // Nobody uses the server: one that runs on either cluster was left by a
+    // `pg_upgrade` a SIGKILL cut (E86).
+    let stopped = stop_left_servers(&dir, config.timeout)?;
     let Some(mut record) = read_record(&dir)? else {
+        if !stopped.is_empty() {
+            return Ok(stopped_text(&stopped));
+        }
         return Err(EmbeddedError::Config {
             message: format!("{} does not exist", dir.join(UPGRADE_RECORD).display()),
             help: "no upgrade is cut: nothing to resume".to_string(),
@@ -686,6 +695,57 @@ pub fn resume(config: &EmbeddedConfig) -> Result<String, EmbeddedError> {
         record.new_version,
         extensions.len()
     ))
+}
+
+/// Stops a server left running on `data/` or `data.next/`, by its path
+/// (`pg_ctl stop -m fast`). `pg_upgrade` starts each cluster through
+/// `pg_ctl`, which detaches the server from the command's process group: a
+/// SIGKILL of `db-upgrade` leaves it running. No other directory is
+/// touched. The caller holds `setup.lock`, and no process uses the server.
+fn stop_left_servers(dir: &Path, timeout: Duration) -> Result<Vec<PathBuf>, EmbeddedError> {
+    let Some(pg_ctl) = super::installed_pg_ctl(dir) else {
+        return Ok(Vec::new());
+    };
+    let mut stopped = Vec::new();
+    for name in ["data", DATA_NEXT] {
+        let data = dir.join(name);
+        if super::stop_cluster(&pg_ctl, &data, timeout)? {
+            eprintln!(
+                "db-upgrade: stopped the server a cut upgrade left on {}",
+                data.display()
+            );
+            stopped.push(data);
+        }
+    }
+    Ok(stopped)
+}
+
+fn stopped_text(stopped: &[PathBuf]) -> String {
+    let paths: Vec<String> = stopped.iter().map(|p| p.display().to_string()).collect();
+    format!(
+        "db-upgrade: stopped the server a cut upgrade left on {}; no upgrade is recorded",
+        paths.join(" and ")
+    )
+}
+
+/// Refuses while a process holds `users.lock`: the application runs, and
+/// its server is not one an upgrade left.
+fn no_users(dir: &Path) -> Result<(), EmbeddedError> {
+    let path = dir.join("users.lock");
+    let users = open_lock(&path)?;
+    match users.try_lock() {
+        Ok(()) => Ok(()),
+        Err(TryLockError::WouldBlock) => Err(EmbeddedError::Config {
+            message: format!("a process runs the server of {}", dir.display()),
+            help: "stop the application first: db-upgrade replaces the cluster under it"
+                .to_string(),
+        }),
+        Err(TryLockError::Error(source)) => Err(EmbeddedError::Io {
+            path: path.display().to_string(),
+            source,
+            help: "set `dir` under [db_embedded] to a directory on a local disk",
+        }),
+    }
 }
 
 /// Goes back to the old cluster after a clone or copy upgrade

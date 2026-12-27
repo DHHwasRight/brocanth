@@ -1244,3 +1244,94 @@ fn production_upgrades_a_cluster_of_the_previous_major() {
     assert!(dir.join("pre-upgrade-17.dump").is_file());
     assert_eq!(rows_on_the_new_server(&config), 100);
 }
+
+/// Starts a server on `data` with `pg_ctl`, which detaches it from this
+/// process's group, as `pg_upgrade` does: what a SIGKILL of `db-upgrade`
+/// leaves running. Its socket is in `socket`.
+fn detached_server(dir: &std::path::Path, data: &std::path::Path, socket: &std::path::Path) {
+    let _ = std::fs::remove_dir_all(socket);
+    std::fs::create_dir(socket).expect("the socket directory");
+    run(
+        std::process::Command::new(brocanth_db::embedded::binary(dir, "pg_ctl"))
+            .arg("-D")
+            .arg(data)
+            .arg("-l")
+            .arg(dir.join("left-server.log"))
+            .arg("-o")
+            .arg(format!(
+                "-c listen_addresses= -c unix_socket_directories={} -c port=5432",
+                socket.display()
+            ))
+            .args(["-w", "start"]),
+    );
+    assert!(data.join("postmaster.pid").is_file(), "the server runs");
+}
+
+/// The follow-up of phase 6: a `db-upgrade` cut by a SIGKILL while
+/// `pg_upgrade` ran can leave a server on `data/` and on `data.next/`.
+/// The next `db-upgrade` stops both, by their paths, before it deletes
+/// `data.next/`; `--resume` stops one too.
+#[test]
+fn a_cut_upgrade_leaves_no_server_running() {
+    if !can_run("a_cut_upgrade_leaves_no_server_running") {
+        return;
+    }
+    use brocanth_db::embedded::upgrade::{self, UpgradeOptions, DATA_NEXT, UPGRADE_RECORD};
+    let dir = fresh("upgrade-cut");
+    let mut config = production(&dir, Some(archive()));
+    config.superuser_password = Some("su-password".to_string());
+    EmbeddedPostgres::start(&config)
+        .expect("a cluster")
+        .stop()
+        .expect("stopped");
+    // The two clusters of a cut upgrade, each with a server left on it.
+    run(std::process::Command::new("cp")
+        .arg("-R")
+        .arg(dir.join("data"))
+        .arg(dir.join(DATA_NEXT)));
+    let sockets = [
+        std::path::PathBuf::from(format!("/tmp/brocanth-cut-a-{}", std::process::id())),
+        std::path::PathBuf::from(format!("/tmp/brocanth-cut-b-{}", std::process::id())),
+    ];
+    detached_server(&dir, &dir.join("data"), &sockets[0]);
+    detached_server(&dir, &dir.join(DATA_NEXT), &sockets[1]);
+    std::fs::write(
+        dir.join(UPGRADE_RECORD),
+        r#"{"format":1,"state":"upgrading","mode":"clone","old_version":"17.12.0",
+            "new_version":"18.7.0","old_data":"data.pg17","spool_aside":null,
+            "backup":"/nowhere/pre-upgrade-17.dump","started":"20261227_101500",
+            "renames":[],"extensions_pending":true,"stats_pending":true}"#,
+    )
+    .unwrap();
+
+    // The next db-upgrade: both servers stop, then the cut clone upgrade
+    // is cleared; this cluster is no older major, so nothing upgrades.
+    let error = upgrade::upgrade(&config, &UpgradeOptions::default())
+        .expect_err("nothing older to upgrade")
+        .to_string();
+    assert!(error.contains("no cluster older"), "{error}");
+    assert!(!dir.join("data/postmaster.pid").exists(), "data/ stopped");
+    assert!(
+        !dir.join(DATA_NEXT).exists(),
+        "data.next/ stopped and deleted"
+    );
+    assert!(!dir.join(UPGRADE_RECORD).exists());
+    assert!(dir.join("data/PG_VERSION").is_file(), "data/ stays");
+
+    // --resume stops a server left on data/ too, and says so.
+    detached_server(&dir, &dir.join("data"), &sockets[0]);
+    let text = upgrade::resume(&config).expect("the left server is stopped");
+    assert!(
+        text.contains("stopped the server a cut upgrade left"),
+        "{text}"
+    );
+    assert!(!dir.join("data/postmaster.pid").exists(), "data/ stopped");
+    // The cluster starts again after it.
+    EmbeddedPostgres::start(&config)
+        .expect("the cluster starts")
+        .stop()
+        .expect("stopped");
+    for socket in sockets {
+        let _ = std::fs::remove_dir_all(socket);
+    }
+}
