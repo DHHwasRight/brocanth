@@ -1341,15 +1341,13 @@ fn a_cut_upgrade_leaves_no_server_running() {
 // slot and its cap. The standby is a raw server on a second directory: the
 // module's standby lives in brocanth-db-backup.
 
-/// The address the primary streams on: 127.0.0.2 where the system has it
-/// (Linux), else this host's outbound address (macOS has 127.0.0.1 only).
-/// Not a loopback line of `pg_hba.conf`, so only the streaming line lets a
-/// standby in. `None`: no such address, and the test skips.
+/// The address the primary streams on: this host's outbound address (the
+/// laptop's network, a container's eth0). A client that connects to it
+/// sends from it, so no loopback line of `pg_hba.conf` matches, and only
+/// the streaming line lets a standby in. Not 127.0.0.2: Linux sends from
+/// 127.0.0.1 to it, the address `initdb`'s line allows. `None`: the host
+/// has no address but loopback, and the test skips.
 fn streaming_address() -> Option<std::net::IpAddr> {
-    let second: std::net::IpAddr = "127.0.0.2".parse().expect("an address");
-    if std::net::TcpListener::bind((second, 0)).is_ok() {
-        return Some(second);
-    }
     // A UDP connect sends nothing: it picks the interface of the route.
     let probe = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     probe.connect("192.0.2.1:9").ok()?;
