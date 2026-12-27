@@ -6948,8 +6948,41 @@ mod tests {
         0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     ];
 
+    /// Whether something answers at `[db] url`. The files index records each
+    /// stored file in Postgres, so a test that stores one says `!! SKIPPED`
+    /// and passes without a database.
+    fn database() -> bool {
+        use std::net::{TcpStream, ToSocketAddrs as _};
+        use std::str::FromStr as _;
+
+        let layers = crate::plugins::layers().unwrap_or_else(|e| panic!("{e}"));
+        let url = crate::plugins::db_settings(&layers)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .url;
+        let Ok(options) = brocanth_db::sqlx::postgres::PgConnectOptions::from_str(&url) else {
+            eprintln!("!! SKIPPED: [db] url is not a Postgres URL");
+            return false;
+        };
+        let (host, port) = (options.get_host().to_string(), options.get_port());
+        let answers = host.starts_with('/')
+            || (host.as_str(), port)
+                .to_socket_addrs()
+                .into_iter()
+                .flatten()
+                .any(|addr| {
+                    TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(1)).is_ok()
+                });
+        if !answers {
+            eprintln!("!! SKIPPED: nothing answers at {host}:{port}, the host of [db] url");
+        }
+        answers
+    }
+
     #[tokio::test]
     async fn a_thumbnail_converts_to_a_listed_format() {
+        if !database() {
+            return;
+        }
         let app = crate::app::build().expect("the application builds");
         let cx = app.core.context();
         let files: &FileStore = cx.extract();
@@ -6975,6 +7008,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_picture_of_a_preset_is_served_with_the_same_links_on_each_view() {
+        if !database() {
+            return;
+        }
         let app = crate::app::build().expect("the application builds");
         let cx = app.core.context();
         let files: &FileStore = cx.extract();
@@ -8275,7 +8311,7 @@ adapted_to = []
 
 [modules.storage]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage"]
@@ -8329,12 +8365,12 @@ adapted_to = []
 
 [modules.image]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["renderer", "enhancer"]
 files = ["src/modules/image.rs", "src/commands/image_sweep.rs", "src/plugins/image/"]
 config = ["image"]
 crates = []
-adapted_to = ["commands", "storage-fs"]
+adapted_to = ["commands", "storage-index", "storage-fs"]
 
 [modules.admin]
 version = "0.1.0"
@@ -8345,7 +8381,7 @@ config = ["admin"]
 crates = ["brocanth-admin"]
 adapted_to = ["middleware-csrf", "commands", "attachments"]
 
-# brocanth-digest: 6bcd29852659fdd1
+# brocanth-digest: 92082ce7b09acc23
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -8392,11 +8428,11 @@ generator = "0.1.0"
 "src/plugins/attachments/mod.rs" = { hash = "8150c3ec44127c3f", by = ["attachments", "image"] }
 "src/plugins/auth/mod.rs" = { hash = "634a704279d8bb1f", by = ["config", "db", "auth"] }
 "src/plugins/db/mod.rs" = { hash = "8b1a5f86c457233a", by = ["config", "db"] }
-"src/plugins/image/mod.rs" = { hash = "a08d033916b94930", by = ["config", "image"] }
+"src/plugins/image/mod.rs" = { hash = "ec693432ce0fe19d", by = ["config", "storage-index", "image"] }
 "src/plugins/storage/mod.rs" = { hash = "fbebb0e37c348076", by = ["config", "storage", "storage-index"] }
 "src/plugins/storage_index/mod.rs" = { hash = "4988a2dfe5d8c868", by = ["config", "auth", "storage-routes", "storage-index", "storage-thumbnails", "admin"] }
 "src/plugins/storage_routes/mod.rs" = { hash = "ce352c91b668e8c5", by = ["config", "storage-routes", "storage-index", "storage-thumbnails", "image"] }
 
 [pending]
 
-# brocanth-digest: d617bf857678b72d
+# brocanth-digest: 95df5749c80ab2eb

@@ -136,12 +136,25 @@ impl Db {
     /// Prefer [`Db::transact`]: it cannot forget the commit.
     ///
     /// # Errors
+    /// [`DbError::Connect`] when the pool waited `acquire_timeout` with no
+    /// connection open: the server did not answer.
     /// [`DbError::Query`] when no connection was free or `BEGIN` failed.
     pub async fn begin(&self) -> Result<Tx<'static>, DbError> {
         Ok(Tx {
-            inner: self.pool.begin().await.map_err(DbError::query)?,
+            inner: self.pool.begin().await.map_err(|e| self.acquire_error(e))?,
             assumed: Arc::default(),
         })
+    }
+
+    /// A timeout with no connection open is a server that does not answer,
+    /// not a busy pool: report it as [`Db::connect`] does, so the `help:`
+    /// line names the host and not `max_connections`.
+    fn acquire_error(&self, e: sqlx::Error) -> DbError {
+        if matches!(e, sqlx::Error::PoolTimedOut) && self.pool.size() == 0 {
+            DbError::connect(e)
+        } else {
+            DbError::query(e)
+        }
     }
 
     /// Runs `SELECT 1` on a pooled connection. For a readiness probe, and
@@ -336,5 +349,25 @@ where
             let _ = tx.rollback().await;
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Db;
+    use crate::config::DbConfig;
+    use crate::error::DbError;
+
+    /// Port 1 on the loopback: nothing listens, so every connect fails.
+    #[tokio::test]
+    async fn a_begin_with_no_server_says_no_connection_opened() {
+        let mut cfg = DbConfig::new("postgres://brocanth@127.0.0.1:1/none");
+        cfg.acquire_timeout = std::time::Duration::from_millis(300);
+        let db = Db::connect_lazy(&cfg).expect("a lazy pool");
+        let err = db.begin().await.expect_err("no server answers");
+        assert!(matches!(err, DbError::Connect { .. }), "{err}");
+        let text = err.to_string();
+        assert!(text.contains("no connection opened"), "{text}");
+        assert!(!text.contains("busy"), "{text}");
     }
 }

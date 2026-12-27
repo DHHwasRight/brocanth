@@ -87,6 +87,35 @@ fn the_index_wraps_each_store_and_each_store_has_a_tab() {
     }
 }
 
+/// With two disk stores, the project's test stores a file in each, and the
+/// index writes a row for each. Without a database it says `!! SKIPPED`.
+#[test]
+fn the_test_of_two_indexed_disk_stores_needs_the_database() {
+    let picks = [
+        "db",
+        "storage",
+        "storage-fs",
+        "storage-fs@archive",
+        "storage-index",
+    ];
+    let files =
+        brocanth_cli::testing::generate("my-files", &picks, &[]).unwrap_or_else(|e| panic!("{e}"));
+    testing::assert_formatted(&files);
+    let stores = file(&files, "src/plugins/storage/stores.rs");
+    assert!(
+        stores.contains(
+            "async fn two_stores_keep_their_bytes_apart() {\n        if !database() {\n            return;\n        }\n"
+        ),
+        "{stores}"
+    );
+    assert!(stores.contains("    fn database() -> bool {\n"), "{stores}");
+    if testing::building() {
+        let files = brocanth_cli::testing::generate_for_build("my-files", &picks, &[])
+            .unwrap_or_else(|e| panic!("{e}"));
+        testing::build(&files).unwrap_or_else(|e| panic!("{e}"));
+    }
+}
+
 /// Without `policy`, the tab grant is the whole rule: no `FilePolicy`, no
 /// scope, and the index writes as the login role. Without `auth`, the
 /// guard names no uploader.

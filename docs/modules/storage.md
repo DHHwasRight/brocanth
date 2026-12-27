@@ -173,8 +173,9 @@ What the project gets:
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done storage@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done storage@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: with named stores and `storage-index`, the test of two disk stores prints `!! SKIPPED` without a database.
 - **Revision 2**: with named stores, `NamedStore` has a `bucket` field, and `stores::bucket` opens one from the settings.
 <!-- end generated: upgrading -->
 

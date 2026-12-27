@@ -6601,7 +6601,7 @@ adapted_to = []
 
 [modules.storage]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage"]
@@ -6644,7 +6644,7 @@ config = ["attachments"]
 crates = ["brocanth-attachments", "brocanth-input", "brocanth-test"]
 adapted_to = []
 
-# brocanth-digest: 74ba3b23a87468fa
+# brocanth-digest: 0c081cb39246bba1
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

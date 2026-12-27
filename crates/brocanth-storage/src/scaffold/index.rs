@@ -403,6 +403,69 @@ impl<G: UploadGuard> UploadGuard for Signed<G> {
 }
 "#;
 
+/// Each test of `tests` in `text` that is there skips without a database.
+///
+/// The index wraps each store, so a test that stores a file writes a row in
+/// `brocanth_files` too. With nothing at `[db] url`, that write waits out
+/// `acquire_timeout` and fails. Such a test prints `!! SKIPPED` and passes,
+/// as the other generated tests that need the database do.
+pub(super) fn tests_need_database(mut text: String, tests: &[&str]) -> String {
+    let present: Vec<&str> = tests
+        .iter()
+        .copied()
+        .filter(|name| text.contains(&format!("    async fn {name}() {{\n")))
+        .collect();
+    let Some(first) = present.first() else {
+        return text;
+    };
+    before(
+        &mut text,
+        &format!("    #[tokio::test]\n    async fn {first}() {{\n"),
+        TEST_DATABASE,
+    );
+    for name in present {
+        after(
+            &mut text,
+            &format!("    async fn {name}() {{\n"),
+            "        if !database() {\n            return;\n        }\n",
+        );
+    }
+    text
+}
+
+/// The probe of [`tests_need_database`].
+const TEST_DATABASE: &str = r#"    /// Whether something answers at `[db] url`. The files index records each
+    /// stored file in Postgres, so a test that stores one says `!! SKIPPED`
+    /// and passes without a database.
+    fn database() -> bool {
+        use std::net::{TcpStream, ToSocketAddrs as _};
+        use std::str::FromStr as _;
+
+        let layers = crate::plugins::layers().unwrap_or_else(|e| panic!("{e}"));
+        let url = crate::plugins::db_settings(&layers)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .url;
+        let Ok(options) = brocanth_db::sqlx::postgres::PgConnectOptions::from_str(&url) else {
+            eprintln!("!! SKIPPED: [db] url is not a Postgres URL");
+            return false;
+        };
+        let (host, port) = (options.get_host().to_string(), options.get_port());
+        let answers = host.starts_with('/')
+            || (host.as_str(), port)
+                .to_socket_addrs()
+                .into_iter()
+                .flatten()
+                .any(|addr| {
+                    TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(1)).is_ok()
+                });
+        if !answers {
+            eprintln!("!! SKIPPED: nothing answers at {host}:{port}, the host of [db] url");
+        }
+        answers
+    }
+
+"#;
+
 fn before(text: &mut String, anchor: &str, add: &str) {
     let at = text
         .find(anchor)

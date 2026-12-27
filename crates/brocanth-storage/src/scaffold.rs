@@ -116,11 +116,16 @@ impl Module for FileStorage {
         )
         // 2: with named stores, `NamedStore::bucket` and `stores::bucket`,
         // the bucket under a store (`docs/embedded-postgres-operations.md`
-        // E7).
-        .revision(2)
+        // E7). 3: with `storage-index`, the test of two disk stores skips
+        // without a database.
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "with named stores, `NamedStore` has a `bucket` field, and `stores::bucket` opens one from the settings",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "with named stores and `storage-index`, the test of two disk stores prints `!! SKIPPED` without a database",
         ))
         .category(Category::Enhancer)
         .category(Category::Middleware)
@@ -162,6 +167,7 @@ impl Module for FileStorage {
             let mut file = named::stores_rs(project, backend, &stores);
             if indexed {
                 file = index::stores_file(file, &stores);
+                file = index::tests_need_database(file, &["two_stores_keep_their_bytes_apart"]);
             }
             s.file("src/plugins/storage/stores.rs", file);
         }
@@ -1442,11 +1448,16 @@ impl Module for Image {
             "named presets, a <picture> helper with stable links, render limits, thumbnails converted on request (&fmt=webp), a pixel cap",
         )
         // 2: `image-sweep`, and the AGENTS line about it
-        // (`docs/image-variants.md` phase 5).
-        .revision(2)
+        // (`docs/image-variants.md` phase 5). 3: with `storage-index`, the
+        // tests that store a PNG skip without a database.
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "the `image-sweep` command (with `commands`) and its line in AGENTS.md",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "with `storage-index`, the tests that store a PNG print `!! SKIPPED` without a database",
         ))
         .category(Category::Renderer)
         // With `commands`, `image-sweep` (`src/commands/mod.rs`).
@@ -1475,6 +1486,10 @@ impl Module for Image {
             "commands",
             "`cargo run -- image-sweep`: report the variants no route serves, `--apply` to drop them",
         )
+        .adapts_to(
+            "storage-index",
+            "the tests that store a PNG print `!! SKIPPED` without a database: the index records the file in Postgres",
+        )
         .asked_in("data", "Images: presets, a <picture> helper, thumbnails in WebP or JPEG")
         .absent(
             "image",
@@ -1498,28 +1513,30 @@ impl Module for Image {
         };
         let pick = |on: &'static str, off: &'static str| if avif { on } else { off };
         let stores = named::stores(project, None);
-        s.file(
-            "src/plugins/image/mod.rs",
-            named::image_rs(
-                IMAGE_RS
-                    .replace("@PATH@", &module_ref("storage-routes", "path"))
-                    .replace("@CONVERT@", convert)
-                    .replace("@DERIVE@", &derive)
-                    .replace("@NOTE@", &note)
-                    .replace("@PRESET_DERIVE@", preset_derive)
-                    .replace("@AVIF_WORD@", pick(", avif", ""))
-                    .replace("@AVIF_FIELD@", pick(IMAGE_AVIF_FIELD, ""))
-                    .replace("@AVIF_DEFAULT@", pick("            avif_speed: 8,\n", ""))
-                    .replace("@AVIF_CHECK@", pick(IMAGE_AVIF_CHECK, ""))
-                    .replace(
-                        "@AVIF_LIMIT@",
-                        pick("            avif_speed: self.settings.avif_speed,\n", ""),
-                    )
-                    .replace("@CARD_FORMATS@", pick("\"avif\", \"jpeg\"", "\"jpeg\""))
-                    .replace("@HERO_FORMATS@", pick("\"avif\", \"jpeg\"", "\"jpeg\"")),
-                &stores,
-            ),
+        let mut file = named::image_rs(
+            IMAGE_RS
+                .replace("@PATH@", &module_ref("storage-routes", "path"))
+                .replace("@CONVERT@", convert)
+                .replace("@DERIVE@", &derive)
+                .replace("@NOTE@", &note)
+                .replace("@PRESET_DERIVE@", preset_derive)
+                .replace("@AVIF_WORD@", pick(", avif", ""))
+                .replace("@AVIF_FIELD@", pick(IMAGE_AVIF_FIELD, ""))
+                .replace("@AVIF_DEFAULT@", pick("            avif_speed: 8,\n", ""))
+                .replace("@AVIF_CHECK@", pick(IMAGE_AVIF_CHECK, ""))
+                .replace(
+                    "@AVIF_LIMIT@",
+                    pick("            avif_speed: self.settings.avif_speed,\n", ""),
+                )
+                .replace("@CARD_FORMATS@", pick("\"avif\", \"jpeg\"", "\"jpeg\""))
+                .replace("@HERO_FORMATS@", pick("\"avif\", \"jpeg\"", "\"jpeg\"")),
+            &stores,
         );
+        // With the files index, a stored file writes a row in Postgres too.
+        if project.has("storage-index") {
+            file = index::tests_need_database(file, IMAGE_STORING_TESTS);
+        }
+        s.file("src/plugins/image/mod.rs", file);
         s.at(Slot::PluginsMod).line("pub mod image;");
         configurable(s, project, "image", "Images", image_settings(avif));
         // With a file layer only: the presets have no flag, so without a
@@ -1818,6 +1835,13 @@ pub mod components {
     rsx::load_dir!(\"src/components\");
 }
 ";
+
+/// The tests of [`IMAGE_CONVERT_TEST`] that store a file: with
+/// `storage-index`, each skips without a database.
+const IMAGE_STORING_TESTS: &[&str] = &[
+    "a_thumbnail_converts_to_a_listed_format",
+    "a_picture_of_a_preset_is_served_with_the_same_links_on_each_view",
+];
 
 /// The test that stores a PNG and asks for it in WebP. Left out when the
 /// store is not the disk: a generated project's tests have no service.

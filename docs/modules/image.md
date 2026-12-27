@@ -28,7 +28,7 @@ An option is set at build time in `src/modules/image.rs`. A setting is read at r
 | Provides | none |
 | Requires | none |
 | Uses | `ObjectStore` (an object store): the test that stores a PNG runs on `storage-fs` only: Postgres, S3 and GCS are services the tests do not have |
-| Adapts to | [`rsx`](rsx.md): `src/components/picture.rsx` renders a `<picture>` of a preset; [`image-avif`](image-avif.md): `avif_speed` under [image], and `avif` first in the sample presets; [`commands`](commands.md): `cargo run -- image-sweep`: report the variants no route serves, `--apply` to drop them |
+| Adapts to | [`rsx`](rsx.md): `src/components/picture.rsx` renders a `<picture>` of a preset; [`image-avif`](image-avif.md): `avif_speed` under [image], and `avif` first in the sample presets; [`commands`](commands.md): `cargo run -- image-sweep`: report the variants no route serves, `--apply` to drop them; [`storage-index`](storage-index.md): the tests that store a PNG print `!! SKIPPED` without a database: the index records the file in Postgres |
 | Contributes | `AgentsSection` `image`: how a page shows an image in a preset, a size and a format |
 | Collects | none |
 | Exports | none |
@@ -82,8 +82,9 @@ decodes. This module adds these things on top:
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done image@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done image@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: with `storage-index`, the tests that store a PNG print `!! SKIPPED` without a database.
 - **Revision 2**: the `image-sweep` command (with `commands`) and its line in AGENTS.md.
 <!-- end generated: upgrading -->
 
