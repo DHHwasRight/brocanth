@@ -1,8 +1,8 @@
 # Embedded Postgres operations: PITR, replicas, major upgrades
 
 **Status:** accepted (2026-12-07): the owner took every recommendation in
-§12, including ADR 18. Phases 0 to 6 are built (§1.4, §3.9, §3.10,
-§3.11, §3.12, §3.13, §5.9). It
+§12, including ADR 18. Phases 0 to 7 are built (§1.4, §3.9, §3.10,
+§3.11, §3.12, §3.13, §4.5, §5.9). It
 answers the three items deferred in
 [`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
 point-in-time recovery, replication and `pg_upgrade` in place.
@@ -99,6 +99,15 @@ stores) and §13 (streaming).
 | E75 | `<dir>/upgrade.json`, the record, holds the state (`upgrading`, `swapping`, `upgraded`, `rolling-back`), the mode, the old version, the old directory, the dump, and the renames as an ordered list. The next rename is a pure function of which sources and targets exist. A start refuses every state but `upgraded`; `db-upgrade --resume` finishes a cut swap; `--rollback` again finishes a cut rollback; a clone or copy upgrade cut during `pg_upgrade` starts again at the next `db-upgrade`. (Phase 6.) | One record answers the start check, the rollback (it needs the mode and the old directory) and `--forget-old`. One state machine covers the swap, the spool and the rollback. |
 | E76 | The nightly test gets the previous archive from `fetch_previous_archive`, which checks it against `PREVIOUS_ARCHIVE_SHA256` before it caches or returns it. No `curl` and `sha256sum -c` in the job. (Phase 6; amends §8.6.) | The same check as the current archive's, in one place, run by the code under test. A wrong hash fails the step (`an_archive_that_does_not_match_its_pin_is_refused` covers both tables). |
 | E77 | Without `--mode`, `pg_upgrade --check --clone` decides: a "could not clone" failure falls back to copy, which needs 1.1 times `data/` free (`statvfs`). (Phase 6.) | It is `pg_upgrade`'s own clone test, on the two directories it will use: no code per platform and file system. |
+| E78 | The disk says what a cluster is: `data/standby.signal` makes a standby, and every start on it is a standby start (`restore_command` from `<dir>/restore-wal/`, no writes). `role = "standby"` decides only what an empty `dir` becomes. (Phase 7.) | Postgres removes the signal at the promotion, so the disk is right after a `db-promote` that the config does not know of. `brocanth-db` reads the file and needs no new setting: `db-embedded-prod` keeps its revision and its plugin file. |
+| E79 | A standby writes nothing at start. Its superuser and application role have the primary's passwords: each is given as a secret, or is the primary's generated file copied into `dir`. The start checks each by a connection and sets none; without them the clone and the start refuse. (Phase 7; amends §3.6, where only the identity was the standby's.) | A standby is a copy of the primary's cluster, roles included, and a read-only server cannot change a password. Single-user mode would write WAL the primary never wrote, and the replay would break on it. |
+| E80 | The clone runs in `register!` (`clone_on_first_start`), before `db_embedded` starts the server, and downloads every WAL file to the end of the stored run, as `db-recover --latest` plans it. (Phase 7.) | `db_embedded` starts the server in its own `configure`, and needs `data/` before it. `pg_ctl start -w` returns only when a hot standby accepts connections, which is after the base backup's stop LSN: its WAL must be on the disk first. |
+| E81 | The prefetch lists `wal/` every 5 s and downloads each history file and each segment from the server's oldest needed file (`Latest checkpoint's REDO WAL file`, `pg_controldata`) up to 256 segments past it; each file is written beside its name and renamed. The prefetch, not `archive_cleanup_command`, deletes the segments before that file. (Phase 7.) | A restart replays from the last restartpoint's REDO file: a file deleted before it would stop the start. 256 segments (4 GiB) bound the disk of a standby far behind. `cp` never copies half a file. `pg_archivecleanup` in `archive_cleanup_command` needs the binary's absolute path quoted for a shell, which a relative `restore_command` avoids. |
+| E82 | On a standby, `Backups::start` starts neither the archiver nor the scheduler: a thread looks each second for the promotion, then reads the new timeline and starts both. The generated backup plugin does not change. (Phase 7.) | A standby archives nothing and its timeline is the primary's until the promotion. The base backup E40 asks for at a new timeline follows at once. One library change, and no revision of `db-embedded-backup`. |
+| E83 | The standby's readiness check answers `standby` from the replica plugin's `start` on; the start's own readiness gate, which runs before `start`, passes it. (Phase 7.) | `serve` runs every check once before it binds, and refuses to start on a failure (E53). A standby that fails the gate would never serve its probes. |
+| E84 | `db-promote` runs beside the standby's serving process and connects to its server as the superuser. It watches the store for `archive_timeout` and 10 s: a new WAL file refuses the promotion (the old primary still archives) unless `--force` is typed. It downloads the rest of the store, waits until the replay reached the newest segment and stays there a second, then calls `pg_promote(true, 60)`. (Phase 7; in place of §4.3's "the primary still answers on its replication address", which v2 has.) | A store-fed standby knows no address of the primary; the store is what both see. `archive_timeout` bounds how long a live primary stays quiet. The catch-up means a promotion loses no write the store holds. |
+| E85 | The fence stops the database too: `pg_ctl stop -D <dir>/data -m fast`, by its path, after the archiver, the scheduler and the readiness flag. (Phase 7; amends E54.) | Phase 7 makes a second primary likely. A stopped server takes no write that the new primary's chain will never hold; the failed `/readyz` alone leaves a client that bypasses the load balancer writing. |
+| E86 | `db-upgrade` stops a server left on `<dir>/data` or `<dir>/data.next` (`pg_ctl stop -m fast`, by those two paths only) before it clears a clone or copy upgrade cut during `pg_upgrade`, and `db-upgrade --resume` does it first. (Phase 6 follow-up.) | `pg_upgrade` starts each cluster through `pg_ctl`, which detaches the server from the command's process group: a SIGKILL of `db-upgrade` leaves it running, and the next run would delete `data.next/` under a live server. A path names that cluster and no other process. |
 
 ## 1. What exists today
 
@@ -639,8 +648,9 @@ What works now: `brocanth add db-embedded-backup` in a project with
   `deploy/backup-identity-on-host`'s standby exception (no replica module
   yet), and the three of E57.
 - **Not yet:** the metrics and the backoffice tab (phase 5); the
-  database stop of the fence (phase 7); a pgBackRest or WAL-G switch
-  inside the module (§9 keeps it as `server_settings` without the module).
+  database stop of the fence (built in phase 7, E85); a pgBackRest or
+  WAL-G switch inside the module (§9 keeps it as `server_settings` without
+  the module).
 
 Tests. Each pull request: the module's shapes
 (`crates/brocanth-db-backup/tests/scaffold.rs`: a disk store with a config
@@ -804,6 +814,9 @@ faster for a large cluster, but needs data checksums or `wal_log_hints`
 (Postgres 18's `initdb` turns checksums on by default, and
 `postgresql_embedded` keeps them: §1.4). It is a later item.
 
+Built (phase 7, E84): the refusal is a watch of the store for
+`archive_timeout` and 10 s, not an address; `--force` skips it.
+
 ### 4.4 Why no automatic failover
 
 A standby that promotes itself when it cannot see the primary promotes
@@ -813,6 +826,94 @@ consensus library) and a fence that does not depend on the network that
 failed. A one-binary deploy has none of that. A managed Postgres has it.
 E23 is a cheap guard for the common case (a promoted standby and an old
 primary that comes back), not a quorum.
+
+### 4.5 Built: phase 7, the archive-fed standby (2026-12-27)
+
+What works now: `brocanth add db-embedded-replica` in a project with
+`db-embedded-backup`, a standby started with `role = "standby"` on an
+empty `dir`, and `db-promote`.
+
+- **The server** (`brocanth-db`, `embedded::standby`): `cluster_role`
+  reads the disk (E78): no cluster, a standby (`standby.signal`), or a
+  primary. A start on a standby adds `restore_command = cp
+  "../restore-wal/%f" "%p"` and `recovery_target_timeline = latest`,
+  refuses without the primary's passwords (`check_standby_passwords`), and
+  checks them by a connection, writing nothing (E79). `running_client`
+  gives the superuser client of a server another process runs.
+  `stop_cluster` stops the server of one data directory by its path
+  (`pg_ctl stop -m fast`, in a process group of its own); `RESTORE_WAL`
+  moves here from `brocanth-db-backup`, which re-exports it.
+- **The clone** (`clone_standby`, `brocanth-db-backup`): on an empty
+  `dir` only, under `setup.lock` and `users.lock`: the newest base backup
+  unpacked and checked with `pg_verifybackup`, the WAL to the end of the
+  stored run, `standby.signal`, then one rename of `data.restore/` to
+  `data/` (E80). A failure deletes what it made; the next start clones
+  again.
+- **The prefetch** (`Standby`, `prefetch_plan`, `below_floor`): E81, on a
+  thread of its own. `StandbyStatus` gives the state (following,
+  promoted, stopped), the files fetched, the newest stored segment, the
+  floor and the last error. It ends when the server is promoted, and
+  calls `on_promote`.
+- **`db-promote`** (`promote`, `promote_step`): E84. `promote_step` is a
+  pure function of what the command sees (the disk's role, the server,
+  the files still missing, the replayed segment and the newest stored
+  one, the watch, `--force`, the time), so each state has one next step:
+  refuse, fetch, wait, promote, or done. `Promoted::render` prints the old
+  and the new timeline, the LSN and what the operator does next.
+- **The backups** (`Backups`): on a standby both tasks wait for the
+  promotion (E82). Its `BackupsMonitor` says so: the `BackupsHandle` the
+  plugin puts on each request answers the tab with why the backups are
+  off and what `db-promote` changes, a base backup asked for is refused
+  with that reason, and the metrics keep no value until the promotion (a
+  backup age of a chain the standby does not write would raise the alert
+  of §8.5). The fence stops the database (E85).
+- **The module** (`db-embedded-replica`, revision 1, part of `db`, needs
+  `db-embedded-backup`): `[db_embedded_replica]` with `role` and `source`
+  (`stream` is refused until phase 8), the `clone_on_first_start` line in
+  `register!`, a plugin that runs the prefetch on a standby and answers
+  `standby` on `/readyz` from its `start` on (E83), and the command
+  `db-promote` (`--force`, `--identity-file`). Off in `development` and
+  `test`, as the backups are (E51). The AGENTS section and
+  [`docs/modules/db-embedded-replica.md`](modules/db-embedded-replica.md)
+  give the passwords, the failover steps and the fence.
+- **`check --deploy`**: `deploy/backup-identity-on-host` skips a
+  standby; `deploy/replica-settings` (error) reports a `role` or a
+  `source` the start refuses.
+- **`db-upgrade`** (E86): a server a SIGKILL left on `data/` or
+  `data.next/` is stopped before the next run clears the cut upgrade, and
+  by `--resume`.
+- **Not yet**: streaming (phase 8); `pg_rewind` to rejoin (phase 9); the
+  `replicas` call of the tab (phase 8); a standby's own plugins that
+  write (a job worker fails on its read-only database: the AGENTS text
+  says to keep a standby's configuration to `serve`).
+
+Tests. Each pull request: the disk's role, the standby settings, the
+password rule and a stop with no server (`brocanth-db` unit tests); the
+prefetch plan (the floor, history files, `.partial` and labels never
+fetched, the 4 GiB bound), the deletion below the floor, the local
+listing, each step of `promote_step` and each refusal's `help:` line
+(`brocanth-db-backup` unit tests); the module's shape against its golden,
+the manifest rules, and the `check --deploy` rules. `mise run generated --
+brocanth-db-backup` builds the shape and runs its tests (the role and
+source refusals). The `embedded-postgres` group, the nightly test of §10
+(`a_standby_follows_the_store_is_promoted_and_the_old_primary_is_fenced`):
+a production primary with given passwords archives to a disk store with
+`age` and takes its first base backup; a clone without the passwords is
+refused; the clone makes a standby once; the standby starts read-only
+with the primary's rows, refuses a write, and opens the application's
+pool; its backups wait; the primary writes, and the prefetch brings the
+rows to the standby; `db-promote` refuses the primary, then promotes the
+standby with `--force` (timeline 2); the prefetch ends, the promoted
+server takes a write and archives `00000002.history`; the old primary's
+fence trips, sets the readiness flag, stops its scheduler and stops its
+database. `brocanth-db`'s group: `a_cut_upgrade_leaves_no_server_running`
+starts servers on `data/` and `data.next/` with `pg_ctl`, as `pg_upgrade`
+does, and the next `db-upgrade` and `--resume` stop them.
+
+Measured on a laptop (2026-12-27): the whole standby test takes 26 s,
+the base backup and the clone included; the standby replays a forced
+segment within one prefetch pass and the 5 s Postgres waits between two
+asks for a missing file. The cut-upgrade test takes 11 s.
 
 ## 5. Major and minor upgrades
 
@@ -958,11 +1059,10 @@ What works now: `db-upgrade` in a project with `db-embedded-prod` and
   the steps and the `ADD --checksum` line for an image that needs the
   previous archive.
 - **Not yet**: a base backup of the old cluster in step 5 (E72); a
-  `pg_upgrade` cut by a SIGKILL of the command can leave the servers it
-  started through `pg_ctl` (which calls `setsid`, so they leave its group)
-  running: stop them with `pg_ctl stop -D <dir>/data` or `-D
-  <dir>/data.next`; a standby (phase 7) is rebuilt by hand after an
-  upgrade (§5.6).
+  standby (phase 7) is rebuilt by hand after an upgrade (§5.6). Built in
+  phase 7 (E86): the servers a SIGKILL of `pg_upgrade` left running
+  (`pg_ctl` calls `setsid`, so they leave the command's group) are stopped
+  by the next `db-upgrade` and by `--resume`.
 
 Tests. Each pull request: the modes and the trigger, the `pg_upgrade`
 arguments, the clone fallback and the free space rule, the
@@ -1117,11 +1217,12 @@ flags only, as `superuser_password` has (production §8).
 |---|---|---|
 | `deploy/backup-unencrypted` | warning | `encryption = "none"` |
 | `deploy/backup-store-local` | warning | the `backups` binding is `storage-fs`: the backups may share the volume they protect |
-| `deploy/backup-identity-on-host` | warning | an `identity` is set in a production config without `role = "standby"` |
+| `deploy/backup-identity-on-host` | warning | an `identity` is set in a production config without `role = "standby"` (the standby exception built in phase 7) |
 | `deploy/backup-no-store` | error | `store` names no named store, or one on `storage-db` (E57) |
 | `deploy/backup-recipients` | error | `encryption = "age"` with no recipient: the start refuses it (E57) |
 | `deploy/backup-retention` | warning | `retain_days` is shorter than `base_backup_every` (E57) |
-| `deploy/replica-plain` | error | `listen` set without `tls_cert_file` and `tls_key_file` |
+| `deploy/replica-plain` | error | `listen` set without `tls_cert_file` and `tls_key_file` (phase 8) |
+| `deploy/replica-settings` | error | `role` is not `primary` or `standby`, or `source` is not `store` (built in phase 7) |
 
 ### 8.4 Backoffice: the `backups` tab
 
@@ -1228,7 +1329,7 @@ today. The AGENTS section says so.
 | 4 (**built** 2026-12-27, §3.12) | Modules: `db-embedded-backup` manifest, settings, secrets, plugin file, commands, `NamedStore::bucket`, `check --deploy` rules, AGENTS text, `docs/modules/db-embedded-backup.md`, goldens | `mise run scaffold`, goldens, `docs_check`, the generated shape builds and its tests pass | 10-14 |
 | 5 (**built** 2026-12-27, §3.13) | Backoffice `backups` tab and metrics | panel tests over `Loopback`; the tab in the standalone run (`mise run standalone`) | 8-10 |
 | 6 (**built** 2026-12-27, §5.9) | Major upgrade: `PREVIOUS_*` pins, `verify` over a table, `db-upgrade` (check, backup, modes, swap, rollback, forget), `upgrade = "on-start"`, extensions, stats pass; minor cleanup (E30) | nightly: the upgrade test from the previous major with the pinned download; a wrong hash fails the step | 18-24 |
-| 7 | Archive-fed standby: clone from the store, prefetch, `standby.signal`, `/readyz` reason, `db-promote`, the fence end to end; `db-embedded-replica` module (store source) | nightly: standby catch-up, promote, old primary fenced | 12-16 |
+| 7 (**built** 2026-12-27, §4.5) | Archive-fed standby: clone from the store, prefetch, `standby.signal`, `/readyz` reason, `db-promote`, the fence end to end; `db-embedded-replica` module (store source) | nightly: standby catch-up, promote, old primary fenced | 12-16 |
 | 8 | Streaming: the extra listen address, the hba lines, TLS, the role and its secret, the slot and its caps, the passfile, the store fallback; `replicas` in the tab | nightly: TLS standby, slot invalidation and fallback; `deploy/replica-plain` | 16-22 |
 | 9 | Later, not in this total: incremental base backups (`pg_combinebackup`), `pg_rewind` rejoin, a standby that takes the base backups, read routing (its own design) | | — |
 | 10 | Docs: ADR 18 in `PLAN.md` (amends §12), production §6 marked answered, `docs/modules/db-embedded-prod.md`, this doc to "accepted" with "Built" notes | `docs_check` | 3-4 |
