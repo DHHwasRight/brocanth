@@ -14,10 +14,13 @@
 //! already, so a nested `begin` in it is a savepoint, and a failure leaves
 //! nothing behind.
 //!
-//! The transaction also drops the session limits an application pool can
-//! set: it is read-write whatever `default_transaction_read_only` says, and
-//! has no `statement_timeout`. It sets `lock_timeout`, so a migration that
-//! waits on a busy table fails and does not queue every query behind it.
+//! The transaction also drops the session limits an application pool, a
+//! role or a database can set: it is read-write whatever
+//! `default_transaction_read_only` says, and it turns off
+//! `statement_timeout` and `lock_timeout` before it waits for the lock, so
+//! a run waits for another run as long as that run takes. After the lock,
+//! it sets its own `lock_timeout`, so a migration that waits on a busy
+//! table fails and does not queue every query behind it.
 
 use std::time::Duration;
 
@@ -63,8 +66,11 @@ pub async fn locked<T>(
     let txn = conn.begin().await?;
     // First statement of the transaction: the only place it can change.
     txn.execute_unprepared("SET TRANSACTION READ WRITE").await?;
-    // Before the lock: the wait for another run is no statement to cancel.
-    txn.execute_unprepared("SET LOCAL statement_timeout = 0")
+    // Before the lock: the wait for another run is no statement to cancel,
+    // and no lock wait to end, whatever the pool, the role or the database
+    // sets. `SET LOCAL` ends with the transaction: the connection goes back
+    // to the pool with its own settings.
+    txn.execute_unprepared("SET LOCAL statement_timeout = 0; SET LOCAL lock_timeout = 0")
         .await?;
     txn.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Postgres,
