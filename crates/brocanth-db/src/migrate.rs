@@ -22,8 +22,10 @@
 //! at the end, so the advisory lock and the session settings below end
 //! with it. The run turns off `statement_timeout` and
 //! `default_transaction_read_only`, which an application pool can set, and
-//! sets `lock_timeout` ([`DEFAULT_LOCK_TIMEOUT`]): a migration that waits
-//! on a busy table fails, and does not queue every query behind it.
+//! `lock_timeout`, before it waits for the advisory lock: a run waits for
+//! another run as long as that run takes. After the lock, it sets
+//! `lock_timeout` ([`DEFAULT_LOCK_TIMEOUT`]): a migration that waits on a
+//! busy table fails, and does not queue every query behind it.
 //!
 //! Why not SeaORM's migrator: it needs Rust migrations compiled into the
 //! binary, and that is the `model` module's path (`docs/migrations.md`).
@@ -457,7 +459,9 @@ impl<'a> Migrator<'a> {
     /// and the `SET`s end with its session, also when `f` fails or the
     /// caller drops the future. A pooled connection keeps both for its next
     /// user. The lock comes before `CREATE TABLE`: two concurrent
-    /// `CREATE TABLE IF NOT EXISTS` can both fail in the catalogue.
+    /// `CREATE TABLE IF NOT EXISTS` can both fail in the catalogue. The
+    /// limits go off before the lock: the wait for another run is no
+    /// statement to cancel.
     async fn session<T>(
         &self,
         f: impl AsyncFnOnce(&mut PgConnection) -> Result<T, MigrateError>,
@@ -470,6 +474,7 @@ impl<'a> Migrator<'a> {
             .map_err(DbError::connect)?
             .detach();
         let result = async {
+            unlimit(&mut conn).await?;
             lock(&mut conn).await?;
             self.prepare(&mut conn).await?;
             f(&mut conn).await
@@ -479,32 +484,41 @@ impl<'a> Migrator<'a> {
         result
     }
 
-    /// The session settings of a run, and the table that records it.
+    /// The `lock_timeout` of the migrations, and the table that records
+    /// them. Runs under the advisory lock.
     async fn prepare(&self, conn: &mut PgConnection) -> Result<(), MigrateError> {
         let lock_timeout = self
             .lock_timeout
             .map_or(0, |t| t.as_millis().clamp(1, i32::MAX as u128));
-        // Two round trips: statements sent together run in one implicit
-        // transaction, which starts read-only before the `SET` can change
-        // the default.
-        let session = format!(
-            "SET statement_timeout = 0; \
-             SET default_transaction_read_only = off; \
-             SET lock_timeout = {lock_timeout}"
-        );
-        let create = format!(
-            "CREATE TABLE IF NOT EXISTS {TABLE} (\
+        let sql = format!(
+            "SET lock_timeout = {lock_timeout}; \
+             CREATE TABLE IF NOT EXISTS {TABLE} (\
              name text PRIMARY KEY, \
              applied_at timestamptz NOT NULL DEFAULT now())"
         );
-        for sql in [session, create] {
-            sqlx::raw_sql(AssertSqlSafe(sql))
-                .execute(&mut *conn)
-                .await
-                .map_err(DbError::query)?;
-        }
+        sqlx::raw_sql(AssertSqlSafe(sql))
+            .execute(&mut *conn)
+            .await
+            .map_err(DbError::query)?;
         Ok(())
     }
+}
+
+/// Turns off the limits an application pool, a role or a database can set
+/// on the session: `statement_timeout`, `lock_timeout` and
+/// `default_transaction_read_only`. One round trip of its own: statements
+/// sent together run in one implicit transaction, which starts read-only
+/// before the `SET` can change the default.
+async fn unlimit(conn: &mut PgConnection) -> Result<(), MigrateError> {
+    sqlx::raw_sql(
+        "SET statement_timeout = 0; \
+         SET lock_timeout = 0; \
+         SET default_transaction_read_only = off",
+    )
+    .execute(&mut *conn)
+    .await
+    .map_err(DbError::query)?;
+    Ok(())
 }
 
 /// The applied names, in the order they were applied.

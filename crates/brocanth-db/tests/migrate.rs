@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use brocanth_db::migrate::{read_dir, MigrateError, Migrator, State};
 use brocanth_db::{Db, DbConfig};
@@ -241,7 +242,7 @@ async fn a_run_ignores_the_pool_limits_and_leaves_no_lock_behind() {
     cfg.max_connections = 1;
     cfg.search_path = vec![sb.schema.clone()];
     cfg.read_only = true;
-    cfg.statement_timeout = Some(std::time::Duration::from_secs(1));
+    cfg.statement_timeout = Some(Duration::from_secs(1));
     let db = Db::connect(&cfg).await.expect("connect");
     let files = read_dir(&sb.dir).unwrap();
     assert_eq!(
@@ -258,6 +259,85 @@ async fn a_run_ignores_the_pool_limits_and_leaves_no_lock_behind() {
     .unwrap();
     assert_eq!(held, 0);
     assert_eq!(Migrator::new(&db, files).down(1).await.unwrap().len(), 1);
+    db.close().await;
+    sb.drop().await;
+}
+
+/// The key `migrate` locks: "brocanth" in ASCII.
+const MIGRATE_LOCK: i64 = 0x6272_6f63_616e_7468;
+
+#[tokio::test]
+async fn a_run_waits_for_another_run_past_the_pool_and_lock_timeouts() {
+    let Some(url) = url() else {
+        skipped();
+        return;
+    };
+    let Some(sb) = Sandbox::new().await else {
+        return;
+    };
+    sb.write("20261105_100000_add_posts", POSTS);
+    // A pool with a short statement_timeout, and a migrator with a shorter
+    // lock_timeout: neither may end the wait for another run.
+    let name = format!("{}_waiter", sb.schema);
+    let mut cfg = DbConfig::new(&url);
+    cfg.max_connections = 1;
+    cfg.search_path = vec![sb.schema.clone()];
+    cfg.statement_timeout = Some(Duration::from_millis(200));
+    cfg.application_name = Some(name.clone());
+    let db = Db::connect(&cfg).await.expect("connect");
+    let files = read_dir(&sb.dir).unwrap();
+    let migrator = Migrator::new(&db, files).lock_timeout(Some(Duration::from_millis(100)));
+
+    // Another run: a session that holds the lock.
+    let mut holder = sb.admin.pool().acquire().await.unwrap().detach();
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(MIGRATE_LOCK)
+        .execute(&mut holder)
+        .await
+        .unwrap();
+    let done = std::cell::Cell::new(false);
+    let run = async {
+        let result = migrator.up().await;
+        done.set(true);
+        result
+    };
+    let release = async {
+        // Hold the lock until the run waits for it, then well past both
+        // timeouts. A run that ends first failed its wait.
+        let started = Instant::now();
+        loop {
+            if done.get() {
+                return false;
+            }
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a USING (pid) \
+                 WHERE l.locktype = 'advisory' AND NOT l.granted AND a.application_name = $1",
+            )
+            .bind(&name)
+            .fetch_one(sb.admin.pool())
+            .await
+            .unwrap();
+            if waiting > 0 {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "the run never waited for the lock"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(MIGRATE_LOCK)
+            .execute(&mut holder)
+            .await
+            .unwrap();
+        true
+    };
+    let (applied, waited) = tokio::join!(run, release);
+    assert_eq!(applied.unwrap(), ["20261105_100000_add_posts"]);
+    assert!(waited, "the run did not wait for the lock");
+    sqlx::Connection::close(holder).await.unwrap();
     db.close().await;
     sb.drop().await;
 }
