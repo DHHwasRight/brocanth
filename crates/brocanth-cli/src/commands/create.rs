@@ -135,8 +135,21 @@ impl clap::builder::TypedValueParser for Offered {
             return self.0.parse_ref(cmd, arg, value);
         };
         let key = text.split_once('@').map_or(text, |(key, _)| key);
-        self.0.parse_ref(cmd, arg, std::ffi::OsStr::new(key))?;
-        Ok(text.to_string())
+        match self.0.parse_ref(cmd, arg, std::ffi::OsStr::new(key)) {
+            Ok(_) => Ok(text.to_string()),
+            // clap's own error lists every module on one line and ends
+            // with no `help:`. The error says what to run instead.
+            Err(e) if e.kind() == clap::error::ErrorKind::InvalidValue => Err(clap::Error::raw(
+                clap::error::ErrorKind::InvalidValue,
+                format!(
+                    "`{key}` is not a module of this brocanth\n  \
+                         = help: run `brocanth create --questions` to list the modules, \
+                         with what each one does\n"
+                ),
+            )
+            .with_cmd(cmd)),
+            Err(e) => Err(e),
+        }
     }
 
     fn possible_values(
