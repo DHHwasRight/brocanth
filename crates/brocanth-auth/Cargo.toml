@@ -165,6 +165,10 @@ rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version
 # runtime to drive the async store and HTTP traits. `net` and `io-util` for
 # the provider on a local port in `tests/oauth_mock_provider.rs`.
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util"] }
+# `tests/common/timing.rs`: the CPU time of the test thread
+# (`clock_gettime(CLOCK_THREAD_CPUTIME_ID)`), which the timing tests read
+# instead of wall time, so that a loaded machine does not fail them.
+libc = "0.2"
 # `trybuild`: the standard way to assert that something does **not** compile.
 # The guarantee in `mfa` — that a sign-in which skipped the policy cannot be
 # written — is a claim about programs that do not exist, and no ordinary test

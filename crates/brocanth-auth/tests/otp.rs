@@ -3,20 +3,10 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
-
 use brocanth_auth::error::AuthError;
 use brocanth_auth::otp::{OtpChallengeId, OtpCode, OtpDelivery, OtpRequested};
+use common::timing::{cpu_async, median_ratio, medians};
 use common::Fixture;
-
-fn median(mut samples: Vec<Duration>) -> Duration {
-    samples.sort_unstable();
-    samples[samples.len() / 2]
-}
-
-fn ratio(a: Duration, b: Duration) -> f64 {
-    a.as_secs_f64() / b.as_secs_f64().max(f64::EPSILON)
-}
 
 /// The code a mailer would have sent, for a test that has to know it.
 fn sent(requested: &OtpRequested) -> (OtpChallengeId, OtpCode) {
@@ -262,24 +252,20 @@ async fn requesting_a_code_takes_comparable_time_either_way() {
         .unwrap();
     let otp = f.otp();
 
-    let samples = 9;
-    let mut known = Vec::with_capacity(samples);
-    let mut unknown = Vec::with_capacity(samples);
-    for _ in 0..samples {
-        let t = Instant::now();
-        let _ = otp.request("ada@example.com").await;
-        known.push(t.elapsed());
-
-        let t = Instant::now();
-        let _ = otp.request("nobody@example.com").await;
-        unknown.push(t.elapsed());
+    // CPU time and paired samples, so load does not move the ratio
+    // (`common::timing`).
+    let mut pairs = Vec::new();
+    for _ in 0..15 {
+        let known = cpu_async(otp.request("ada@example.com")).await;
+        let unknown = cpu_async(otp.request("nobody@example.com")).await;
+        pairs.push((known, unknown));
     }
 
-    let (k, u) = (median(known), median(unknown));
-    let r = ratio(k, u);
+    let r = median_ratio(&pairs);
+    let (k, u) = medians(&pairs);
     assert!(
         (0.5..=2.0).contains(&r),
-        "a known address took {k:?} and an unknown one {u:?} (ratio {r:.2}); \
+        "a known address took {k:?} and an unknown one {u:?} of CPU (ratio {r:.2}); \
          the lookup miss is leaking through the clock"
     );
 }
@@ -293,27 +279,21 @@ async fn guessing_against_a_sentinel_challenge_costs_what_a_real_one_costs() {
         .unwrap();
     let otp = f.otp();
 
-    let samples = 9;
-    let mut real = Vec::with_capacity(samples);
-    let mut sentinel = Vec::with_capacity(samples);
-    for _ in 0..samples {
+    let mut pairs = Vec::new();
+    for _ in 0..15 {
         let known = otp.request("ada@example.com").await.unwrap();
         let unknown = otp.request("nobody@example.com").await.unwrap();
 
-        let t = Instant::now();
-        let _ = otp.authenticate(&known.challenge, "00000000").await;
-        real.push(t.elapsed());
-
-        let t = Instant::now();
-        let _ = otp.authenticate(&unknown.challenge, "00000000").await;
-        sentinel.push(t.elapsed());
+        let real = cpu_async(otp.authenticate(&known.challenge, "00000000")).await;
+        let sentinel = cpu_async(otp.authenticate(&unknown.challenge, "00000000")).await;
+        pairs.push((real, sentinel));
     }
 
-    let (r, s) = (median(real), median(sentinel));
-    let q = ratio(r, s);
+    let q = median_ratio(&pairs);
+    let (r, s) = medians(&pairs);
     assert!(
         (0.5..=2.0).contains(&q),
-        "a real challenge took {r:?} and a sentinel one {s:?} (ratio {q:.2})"
+        "a real challenge took {r:?} and a sentinel one {s:?} of CPU (ratio {q:.2})"
     );
 }
 

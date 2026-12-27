@@ -6,6 +6,8 @@
 
 #![allow(dead_code)]
 
+pub mod timing;
+
 use std::sync::Arc;
 
 use brocanth_auth::accounts::Accounts;

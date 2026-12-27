@@ -1,29 +1,19 @@
 //! Account enumeration, in both channels: the response and the clock.
 //!
-//! The timing assertions compare medians rather than means, because a test
-//! machine running six other agents produces outliers that no auth library can
-//! do anything about. What they are really asserting is that both paths do the
-//! *same work* — one argon2 hash, the same store calls — so the difference
-//! between them stays inside the noise instead of growing with it.
+//! The timing tests assert that both paths do the *same work*: one argon2
+//! hash, the same store calls. They read the CPU time of the test's thread
+//! and compare the median ratio of paired samples (`common::timing` says
+//! why), so a loaded machine does not move the ratio, while a path that
+//! skips the hash still moves it by a factor of a hundred.
 
 mod common;
-
-use std::time::{Duration, Instant};
 
 use brocanth_auth::accounts::{Accounts, RegistrationNotice, ResetOutcome};
 use brocanth_auth::error::AuthError;
 use brocanth_auth::mfa::{FactorKind, FactorSet};
 use brocanth_auth::password::{PasswordCost, Passwords};
+use common::timing::{cpu, cpu_async, median_ratio, medians};
 use common::Fixture;
-
-fn median(mut samples: Vec<Duration>) -> Duration {
-    samples.sort_unstable();
-    samples[samples.len() / 2]
-}
-
-fn ratio(a: Duration, b: Duration) -> f64 {
-    a.as_secs_f64() / b.as_secs_f64().max(f64::EPSILON)
-}
 
 // ---------------------------------------------------------------------------
 // The response channel
@@ -146,30 +136,20 @@ async fn login_takes_comparable_time_for_a_known_and_an_unknown_address() {
         .await
         .unwrap();
 
-    let samples = 9;
-    let mut known = Vec::with_capacity(samples);
-    let mut unknown = Vec::with_capacity(samples);
-    for _ in 0..samples {
-        let t = Instant::now();
-        let _ = accounts
-            .login("ada@example.com", "the wrong password")
-            .await;
-        known.push(t.elapsed());
-
-        let t = Instant::now();
-        let _ = accounts
-            .login("nobody@example.com", "the wrong password")
-            .await;
-        unknown.push(t.elapsed());
+    let mut pairs = Vec::new();
+    for _ in 0..15 {
+        let known = cpu_async(accounts.login("ada@example.com", "the wrong password")).await;
+        let unknown = cpu_async(accounts.login("nobody@example.com", "the wrong password")).await;
+        pairs.push((known, unknown));
     }
 
-    let (k, u) = (median(known), median(unknown));
-    let r = ratio(k, u);
+    let r = median_ratio(&pairs);
+    let (k, u) = medians(&pairs);
     // Without the dummy hash this ratio is in the hundreds: the unknown path
     // would return as soon as the lookup missed.
     assert!(
         (0.5..=2.0).contains(&r),
-        "a known address took {k:?} and an unknown one {u:?} (ratio {r:.2}); \
+        "a known address took {k:?} and an unknown one {u:?} of CPU (ratio {r:.2}); \
          the lookup miss is leaking through the clock"
     );
 }
@@ -183,26 +163,20 @@ async fn a_reset_request_takes_comparable_time_either_way() {
         .await
         .unwrap();
 
-    let samples = 41;
-    let mut known = Vec::with_capacity(samples);
-    let mut unknown = Vec::with_capacity(samples);
-    for _ in 0..samples {
-        let t = Instant::now();
-        let _ = accounts.request_password_reset("ada@example.com").await;
-        known.push(t.elapsed());
-
-        let t = Instant::now();
-        let _ = accounts.request_password_reset("nobody@example.com").await;
-        unknown.push(t.elapsed());
+    let mut pairs = Vec::new();
+    for _ in 0..41 {
+        let known = cpu_async(accounts.request_password_reset("ada@example.com")).await;
+        let unknown = cpu_async(accounts.request_password_reset("nobody@example.com")).await;
+        pairs.push((known, unknown));
     }
 
-    let (k, u) = (median(known), median(unknown));
-    let r = ratio(k, u);
+    let r = median_ratio(&pairs);
+    let (k, u) = medians(&pairs);
     // Both paths mint and store a token — the unknown one against the
     // sentinel — so they issue the same queries and cost the same.
     assert!(
         (0.25..=4.0).contains(&r),
-        "a known address took {k:?} and an unknown one {u:?} (ratio {r:.2})"
+        "a known address took {k:?} and an unknown one {u:?} of CPU (ratio {r:.2})"
     );
 }
 
@@ -212,25 +186,19 @@ async fn registration_takes_comparable_time_for_a_free_and_a_taken_address() {
     let accounts = Accounts::new(f.store.clone(), f.clock.clone(), f.passwords.clone()).unwrap();
     accounts.register("taken@example.com", "pw").await.unwrap();
 
-    let samples = 9;
-    let mut free = Vec::with_capacity(samples);
-    let mut taken = Vec::with_capacity(samples);
-    for i in 0..samples {
+    let mut pairs = Vec::new();
+    for i in 0..15 {
         let address = format!("free{i}@example.com");
-        let t = Instant::now();
-        let _ = accounts.register(&address, "pw").await;
-        free.push(t.elapsed());
-
-        let t = Instant::now();
-        let _ = accounts.register("taken@example.com", "pw").await;
-        taken.push(t.elapsed());
+        let free = cpu_async(accounts.register(&address, "pw")).await;
+        let taken = cpu_async(accounts.register("taken@example.com", "pw")).await;
+        pairs.push((free, taken));
     }
 
-    let (fr, tk) = (median(free), median(taken));
-    let r = ratio(fr, tk);
+    let r = median_ratio(&pairs);
+    let (fr, tk) = medians(&pairs);
     assert!(
         (0.5..=2.0).contains(&r),
-        "a free address took {fr:?} and a taken one {tk:?} (ratio {r:.2}); \
+        "a free address took {fr:?} and a taken one {tk:?} of CPU (ratio {r:.2}); \
          hashing after the lookup instead of before would show up here"
     );
 }
@@ -249,33 +217,25 @@ fn password_verification_does_not_depend_on_where_the_password_goes_wrong() {
     let correct = "correct horse battery staple";
     let hash = passwords.hash(correct).unwrap();
 
-    let samples = 9;
-    let mut right = Vec::new();
     let mut wrong_first = Vec::new();
     let mut wrong_last = Vec::new();
-    for _ in 0..samples {
-        let t = Instant::now();
-        assert!(passwords.verify(&hash, correct));
-        right.push(t.elapsed());
-
-        let t = Instant::now();
-        assert!(!passwords.verify(&hash, "xorrect horse battery staple"));
-        wrong_first.push(t.elapsed());
-
-        let t = Instant::now();
-        assert!(!passwords.verify(&hash, "correct horse battery staplx"));
-        wrong_last.push(t.elapsed());
+    for _ in 0..15 {
+        let right = cpu(|| assert!(passwords.verify(&hash, correct)));
+        let first = cpu(|| assert!(!passwords.verify(&hash, "xorrect horse battery staple")));
+        let last = cpu(|| assert!(!passwords.verify(&hash, "correct horse battery staplx")));
+        wrong_first.push((first, right));
+        wrong_last.push((last, right));
     }
 
-    let (r, wf, wl) = (median(right), median(wrong_first), median(wrong_last));
-    for (name, d) in [
-        ("wrong in the first byte", wf),
-        ("wrong in the last byte", wl),
+    for (name, pairs) in [
+        ("wrong in the first byte", wrong_first),
+        ("wrong in the last byte", wrong_last),
     ] {
-        let ratio = ratio(d, r);
+        let ratio = median_ratio(&pairs);
+        let (d, r) = medians(&pairs);
         assert!(
             (0.5..=2.0).contains(&ratio),
-            "a correct password took {r:?} and one {name} took {d:?} (ratio {ratio:.2})"
+            "a correct password took {r:?} and one {name} took {d:?} of CPU (ratio {ratio:.2})"
         );
     }
 }
@@ -285,23 +245,17 @@ fn verifying_against_no_hash_costs_the_same_as_verifying_against_one() {
     let passwords = Passwords::new(PasswordCost::custom(32 * 1024, 1, 1).unwrap()).unwrap();
     let hash = passwords.hash("a password").unwrap();
 
-    let samples = 9;
-    let mut with = Vec::new();
-    let mut without = Vec::new();
-    for _ in 0..samples {
-        let t = Instant::now();
-        assert!(!passwords.verify_or_dummy(Some(&hash), "the wrong one"));
-        with.push(t.elapsed());
-
-        let t = Instant::now();
-        assert!(!passwords.verify_or_dummy(None, "the wrong one"));
-        without.push(t.elapsed());
+    let mut pairs = Vec::new();
+    for _ in 0..15 {
+        let with = cpu(|| assert!(!passwords.verify_or_dummy(Some(&hash), "the wrong one")));
+        let without = cpu(|| assert!(!passwords.verify_or_dummy(None, "the wrong one")));
+        pairs.push((with, without));
     }
 
-    let (w, wo) = (median(with), median(without));
-    let r = ratio(w, wo);
+    let r = median_ratio(&pairs);
+    let (w, wo) = medians(&pairs);
     assert!(
         (0.5..=2.0).contains(&r),
-        "an existing hash took {w:?} and a missing one {wo:?} (ratio {r:.2})"
+        "an existing hash took {w:?} and a missing one {wo:?} of CPU (ratio {r:.2})"
     );
 }
