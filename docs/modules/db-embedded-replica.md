@@ -1,6 +1,6 @@
 # `db-embedded-replica`
 
-a standby of the embedded Postgres on a second instance, fed from the backup store and promoted by hand with db-promote
+a standby of the embedded Postgres on a second instance, fed from the backup store or streamed from the primary over TLS, and promoted by hand with db-promote
 
 The wizard shows it under the database, in the Data question:
 *A standby of the embedded Postgres, promoted by hand*.
@@ -37,7 +37,7 @@ An option is set at build time in `src/modules/db_embedded_replica.rs`. A settin
 | Exports | none |
 | Hooks | none |
 | Options (build time) | none |
-| Settings (run time) | `[db_embedded_replica]`: `role`, `source` |
+| Settings (run time) | `[db_embedded_replica]`: `role`, `source`, `name`, `primary`, `tls_ca_file`, `listen`, `allow`, `tls_cert_file`, `tls_key_file`, `max_slot_wal_keep_size`, `idle_replication_slot_timeout`, `replication_password` (secret) |
 <!-- end generated: capabilities -->
 
 It is the archive-fed standby of
@@ -45,9 +45,11 @@ It is the archive-fed standby of
 cluster from the store that [`db-embedded-backup`](db-embedded-backup.md)
 fills, replays each WAL file the primary archives, and serves nothing
 until `db-promote` makes it the primary. No port opens on the primary.
+With [streaming](#streaming) the standby follows the primary over TLS
+with a lag under a second, and keeps the store as its fallback.
 The decisions and their reasons are in
 [Embedded Postgres operations](../embedded-postgres-operations.md) §4 (E19
-to E24, E78 to E86).
+to E24, E78 to E86, E90 to E97).
 
 ## Opt in
 
@@ -96,6 +98,51 @@ background (a job worker) fails on its read-only database: keep a
 standby's configuration to what `serve` needs. `dbshell` works for
 read-only reports.
 
+## Streaming
+
+Streaming adds one address to the primary, for the standbys only: the
+`replication` database, over TLS, for the role `brocanth_replicator`
+(`LOGIN REPLICATION` and nothing else), from the networks in `allow`
+(§4.2, E20, E90 to E97).
+
+On the primary (a fixed `port` under `[db_embedded]`):
+
+```
+MY_APP_ENV=production ./my-app serve \
+    --db_embedded.dir=/var/lib/my-app --db_embedded.port=5432 \
+    --db_embedded_replica.listen=10.0.0.5 \
+    --db_embedded_replica.allow=10.0.0.0/24 \
+    --db_embedded_replica.tls_cert_file=/secure/tls.crt \
+    --db_embedded_replica.tls_key_file=/secure/tls.key \
+    --db_embedded_replica.replication_password_file=/secure/replication-password
+```
+
+On each standby, beside the settings of [Opt in](#opt-in):
+
+```
+    --db_embedded_replica.source=stream \
+    --db_embedded_replica.name=eu_2 \
+    --db_embedded_replica.primary=10.0.0.5:5432 \
+    --db_embedded_replica.tls_ca_file=/secure/ca.crt \
+    --db_embedded_replica.replication_password_file=/secure/replication-password
+```
+
+| | What |
+|---|---|
+| Primary start | adds `listen` to `listen_addresses`, `ssl = on` with the two files, `max_slot_wal_keep_size` and `idle_replication_slot_timeout`; writes the `hostssl replication brocanth_replicator <allow> scram-sha-256` lines into `pg_hba.conf` and refuses any other line that is not local; sets the role's password from the secret. Without `listen` the lines go and the role loses `LOGIN` |
+| Standby clone | the first start on an empty `dir`: `pg_basebackup` over TLS (`sslmode=verify-full` with `tls_ca_file`) creates the slot `brocanth_<name>` on the primary. When the primary does not answer, the clone comes from the store |
+| Standby start | `primary_conninfo` with the passfile `<dir>/replication.pgpass` (mode 0600, written at each start, removed at the stop: the password never shows in `ps`) and `primary_slot_name`, beside the store's `restore_command` |
+| Slot keeper | every 30 s on a standby: creates a missing slot (a clone from the store), and makes again a slot the primary invalidated |
+| The cap | a slot past `max_slot_wal_keep_size` (2GB), or unused for `idle_replication_slot_timeout` (1d), is invalidated: the primary's disk is safe from a dead standby. The standby reads the gap from the store, its slot is made again, and it streams again |
+| `db-promote` | refuses while the primary answers on `primary`; `--force` skips it |
+
+The `backups` tab shows each slot, its standby, its state and its lag;
+`/metrics` carries `brocanth_db_replica_lag_bytes{slot}`.
+
+The certificate is the operator's: its names must hold the host that
+`primary` names. Give the same `replication_password` to the primary and
+every standby; a change takes effect at the primary's next start.
+
 ## Failover
 
 ```
@@ -108,7 +155,8 @@ read-only reports.
 
 `db-promote` (E84):
 
-1. refuses what is no standby, and a standby whose server does not run;
+1. refuses what is no standby, a standby whose server does not run, and
+   a streaming standby whose primary still answers on `primary`;
 2. watches the store for `archive_timeout` and 10 s more (70 s with the
    defaults): a new WAL file means the old primary still archives, and it
    refuses. `--force` skips the watch;
@@ -131,7 +179,8 @@ each standby after it (§5.6).
 
 | Rule | Level | When |
 |---|---|---|
-| `deploy/replica-settings` | error | `role` is not `primary` or `standby`, or `source` is not `store`: the start refuses it |
+| `deploy/replica-settings` | error | `role` is not `primary` or `standby`, or `source` is not `store` or `stream`: the start refuses it |
+| `deploy/replica-plain` | error | `listen` without `tls_cert_file` and `tls_key_file`, or `source = "stream"` without `tls_ca_file`: the start refuses streaming in clear text |
 | `deploy/backup-identity-on-host` | warning | not on a standby: `role = "standby"` holds the identity by design |
 
 ## Settings
@@ -141,7 +190,17 @@ Section `[db_embedded_replica]`. Environment `$<APP>_DB_EMBEDDED_REPLICA__<KEY>`
 | Key | Kind | File value | Flag | Help |
 |---|---|---|---|---|
 | `role` | text | `"primary"` | `--db_embedded_replica.role` | `primary`, or `standby`: an empty `dir` is cloned from the store, and follows it. |
-| `source` | text | `"store"` | `--db_embedded_replica.source` | Where a standby reads the WAL: `store`. Streaming (§4.2) is not built yet. |
+| `source` | text | `"store"` | `--db_embedded_replica.source` | Where a standby reads the WAL: `store`, the backup store, or `stream`, from the primary over TLS, with the store as its fallback. |
+| `name` | text | `""` | `--db_embedded_replica.name` | A streaming standby's name: its slot on the primary is `brocanth_<name>`. One per standby. |
+| `primary` | text | `""` | `--db_embedded_replica.primary` | A streaming standby: the primary's replication address, `host:port`. |
+| `tls_ca_file` | text | `""` | `--db_embedded_replica.tls_ca_file` | A streaming standby: the CA (PEM) that signed the primary's certificate. |
+| `listen` | text | `""` | `--db_embedded_replica.listen` | The primary: one IP address for the standbys, on the server's fixed `port`. Empty: no streaming. |
+| `allow` | list | `[]` | `--db_embedded_replica.allow` | The primary: the networks the standbys connect from. |
+| `tls_cert_file` | text | `""` | `--db_embedded_replica.tls_cert_file` | The primary: its certificate (PEM). |
+| `tls_key_file` | text | `""` | `--db_embedded_replica.tls_key_file` | The primary: its private key (PEM), mode 0600. |
+| `max_slot_wal_keep_size` | text | `"2GB"` | `--db_embedded_replica.max_slot_wal_keep_size` | The primary: the most WAL a slot keeps for a standby that does not read it. |
+| `idle_replication_slot_timeout` | text | `"1d"` | `--db_embedded_replica.idle_replication_slot_timeout` | The primary: a slot unused this long is invalidated. |
+| `replication_password` | secret | none | `_file` and `_env` only | The password of `brocanth_replicator`: the same on the primary and every streaming standby. |
 
 ## What it writes
 
@@ -151,10 +210,18 @@ Files:
   standby's first start, and the plugin
 - `src/commands/db_promote.rs`
 
-Slots: `PluginsMod`, `AppPlugins` (the registration, and the
-`clone_on_first_start` line), `PluginsInstalled`, `ConfigSections` (with
+Slots: `PluginsMod`, `AppPlugins` (the registration, and the `stream`
+and `clone_on_first_start` lines), `PluginsInstalled`, `ConfigSections` (with
 `config`), `CommandsMod`, and `## A standby of the embedded database` in
 AGENTS.md.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done db-embedded-replica@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: streaming replication over TLS: `source = "stream"` on a standby, `listen` and `allow` on the primary, the TLS files, the slot caps and the `replication_password` secret.
+<!-- end generated: upgrading -->
 
 ## Read more
 

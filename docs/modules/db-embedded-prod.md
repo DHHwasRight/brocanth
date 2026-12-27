@@ -371,8 +371,9 @@ Slots: the same as [`db-embedded`](db-embedded.md#what-it-writes), with
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done db-embedded-prod@<revision>`. This module writes revision 4; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done db-embedded-prod@<revision>`. This module writes revision 5; revision 1 covers a project from before revisions.
 
+- **Revision 5**: the plugin streams to a standby, or from a primary, when a replica module asks for it in the services.
 - **Revision 4**: a major upgrade of the embedded cluster: the `db-upgrade` command, and `upgrade` and `upgrade_archive` under [db_embedded].
 - **Revision 3**: the plugin turns on WAL archiving when a backup module asks for it in the services.
 - **Revision 2**: the generated text names the commands in kebab-case: `db-backup` and `db-restore`.

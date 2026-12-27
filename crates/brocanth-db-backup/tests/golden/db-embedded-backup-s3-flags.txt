@@ -4980,6 +4980,17 @@ impl Plugin for DbEmbedded {
             .services()
             .get::<brocanth_db::embedded::WalArchiving>()
             .cloned();
+        // Streaming replication, when a replica module asked for it at
+        // registration: the primary's address, TLS and role, or the
+        // standby's primary and slot.
+        config.streaming = lc
+            .services()
+            .get::<brocanth_db::embedded::StreamingPrimary>()
+            .cloned();
+        config.streaming_standby = lc
+            .services()
+            .get::<brocanth_db::embedded::StreamingStandby>()
+            .cloned();
         // Blocks until the server answers: the first start installs the
         // binaries and runs initdb, a few seconds. A bad `dir`, a missing
         // archive, a socket path that is too long, a superuser password that
@@ -6439,7 +6450,7 @@ adapted_to = ["commands", "db-embedded-prod"]
 
 [modules.db-embedded-prod]
 version = "0.1.0"
-revision = 4
+revision = 5
 kind = ["enhancer"]
 files = ["src/modules/db_embedded_prod.rs", "src/commands/db_backup.rs", "src/commands/db_restore.rs", "src/commands/db_upgrade.rs", "src/plugins/db_embedded/"]
 config = ["db_embedded"]
@@ -6491,7 +6502,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: 436ab71f50f44058
+# brocanth-digest: f3a3e4bb736a091b
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -6528,11 +6539,11 @@ generator = "0.1.0"
 "src/pages/mod.rs" = { hash = "30f38d7fd4d664bd", by = ["brocanth", "db", "commands"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/db/mod.rs" = { hash = "03ca585c34e9ca87", by = ["db", "db-embedded-prod"] }
-"src/plugins/db_embedded/mod.rs" = { hash = "84fcc5383de160d2", by = ["db-embedded-prod", "commands"] }
+"src/plugins/db_embedded/mod.rs" = { hash = "487333a667b09dff", by = ["db-embedded-prod", "commands"] }
 "src/plugins/db_embedded_backup/mod.rs" = { hash = "595b7998592e3ae8", by = ["db-embedded-backup", "storage-s3"] }
 "src/plugins/storage/mod.rs" = { hash = "4cbd4f0e39c0fb20", by = ["storage", "storage-s3"] }
 "src/plugins/storage/stores.rs" = { hash = "f9dbbd167a65984d", by = ["storage", "storage-s3"] }
 
 [pending]
 
-# brocanth-digest: 8d3d93460bf1898d
+# brocanth-digest: a2fc1af96eac2503

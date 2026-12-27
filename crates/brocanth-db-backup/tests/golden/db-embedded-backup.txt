@@ -5670,6 +5670,17 @@ impl Plugin for DbEmbedded {
             .services()
             .get::<brocanth_db::embedded::WalArchiving>()
             .cloned();
+        // Streaming replication, when a replica module asked for it at
+        // registration: the primary's address, TLS and role, or the
+        // standby's primary and slot.
+        config.streaming = lc
+            .services()
+            .get::<brocanth_db::embedded::StreamingPrimary>()
+            .cloned();
+        config.streaming_standby = lc
+            .services()
+            .get::<brocanth_db::embedded::StreamingStandby>()
+            .cloned();
         // Blocks until the server answers: the first start installs the
         // binaries and runs initdb, a few seconds. A bad `dir`, a missing
         // archive, a socket path that is too long, a superuser password that
@@ -7313,7 +7324,7 @@ adapted_to = ["commands", "db-embedded-prod", "config"]
 
 [modules.db-embedded-prod]
 version = "0.1.0"
-revision = 4
+revision = 5
 kind = ["enhancer"]
 files = ["src/modules/db_embedded_prod.rs", "src/commands/db_backup.rs", "src/commands/db_restore.rs", "src/commands/db_upgrade.rs", "src/plugins/db_embedded/"]
 config = ["db_embedded"]
@@ -7365,7 +7376,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: b30effb80b69876e
+# brocanth-digest: 59c2814d56d0f6f7
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -7408,7 +7419,7 @@ generator = "0.1.0"
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/admin/mod.rs" = { hash = "b35e918266f25afc", by = ["config", "admin"] }
 "src/plugins/db/mod.rs" = { hash = "7834a132300a2ef6", by = ["config", "db", "db-embedded-prod"] }
-"src/plugins/db_embedded/mod.rs" = { hash = "f510947d1c2b73d3", by = ["config", "db-embedded-prod", "commands"] }
+"src/plugins/db_embedded/mod.rs" = { hash = "fba48ae3ddd5e88e", by = ["config", "db-embedded-prod", "commands"] }
 "src/plugins/db_embedded_backup/mod.rs" = { hash = "867c37cac405fc01", by = ["observability-metrics", "config", "db-embedded-backup", "storage-fs"] }
 "src/plugins/observability/mod.rs" = { hash = "cb8655742f84ccb9", by = ["observability", "observability-metrics", "config"] }
 "src/plugins/observability/serving.rs" = { hash = "6f1715ae904491b1", by = ["observability", "observability-metrics"] }
@@ -7417,4 +7428,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 34d10284a2cedb2b
+# brocanth-digest: 75b815aeff8f0999

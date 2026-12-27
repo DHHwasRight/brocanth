@@ -34,7 +34,7 @@ db = { revision = 1, fingerprint = "5bfcfb825a6a1d56" }
 db-embedded = { revision = 1, fingerprint = "d378b86970472f8a" }
 db-embedded-backup = { revision = 2, fingerprint = "0f781ad74386545b" }
 db-embedded-prod = { revision = 5, fingerprint = "ece5cc3ae4561ccc" }
-db-embedded-replica = { revision = 1, fingerprint = "b1c6aa2c8e191990" }
+db-embedded-replica = { revision = 2, fingerprint = "554d09432ec9667e" }
 debug = { revision = 1, fingerprint = "5fcec280415d6ea1" }
 debug-reload = { revision = 1, fingerprint = "561aaa2aa4900a02" }
 debug-toolbar = { revision = 1, fingerprint = "8417abfddc87d5e0" }

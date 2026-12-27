@@ -1528,8 +1528,12 @@ macro_rules! register {
                 crate::plugins::db_embedded_replica_settings(&layers)?,
             ),
         );
-        // A standby's first start: the cluster is cloned from the store before
-        // `db_embedded` starts the server on it.
+        // Streaming, when it is set: `db_embedded` reads it in `configure`,
+        // before it starts the server.
+        let mut builder = builder;
+        crate::plugins::db_embedded_replica::stream(builder.services_mut(), &layers)?;
+        // A standby's first start: the cluster is cloned (from the primary,
+        // else the store) before `db_embedded` starts the server on it.
         crate::plugins::db_embedded_replica::clone_on_first_start(&layers)?;
         builder
     }};
@@ -2107,8 +2111,108 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         path: "db_embedded_replica.source",
-        help: "Where a standby reads the WAL: `store`, the backup store. Streaming is not built yet.",
+        help: "Where a standby reads the WAL: `store`, the backup store, or `stream`, from the primary over TLS, with the store as its fallback.",
         flag: true,
+        file: "src/modules/db_embedded_replica.rs",
+        flags: crate::modules::db_embedded_replica::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "db_embedded_replica.name",
+        help: "A streaming standby's name: its slot on the primary is `brocanth_<name>`. One per standby.",
+        flag: true,
+        file: "src/modules/db_embedded_replica.rs",
+        flags: crate::modules::db_embedded_replica::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "db_embedded_replica.primary",
+        help: "A streaming standby: the primary's replication address, `host:port` (the `listen` address, or a name its certificate holds).",
+        flag: true,
+        file: "src/modules/db_embedded_replica.rs",
+        flags: crate::modules::db_embedded_replica::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "db_embedded_replica.tls_ca_file",
+        help: "A streaming standby: the CA (PEM) that signed the primary's certificate (`sslmode=verify-full`).",
+        flag: true,
+        file: "src/modules/db_embedded_replica.rs",
+        flags: crate::modules::db_embedded_replica::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "db_embedded_replica.listen",
+        help: "The primary: one IP address for the standbys, on the server's `port` (fixed). Empty: localhost only, no streaming.",
+        flag: true,
+        file: "src/modules/db_embedded_replica.rs",
+        flags: crate::modules::db_embedded_replica::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "db_embedded_replica.allow",
+        help: "The primary: the networks the standbys connect from, such as `10.0.0.0/24`: one `hostssl replication` line each.",
+        flag: true,
+        file: "src/modules/db_embedded_replica.rs",
+        flags: crate::modules::db_embedded_replica::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: true,
+    },
+    Setting {
+        path: "db_embedded_replica.tls_cert_file",
+        help: "The primary: its certificate (PEM), with the names the standbys check.",
+        flag: true,
+        file: "src/modules/db_embedded_replica.rs",
+        flags: crate::modules::db_embedded_replica::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "db_embedded_replica.tls_key_file",
+        help: "The primary: its private key (PEM), mode 0600.",
+        flag: true,
+        file: "src/modules/db_embedded_replica.rs",
+        flags: crate::modules::db_embedded_replica::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "db_embedded_replica.max_slot_wal_keep_size",
+        help: "The primary: the most WAL a slot keeps for a standby that does not read it; past it, the standby reads the store.",
+        flag: true,
+        file: "src/modules/db_embedded_replica.rs",
+        flags: crate::modules::db_embedded_replica::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "db_embedded_replica.idle_replication_slot_timeout",
+        help: "The primary: a slot unused this long is invalidated.",
+        flag: true,
+        file: "src/modules/db_embedded_replica.rs",
+        flags: crate::modules::db_embedded_replica::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "db_embedded_replica.replication_password",
+        help: "The password of the role `brocanth_replicator`: the same on the primary and every streaming standby.",
+        flag: false,
         file: "src/modules/db_embedded_replica.rs",
         flags: crate::modules::db_embedded_replica::MODULE.flags,
         none_as: None,
@@ -2612,6 +2716,46 @@ fn defaults() -> Vec<(&'static str, String)> {
             format!("{:?}", db_embedded_replica.source),
         ),
         (
+            "db_embedded_replica.name",
+            format!("{:?}", db_embedded_replica.name),
+        ),
+        (
+            "db_embedded_replica.primary",
+            format!("{:?}", db_embedded_replica.primary),
+        ),
+        (
+            "db_embedded_replica.tls_ca_file",
+            format!("{:?}", db_embedded_replica.tls_ca_file),
+        ),
+        (
+            "db_embedded_replica.listen",
+            format!("{:?}", db_embedded_replica.listen),
+        ),
+        (
+            "db_embedded_replica.allow",
+            format!("{:?}", db_embedded_replica.allow),
+        ),
+        (
+            "db_embedded_replica.tls_cert_file",
+            format!("{:?}", db_embedded_replica.tls_cert_file),
+        ),
+        (
+            "db_embedded_replica.tls_key_file",
+            format!("{:?}", db_embedded_replica.tls_key_file),
+        ),
+        (
+            "db_embedded_replica.max_slot_wal_keep_size",
+            format!("{:?}", db_embedded_replica.max_slot_wal_keep_size),
+        ),
+        (
+            "db_embedded_replica.idle_replication_slot_timeout",
+            format!("{:?}", db_embedded_replica.idle_replication_slot_timeout),
+        ),
+        (
+            "db_embedded_replica.replication_password",
+            format!("{:?}", db_embedded_replica.replication_password),
+        ),
+        (
             "server.shutdown_grace_secs",
             format!("{:?}", server.shutdown_grace_secs),
         ),
@@ -2777,7 +2921,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 3d55866249ee8ca2
+// brocanth-digest: b953b886a50b338d
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -3091,6 +3235,15 @@ pub mod db_embedded_replica {
     pub enum Key {
         Role,
         Source,
+        Name,
+        Primary,
+        TlsCaFile,
+        Listen,
+        Allow,
+        TlsCertFile,
+        TlsKeyFile,
+        MaxSlotWalKeepSize,
+        IdleReplicationSlotTimeout,
     }
 
     impl Key {
@@ -3099,6 +3252,17 @@ pub mod db_embedded_replica {
             match self {
                 Key::Role => "db_embedded_replica.role",
                 Key::Source => "db_embedded_replica.source",
+                Key::Name => "db_embedded_replica.name",
+                Key::Primary => "db_embedded_replica.primary",
+                Key::TlsCaFile => "db_embedded_replica.tls_ca_file",
+                Key::Listen => "db_embedded_replica.listen",
+                Key::Allow => "db_embedded_replica.allow",
+                Key::TlsCertFile => "db_embedded_replica.tls_cert_file",
+                Key::TlsKeyFile => "db_embedded_replica.tls_key_file",
+                Key::MaxSlotWalKeepSize => "db_embedded_replica.max_slot_wal_keep_size",
+                Key::IdleReplicationSlotTimeout => {
+                    "db_embedded_replica.idle_replication_slot_timeout"
+                }
             }
         }
     }
@@ -3191,7 +3355,7 @@ pub mod commands {
     }
 }
 
-// brocanth-digest: af17e67ca31f3ef0
+// brocanth-digest: 6786472d131f97cd
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -3387,7 +3551,8 @@ pub const MODULE: Module = Module {
 };
 ===== src/modules/db_embedded_replica.rs =====
 //! `db-embedded-replica`: a standby of the embedded Postgres on a second
-//! instance, fed from the backup store and promoted by hand with db-promote.
+//! instance, fed from the backup store or streamed from the primary over TLS,
+//! and promoted by hand with db-promote.
 //!
 //! Written once by `brocanth`. This file is yours: no command rewrites it.
 //! A change here takes effect on the next `cargo build`.
@@ -3654,8 +3819,29 @@ identity = ""
 # The disk decides after the first start: a promoted standby takes writes,
 # whatever this says. Set it back to `primary` after db-promote.
 role = "primary"
-# Where a standby reads the WAL: `store`, the backup store. Streaming is not built yet.
+# Where a standby reads the WAL: `store`, the backup store, or `stream`, from the primary over TLS, with the store as its fallback.
 source = "store"
+# A streaming standby's name: its slot on the primary is `brocanth_<name>`. One per standby.
+name = ""
+# A streaming standby: the primary's replication address, `host:port` (the `listen` address, or a name its certificate holds).
+primary = ""
+# A streaming standby: the CA (PEM) that signed the primary's certificate (`sslmode=verify-full`).
+tls_ca_file = ""
+# The primary: one IP address for the standbys, on the server's `port` (fixed). Empty: localhost only, no streaming.
+listen = ""
+# The primary: the networks the standbys connect from, such as `10.0.0.0/24`: one `hostssl replication` line each.
+allow = []
+# The primary: its certificate (PEM), with the names the standbys check.
+tls_cert_file = ""
+# The primary: its private key (PEM), mode 0600.
+tls_key_file = ""
+# The primary: the most WAL a slot keeps for a standby that does not read it; past it, the standby reads the store.
+max_slot_wal_keep_size = "2GB"
+# The primary: a slot unused this long is invalidated.
+idle_replication_slot_timeout = "1d"
+# The password of the role `brocanth_replicator`: the same on the primary and every streaming standby.
+# No flag: --db_embedded_replica.replication_password_file=PATH or _env=VAR.
+replication_password = ""
 ===== src/commands/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A command of your own: a file beside this one, and its `pub mod` line at the end.
@@ -3905,7 +4091,8 @@ mod tests {
 //! `db-promote` -- this standby becomes the primary.
 //!
 //! Run it on the standby's host while the standby runs. Stop the old
-//! primary first: the command watches the store for `archive_timeout` and
+//! primary first: a streaming standby refuses while the primary answers on
+//! `primary`, and the command watches the store for `archive_timeout` and
 //! 10 s more, and refuses when a new WAL file arrives. Then it downloads
 //! what the store holds past the standby, waits until the server replayed
 //! it, and promotes.
@@ -3927,8 +4114,8 @@ use brocanth_db_backup::{parse_identities, PromoteConfig};
 #[cmd]
 #[derive(clap::Args)]
 pub struct DbPromote {
-    /// Promote with no watch of the store: the old primary's writes after
-    /// the promotion are lost when its fence trips
+    /// Promote with no check of the primary and no watch of the store: the
+    /// old primary's writes after the promotion are lost when its fence trips
     #[arg(long)]
     force: bool,
     /// The age identity file; without it, the `identity` secret
@@ -3942,6 +4129,13 @@ impl Command for DbPromote {
         // The config files resolve from the project root.
         std::env::set_current_dir(ctx.root())?;
         let backups = crate::plugins::db_embedded_backup::for_commands()?;
+        // A streaming standby knows its primary: a primary that answers
+        // there refuses the promotion, unless --force.
+        let layers = crate::plugins::layers().map_err(anyhow::Error::msg)?;
+        let replica =
+            crate::plugins::db_embedded_replica_settings(&layers).map_err(anyhow::Error::msg)?;
+        let mut embedded = backups.embedded.clone();
+        embedded.streaming_standby = replica.streaming_standby();
         let identity = backups.identity(file.as_deref())?;
         let identities = if identity.trim().is_empty() {
             Vec::new()
@@ -3949,7 +4143,7 @@ impl Command for DbPromote {
             parse_identities(&identity)?
         };
         let mut config = PromoteConfig::new(
-            backups.embedded,
+            embedded,
             backups.settings.prefix,
             identities,
             backups.settings.archive_timeout,
@@ -4921,6 +5115,17 @@ impl Plugin for DbEmbedded {
             .services()
             .get::<brocanth_db::embedded::WalArchiving>()
             .cloned();
+        // Streaming replication, when a replica module asked for it at
+        // registration: the primary's address, TLS and role, or the
+        // standby's primary and slot.
+        config.streaming = lc
+            .services()
+            .get::<brocanth_db::embedded::StreamingPrimary>()
+            .cloned();
+        config.streaming_standby = lc
+            .services()
+            .get::<brocanth_db::embedded::StreamingStandby>()
+            .cloned();
         // Blocks until the server answers: the first start installs the
         // binaries and runs initdb, a few seconds. A bad `dir`, a missing
         // archive, a socket path that is too long, a superuser password that
@@ -5447,19 +5652,21 @@ mod tests {
     }
 }
 ===== src/plugins/db_embedded_replica/mod.rs =====
-//! A standby of the embedded Postgres, fed from the backup store: a second
-//! instance replays the primary's WAL and serves nothing until
-//! `db-promote` makes it the primary.
+//! A standby of the embedded Postgres: a second instance replays the
+//! primary's WAL, from the backup store or streamed over TLS, and serves
+//! nothing until `db-promote` makes it the primary.
 //!
 //! Outside `development` and `test`, with `role = "standby"`:
 //!
-//! - `register!` calls [`clone_on_first_start`]: on an empty `dir`, the
-//!   newest base backup and the WAL after it come from the store, with
-//!   `standby.signal`, before `db_embedded` starts the server;
+//! - `register!` calls [`stream`] and [`clone_on_first_start`]: on an
+//!   empty `dir`, a base backup of the primary over TLS (`source =
+//!   "stream"`), else the newest base backup and the WAL after it from the
+//!   store, with `standby.signal`, before `db_embedded` starts the server;
 //! - the server starts as a standby: it replays each WAL file from
 //!   `<dir>/restore-wal/` and writes nothing;
 //! - `start` runs the prefetch, which downloads each new WAL file of the
-//!   chain into `<dir>/restore-wal/`;
+//!   chain into `<dir>/restore-wal/`; with `source = "stream"` the server
+//!   streams from the primary first, and a task keeps its slot there;
 //! - from `start` on, `/readyz` answers 503 with `standby`, so a load
 //!   balancer sends no traffic. The start's own readiness gate passes.
 //!
@@ -5470,15 +5677,23 @@ mod tests {
 //!
 //! The disk decides what the cluster is: `standby.signal` in its data
 //! directory. `role` decides only what an empty `dir` becomes.
+//!
+//! On the primary, `listen` opens one address for the standbys: the
+//! `replication` database only, over TLS, for the role
+//! `brocanth_replicator` only, from `allow` only.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
+use brocanth::plugin_api::{Lifecycle, Plugin, PluginError, Services};
 use brocanth::plugin_context::NoContext;
 use brocanth::plugin_shutdown::ShutdownCx;
-use brocanth_db::embedded::{cluster_role, ClusterRole};
-use brocanth_db_backup::{clone_standby, parse_identities, CloneConfig, Standby, StandbyConfig};
+use brocanth_db::embedded::replication::SlotKeeper;
+use brocanth_db::embedded::{cluster_role, ClusterRole, StreamingPrimary, StreamingStandby};
+use brocanth_db_backup::{
+    clone_from_primary_standby, clone_standby, parse_identities, CloneConfig, Standby,
+    StandbyConfig,
+};
 use brocanth_storage::Bucket;
 
 /// What this plugin is built from: `[db_embedded_replica]`.
@@ -5486,13 +5701,58 @@ use brocanth_storage::Bucket;
 /// It derives `Deserialize` because this application reads it from
 /// `[db_embedded_replica]` in a TOML file. Drop the config plugin and the derive goes
 /// with it: `Plugin::Config` carries no bounds the core imposes.
-#[derive(Debug, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// `primary`, or `standby`: an empty `dir` is cloned from the store.
     pub role: String,
-    /// Where a standby reads the WAL: `store`.
+    /// Where a standby reads the WAL: `store`, or `stream`.
     pub source: String,
+    /// A streaming standby's name, for its slot `brocanth_<name>`.
+    pub name: String,
+    /// A streaming standby: the primary's `host:port`.
+    pub primary: String,
+    /// A streaming standby: the CA of the primary's certificate.
+    pub tls_ca_file: String,
+    /// The primary: the address for the standbys. Empty: no streaming.
+    pub listen: String,
+    /// The primary: the networks of the standbys.
+    pub allow: Vec<String>,
+    /// The primary: its certificate.
+    pub tls_cert_file: String,
+    /// The primary: its private key.
+    pub tls_key_file: String,
+    /// The primary: the most WAL a slot keeps.
+    pub max_slot_wal_keep_size: String,
+    /// The primary: how long an unused slot lives.
+    pub idle_replication_slot_timeout: String,
+    /// The role `brocanth_replicator`'s password. No flag:
+    /// `--db_embedded_replica.replication_password_file`.
+    pub replication_password: String,
+}
+
+/// Every field but a secret, which prints as `<redacted>`: a log line or
+/// a panic message that prints the settings leaks no secret.
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("role", &self.role)
+            .field("source", &self.source)
+            .field("name", &self.name)
+            .field("primary", &self.primary)
+            .field("tls_ca_file", &self.tls_ca_file)
+            .field("listen", &self.listen)
+            .field("allow", &self.allow)
+            .field("tls_cert_file", &self.tls_cert_file)
+            .field("tls_key_file", &self.tls_key_file)
+            .field("max_slot_wal_keep_size", &self.max_slot_wal_keep_size)
+            .field(
+                "idle_replication_slot_timeout",
+                &self.idle_replication_slot_timeout,
+            )
+            .field("replication_password", &"<redacted>")
+            .finish()
+    }
 }
 
 impl Default for Settings {
@@ -5500,6 +5760,16 @@ impl Default for Settings {
         Self {
             role: "primary".to_string(),
             source: "store".to_string(),
+            name: String::new(),
+            primary: String::new(),
+            tls_ca_file: String::new(),
+            listen: String::new(),
+            allow: Vec::new(),
+            tls_cert_file: String::new(),
+            tls_key_file: String::new(),
+            max_slot_wal_keep_size: "2GB".to_string(),
+            idle_replication_slot_timeout: "1d".to_string(),
+            replication_password: String::new(),
         }
     }
 }
@@ -5527,18 +5797,70 @@ impl Settings {
             }
         };
         match self.source.as_str() {
-            "store" => Ok(role),
-            "stream" => Err(
-                "[db_embedded_replica] source = \"stream\" is not built yet\n\
-                 help: set `source = \"store\"`: the standby replays the WAL of the backup store"
-                    .to_string(),
-            ),
+            "store" | "stream" => Ok(role),
             other => Err(format!(
                 "[db_embedded_replica] source = {other:?} is not a source\n\
-                 help: set `source = \"store\"`"
+                 help: set `source = \"store\"`, or `\"stream\"` to stream from the primary"
             )),
         }
     }
+
+    /// The password, without the line break a secret file ends with.
+    fn password(&self) -> String {
+        self.replication_password
+            .trim_end_matches(['\n', '\r'])
+            .to_string()
+    }
+
+    /// The primary's side of streaming, when `listen` is set. The start
+    /// checks it, with a `help:` line for each refusal.
+    pub fn streaming_primary(&self) -> Option<StreamingPrimary> {
+        if self.listen.trim().is_empty() {
+            return None;
+        }
+        let mut primary = StreamingPrimary::new(
+            self.listen.trim(),
+            self.allow.clone(),
+            self.tls_cert_file.trim(),
+            self.tls_key_file.trim(),
+            self.password(),
+        );
+        primary
+            .max_slot_wal_keep_size
+            .clone_from(&self.max_slot_wal_keep_size);
+        primary
+            .idle_replication_slot_timeout
+            .clone_from(&self.idle_replication_slot_timeout);
+        Some(primary)
+    }
+
+    /// The standby's side, with `source = "stream"`.
+    pub fn streaming_standby(&self) -> Option<StreamingStandby> {
+        (self.source == "stream").then(|| StreamingStandby {
+            primary: self.primary.trim().to_string(),
+            name: self.name.trim().to_string(),
+            tls_ca_file: self.tls_ca_file.trim().into(),
+            password: self.password(),
+        })
+    }
+}
+
+/// Asks `db_embedded` for streaming: `register!` calls it before any plugin
+/// configures, and `db_embedded` reads it before it starts the server. A
+/// bad setting stops the start there, with a `help:` line.
+pub fn stream(services: &mut Services, layers: &crate::plugins::Layers) -> Result<(), String> {
+    if !follows(&environment()) {
+        return Ok(());
+    }
+    let settings = crate::plugins::db_embedded_replica_settings(layers)?;
+    settings.role()?;
+    if let Some(primary) = settings.streaming_primary() {
+        services.insert(primary);
+    }
+    if let Some(standby) = settings.streaming_standby() {
+        services.insert(standby);
+    }
+    Ok(())
 }
 
 /// `$<APP>_ENV`, the variable the config plugin reads too.
@@ -5594,6 +5916,22 @@ pub fn clone_on_first_start(layers: &crate::plugins::Layers) -> Result<(), Strin
         identities,
     );
     config.log = Arc::new(log);
+    // A streaming standby clones the primary over TLS; when the primary does
+    // not answer, the store is its second source.
+    if let Some(stream) = settings.streaming_standby() {
+        match clone_from_primary_standby(&config, &stream) {
+            Ok(Some(cloned)) => {
+                let text = cloned.render();
+                crate::plugins::say!(info, "{text}");
+                return Ok(());
+            }
+            Ok(None) => return Ok(()),
+            Err(e) => crate::plugins::say!(
+                error,
+                "db_embedded_replica: {e}\nthe standby clones from the store instead"
+            ),
+        }
+    }
     if let Some(cloned) =
         clone_standby(backups.bucket, &config).map_err(|e| format!("[db_embedded_replica] {e}"))?
     {
@@ -5613,6 +5951,11 @@ pub struct DbEmbeddedReplica {
     started: Arc<AtomicBool>,
     /// Set when the server is promoted.
     promoted: Arc<AtomicBool>,
+    /// A streaming standby: its `dir` and its side, from `configure` to
+    /// `start`.
+    stream: Option<(std::path::PathBuf, StreamingStandby)>,
+    /// Keeps a streaming standby's slot, from `start` to `begin_shutdown`.
+    keeper: Option<SlotKeeper>,
 }
 
 impl Plugin for DbEmbeddedReplica {
@@ -5627,6 +5970,8 @@ impl Plugin for DbEmbeddedReplica {
             standby: None,
             started: Arc::new(AtomicBool::new(false)),
             promoted: Arc::new(AtomicBool::new(false)),
+            stream: None,
+            keeper: None,
         }
     }
 
@@ -5674,6 +6019,10 @@ impl Plugin for DbEmbeddedReplica {
         following.log = Arc::new(log);
         let promoted = Arc::clone(&self.promoted);
         following.on_promote = Some(Arc::new(move || promoted.store(true, Ordering::Release)));
+        self.stream = self
+            .settings
+            .streaming_standby()
+            .map(|stream| (backups.embedded.dir.clone(), stream));
         self.prepared = Some((backups.bucket, following));
         // From `start` on: the start's gate runs before it, and passes.
         let (started, promoted) = (Arc::clone(&self.started), Arc::clone(&self.promoted));
@@ -5681,8 +6030,8 @@ impl Plugin for DbEmbeddedReplica {
             let standby = started.load(Ordering::Acquire) && !promoted.load(Ordering::Acquire);
             async move {
                 if standby {
-                    return Err("standby: this instance replays the primary's WAL from the \
-                                store, and serves nothing\n\
+                    return Err("standby: this instance replays the primary's WAL, and \
+                                serves nothing\n\
                                 help: `db-promote` makes it the primary, by hand"
                         .to_string());
                 }
@@ -5700,12 +6049,21 @@ impl Plugin for DbEmbeddedReplica {
             .map_err(|e| PluginError::new(format!("[db_embedded_replica] {e}")))?;
         self.started.store(true, Ordering::Release);
         self.standby = Some(standby);
+        // The slot on the primary: made when the clone came from the store,
+        // made again when a cap invalidated it.
+        if let Some((dir, stream)) = self.stream.take() {
+            let every = std::time::Duration::from_secs(30);
+            self.keeper = Some(SlotKeeper::start(&dir, stream, every, Arc::new(log)));
+        }
         Ok(())
     }
 
     fn begin_shutdown(&mut self, _sd: &mut ShutdownCx<'_>) -> Result<(), PluginError> {
         // Before `db_embedded` stops the server. A download in flight is
         // dropped; the next start downloads it again.
+        if let Some(keeper) = self.keeper.take() {
+            keeper.stop();
+        }
         if let Some(standby) = self.standby.take() {
             standby.stop();
         }
@@ -5738,13 +6096,52 @@ mod tests {
                 ..Settings::default()
             },
             Settings {
-                source: "stream".to_string(),
+                source: "carrier".to_string(),
                 ..Settings::default()
             },
         ] {
             let refused = wrong.role().expect_err("refused");
             assert!(refused.contains("help:"), "{refused}");
         }
+    }
+
+    #[test]
+    fn listen_makes_a_primary_stream_and_source_stream_a_standby() {
+        assert!(Settings::default().streaming_primary().is_none());
+        assert!(Settings::default().streaming_standby().is_none());
+        let primary = Settings {
+            listen: "10.0.0.5".to_string(),
+            allow: vec!["10.0.0.0/24".to_string()],
+            replication_password: "s3cret\n".to_string(),
+            ..Settings::default()
+        }
+        .streaming_primary()
+        .expect("streaming");
+        assert_eq!(primary.listen, "10.0.0.5");
+        assert_eq!(primary.password, "s3cret", "the file's line break goes");
+        assert_eq!(primary.max_slot_wal_keep_size, "2GB");
+        let standby = Settings {
+            role: "standby".to_string(),
+            source: "stream".to_string(),
+            name: "eu_2".to_string(),
+            primary: "10.0.0.5:5432".to_string(),
+            ..Settings::default()
+        };
+        assert_eq!(standby.role(), Ok(Role::Standby));
+        let stream = standby.streaming_standby().expect("streaming");
+        assert_eq!(stream.primary, "10.0.0.5:5432");
+        assert_eq!(stream.name, "eu_2");
+    }
+
+    #[test]
+    fn a_printed_settings_never_shows_a_secret() {
+        let settings = super::Settings {
+            replication_password: "not-for-the-log".to_string(),
+            ..super::Settings::default()
+        };
+        let printed = format!("{settings:?}");
+        assert!(!printed.contains("not-for-the-log"), "{printed}");
+        assert!(printed.contains("<redacted>"), "{printed}");
     }
 }
 ===== src/plugins/storage/mod.rs =====
@@ -6316,7 +6713,7 @@ request.
 - `storage`  uploads addressed by content hash, in the project's object store: a disk, S3, GCS or Postgres
 - `storage-fs`  the object store is a directory on this machine's disk; the default
 - `db-embedded-backup`  WAL and base backups of the embedded Postgres to a named store, encrypted with age: a restore to any second of the last week
-- `db-embedded-replica`  a standby of the embedded Postgres on a second instance, fed from the backup store and promoted by hand with db-promote
+- `db-embedded-replica`  a standby of the embedded Postgres on a second instance, fed from the backup store or streamed from the primary over TLS, and promoted by hand with db-promote
 
 **Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `sessions`, `db-embedded`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `auth-api-tokens`, `policy`, `rls`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `input`, `client`, `middleware`, `middleware-csrf`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `attachments`, `orgs`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `errors-tracking`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
 
@@ -6565,6 +6962,20 @@ primary's archive lag and 5 s: about a minute with the defaults.
 - A major upgrade (`db-upgrade`) on the primary starts a new chain: rebuild
   each standby after it.
 
+Streaming (lag under a second): on the primary, set `listen` (one IP
+address), `allow` (the standbys' networks), `tls_cert_file` and
+`tls_key_file`, a fixed `port` under [db_embedded], and the
+`replication_password` secret. On each standby, set `source = "stream"`,
+`name` (its slot is `brocanth_<name>`), `primary = "host:port"`,
+`tls_ca_file`, and the same `replication_password`. The primary opens the
+`replication` database only, over TLS, for `brocanth_replicator` only;
+`check --deploy` refuses streaming without TLS (`deploy/replica-plain`).
+The standby clones the primary over TLS, and falls back to the store when
+the primary does not answer. A slot past `max_slot_wal_keep_size` (2GB) is
+invalidated: the standby reads the store, makes its slot again and
+streams. The `backups` tab shows each slot and its lag, and `/metrics`
+carries `brocanth_db_replica_lag_bytes`.
+
 See `docs/modules/db-embedded-replica.md` in brocanth.
 
 ## Decisions that belong to the person
@@ -6609,7 +7020,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 17391d09baa5fdc7 -->
+<!-- brocanth-digest: f025e1edcff41ea7 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -6652,7 +7063,7 @@ adapted_to = ["commands", "db-embedded-prod", "config"]
 
 [modules.db-embedded-prod]
 version = "0.1.0"
-revision = 4
+revision = 5
 kind = ["enhancer"]
 files = ["src/modules/db_embedded_prod.rs", "src/commands/db_backup.rs", "src/commands/db_restore.rs", "src/commands/db_upgrade.rs", "src/plugins/db_embedded/"]
 config = ["db_embedded"]
@@ -6670,7 +7081,7 @@ adapted_to = []
 
 [modules.db-embedded-replica]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer"]
 files = ["src/modules/db_embedded_replica.rs", "src/commands/db_promote.rs", "src/plugins/db_embedded_replica/"]
 config = ["db_embedded_replica"]
@@ -6704,7 +7115,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: 782f62625d13cbc6
+# brocanth-digest: ca824c6edfabd442
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -6721,7 +7132,7 @@ generator = "0.1.0"
 "src/commands/db_backup.rs" = { hash = "c2cca2384b4b7cad", by = ["db-embedded-prod", "commands"] }
 "src/commands/db_backup_verify.rs" = { hash = "0ede377482391df4", by = ["db-embedded-backup"] }
 "src/commands/db_backups.rs" = { hash = "0a9a471da94866f6", by = ["db-embedded-backup"] }
-"src/commands/db_promote.rs" = { hash = "82c303042bb33bdd", by = ["db-embedded-replica"] }
+"src/commands/db_promote.rs" = { hash = "b8a24f86264129d9", by = ["db-embedded-replica"] }
 "src/commands/db_recover.rs" = { hash = "93622563e3578610", by = ["db-embedded-backup"] }
 "src/commands/db_restore.rs" = { hash = "cd88724f0b2c35ac", by = ["db-embedded-prod", "commands"] }
 "src/commands/db_upgrade.rs" = { hash = "900718d43f0c69d2", by = ["db-embedded-prod", "commands"] }
@@ -6736,7 +7147,7 @@ generator = "0.1.0"
 "src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
 "src/modules/db_embedded_backup.rs" = { hash = "540725224619730e", by = ["db-embedded-backup"] }
 "src/modules/db_embedded_prod.rs" = { hash = "424ac750cf4a78c6", by = ["db-embedded-prod"] }
-"src/modules/db_embedded_replica.rs" = { hash = "c0c75866cc8b74d6", by = ["db-embedded-replica"] }
+"src/modules/db_embedded_replica.rs" = { hash = "51fa6ed2d05ab09d", by = ["db-embedded-replica"] }
 "src/modules/storage.rs" = { hash = "ec89d791f7c2d7e5", by = ["storage"] }
 "src/modules/storage_fs.rs" = { hash = "6dccb25a3176df7a", by = ["storage-fs"] }
 "src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
@@ -6744,12 +7155,12 @@ generator = "0.1.0"
 "src/pages/mod.rs" = { hash = "30f38d7fd4d664bd", by = ["brocanth", "db", "commands"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/db/mod.rs" = { hash = "7834a132300a2ef6", by = ["config", "db", "db-embedded-prod"] }
-"src/plugins/db_embedded/mod.rs" = { hash = "f510947d1c2b73d3", by = ["config", "db-embedded-prod", "commands"] }
+"src/plugins/db_embedded/mod.rs" = { hash = "fba48ae3ddd5e88e", by = ["config", "db-embedded-prod", "commands"] }
 "src/plugins/db_embedded_backup/mod.rs" = { hash = "84bf2270597a42fe", by = ["config", "db-embedded-backup", "storage-fs"] }
-"src/plugins/db_embedded_replica/mod.rs" = { hash = "924c711f6e0f4239", by = ["config", "db-embedded-replica"] }
+"src/plugins/db_embedded_replica/mod.rs" = { hash = "d87847ada16708f6", by = ["config", "db-embedded-replica"] }
 "src/plugins/storage/mod.rs" = { hash = "59095ff7c6aefd20", by = ["config", "storage", "storage-fs"] }
 "src/plugins/storage/stores.rs" = { hash = "6b423503d3cbf8aa", by = ["config", "storage", "storage-fs"] }
 
 [pending]
 
-# brocanth-digest: e35cb89f48c07de3
+# brocanth-digest: 8ee0593d503a8b38
