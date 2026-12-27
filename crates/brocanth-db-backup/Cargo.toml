@@ -55,6 +55,9 @@ libc = "0.2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 # A real directory for the spool and the store.
 tempfile = "3"
+# `ScratchDir`: each real-server test deletes its directory under
+# `target/tmp` when it passes. `std` alone.
+brocanth-scaffold = { workspace = true, features = ["testing"] }
 # A bucket that fails on demand, in tests/archiver.rs. The copy
 # `brocanth-storage` takes.
 async-trait = "0.1"

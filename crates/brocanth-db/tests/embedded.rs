@@ -1,8 +1,9 @@
 //! The embedded server, started for real: under the feature `embedded`
 //! only (`cargo test -p brocanth-db --features embedded --test embedded`).
 //!
-//! The directory is under cargo's temporary target directory, so the
-//! binaries are extracted once per target directory, not once per run.
+//! Each test has its own directory under cargo's temporary target
+//! directory (`target/tmp`). The test deletes it when it passes, and keeps
+//! it when it fails (`ScratchDir`).
 //!
 //! Each test skips when the archive is not on the machine, unless
 //! `BROCANTH_EMBEDDED_TEST=1` lets it download it (`mise run embedded`).
@@ -13,6 +14,7 @@ use brocanth_db::embedded::{
     EmbeddedPostgres, Listen, Mode, ARCHIVE_ENV, POSTGRES_VERSION,
 };
 use brocanth_db::{Db, DbConfig};
+use brocanth_scaffold::testing::ScratchDir;
 
 /// False, with a message, when the test cannot install the server offline
 /// and may not download it.
@@ -33,8 +35,8 @@ fn the_pool_opens_on_the_url_and_a_restart_keeps_the_rows() {
     if !can_run("the_pool_opens_on_the_url_and_a_restart_keeps_the_rows") {
         return;
     }
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("embedded-postgres");
-    let config = EmbeddedConfig::new(&dir, "brocanth_test");
+    let dir = temp_dir("embedded-postgres");
+    let config = EmbeddedConfig::new(dir.path(), "brocanth_test");
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
 
     // Started inside a runtime, as a plugin hook is.
@@ -98,8 +100,10 @@ fn port(url: &str) -> u16 {
         .expect("a number")
 }
 
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name)
+/// The test's directory under cargo's temporary target directory: deleted
+/// when the test passes, kept and printed when it fails.
+fn temp_dir(name: &str) -> ScratchDir {
+    ScratchDir::new(std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name))
 }
 
 async fn select_one(url: &str) -> Db {
@@ -126,7 +130,7 @@ fn concurrent_starts_in_one_process_share_one_server() {
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(N));
     let starts: Vec<_> = (0..N)
         .map(|i| {
-            let (dir, barrier) = (dir.clone(), barrier.clone());
+            let (dir, barrier) = (dir.to_path_buf(), barrier.clone());
             std::thread::spawn(move || {
                 // Two databases on one server: each start creates its own.
                 let config = EmbeddedConfig::new(&dir, format!("app_{}", i % 2));
@@ -229,8 +233,8 @@ fn a_second_process_joins_the_running_server() {
         return;
     }
     let dir = temp_dir("embedded-two-processes");
-    let server =
-        EmbeddedPostgres::start(&EmbeddedConfig::new(&dir, "parent")).expect("the parent starts");
+    let server = EmbeddedPostgres::start(&EmbeddedConfig::new(dir.path(), "parent"))
+        .expect("the parent starts");
     assert_eq!(child(&dir, "join"), port(server.url()), "same server");
     assert!(dir.join("data/postmaster.pid").exists(), "still running");
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
@@ -249,8 +253,8 @@ fn a_start_after_a_killed_process_recovers() {
     let dir = temp_dir("embedded-orphan");
     child(&dir, "orphan");
     assert!(dir.join("data/postmaster.pid").exists(), "the orphan runs");
-    let server =
-        EmbeddedPostgres::start(&EmbeddedConfig::new(&dir, "parent")).expect("the start recovers");
+    let server = EmbeddedPostgres::start(&EmbeddedConfig::new(dir.path(), "parent"))
+        .expect("the start recovers");
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     runtime.block_on(async { select_one(server.url()).await.close().await });
     server.stop().expect("it stops");
@@ -277,7 +281,7 @@ fn archive() -> std::path::PathBuf {
 }
 
 /// `dir` with everything but `server/` removed.
-fn fresh(name: &str) -> std::path::PathBuf {
+fn fresh(name: &str) -> ScratchDir {
     let dir = temp_dir(name);
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {

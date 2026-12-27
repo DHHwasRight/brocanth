@@ -1257,6 +1257,7 @@ dependencies = [
  "async-trait",
  "base64 0.23.1",
  "brocanth-db",
+ "brocanth-scaffold",
  "brocanth-storage",
  "bytes",
  "chrono",

@@ -65,7 +65,7 @@
 //!   lines.
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -774,6 +774,68 @@ pub fn write(dir: &Path, files: &Files) -> std::io::Result<()> {
         std::fs::write(full, contents)?;
     }
     Ok(())
+}
+
+/// A test's own directory, deleted when the test passes.
+///
+/// A test that writes a server, a backup or a project under
+/// `CARGO_TARGET_TMPDIR` holds one from the start of the test. At the end
+/// of the test it deletes the directory. When the test panics (it failed)
+/// it keeps the directory for a look and prints its path. Without it,
+/// each run left gigabytes in `target/tmp`.
+///
+/// Declare it before the servers and children that use the directory:
+/// locals drop in reverse order, so they stop before the delete.
+///
+/// ```
+/// let dir = brocanth_scaffold::testing::ScratchDir::new(
+///     std::env::temp_dir().join("brocanth-scratch-doc"),
+/// );
+/// std::fs::create_dir_all(dir.join("data")).unwrap();
+/// assert!(dir.join("data").is_dir());
+/// ```
+#[derive(Debug)]
+pub struct ScratchDir(PathBuf);
+
+impl ScratchDir {
+    /// Takes `path` in charge. It creates nothing: the test does.
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self(path.into())
+    }
+
+    /// The directory.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for ScratchDir {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for ScratchDir {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!(
+                "kept {} (the test failed)\nhelp: read it, then delete it",
+                self.0.display()
+            );
+        } else if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("could not delete {}: {e}", self.0.display());
+            }
+        }
+    }
 }
 
 /// A `cargo` command for a generated project, run from a test.

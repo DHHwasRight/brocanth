@@ -7103,7 +7103,15 @@ mod tests {
             .canonicalize()
             .expect("the framework is beside the cli");
         let wanted = std::env::var("BROCANTH_SHAPES").ok();
-        let base = std::env::temp_dir().join(format!("brocanth-shapes-{}", std::process::id()));
+        // `BROCANTH_SHAPES_DIR` names the directory: `mise run generated`
+        // puts it in its own run directory, which it deletes at the end, so
+        // a test it stops (Ctrl-C, a kill) leaves nothing in `$TMPDIR`.
+        let base = std::env::var_os("BROCANTH_SHAPES_DIR")
+            .filter(|d| !d.is_empty())
+            .map_or_else(
+                || std::env::temp_dir().join(format!("brocanth-shapes-{}", std::process::id())),
+                std::path::PathBuf::from,
+            );
         // The projects and their target directory take a few gigabytes. The
         // guard deletes them when the test ends, passed or failed, so a failed run
         // cannot fill the disk. `BROCANTH_SHAPES_KEEP=1` keeps them to debug.

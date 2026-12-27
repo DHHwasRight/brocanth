@@ -21,6 +21,7 @@ use brocanth_db_backup::{
     BaseBackupConfig, BaseBackups, BaseSource, Chain, ChainListing, Encryption, Lsn, Retention,
     WalKind, PLAIN_SHA256,
 };
+use brocanth_scaffold::testing::ScratchDir;
 use brocanth_storage::{Bucket, FsBucket, ObjectPath};
 
 fn can_run(test: &str) -> bool {
@@ -35,9 +36,10 @@ fn can_run(test: &str) -> bool {
     false
 }
 
-/// `dir` with everything but `server/` removed: the binaries are extracted
-/// once per directory.
-fn fresh(name: &str) -> PathBuf {
+/// The test's directory under cargo's temporary target directory, with
+/// everything but `server/` removed. The test deletes it when it passes,
+/// and keeps it when it fails (`ScratchDir`).
+fn fresh(name: &str) -> ScratchDir {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
@@ -48,7 +50,7 @@ fn fresh(name: &str) -> PathBuf {
         }
     }
     std::fs::create_dir_all(&dir).expect("the directory");
-    dir
+    ScratchDir::new(dir)
 }
 
 /// A production server on `dir` with WAL archiving, from the archive file.
