@@ -37,6 +37,8 @@ project="$work/my-blog"
 pg_image="postgres:16@sha256:dd2bf3ce2dc83a81674cf7f217fcfd8a5009a4b325dda5b843bfee82a06cff6f"
 id="brocanth-standalone-$$"
 picks="config,commands,db,model,auth,auth-screens,rsx,input,middleware,middleware-csrf,mail,flash,superuser,roles,admin,admin-model,policy,rls,flags,openapi,observability,observability-health,docker,docker-kubernetes,backoffice,backoffice-standalone"
+# The second project, with the backups tab (check_backups).
+backup_picks="config,commands,db,db-embedded-prod,db-embedded-backup,storage,storage-fs,storage-fs@backups,model,auth,auth-screens,rsx,input,middleware,middleware-csrf,mail,flash,superuser,roles,admin,admin-model,policy,rls,observability,observability-health,observability-metrics,backoffice,backoffice-standalone"
 pg_port=55440
 app_port=43110
 office_port=43111
@@ -112,7 +114,7 @@ sign_in() {
     --data-urlencode "email=$email" --data-urlencode "password=$password" \
     --data-urlencode "_csrf_token=$field" "$base/account/signin" \
     || fail "the sign-in post did not answer"
-  grep -i '^set-cookie: session=' "$dir/post.headers" | head -1 \
+  grep -iE '^set-cookie: (__Host-)?session=' "$dir/post.headers" | head -1 \
     | sed -e 's/^[^:]*: //' -e 's/;.*//' | tr -d '\r'
 }
 
@@ -302,6 +304,110 @@ wait 2>/dev/null || true
 pids=()
 docker rm -f -v "$id-pg" >/dev/null
 echo "standalone: the live run passed"
+
+# The backups tab (docs/embedded-postgres-operations.md §3.13). A second
+# project with db-embedded-prod and db-embedded-backup on a disk store,
+# in `staging`: the backups run outside development and test (E51). Its
+# embedded server starts from the Postgres archive in the per-user cache,
+# which `mise run embedded` downloads; the start checks the file against
+# the pin in brocanth-db, and this step downloads nothing. The application
+# serves the wire; the standalone backoffice shows the tab through it: the
+# window, the archiver, a base backup taken at the start, and "Back up
+# now" for the superuser. `BROCANTH_STANDALONE_BACKUPS=0` skips it.
+check_backups() {
+  local bwork="$work/backups" version host archive
+  local bproject="$bwork/my-blog"
+  version=$(sed -n 's/^pub const POSTGRES_VERSION: &str = "\(.*\)";/\1/p' \
+    "$root/crates/brocanth-db/src/embedded_pins.rs")
+  host=$(rustc -vV | sed -n 's/^host: //p')
+  archive="$HOME/.theseus/postgresql/postgresql-$version-$host.tar.gz"
+  [ -f "$archive" ] || fail "no Postgres archive at $archive
+help: run \`mise run embedded\` once, or skip this step with BROCANTH_STANDALONE_BACKUPS=0"
+  echo "standalone: the backups tab"
+  rm -rf "$bwork"
+  mkdir -p "$bwork"
+  (cd "$bwork" && "$root/target/debug/brocanth" create my-blog --no-git --no-color \
+    --with "$backup_picks" --brocanth-path "$root/crates/brocanth" >"$bwork/create.log" 2>&1) \
+    || fail "the backups shape did not generate"
+  printf '\n[workspace]\n' >>"$bproject/Cargo.toml"
+  CARGO_TARGET_DIR="$target" cargo build --bins --manifest-path "$bproject/Cargo.toml"
+  local storage_secret
+  storage_secret=$(openssl rand -hex 32)
+  (cd "$bproject" && exec env MY_BLOG_ENV=staging MY_BLOG_SESSION_KEY="$session_key" \
+    MY_BLOG_TOTP_KEY="$totp_key" MY_BLOG_SUPERUSER_PASSWORD="$password" \
+    MY_BLOG_STORAGE__SECRET="$storage_secret" MY_BLOG_MAIL__TRANSPORT=smtp \
+    MY_BLOG_MAIL__SMTP_HOST=127.0.0.1 MY_BLOG_MAIL__SMTP_SECURITY=plain \
+    MY_BLOG_ADDR="127.0.0.1:$app_port" "$bin/my-blog" serve --superuser.email="$email" \
+    --db_embedded.dir="$bwork/pg" --db_embedded.archive="$archive" \
+    --db_embedded_backup.encryption=none --db_embedded_backup.archive_timeout=2s \
+    --backoffice.wire=true --backoffice.embedded=false \
+    --backoffice.wire_addr="127.0.0.1:$wire_port" \
+    --backoffice.service_secret_file="$secret" >>"$bwork/app.log" 2>&1) &
+  local bapp=$!
+  pids+=("$bapp")
+  (cd "$work/office" && exec env -i PATH="$PATH" HOME="$HOME" "$bin/backoffice" "${office_args[@]}" \
+    >>"$bwork/office.log" 2>&1) &
+  pids+=("$!")
+  local office="http://127.0.0.1:$office_port" app="http://127.0.0.1:$app_port"
+  wait_for "$app/readyz" 200 180
+  wait_for "$office/readyz" 200 60
+  local page="$bwork/backups.html" got
+  got=$(curl -s -o "$page" -w '%{http_code}' "$office/admin/backups")
+  [ "$got" = 403 ] || fail "/admin/backups with no cookie answered $got, not 403"
+  local cookie="" until=$((SECONDS + 60))
+  while [ -z "$cookie" ]; do
+    cookie=$(sign_in "$app" || true)
+    [ -n "$cookie" ] || { [ $SECONDS -lt "$until" ] || fail "the sign-in set no session"; sleep 1; }
+  done
+  # The scheduler takes the first base backup at the start: it shows in
+  # the chain once its WAL is in the store.
+  until=$((SECONDS + 240))
+  while :; do
+    curl -s -D "$bwork/backups.headers" -o "$page" -H "cookie: $cookie" "$office/admin/backups" \
+      || fail "the backoffice did not answer /admin/backups"
+    grep -q 'Recovery window' "$page" && grep -q 'LSN range' "$page" && break
+    [ $SECONDS -lt "$until" ] || fail "the backups tab shows no base backup; see $page"
+    sleep 2
+  done
+  for shown in 'WAL archiver' 'running' 'db-recover --to' 'Back up now'; do
+    grep -q "$shown" "$page" || fail "the backups tab does not show '$shown'"
+  done
+  # "Back up now" through the backoffice, with the admin's CSRF field.
+  local csrf field
+  csrf=$(grep -i '^set-cookie: __Host-csrf_token=' "$bwork/backups.headers" | head -1 \
+    | sed -e 's/^[^:]*: //' -e 's/;.*//' | tr -d '\r' || true)
+  field=$(sed -n 's/.*name="_csrf_token" value="\([^"]*\)".*/\1/p' "$page" | head -1)
+  [ -n "$csrf" ] && [ -n "$field" ] || fail "the backups tab set no CSRF cookie or field"
+  got=$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' -H "cookie: $cookie; $csrf" \
+    --data-urlencode "_csrf_token=$field" "$office/admin/backups/backup-now")
+  case "$got" in
+    "303 $office/admin/backups?queued=1") ;;
+    *) fail "Back up now answered '$got', not 303 to ?queued=1" ;;
+  esac
+  until=$((SECONDS + 240))
+  # The first base backup of the start, then the one asked for.
+  while ! grep -q 'Completed since the start</dt><dd>2<' "$page"; do
+    [ $SECONDS -lt "$until" ] || fail "the base backup asked for did not complete; see $page"
+    sleep 2
+    curl -s -o "$page" -H "cookie: $cookie" "$office/admin/backups" || true
+  done
+  # The series on the application's /metrics.
+  curl -s -o "$bwork/metrics.txt" "$app/metrics" || fail "/metrics did not answer"
+  for series in brocanth_db_archive_lag_seconds brocanth_db_archive_spool_bytes \
+    brocanth_db_archive_failures_total brocanth_db_archive_missing_segments \
+    brocanth_db_base_backup_age_seconds brocanth_db_base_backup_duration_seconds \
+    'brocanth_db_fenced 0'; do
+    grep -q "^$series" "$bwork/metrics.txt" || fail "/metrics has no $series"
+  done
+  kill -TERM "${pids[@]}" 2>/dev/null || true
+  wait 2>/dev/null || true
+  pids=()
+  echo "standalone: the backups tab passed"
+}
+
+if [ "${BROCANTH_STANDALONE_BACKUPS:-1}" != 0 ]; then
+  check_backups
+fi
 
 if [ "${BROCANTH_STANDALONE_IMAGE:-1}" = 0 ]; then
   echo "standalone: the image test is skipped (BROCANTH_STANDALONE_IMAGE=0)"
