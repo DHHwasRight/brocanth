@@ -85,9 +85,12 @@ pub fn bundled() -> bool {
 }
 
 /// The binaries a start, a backup and a restore run, `pg_controldata`,
-/// which [`cluster_identity`] reads, and `pg_basebackup`, which a base
-/// backup runs through [`SuperuserClient`]. A copy of `server/<version>/`
-/// without one of them is not installed, and is extracted again.
+/// which [`cluster_identity`] reads, `pg_basebackup`, which a base backup
+/// runs through [`SuperuserClient`], and `pg_verifybackup` and `psql`,
+/// which a point-in-time recovery and its verification run
+/// (`docs/embedded-postgres-operations.md` §3.5, §3.8). A copy of
+/// `server/<version>/` without one of them is not installed, and is
+/// extracted again.
 const REQUIRED_BINARIES: &[&str] = &[
     "postgres",
     "pg_ctl",
@@ -96,7 +99,19 @@ const REQUIRED_BINARIES: &[&str] = &[
     "pg_restore",
     "pg_controldata",
     "pg_basebackup",
+    "pg_verifybackup",
+    "psql",
 ];
+
+/// The directory under [`EmbeddedConfig::dir`] where a point-in-time
+/// recovery builds the restored cluster before it swaps it in for `data/`
+/// (`docs/embedded-postgres-operations.md` §3.5, E14).
+pub const DATA_RESTORE: &str = "data.restore";
+
+/// The marker a point-in-time recovery writes under [`EmbeddedConfig::dir`]
+/// before its first rename, and removes after its last. While it exists, a
+/// start is refused: the swap of `data.restore/` for `data/` is not done.
+pub const RECOVER_SWAP: &str = "recover.swap";
 
 /// The directory under [`EmbeddedConfig::dir`] where `basic_archive` copies
 /// each finished WAL file, with [`EmbeddedConfig::wal_archiving`]. An
@@ -670,6 +685,9 @@ impl EmbeddedPostgres {
                 return Err(owned(&dir, "this process"));
             }
             let _setup = lock_file(&dir.join("setup.lock"))?;
+            // Under `setup.lock`: a `db-recover` holds it from its start to
+            // the end of its swap, so this sees the swap done or cut.
+            check_recover_swap(&dir)?;
             runtime.block_on(async {
                 if state.running.is_none() {
                     state.running = Some(join_or_start(&dir, &config, socket, &mut pick).await?);
@@ -1472,6 +1490,168 @@ pub fn cluster_identity(dir: &Path) -> Result<ClusterIdentity, EmbeddedError> {
     }
 }
 
+/// `server/<version>/bin/<name>` under `dir`: a binary of the installed
+/// server.
+pub fn binary(dir: &Path, name: &str) -> PathBuf {
+    dir.join("server")
+        .join(POSTGRES_VERSION)
+        .join("bin")
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Installs the server's binaries under `config.dir` when they are
+/// missing, from the same sources and with the same pin check as a start,
+/// and returns their directory, `server/<version>/bin`. A point-in-time
+/// recovery onto a new volume needs them before any cluster exists.
+///
+/// # Errors
+///
+/// [`EmbeddedError`], with a `help:` line, when the directory cannot be
+/// written, or the archive cannot be found or does not match its pin.
+pub fn install_binaries(config: &EmbeddedConfig) -> Result<PathBuf, EmbeddedError> {
+    let dir = absolute(&config.dir)?;
+    std::fs::create_dir_all(&dir).map_err(|source| EmbeddedError::Io {
+        path: dir.display().to_string(),
+        source,
+        help: "set `dir` under [db_embedded] to a directory this process can write",
+    })?;
+    let server = dir.join("server");
+    let (config, task_server) = (config.clone(), server.clone());
+    on_own_runtime(move |runtime| runtime.block_on(install(&task_server, &config)))?;
+    Ok(server.join(POSTGRES_VERSION).join("bin"))
+}
+
+/// `dir` held for a command that needs the application stopped, such as a
+/// point-in-time recovery: `setup.lock` and `users.lock`, both exclusive. A
+/// start waits on `setup.lock` until the lock is dropped, so it never sees
+/// the cluster half replaced.
+#[derive(Debug)]
+pub struct StoppedLock {
+    _setup: File,
+    _users: File,
+}
+
+/// Locks `dir` (created when it is missing) for a command that needs the
+/// application stopped. It waits while a start or a stop holds
+/// `setup.lock`, then refuses when a process uses the server.
+///
+/// # Errors
+///
+/// [`EmbeddedError::Config`] when a process holds `users.lock`: the
+/// application runs. [`EmbeddedError::Io`] when a lock file cannot be
+/// opened.
+pub fn lock_stopped(dir: &Path) -> Result<StoppedLock, EmbeddedError> {
+    std::fs::create_dir_all(dir).map_err(|source| EmbeddedError::Io {
+        path: dir.display().to_string(),
+        source,
+        help: "set `dir` under [db_embedded] to a directory this process can write",
+    })?;
+    let setup = lock_file(&dir.join("setup.lock"))?;
+    let path = dir.join("users.lock");
+    let users = open_lock(&path)?;
+    match users.try_lock() {
+        Ok(()) => Ok(StoppedLock {
+            _setup: setup,
+            _users: users,
+        }),
+        Err(TryLockError::WouldBlock) => Err(EmbeddedError::Config {
+            message: format!("a process runs the server of {}", dir.display()),
+            help: "stop the application first: this command replaces the cluster under it"
+                .to_string(),
+        }),
+        Err(TryLockError::Error(source)) => Err(EmbeddedError::Io {
+            path: path.display().to_string(),
+            source,
+            help: "set `dir` under [db_embedded] to a directory on a local disk",
+        }),
+    }
+}
+
+/// The superuser password the next start of `config` connects with: the
+/// one the config gives, or the generated one in `<dir>/password`. With
+/// neither and no cluster under `dir`, a new one is generated into that
+/// file, as a first start does. A point-in-time recovery sets it on the
+/// restored cluster (`docs/embedded-postgres-operations.md` E16).
+///
+/// # Errors
+///
+/// [`EmbeddedError::Config`] when `dir` holds a cluster and no password is
+/// given or kept, or a given one has a line break.
+pub fn superuser_password_value(config: &EmbeddedConfig) -> Result<String, EmbeddedError> {
+    let dir = absolute(&config.dir)?;
+    superuser_password(&dir, config).map(|p| p.value)
+}
+
+/// Sets the superuser's password of the stopped cluster in `data` in
+/// single-user mode, which needs no password (production §8): the
+/// binary `postgres` of `bin` reads the statement on its stdin, so the
+/// password is never on a command line. The statement logs nothing.
+///
+/// # Errors
+///
+/// [`EmbeddedError`], with a `help:` line, when the password has a line
+/// break, `postgres` cannot start (a server runs on `data`), or the
+/// statement fails.
+pub fn set_superuser_password_single_user(
+    bin: &Path,
+    data: &Path,
+    password: &str,
+) -> Result<(), EmbeddedError> {
+    use std::io::Write;
+    if password.is_empty() || password.contains(['\n', '\r', '\0']) {
+        return Err(EmbeddedError::Config {
+            message: "the superuser password is empty, or has a line break or a NUL".to_string(),
+            help: "give a password on one line; a file may end with one line break".to_string(),
+        });
+    }
+    let program = bin.join(format!("postgres{}", std::env::consts::EXE_SUFFIX));
+    let failed = |message: String| EmbeddedError::Server {
+        action: "set the superuser password",
+        message,
+        help: format!(
+            "stop any server on {} and run the command again; by hand: `{} --single -D {} \
+             postgres`, then `ALTER ROLE postgres PASSWORD '<the password>';` and Ctrl-D",
+            data.display(),
+            program.display(),
+            data.display()
+        ),
+    };
+    let mut child = Command::new(&program)
+        .env("LC_ALL", "C")
+        .env("LANG", "C")
+        .arg("--single")
+        .arg("-D")
+        .arg(data)
+        .args(["-c", "lc_messages=C"])
+        .arg(postgresql_embedded::BOOTSTRAP_DATABASE)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| failed(format!("{}: {e}", program.display())))?;
+    let statement = password_statement(postgresql_embedded::BOOTSTRAP_SUPERUSER, password);
+    let written = child
+        .stdin
+        .take()
+        .expect("piped")
+        .write_all(format!("{statement}\n").as_bytes());
+    let out = child
+        .wait_with_output()
+        .map_err(|e| failed(format!("{}: {e}", program.display())))?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    let refused = said
+        .lines()
+        .any(|line| line.contains("ERROR:") || line.contains("FATAL:") || line.contains("PANIC:"));
+    if out.status.success() && !refused && written.is_ok() {
+        return Ok(());
+    }
+    Err(failed(format!(
+        "postgres --single ({}): {}",
+        out.status,
+        said.trim()
+    )))
+}
+
 /// The superuser's password, and where it came from.
 struct Password {
     value: String,
@@ -1736,6 +1916,52 @@ fn check_major(data: &Path) -> Result<(), EmbeddedError> {
              start this one once on an empty `dir`, stop it, and run `db-restore <file>`"
         ),
     })
+}
+
+/// Refuses a start while a point-in-time recovery's swap is not done
+/// (`docs/embedded-postgres-operations.md` §7): with no `data/`, a start
+/// would `initdb` an empty cluster beside the restored one. The caller
+/// holds `setup.lock`.
+fn check_recover_swap(dir: &Path) -> Result<(), EmbeddedError> {
+    let (marker, restore, data) = (
+        dir.join(RECOVER_SWAP),
+        dir.join(DATA_RESTORE),
+        dir.join("data"),
+    );
+    if marker.exists() {
+        return Err(EmbeddedError::Config {
+            message: format!(
+                "{} exists: a db-recover stopped during its swap of {} for {}",
+                marker.display(),
+                restore.display(),
+                data.display()
+            ),
+            help: format!(
+                "run `db-recover --resume` with the application stopped, which finishes the \
+                 swap; by hand: rename {} to data.before-<time> when it holds a cluster, rename \
+                 {} to {}, and delete {}",
+                data.display(),
+                restore.display(),
+                data.display(),
+                marker.display()
+            ),
+        });
+    }
+    if restore.exists() && !data.exists() {
+        return Err(EmbeddedError::Config {
+            message: format!(
+                "{} exists and {} does not: a db-recover stopped before its swap",
+                restore.display(),
+                data.display()
+            ),
+            help: format!(
+                "run the db-recover again with the application stopped (it deletes the unfinished \
+                 directory first), or delete {} to start with an empty cluster",
+                restore.display()
+            ),
+        });
+    }
+    Ok(())
 }
 
 /// The port in `postmaster.pid`: its fourth line.
@@ -2525,6 +2751,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("brocanth-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a temporary directory");
         dir
+    }
+
+    #[test]
+    fn a_start_refuses_a_recovery_swap_that_is_not_done() {
+        let dir = temp("recover-swap");
+        assert!(check_recover_swap(&dir).is_ok(), "an empty dir");
+        std::fs::create_dir_all(dir.join(DATA_RESTORE)).unwrap();
+        let cut = check_recover_swap(&dir)
+            .expect_err("data.restore and no data")
+            .to_string();
+        assert!(cut.contains("stopped before its swap"), "{cut}");
+        assert!(cut.contains("help: "), "{cut}");
+        std::fs::create_dir_all(dir.join("data")).unwrap();
+        assert!(check_recover_swap(&dir).is_ok(), "a leftover beside data/");
+        std::fs::write(dir.join(RECOVER_SWAP), "{}").unwrap();
+        let pending = check_recover_swap(&dir).expect_err("a marker").to_string();
+        assert!(pending.contains("db-recover --resume"), "{pending}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
