@@ -877,3 +877,273 @@ fn a_standby_follows_the_store_is_promoted_and_the_old_primary_is_fenced() {
         .stop()
         .expect("the fenced primary's handle is released");
 }
+
+/// The host's outbound address: a standby that connects to it sends from
+/// it, so only the streaming line of `pg_hba.conf` lets it in (E97).
+fn streaming_address() -> Option<std::net::IpAddr> {
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    probe.connect("192.0.2.1:9").ok()?;
+    let ip = probe.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+/// A CA and a certificate for `ip`, signed by it, under `dir`:
+/// `ca.crt`, `server.crt`, `server.key` (mode 0600).
+fn test_ca(dir: &Path, ip: std::net::IpAddr) -> [PathBuf; 3] {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, SanType};
+    std::fs::create_dir_all(dir).expect("the TLS directory");
+    let mut ca = CertificateParams::new(Vec::<String>::new()).expect("CA params");
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.distinguished_name
+        .push(DnType::CommonName, "brocanth streaming test CA");
+    let ca_key = KeyPair::generate().expect("a CA key");
+    let ca_cert = ca.self_signed(&ca_key).expect("the CA");
+    let mut server = CertificateParams::new(vec!["localhost".to_string()]).expect("params");
+    server.subject_alt_names.push(SanType::IpAddress(ip));
+    let key = KeyPair::generate().expect("a key");
+    let cert = server
+        .signed_by(&key, &Issuer::new(ca, ca_key))
+        .expect("signed");
+    let files = [
+        dir.join("ca.crt"),
+        dir.join("server.crt"),
+        dir.join("server.key"),
+    ];
+    std::fs::write(&files[0], ca_cert.pem()).expect("ca.crt");
+    std::fs::write(&files[1], cert.pem()).expect("server.crt");
+    std::fs::write(&files[2], key.serialize_pem()).expect("server.key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&files[2], std::fs::Permissions::from_mode(0o600))
+            .expect("the key's mode");
+    }
+    files
+}
+
+/// The WAL receiver's state on a standby: `streaming`, or empty while it
+/// reads the store.
+async fn receiver(db: &Db) -> String {
+    let rows: Vec<(String,)> =
+        brocanth_db::sqlx::query_as("SELECT status FROM pg_stat_wal_receiver")
+            .fetch_all(db.pool())
+            .await
+            .expect("the receiver's row");
+    rows.into_iter().next().map(|(s,)| s).unwrap_or_default()
+}
+
+/// The nightly test of phase 8 (§10): a standby that streams from the
+/// primary over TLS, beside the store. It clones the primary with its slot,
+/// streams the rows, and the primary's tab reads its lag. Stopped past the
+/// slot's cap, it loses its slot: at the next start it reads the gap from
+/// the store, its slot keeper makes the slot again, and it streams again.
+/// `db-promote` refuses while the primary answers.
+#[test]
+fn a_streaming_standby_falls_back_to_the_store_when_the_cap_takes_its_slot() {
+    let test = "a_streaming_standby_falls_back_to_the_store_when_the_cap_takes_its_slot";
+    if !can_run(test) {
+        return;
+    }
+    let Some(ip) = streaming_address() else {
+        eprintln!("{test}: skipped, no address but loopback on this host");
+        return;
+    };
+    use brocanth_db::embedded::replication::{SlotKeeper, PASSFILE};
+    use brocanth_db::embedded::{StreamingPrimary, StreamingStandby};
+    use brocanth_db_backup::{
+        clone_from_primary_standby, promote, BackupSettings, Backups, CloneConfig, PromoteConfig,
+        SettingsText, Standby, StandbyConfig,
+    };
+    use std::sync::Mutex;
+
+    let dir = fresh("streaming");
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let store: Arc<dyn Bucket> = Arc::new(FsBucket::open(dir.join("store")).expect("a store"));
+    let key = age::x25519::Identity::generate();
+    let quiet: brocanth_db_backup::Log = Arc::new(|_: &str| {});
+    let recipients = vec![key.to_public().to_string()];
+    let settings = BackupSettings::parse(&SettingsText {
+        prefix: "app",
+        recipients: &recipients,
+        archive_timeout: "1s",
+        ..SettingsText::default()
+    })
+    .expect("the settings");
+    let [ca, cert, tls_key] = test_ca(&dir.join("tls"), ip);
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .expect("a free port")
+        .port();
+    let secret = "repl-password";
+    let mut primary_pg = production(&dir);
+    primary_pg.port = port;
+    primary_pg.superuser_password = Some("su-password".to_string());
+    primary_pg.app_password = Some("app-password".to_string());
+    primary_pg.wal_archiving = Some(WalArchiving {
+        timeout: Duration::from_secs(1),
+    });
+    let mut streaming = StreamingPrimary::new(
+        ip.to_string(),
+        vec![ip.to_string()],
+        &cert,
+        &tls_key,
+        secret,
+    );
+    streaming.max_slot_wal_keep_size = "48MB".to_string();
+    primary_pg.streaming = Some(streaming);
+    let primary = EmbeddedPostgres::start(&primary_pg).expect("the primary starts");
+    let db = runtime.block_on(superuser_with(&primary, "su-password"));
+    runtime.block_on(write_and_switch(&db, 100));
+    let (mut archiving, mut base) = Backups::configs(
+        &settings,
+        primary.superuser_client(&primary_pg).unwrap(),
+        quiet.clone(),
+    )
+    .expect("the configs");
+    archiving.poll = Duration::from_millis(50);
+    base.poll = Duration::from_millis(50);
+    base.wal_wait = Duration::from_secs(120);
+    let primary_backups =
+        Backups::start(store.clone(), archiving, base).expect("the primary's backups");
+
+    // The clone: over TLS from the primary, with the slot.
+    let host = if ip.is_ipv6() {
+        format!("[{ip}]")
+    } else {
+        ip.to_string()
+    };
+    let stream = StreamingStandby {
+        primary: format!("{host}:{port}"),
+        name: "test".to_string(),
+        tls_ca_file: ca.clone(),
+        password: secret.to_string(),
+    };
+    let mut standby_pg = primary_pg.clone();
+    standby_pg.dir = dir.join("standby");
+    standby_pg.port = 0;
+    standby_pg.streaming = None;
+    standby_pg.streaming_standby = Some(stream.clone());
+    let mut cloning = CloneConfig::new(standby_pg.clone(), "app", vec![key.clone()]);
+    cloning.log = quiet.clone();
+    let cloned = clone_from_primary_standby(&cloning, &stream)
+        .expect("the clone")
+        .expect("an empty dir is cloned");
+    assert!(cloned.render().contains("over TLS"), "{}", cloned.render());
+    assert_eq!(cloned.slot, "brocanth_test");
+    assert!(!standby_pg.dir.join(PASSFILE).exists(), "no secret left");
+
+    let lines: Arc<Mutex<Vec<String>>> = Arc::default();
+    let keeper_log: brocanth_db::embedded::replication::KeeperLog = Arc::new({
+        let lines = lines.clone();
+        move |line: &str| lines.lock().unwrap().push(line.to_string())
+    });
+    let start_standby = || {
+        let standby = EmbeddedPostgres::start(&standby_pg).expect("the standby starts");
+        let mut following = StandbyConfig::new(&standby_pg.dir, "app", vec![key.clone()]).unwrap();
+        following.poll = Duration::from_millis(200);
+        following.log = quiet.clone();
+        let follower = Standby::start(store.clone(), following).expect("the prefetch");
+        let keeper = SlotKeeper::start(
+            &standby_pg.dir,
+            stream.clone(),
+            Duration::from_secs(1),
+            keeper_log.clone(),
+        );
+        (standby, follower, keeper)
+    };
+
+    // It streams: the rows arrive with no segment switch, and the
+    // primary's tab reads the slot.
+    let (standby, follower, keeper) = start_standby();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(standby_pg.dir.join(PASSFILE))
+            .expect("the passfile while it runs")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let standby_db = runtime.block_on(superuser_with(&standby, "su-password"));
+    wait_long("streaming", || {
+        runtime.block_on(receiver(&standby_db)) == "streaming"
+    });
+    runtime.block_on(async {
+        brocanth_db::sqlx::query("INSERT INTO kept SELECT generate_series(1, 7)")
+            .execute(db.pool())
+            .await
+            .expect("insert");
+    });
+    wait_for("the streamed rows", || {
+        runtime.block_on(kept(&standby_db)) == 107
+    });
+    let monitor = primary_backups.monitor();
+    let slots = runtime.block_on(monitor.replicas()).expect("the slots");
+    assert_eq!(slots.len(), 1, "{slots:?}");
+    assert_eq!(slots[0].name, "brocanth_test");
+    assert!(slots[0].active, "{slots:?}");
+
+    // db-promote refuses while the primary answers on its address.
+    let mut promoting =
+        PromoteConfig::new(standby_pg.clone(), "app", vec![key.clone()], Duration::ZERO);
+    promoting.log = quiet.clone();
+    let error = promote(store.clone(), &promoting)
+        .expect_err("the primary answers")
+        .to_string();
+    assert!(error.contains("the primary still answers"), "{error}");
+    assert!(error.contains("--force"), "{error}");
+
+    // Stopped, the standby falls behind past the cap: the slot is lost.
+    keeper.stop();
+    follower.stop();
+    runtime.block_on(standby_db.close());
+    standby.stop().expect("the standby stops");
+    assert!(
+        !standby_pg.dir.join(PASSFILE).exists(),
+        "the stop removes it"
+    );
+    runtime.block_on(async {
+        for _ in 0..5 {
+            write_and_switch(&db, 100_000).await;
+            for _ in 0..4 {
+                text(&db, "SELECT pg_switch_wal()::text").await;
+                brocanth_db::sqlx::query("INSERT INTO kept VALUES (0)")
+                    .execute(db.pool())
+                    .await
+                    .expect("insert");
+            }
+        }
+        brocanth_db::sqlx::query("CHECKPOINT")
+            .execute(db.pool())
+            .await
+            .expect("a checkpoint");
+    });
+    let lost = runtime.block_on(monitor.replicas()).expect("the slots");
+    assert_eq!(lost[0].wal_status, "lost", "{lost:?}");
+    let want = runtime.block_on(kept(&db));
+
+    // The next start reads the gap from the store, the keeper makes the
+    // slot again, and the standby streams again.
+    let (standby, follower, keeper) = start_standby();
+    let standby_db = runtime.block_on(superuser_with(&standby, "su-password"));
+    wait_long("the catch-up from the store", || {
+        runtime.block_on(kept(&standby_db)) == want
+    });
+    assert!(follower.status().fetched > 0, "{:?}", follower.status());
+    wait_long("streaming again", || {
+        runtime.block_on(receiver(&standby_db)) == "streaming"
+    });
+    let said = lines.lock().unwrap().join("\n");
+    assert!(said.contains("made again"), "{said}");
+    let again = runtime.block_on(monitor.replicas()).expect("the slots");
+    assert!(again[0].active, "{again:?}");
+    assert_ne!(again[0].wal_status, "lost", "{again:?}");
+
+    keeper.stop();
+    follower.stop();
+    runtime.block_on(standby_db.close());
+    standby.stop().expect("the standby stops");
+    primary_backups.stop();
+    runtime.block_on(db.close());
+    primary.stop().expect("the primary stops");
+}

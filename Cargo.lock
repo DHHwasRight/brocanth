@@ -1349,6 +1349,7 @@ dependencies = [
  "hmac 0.13.0",
  "libc",
  "prometheus-client",
+ "rcgen",
  "reqwest",
  "serde",
  "serde_json",

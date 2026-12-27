@@ -22,10 +22,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
+use brocanth_db::embedded::replication::{
+    clone_from_primary, remove_passfile, slot_name, write_passfile,
+};
 use brocanth_db::embedded::{
     check_standby_passwords, cluster_identity, cluster_role, install_binaries, lock_stopped,
-    ClusterRole, EmbeddedConfig, DATA_RESTORE, POSTGRES_VERSION, RECOVER_SWAP, RESTORE_WAL,
-    STANDBY_SIGNAL,
+    ClusterRole, EmbeddedConfig, StreamingStandby, DATA_RESTORE, POSTGRES_VERSION, RECOVER_SWAP,
+    RESTORE_WAL, STANDBY_SIGNAL,
 };
 use brocanth_storage::Bucket;
 use tokio::sync::watch;
@@ -202,6 +205,98 @@ fn run_clone(
         base: plan.base,
         wal_files: plan.wal.len(),
         last_segment: plan.last_segment,
+        took: began.elapsed(),
+    }))
+}
+
+/// What [`clone_from_primary_standby`] did.
+#[derive(Debug, Clone)]
+pub struct StreamCloned {
+    /// `<dir>/data`, the standby's cluster.
+    pub data: PathBuf,
+    /// The primary's replication address.
+    pub primary: String,
+    /// The slot made on the primary.
+    pub slot: String,
+    /// The time the clone took.
+    pub took: Duration,
+}
+
+impl StreamCloned {
+    /// The text the start logs.
+    pub fn render(&self) -> String {
+        format!(
+            "db_embedded_replica: cloned the primary {} over TLS with the slot {}, in {:.1} s: \
+             {} starts as a standby that streams, and reads the store when the primary does \
+             not answer",
+            self.primary,
+            self.slot,
+            self.took.as_secs_f64(),
+            self.data.display()
+        )
+    }
+}
+
+/// The first start of a streaming standby (§4.2): when `config.embedded.dir`
+/// holds no cluster, a base backup of the primary over TLS
+/// (`pg_basebackup --create-slot`, the WAL streamed beside it), with
+/// `data/standby.signal`. `Ok(None)` when `dir` holds a cluster already.
+///
+/// The same rules as [`clone_standby`]: the primary's passwords, the server
+/// stopped, a failure deletes what it made. The caller falls back to
+/// [`clone_standby`] when the primary does not answer: the store is the
+/// standby's second source.
+///
+/// # Errors
+///
+/// [`BackupError`], with a `help:` line, when the passwords are not the
+/// primary's, or `pg_basebackup` fails: the primary does not answer,
+/// refuses the role or the certificate, or another standby holds the slot.
+pub fn clone_from_primary_standby(
+    config: &CloneConfig,
+    stream: &StreamingStandby,
+) -> Result<Option<StreamCloned>, BackupError> {
+    let began = Instant::now();
+    let dir = absolute(&config.embedded.dir)?;
+    if cluster_role(&dir) != ClusterRole::Empty {
+        return Ok(None);
+    }
+    check_standby_passwords(&config.embedded)?;
+    stream.check()?;
+    let _lock = lock_stopped(&dir)?;
+    if dir.join(RECOVER_SWAP).exists() {
+        return Err(BackupError::config(
+            format!(
+                "{} exists: a db-recover stopped during its swap",
+                dir.join(RECOVER_SWAP).display()
+            ),
+            "run `db-recover --resume` first, or delete the directory for a new standby",
+        ));
+    }
+    let made = Made(dir.clone());
+    made.clean()?;
+    install_binaries(&config.embedded)?;
+    write_passfile(&dir, &stream.password)?;
+    (config.log)(&format!(
+        "db_embedded_replica: cloning the primary {} over TLS",
+        stream.primary
+    ));
+    let restored = dir.join(DATA_RESTORE);
+    let cloned = clone_from_primary(&dir, &restored, stream);
+    // The start writes it again; no copy of the secret between the two.
+    remove_passfile(&dir);
+    cloned?;
+    let signal = restored.join(STANDBY_SIGNAL);
+    std::fs::write(&signal, "").map_err(|e| io(&signal, &e))?;
+    let data = dir.join("data");
+    std::fs::rename(&restored, &data).map_err(|e| io(&data, &e))?;
+    sync_dir(&dir)?;
+    // `restore-wal/` is the prefetch's: it fills it from the store.
+    drop(made);
+    Ok(Some(StreamCloned {
+        data,
+        primary: stream.primary.clone(),
+        slot: slot_name(&stream.name)?,
         took: began.elapsed(),
     }))
 }

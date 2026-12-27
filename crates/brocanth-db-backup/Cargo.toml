@@ -96,6 +96,9 @@ brocanth-db = { path = "../brocanth-db", features = ["embedded"] }
 reqwest = { version = "0.13", default-features = false }
 hmac = "0.13"
 base64 = "0.23"
+# A test CA and a server certificate for the streaming standby test
+# (tests/embedded.rs). The copy `brocanth-db` tests with.
+rcgen = "0.14"
 
 [features]
 default = ["runtime"]

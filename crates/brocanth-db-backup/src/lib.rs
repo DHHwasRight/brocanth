@@ -168,8 +168,8 @@ pub use serving::Backups;
 pub use settings::{parse_count, parse_duration, parse_size, BackupSettings, SettingsText};
 #[cfg(feature = "runtime")]
 pub use standby::{
-    below_floor, clone_standby, prefetch_plan, CloneConfig, Cloned, OnPromote, Standby,
-    StandbyConfig, StandbyState, StandbyStatus, PREFETCH_AHEAD,
+    below_floor, clone_from_primary_standby, clone_standby, prefetch_plan, CloneConfig, Cloned,
+    OnPromote, Standby, StandbyConfig, StandbyState, StandbyStatus, StreamCloned, PREFETCH_AHEAD,
 };
 #[cfg(feature = "runtime")]
 pub use swap::{next_step, resume_swap, swap_in, SwapMarker, SwapState, SwapStep};

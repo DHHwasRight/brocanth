@@ -19,6 +19,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use brocanth_db::embedded::replication::primary_answers;
 use brocanth_db::embedded::{
     cluster_identity, cluster_role, running_client, ClusterRole, EmbeddedConfig, SuperuserClient,
 };
@@ -134,6 +135,9 @@ pub enum Refusal {
     NotRunning,
     /// The old primary still archives to the store.
     PrimaryArchives,
+    /// The primary of a streaming standby still answers on its replication
+    /// address (§4.3).
+    PrimaryAnswers,
     /// The replay did not reach the end of the store in time.
     CatchUpTimeout,
 }
@@ -277,6 +281,13 @@ fn run_promote(
     let Some(client) = running_client(&config.embedded)? else {
         return Err(refusal(Refusal::NotRunning, &dir, config));
     };
+    // A streaming standby knows its primary's address: a primary that
+    // answers there is alive (§4.3). The store watch follows.
+    if let Some(stream) = &config.embedded.streaming_standby {
+        if !config.force && primary_answers(stream, Duration::from_secs(3)) {
+            return Err(refusal(Refusal::PrimaryAnswers, &dir, config));
+        }
+    }
     let timeline_before = cluster_identity(&dir)?.timeline;
     let mut standby = StandbyConfig::new(&dir, &config.prefix, config.identities.clone())?;
     standby.log = config.log.clone();
@@ -437,6 +448,19 @@ fn refusal(why: Refusal, dir: &std::path::Path, config: &PromoteConfig) -> Backu
         Refusal::PrimaryArchives => (
             "the store got a new WAL file during the watch: the old primary still archives"
                 .to_string(),
+            "stop the old primary first, then run db-promote again; `--force` promotes anyway, \
+             and the old primary's writes after the promotion are lost when its fence trips"
+                .to_string(),
+        ),
+        Refusal::PrimaryAnswers => (
+            format!(
+                "the primary still answers on {}",
+                config
+                    .embedded
+                    .streaming_standby
+                    .as_ref()
+                    .map_or("its replication address", |s| s.primary.as_str())
+            ),
             "stop the old primary first, then run db-promote again; `--force` promotes anyway, \
              and the old primary's writes after the promotion are lost when its fence trips"
                 .to_string(),

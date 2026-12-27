@@ -22,6 +22,12 @@
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use super::standby::STANDBY_SIGNAL;
 
 use super::{
     binary, password_statement, quote_ident, write_private, EmbeddedConfig, EmbeddedError, Mode,
@@ -840,6 +846,113 @@ fn replication_command(dir: &Path, conninfo: &str, sql: &str) -> Result<String, 
                `primary` under [db_embedded_replica]"
             .to_string(),
     })
+}
+
+/// Whether the primary answers on its replication address: a TCP
+/// connection to `primary` opens within `timeout`. `db-promote` refuses a
+/// promotion while it does (§4.3), unless `--force` is typed.
+pub fn primary_answers(standby: &StreamingStandby, timeout: Duration) -> bool {
+    use std::net::{TcpStream, ToSocketAddrs};
+    let Ok((host, port)) = standby.host_port() else {
+        return false;
+    };
+    let Ok(addresses) = (host.as_str(), port).to_socket_addrs() else {
+        return false;
+    };
+    addresses
+        .into_iter()
+        .any(|address| TcpStream::connect_timeout(&address, timeout).is_ok())
+}
+
+/// Where the lines of a [`SlotKeeper`] go.
+pub type KeeperLog = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// A thread of a streaming standby's serving process that keeps its slot
+/// on the primary: every `every`, [`ensure_slot`] creates a missing slot (a
+/// standby cloned from the store) and makes an invalidated one again (E95).
+/// It stops at [`SlotKeeper::stop`], or once the standby is promoted
+/// (`standby.signal` is gone).
+pub struct SlotKeeper {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for SlotKeeper {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlotKeeper").finish_non_exhaustive()
+    }
+}
+
+impl SlotKeeper {
+    /// Keeps the slot of `standby` for the cluster under `dir`. A slot made
+    /// is an info line; a failure is an error line with its `help:` line,
+    /// once until the next success: the standby reads the store meanwhile.
+    pub fn start(dir: &Path, standby: StreamingStandby, every: Duration, log: KeeperLog) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (flag, dir) = (Arc::clone(&stop), dir.to_path_buf());
+        let thread = std::thread::spawn(move || {
+            let mut failing = false;
+            while !flag.load(Ordering::Acquire) {
+                if !dir.join("data").join(STANDBY_SIGNAL).exists() {
+                    // Promoted: the slot of a primary is no one's.
+                    return;
+                }
+                match ensure_slot(&dir, &standby) {
+                    Ok(SlotRepair::Kept) => failing = false,
+                    Ok(SlotRepair::Created) => {
+                        failing = false;
+                        log(&format!(
+                            "db_embedded_replica: created the slot {} on the primary: the \
+                             standby streams once it reaches the primary's WAL",
+                            slot_name(&standby.name).unwrap_or_default()
+                        ));
+                    }
+                    Ok(SlotRepair::Recreated) => {
+                        failing = false;
+                        log(&format!(
+                            "db_embedded_replica: the primary had invalidated the slot {} (a \
+                             cap of max_slot_wal_keep_size or idle_replication_slot_timeout): \
+                             made again; the standby reads the gap from the store, then streams",
+                            slot_name(&standby.name).unwrap_or_default()
+                        ));
+                    }
+                    Err(e) if !failing => {
+                        failing = true;
+                        log(&format!("db_embedded_replica: {e}"));
+                    }
+                    Err(_) => {}
+                }
+                // In short steps, so a stop is prompt.
+                let mut waited = Duration::ZERO;
+                while waited < every && !flag.load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    waited += Duration::from_millis(100);
+                }
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Stops the thread and waits for it: at most one `psql` call.
+    pub fn stop(mut self) {
+        self.halt();
+    }
+
+    fn halt(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl Drop for SlotKeeper {
+    fn drop(&mut self) {
+        self.halt();
+    }
 }
 
 /// One replication slot of the primary, as the backoffice and the metrics
