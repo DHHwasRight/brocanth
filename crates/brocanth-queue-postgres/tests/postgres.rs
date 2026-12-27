@@ -1107,38 +1107,52 @@ async fn a_delay_in_an_old_transaction_counts_from_the_enqueue() {
     clear_queue(&pool, queue, &[]).await;
 
     let mut tx = pool.begin().await.unwrap();
-    // The transaction is a second old when the job goes in.
-    sqlx::query("SELECT pg_sleep(1)")
+    // The transaction is two seconds old when the job goes in.
+    sqlx::query("SELECT pg_sleep(2)")
         .execute(&mut *tx)
         .await
         .unwrap();
+    let delay = Duration::from_secs(60);
     for lane in [Lane::Transactional, Lane::Bulk] {
+        // The server's clock just before the enqueue. A delay counted from
+        // the enqueue puts the job `delay` or more after it; one counted
+        // from the start of the transaction puts it two seconds short.
+        // Times on the server's clock only, so load between the steps adds
+        // to both and the client's clock does not count.
+        let before: f64 =
+            sqlx::query_scalar("SELECT extract(epoch FROM clock_timestamp())::float8")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
         let job = NewJob {
-            run_at: Some(std::time::SystemTime::now() + Duration::from_secs(2)),
+            run_at: Some(std::time::SystemTime::now() + delay),
             ..on(queue, "a")
         };
         Tx::new(&mut tx).enqueue_in_tx(lane, job).await.unwrap();
-    }
-    tx.commit().await.unwrap();
-
-    // Durations on the server's clock only: the client's clock is not it.
-    for sql in [
-        "SELECT extract(epoch FROM available_at - clock_timestamp())::float8 \
-           FROM queue_tx WHERE queue = $1",
-        "SELECT extract(epoch FROM run_at - clock_timestamp())::float8 \
-           FROM queue_outbox WHERE queue = $1",
-    ] {
-        let ahead: f64 = sqlx::query_scalar(sql)
+        let sql = match lane {
+            Lane::Transactional => {
+                "SELECT extract(epoch FROM available_at)::float8 FROM queue_tx WHERE queue = $1"
+            }
+            Lane::Bulk => {
+                "SELECT extract(epoch FROM run_at)::float8 FROM queue_outbox WHERE queue = $1"
+            }
+        };
+        let due: f64 = sqlx::query_scalar(sql)
             .bind(queue)
-            .fetch_one(&pool)
+            .fetch_one(&mut *tx)
             .await
             .unwrap();
+        // A second of slack for the client's own time between the `run_at`
+        // above and the enqueue's reading of its clock: half the age of the
+        // transaction.
+        let ahead = due - before;
         assert!(
-            ahead > 1.5,
-            "a job delayed by 2s is due in {ahead:.2}s: the delay counted from \
-             the start of the transaction ({sql})"
+            ahead > delay.as_secs_f64() - 1.0,
+            "a job delayed by {delay:?} is due {ahead:.2}s after the enqueue: the \
+             delay counted from the start of the transaction ({sql})"
         );
     }
+    tx.commit().await.unwrap();
     clear_queue(&pool, queue, &[]).await;
 }
 
