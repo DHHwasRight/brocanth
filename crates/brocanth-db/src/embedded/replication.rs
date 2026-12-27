@@ -134,6 +134,16 @@ fn config_error(message: impl Into<String>, help: impl Into<String>) -> Embedded
 /// Refuses a [`StreamingPrimary`] that cannot work, before anything
 /// starts.
 pub(crate) fn check(config: &EmbeddedConfig) -> Result<(), EmbeddedError> {
+    if let Some(standby) = &config.streaming_standby {
+        if config.mode != Mode::Production {
+            return Err(config_error(
+                "the standby streams, and the server runs in development mode",
+                "streaming runs in production mode only (`db-embedded-prod`); set `source = \
+                 \"store\"` under [db_embedded_replica] in development",
+            ));
+        }
+        standby.check()?;
+    }
     let Some(streaming) = &config.streaming else {
         return Ok(());
     };
@@ -342,6 +352,25 @@ pub(crate) fn listen_addresses(config: &EmbeddedConfig, socket: bool) -> String 
     let local = if socket { None } else { Some("localhost") };
     let extra = config.streaming.as_ref().map(|s| s.listen.trim());
     local.into_iter().chain(extra).collect::<Vec<_>>().join(",")
+}
+
+/// The settings a streaming standby starts with, beside the store's
+/// `restore_command`: `primary_conninfo` (TLS, the CA, the passfile under
+/// `dir`) and `primary_slot_name`. Postgres streams from the primary, and
+/// reads the store when the primary does not answer or the slot is gone
+/// (§4.2).
+///
+/// # Errors
+///
+/// See [`StreamingStandby::conninfo`].
+pub(crate) fn standby_options(
+    dir: &Path,
+    standby: &StreamingStandby,
+) -> Result<Vec<(String, String)>, EmbeddedError> {
+    Ok(vec![
+        ("primary_conninfo".to_string(), standby.conninfo(dir)?),
+        ("primary_slot_name".to_string(), slot_name(&standby.name)?),
+    ])
 }
 
 /// The settings streaming sets on the command line: TLS and the two caps.
@@ -1136,6 +1165,36 @@ mod tests {
         assert!(slot_name("Eu-2").is_err());
         assert!(slot_name(&"x".repeat(55)).is_err());
         assert!(!format!("{standby:?}").contains("s3cret"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_streaming_standby_names_its_primary_and_its_slot() {
+        let dir =
+            std::env::temp_dir().join(format!("brocanth-standby-opts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let ca = dir.join("ca.crt");
+        std::fs::write(&ca, "ca").expect("written");
+        let standby = StreamingStandby {
+            primary: "10.0.0.5:5432".to_string(),
+            name: "eu_2".to_string(),
+            tls_ca_file: ca,
+            password: "s3cret".to_string(),
+        };
+        let options = standby_options(&dir, &standby).expect("options");
+        assert_eq!(
+            options[1],
+            ("primary_slot_name".to_string(), "brocanth_eu_2".to_string())
+        );
+        assert!(options[0].1.contains("sslmode=verify-full"), "{options:?}");
+        assert!(
+            !options[0].1.contains("s3cret"),
+            "the password stays in the passfile"
+        );
+        let mut config = EmbeddedConfig::new(&dir, "app");
+        config.streaming_standby = Some(standby);
+        let text = check(&config).expect_err("development").to_string();
+        assert!(text.contains("production mode only"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -521,6 +521,11 @@ pub struct EmbeddedConfig {
     /// slot caps (`docs/embedded-postgres-operations.md` §4.2). `None`:
     /// localhost only, as before. Production mode only.
     pub streaming: Option<StreamingPrimary>,
+    /// Streaming replication, the standby's side: on a standby, the start
+    /// adds `primary_conninfo` and `primary_slot_name` beside the store's
+    /// `restore_command`, and writes `<dir>/replication.pgpass`, which the
+    /// stop removes (§4.2). `None`: the standby reads the store only.
+    pub streaming_standby: Option<StreamingStandby>,
 }
 
 impl std::fmt::Debug for EmbeddedConfig {
@@ -555,6 +560,7 @@ impl std::fmt::Debug for EmbeddedConfig {
             .field("upgrade", &self.upgrade)
             .field("upgrade_archive", &self.upgrade_archive)
             .field("streaming", &self.streaming)
+            .field("streaming_standby", &self.streaming_standby)
             .finish()
     }
 }
@@ -581,6 +587,7 @@ impl EmbeddedConfig {
             upgrade: UpgradeTrigger::Command,
             upgrade_archive: None,
             streaming: None,
+            streaming_standby: None,
         }
     }
 }
@@ -974,10 +981,18 @@ async fn join_or_start(
         }
     }
     // A standby replays the WAL its prefetch task puts in `restore-wal/`
-    // (docs/embedded-postgres-operations.md §4.1).
+    // (docs/embedded-postgres-operations.md §4.1); a streaming one streams
+    // from the primary first, with the password in the passfile that libpq
+    // reads (§4.2).
     if cluster_role(dir) == ClusterRole::Standby {
         for (name, value) in standby::standby_options() {
             settings.configuration.insert(name, shell_value(&value));
+        }
+        if let Some(standby) = &config.streaming_standby {
+            replication::write_passfile(dir, &standby.password)?;
+            for (name, value) in replication::standby_options(dir, standby)? {
+                settings.configuration.insert(name, shell_value(&value));
+            }
         }
     }
     install(&settings.installation_dir, config).await?;
@@ -1180,6 +1195,9 @@ async fn release(state: &mut Shared, dir: &Path) -> Result<(), EmbeddedError> {
     }
     drop(in_use);
     let stopped = stop_if_last(settings, dir).await;
+    // The one copy of a secret on the volume that streaming adds: gone
+    // while the server is (§4.2).
+    replication::remove_passfile(dir);
     // After the stop, so the shutdown lines reach stderr too.
     if let Some(follower) = follower {
         follower.finish();

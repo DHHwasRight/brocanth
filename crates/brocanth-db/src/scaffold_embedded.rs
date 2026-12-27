@@ -79,8 +79,9 @@ impl Module for DbEmbeddedProd {
         // files it writes, the names `#[cmd]` derives. 3: the plugin
         // archives WAL when `db-embedded-backup` asks for it, and gives that
         // module the superuser client. 4: `db-upgrade`, and the settings
-        // `upgrade` and `upgrade_archive`.
-        .revision(4)
+        // `upgrade` and `upgrade_archive`. 5: streaming replication, when
+        // `db-embedded-replica` asks for it in the services.
+        .revision(5)
         .upgrade(Upgrade::to(
             2,
             "the generated text names the commands in kebab-case: `db-backup` and `db-restore`",
@@ -92,6 +93,10 @@ impl Module for DbEmbeddedProd {
         .upgrade(Upgrade::to(
             4,
             "a major upgrade of the embedded cluster: the `db-upgrade` command, and `upgrade` and `upgrade_archive` under [db_embedded]",
+        ))
+        .upgrade(Upgrade::to(
+            5,
+            "the plugin streams to a standby, or from a primary, when a replica module asks for it in the services",
         ))
         .contributes::<AgentsSection>(Contribution::new("db-embedded-prod", "the database runs in the binary, in production too"), true)
         .category(Category::Enhancer)
@@ -857,6 +862,17 @@ impl Plugin for DbEmbedded {{
         config.wal_archiving = lc
             .services()
             .get::<brocanth_db::embedded::WalArchiving>()
+            .cloned();
+        // Streaming replication, when a replica module asked for it at
+        // registration: the primary's address, TLS and role, or the
+        // standby's primary and slot.
+        config.streaming = lc
+            .services()
+            .get::<brocanth_db::embedded::StreamingPrimary>()
+            .cloned();
+        config.streaming_standby = lc
+            .services()
+            .get::<brocanth_db::embedded::StreamingStandby>()
             .cloned();
         // Blocks until the server answers: the first start installs the
         // binaries and runs initdb, a few seconds. A bad `dir`, a missing
