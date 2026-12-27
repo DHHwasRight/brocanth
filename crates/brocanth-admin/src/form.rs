@@ -165,13 +165,18 @@ impl Field {
     }
 }
 
-/// What a browser posted: name/value pairs, as they arrived.
+/// What a browser posted: name/value pairs, as they arrived, and the files
+/// of a multipart form.
 ///
 /// Built from `form_urlencoded`, from a multipart parser, or by hand in a
 /// test. The admin does not parse a request body; it is handed the pairs.
+/// The admin's own screens read no file. A page of the application's, such
+/// as a file widget (`docs/attachments.md` A11), reads
+/// [`Submission::files`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Submission {
     pairs: Vec<(String, String)>,
+    files: Vec<SubmittedFile>,
 }
 
 impl Submission {
@@ -192,6 +197,7 @@ impl Submission {
                 .into_iter()
                 .map(|(k, v)| (k.into(), v.into()))
                 .collect(),
+            files: Vec::new(),
         }
     }
 
@@ -212,6 +218,7 @@ impl Submission {
     pub fn from_urlencoded(body: &str) -> Self {
         Submission {
             pairs: crate::query::pairs(body),
+            files: Vec::new(),
         }
     }
 
@@ -241,6 +248,49 @@ impl Submission {
     /// Every pair.
     pub fn pairs(&self) -> &[(String, String)] {
         &self.pairs
+    }
+
+    /// Adds a file part. A part with no name and no bytes (a file input
+    /// left empty) is dropped: it carries no file.
+    pub fn with_file(mut self, file: SubmittedFile) -> Self {
+        if !file.bytes.is_empty() || !file.filename.is_empty() {
+            self.files.push(file);
+        }
+        self
+    }
+
+    /// The first file posted under `name`.
+    pub fn file(&self, name: &str) -> Option<&SubmittedFile> {
+        self.files.iter().find(|f| f.name == name)
+    }
+
+    /// Every file part, in the order the form sent them.
+    pub fn files(&self) -> &[SubmittedFile] {
+        &self.files
+    }
+}
+
+/// One file part of a multipart form, as the host parsed it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SubmittedFile {
+    /// The field name.
+    pub name: String,
+    /// The name the browser sent, as it sent it. Sanitise it before use.
+    pub filename: String,
+    /// The type the browser declared. Never trust it: sniff the bytes.
+    pub declared_type: String,
+    /// The bytes.
+    pub bytes: Vec<u8>,
+}
+
+impl std::fmt::Debug for SubmittedFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SubmittedFile")
+            .field("name", &self.name)
+            .field("filename", &self.filename)
+            .field("declared_type", &self.declared_type)
+            .field("len", &self.bytes.len())
+            .finish()
     }
 }
 

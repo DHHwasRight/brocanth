@@ -73,6 +73,9 @@ pub use serde_json;
 
 mod source;
 
+#[cfg(feature = "attachments")]
+pub mod attachments;
+
 pub use async_trait::async_trait;
 pub use brocanth_db::DbIdentity;
 

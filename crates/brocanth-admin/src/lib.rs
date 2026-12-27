@@ -209,7 +209,7 @@ pub use discovery::{discover, Discovery, RegistryEntry};
 #[cfg(feature = "runtime")]
 pub use fixture::Fixture;
 #[cfg(feature = "runtime")]
-pub use form::{widget_for, Choice, Field, Form, Submission, Widget};
+pub use form::{widget_for, Choice, Field, Form, Submission, SubmittedFile, Widget};
 #[cfg(feature = "runtime")]
 pub use model::{ColumnDescriptor, ColumnKind, ModelDescriptor, PrimaryKey, Relation, Row, Value};
 #[cfg(feature = "runtime")]

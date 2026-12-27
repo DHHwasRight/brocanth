@@ -70,6 +70,12 @@ serde = "1"
 # `async fn` in a trait is still not object-safe. Same spelling the admin
 # uses, so one copy is linked.
 async-trait = "0.1"
+# `attachments`: the file widget, a page under a record over a file field
+# (`docs/attachments.md` A11). Off unless the project has attachments.
+brocanth-attachments = { workspace = true, optional = true, features = ["runtime"] }
+
+[features]
+attachments = ["dep:brocanth-attachments"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
@@ -89,6 +95,12 @@ brocanth-test.workspace = true
 # The row policy in `tests/policy.rs` is written with `policy!` and checked
 # against the SeaORM model with `#[model(…)]`.
 brocanth-policy = { workspace = true, features = ["macro"] }
+# tests/attachments.rs: the file widget over a real files index.
+brocanth-admin-model = { path = ".", features = ["attachments"] }
+brocanth-storage = { workspace = true, features = ["index"] }
+brocanth-attachments = { workspace = true, features = ["runtime"] }
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [lints.rust]
 missing_docs = "warn"
