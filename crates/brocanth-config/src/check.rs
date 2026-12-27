@@ -32,6 +32,12 @@
 //! | `deploy/storage-signed-ttl` | warning | `[storage_routes] downloads` is `redirect` and `signed_ttl` is above 3600 seconds |
 //! | `deploy/storage-sibling-domain` | warning | `[storage_routes] downloads` is `redirect` and `[storage] endpoint` shares its registrable domain with the site's own address (`[meta] base_url`, `[sitemap] base_url` or `[feed] site_url`) |
 //! | (the three above) | warning | the same for each named store, by `[storage_routes.<name>]` and `[storage.<name>]` |
+//! | `deploy/backup-no-store` | error | `db-embedded-backup` is chosen, and `[db_embedded_backup] store` names no named store of `[named_bindings]`, or one on `storage-db` |
+//! | `deploy/backup-recipients` | error | `[db_embedded_backup] encryption` is `age` (the default) and `recipients` is empty: the start refuses it |
+//! | `deploy/backup-unencrypted` | warning | `[db_embedded_backup] encryption` is `none` |
+//! | `deploy/backup-store-local` | warning | the backups' store is `storage-fs`: they may share the volume they protect |
+//! | `deploy/backup-identity-on-host` | warning | `[db_embedded_backup] identity` (or `identity_file`, `identity_env`) is set in the deployed configuration: the serving host holds the key to every backup |
+//! | `deploy/backup-retention` | warning | `retain_days` is shorter than `base_backup_every`: retention keeps base backups by count alone, and the window is not `retain_days` |
 //! | `deploy/csrf-off` | error | `[bindings]` binds `SessionCookie` and no `Csrf` hook is registered |
 //! | `deploy/hooks-not-run` | error | hooks are registered and nothing in `src/` runs them |
 //! | `deploy/hsts` | warning | no `SecurityHeaders` hook and no `Strict-Transport-Security` in `src/`, or the hook has HSTS off, or nothing tells it a request came over TLS |
@@ -766,6 +772,9 @@ fn deploy(
         out.push(d);
     }
     out.extend(storage_redirect(project, config, &file));
+    if project.has("db-embedded-backup") {
+        out.extend(backups(project, config, &file));
+    }
     // CSRF, and whether hooks run at all.
     // A marker with no module list says nothing, so assume cookies.
     let has_cookies = project.modules.is_empty() || project.binds("SessionCookie");
@@ -949,6 +958,151 @@ const REDIRECT_TTL_WARNING: i64 = 3600;
 /// `deploy/storage-sibling-domain`: a download route that answers with a
 /// signed URL of the bucket (`docs/object-storage.md` §9.3, §9.4). The URL
 /// is a bearer credential nobody can revoke.
+/// The backups of the embedded server (`db-embedded-backup`,
+/// `docs/embedded-postgres-operations.md` §8.3). Each value missing from
+/// the configuration is the module's default.
+fn backups(project: &Project, config: &Config, file: &str) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let text = |key: &str, default: &str| -> String {
+        get(config, &format!("db_embedded_backup.{key}"))
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| default.to_owned())
+    };
+    let at =
+        |key: &str| get(config, &format!("db_embedded_backup.{key}")).map(|v| place(project, v));
+    let store = text("store", "backups");
+    match project.named_stores.iter().find(|(name, _)| *name == store) {
+        None => {
+            let mut d = Finding::error(
+                "deploy/backup-no-store",
+                format!("the backups go to the store `{store}`, and no named store has that name"),
+            )
+            .note("the archiver has nowhere to send the WAL: the start stops")
+            .help(format!(
+                "`brocanth add storage-s3@{store}` (or `storage-gcs`, `storage-azure`), or set `store` under `[db_embedded_backup]` in {file} to a named store"
+            ));
+            if let Some(at) = at("store") {
+                d = d.at(at);
+            }
+            out.push(d);
+        }
+        Some((_, provider)) if provider == "storage-db" => {
+            out.push(
+                Finding::error(
+                    "deploy/backup-no-store",
+                    format!("the backups go to the store `{store}`, which keeps its objects in the database they back up"),
+                )
+                .note("a backup inside the database it backs up is lost with it")
+                .help(format!(
+                    "`brocanth remove storage-db@{store}`, then `brocanth add storage-s3@{store}` (or `storage-gcs`, `storage-azure`)"
+                )),
+            );
+        }
+        Some((_, provider)) if provider == "storage-fs" => {
+            let mut d = Finding::warning(
+                "deploy/backup-store-local",
+                format!("the backups go to `{store}`, a directory on this machine's disk"),
+            )
+            .note("they may share the volume they protect: a lost volume loses the data and its backups")
+            .help(format!(
+                "`brocanth remove storage-fs@{store}`, then `brocanth add storage-s3@{store}` (or `storage-gcs`, `storage-azure`)"
+            ));
+            if let Some(v) = get(config, &format!("storage.{store}.root")) {
+                d = d.at(place(project, v));
+            }
+            out.push(d);
+        }
+        Some(_) => {}
+    }
+    let encryption = text("encryption", "age");
+    let recipients = get(config, "db_embedded_backup.recipients")
+        .and_then(Value::as_array)
+        .map_or(0, <[Value]>::len);
+    if encryption == "none" {
+        let mut d = Finding::warning(
+            "deploy/backup-unencrypted",
+            "`[db_embedded_backup] encryption` is `none`: the backups are stored in clear",
+        )
+        .note("whoever reads the store, with a leaked credential or a public bucket, reads every row")
+        .help(format!(
+            "set `encryption = \"age\"` and `recipients = [\"age1…\"]` under `[db_embedded_backup]` in {file}; `age-keygen` makes a key"
+        ));
+        if let Some(at) = at("encryption") {
+            d = d.at(at);
+        }
+        out.push(d);
+    } else if recipients == 0 {
+        out.push(
+            Finding::error(
+                "deploy/backup-recipients",
+                "`[db_embedded_backup] recipients` is empty, and the backups are encrypted with `age`",
+            )
+            .note("the start refuses: nobody could decrypt what it stores")
+            .help(format!(
+                "set `recipients = [\"age1…\", \"age1…\"]` under `[db_embedded_backup]` in {file}: the public keys of two identities, kept off this host"
+            )),
+        );
+    }
+    for key in ["identity", "identity_file", "identity_env"] {
+        let Some(v) = get(config, &format!("db_embedded_backup.{key}")) else {
+            continue;
+        };
+        if v.as_str().is_none_or(str::is_empty) {
+            continue;
+        }
+        out.push(
+            Finding::warning(
+                "deploy/backup-identity-on-host",
+                format!("`[db_embedded_backup] {key}` is set in the configuration this host serves with"),
+            )
+            .at(place(project, v))
+            .note("the serving process never needs the identity; with it, a compromised host reads every old backup")
+            .help("keep the identity where `db-recover` and `db-backup-verify` run, and give it to them with `--identity-file`"),
+        );
+        break;
+    }
+    let days = get(config, "db_embedded_backup.retain_days")
+        .and_then(Value::as_integer)
+        .unwrap_or(7);
+    let every = text("base_backup_every", "24h");
+    if let Some(seconds) = duration_seconds(&every) {
+        if days.saturating_mul(86_400) < i64::try_from(seconds).unwrap_or(i64::MAX) {
+            let mut d = Finding::warning(
+                "deploy/backup-retention",
+                format!("`retain_days` ({days}) is shorter than `base_backup_every` ({every})"),
+            )
+            .note("each base backup is past `retain_days` before the next one, so retention keeps `retain_min` of them, and the recovery window is not `retain_days`")
+            .help(format!(
+                "set `retain_days` under `[db_embedded_backup]` in {file} to more days than `base_backup_every` spans"
+            ));
+            if let Some(at) = at("retain_days") {
+                d = d.at(at);
+            }
+            out.push(d);
+        }
+    }
+    out
+}
+
+/// A duration as `[db_embedded_backup]` writes one: a number and one of
+/// `ms`, `s`, `m`, `h`, `d`. `None` for anything else: the start refuses it
+/// with its own `help:` line.
+fn duration_seconds(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let split = text.find(|c: char| !c.is_ascii_digit())?;
+    let (number, unit) = text.split_at(split);
+    let number: u64 = number.parse().ok()?;
+    let factor = match unit {
+        "ms" => return Some(number / 1000),
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86_400,
+        _ => return None,
+    };
+    number.checked_mul(factor)
+}
+
 fn storage_redirect(project: &Project, config: &Config, file: &str) -> Vec<Finding> {
     let mut out = redirect_of(project, config, file, "storage_routes", "storage");
     // Each named store, by its own sections.
@@ -1389,6 +1543,80 @@ base_url = "https://shop.example/"
             .collect();
         assert_eq!(local.len(), 1);
         assert!(!local[0].message.contains('`'), "{}", local[0].message);
+    }
+
+    /// The backups of the embedded server: each rule of §8.3 of the
+    /// operations design, on the configuration that trips it.
+    #[test]
+    fn the_backup_rules_name_what_a_deployed_backup_lacks() {
+        let src = sources(&[]);
+        let backup = |toml: &str, named: &[(&str, &str)]| {
+            let config = Config::from_toml("shop", "production", toml).unwrap();
+            let mut p = project(&["db", "db-embedded-prod", "storage", "db-embedded-backup"]);
+            p.named_stores = named
+                .iter()
+                .map(|(n, m)| ((*n).to_owned(), (*m).to_owned()))
+                .collect();
+            let found = deploy(&p, &config, &src, &|_| None, &[]);
+            ids(&found)
+                .into_iter()
+                .filter(|id| id.starts_with("deploy/backup-"))
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let keyed = "[db_embedded_backup]\nrecipients = [\"age1a\", \"age1b\"]\n";
+        // A bucket and two recipients: nothing to say.
+        assert!(backup(keyed, &[("backups", "storage-s3")]).is_empty());
+        assert_eq!(backup(keyed, &[]), ["deploy/backup-no-store"]);
+        assert_eq!(
+            backup(keyed, &[("backups", "storage-db")]),
+            ["deploy/backup-no-store"]
+        );
+        assert_eq!(
+            backup(keyed, &[("backups", "storage-fs")]),
+            ["deploy/backup-store-local"]
+        );
+        assert_eq!(
+            backup("", &[("backups", "storage-s3")]),
+            ["deploy/backup-recipients"]
+        );
+        assert_eq!(
+            backup(
+                "[db_embedded_backup]\nencryption = \"none\"\n",
+                &[("backups", "storage-s3")]
+            ),
+            ["deploy/backup-unencrypted"]
+        );
+        assert_eq!(
+            backup(
+                &format!("{keyed}identity_file = \"/keys/backup.key\"\n"),
+                &[("backups", "storage-s3")]
+            ),
+            ["deploy/backup-identity-on-host"]
+        );
+        assert_eq!(
+            backup(
+                &format!("{keyed}retain_days = 1\nbase_backup_every = \"2d\"\n"),
+                &[("backups", "storage-s3")]
+            ),
+            ["deploy/backup-retention"]
+        );
+        // Another store's name, by `store`.
+        assert!(backup(
+            &format!("{keyed}store = \"offsite\"\n"),
+            &[("offsite", "storage-gcs")]
+        )
+        .is_empty());
+        // Without the module, no rule runs.
+        let config = Config::from_toml("shop", "production", "").unwrap();
+        let found = deploy(&project(&["db"]), &config, &src, &|_| None, &[]);
+        assert!(!ids(&found)
+            .iter()
+            .any(|id| id.starts_with("deploy/backup-")));
+        assert_eq!(duration_seconds("24h"), Some(86_400));
+        assert_eq!(duration_seconds("2d"), Some(172_800));
+        assert_eq!(duration_seconds("1500ms"), Some(1));
+        assert_eq!(duration_seconds("soon"), None);
     }
 
     #[test]
