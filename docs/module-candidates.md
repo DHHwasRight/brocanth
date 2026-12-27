@@ -273,7 +273,7 @@ HTML-first Rust app.
 | `auth-alerts` | Email on login from a new device | PB auth alerts (P47) | yes, in `auth-mfa` (`[auth_mfa] alerts`) | Enhancer | S | 2 | Built: a new /24 or /48 mails the owner |
 | `superuser` | Operator accounts apart from app users; `createsuperuser` command; admin policy uses them | PB `_superusers` (P50), `superuser upsert` CLI (P39) | partly: admin defaults to `DenyAll`; no operator account or command | Enhancer | S | 4 | Without it every new admin needs a hand-written policy |
 | `auth-api-tokens` | Personal access tokens / API keys: hashed, scoped, revocable, `Authorization: Bearer` | Clerk M2M, Unkey, better-auth api-key plugin; PB API auth tokens | yes (`auth-api-tokens`) | Middleware | M | 4 | **Built** ([page](modules/auth-api-tokens.md)): a page at /account/tokens, a SHA-256 digest, scopes that narrow the account, a bearer hook with a failure throttle |
-| `orgs` | Organizations, members, roles, invitations; policy subject carries the org | Clerk Organizations, better-auth organization plugin | no | Enhancer | L | 4 | Every B2B SaaS needs tenancy; fits `brocanth-policy` `Exists` |
+| `orgs` | Organizations, members, roles, invitations; policy subject carries the org | Clerk Organizations, better-auth organization plugin | yes (`orgs`, phase 1) | Enhancer | L | 4 | **Phase 1 built** ([page](modules/orgs.md), [design](orgs.md)): the org in the path, `Visitor` with `account` and `org`, org-owned rules with `exists Membership`, invitations by mail, the last-owner guard |
 | `meta` | Per-page `<title>`, description, canonical, Open Graph, Twitter, JSON-LD, hreflang | Next `metadata`/`generateMetadata` (N31); next-seo | no: one `pages::TITLE` in `rsx.rs` LAYOUT_RSX | Renderer | M | 5 | A site with one title cannot ship; SEO is the HTML-first selling point |
 | `og-image` | Render a PNG social card from a template at `/og/{page}.png`, cached | `@vercel/og`, satori, `opengraph-image.tsx` (N33, N34) | no | Routes | L | 3 | High SEO value, but a text-to-raster engine is a week of work |
 | `icons` | Favicon set, apple-touch-icon, `manifest.webmanifest` from settings | Next `icon.*`, `apple-icon`, `manifest.ts` (N33) | partly: `public/favicon.ico` served verbatim | Routes | S | 3 | Cheap; every production site needs the set |
@@ -355,7 +355,7 @@ Ranked by value per effort, then by what each unblocks. "Partly" counts as
 15. ~~**`image`**~~ (M, 4). Built for stored images: format conversion,
     a pixel cap and `srcset`. A resize endpoint for `assets/` is not built.
 
-Next in line: `audit-log`, ~~`auth-api-tokens`~~ (built), `orgs` (L), `storage-s3` (needs the
+Next in line: `audit-log`, ~~`auth-api-tokens`~~ (built), ~~`orgs`~~ (phase 1 built), `storage-s3` (needs the
 PLAN.md §4 decision to change), `crons` panel, `redirects`, `icons`,
 `captcha`, `billing` (L, after `webhooks-in`), `og-image` (L).
 

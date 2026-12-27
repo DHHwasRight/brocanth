@@ -117,7 +117,7 @@ Options rejected:
 **Decision O2: `Visitor` gains `account` (text) and `org` (`i64`).**
 With `policy`, the generated `Visitor` of `src/plugins/policy/mod.rs`
 has two `#[attr]` fields more: the account as text and the org's id.
-`Member::visitor()` builds it from the extractor's answer. With `rls`,
+`crate::plugins::orgs::visitor(&member)` builds it from the extractor's answer. With `rls`,
 each `#[attr]` field is a setting (`brocanth.account`, `brocanth.org`),
 so the same subject sets the database identity (`identity(&member)`).
 
@@ -126,7 +126,7 @@ rule for a table of the application with an `org_id` column is:
 
 ```rust
 list: org_id == who.org else deny
-    && exists Member(org_id == org_id, account == who.account else deny),
+    && exists Membership(org_id == org_id, account == who.account else deny),
 ```
 
 `org_id == who.org` scopes the request to the org in its path. The
@@ -163,7 +163,7 @@ holds three `#[db]` policies and exports `db_policies`, which
 
 | Table | A request (`app_user`) reads | A request writes |
 |---|---|---|
-| `brocanth_orgs` | the orgs it is a member of (`exists Member`) | nothing |
+| `brocanth_orgs` | the orgs it is a member of (`exists Membership`) | nothing |
 | `brocanth_org_members` | its own memberships, and the members of its current org | nothing |
 | `brocanth_org_invitations` | the invitations of its current org, as a member | nothing |
 
@@ -178,9 +178,9 @@ shape.
 
 **Decision O6: no self-reference in the members policy.** The members
 rule is `account == who.account else deny || org_id == who.org else
-deny`, with no `exists Member`: a policy on a table that queries the
+deny`, with no `exists Membership`: a policy on a table that queries the
 same table recurses in Postgres. The other two tables and every
-application table use `exists Member`, and Postgres applies the members
+application table use `exists Membership`, and Postgres applies the members
 policy inside that subquery, for the request's role. The rows the
 subquery needs are the reader's own, which the first arm admits
 (bridge decision 15).
@@ -290,8 +290,10 @@ The reason is on the org page, for the people who sent it.
 **Decision O15: an invitation ends.** It lives `[orgs] invitation_days`
 (7 by default, 1 to 90). It is spent by an accept, or revoked by an
 owner or an admin. A second invitation to the same address in the same
-org is refused while one is pending, and so is an invitation to a
-member's address.
+org is refused while one is pending. The store does not know a member's
+address (the account is text, and the addresses are the auth module's),
+so an invitation to a member is sent; its accept answers "a member
+already" and spends nothing.
 
 Options rejected:
 

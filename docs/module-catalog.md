@@ -70,7 +70,7 @@ nothing holds this page.
 | [`pagination`](modules/pagination.md) | Offset and keyset pages, with links that keep the query; the admin and `resource` page with it too |  |  |  | static-site safe |
 | [`filters`](modules/filters.md) | Typed filters and a sort from the query string, ANDed with the policy's rule in the WHERE |  |  | needs `policy`: a filter is a `Pred` over a policy entity's columns | static-site safe |
 
-### Routes (15)
+### Routes (16)
 
 | Module | What it does | Also | Default | Needs / part of | Notes |
 |---|---|---|---|---|---|
@@ -79,6 +79,7 @@ nothing holds this page.
 | [`admin-model`](modules/admin-model.md) | The admin's rows over SeaORM, one line per entity |  |  | part of `admin`, off until you tick it; needs `model`: it reads rows through the ORM, and without `model` there is none |  |
 | [`auth-oauth`](modules/auth-oauth.md) | Sign-in with GitHub, Google, Microsoft or GitLab at /oauth; links an HTTP client | Enhancer |  | part of `auth`, off until you tick it |  |
 | [`auth-screens`](modules/auth-screens.md) | Sign-up, sign-in, sign-out, reset, verify and TOTP pages under /account | Enhancer |  | part of `auth`, off until you tick it | needs `rsx`, `input`, `middleware-csrf`, `mail`, `flash` |
+| [`orgs`](modules/orgs.md) | Organizations: members with a role, invitations by mail, an org page under /account/orgs | Enhancer |  | needs `auth-screens`, `mail`, `db` | with `policy`: the subject carries the org; with `rls`: `#[db]` policies on the orgs tables |
 | [`oauth-client`](modules/oauth-client.md) | Connect pages at /connections; tokens sealed in Postgres, refreshed once, sent as a bearer | Enhancer |  | part of `oauth`, ticked with its parent; needs `auth`: a connection belongs to a signed-in account; `db`: the tokens are rows | with `admin`: a connections tab |
 | [`observability-health`](modules/observability-health.md) | /up for liveness, /readyz runs every plugin's check and fails first on SIGTERM |  | yes | part of `observability`, ticked with its parent |  |
 | [`observability-metrics`](modules/observability-metrics.md) | Prometheus text on /metrics: requests by route and status, in-flight, job queues |  | yes | part of `observability`, ticked with its parent |  |
