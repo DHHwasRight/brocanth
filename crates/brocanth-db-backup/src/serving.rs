@@ -15,6 +15,7 @@ use brocanth_storage::Bucket;
 use crate::archiver::{Archiver, ArchiverConfig, ArchiverStatus, Log};
 use crate::base::{BaseBackupConfig, BaseSource};
 use crate::error::BackupError;
+use crate::monitor::{BackupFacts, BackupsMonitor};
 use crate::retention::Retention;
 use crate::scheduler::{BaseBackupStatus, BaseBackups};
 use crate::settings::BackupSettings;
@@ -25,6 +26,8 @@ use crate::settings::BackupSettings;
 /// both and waits for them.
 pub struct Backups {
     archiver: Option<Archiver>,
+    /// What the backoffice and the metrics read.
+    monitor: BackupsMonitor,
     /// `None` once the fence or a stop took it.
     scheduler: Arc<Mutex<Option<BaseBackups>>>,
     fenced: Arc<AtomicBool>,
@@ -90,6 +93,15 @@ impl Backups {
         let fenced = Arc::new(AtomicBool::new(false));
         let scheduler: Arc<Mutex<Option<BaseBackups>>> = Arc::new(Mutex::new(None));
         let log = archiver.log.clone();
+        let chain = archiver.chain.clone();
+        let facts = BackupFacts {
+            base_backup_every: base.every,
+            retain_days: base.retention.days,
+            retain_min: base.retention.min,
+            max_archive_lag: archiver.max_archive_lag,
+            encryption: archiver.encryption.name().to_string(),
+            recipients: archiver.encryption.fingerprints(),
+        };
         let theirs = archiver.on_fence.take();
         archiver.on_fence = Some(Arc::new({
             let (fenced, scheduler) = (fenced.clone(), scheduler.clone());
@@ -116,6 +128,15 @@ impl Backups {
             }
         }));
         let archiver = Archiver::start(Arc::clone(&bucket), archiver)?;
+        let monitor = BackupsMonitor {
+            bucket: Arc::clone(&bucket),
+            chain,
+            archiver: archiver.shared_status(),
+            scheduler: Arc::clone(&scheduler),
+            fenced: Arc::clone(&fenced),
+            facts,
+            started: std::time::SystemTime::now(),
+        };
         let mut held = scheduler.lock().unwrap_or_else(PoisonError::into_inner);
         // A fence that tripped already wants no scheduler.
         if !fenced.load(Ordering::Acquire) {
@@ -124,6 +145,7 @@ impl Backups {
         drop(held);
         Ok(Self {
             archiver: Some(archiver),
+            monitor,
             scheduler,
             fenced,
         })
@@ -138,6 +160,13 @@ impl Backups {
     /// Whether the fence tripped.
     pub fn is_fenced(&self) -> bool {
         self.fenced.load(Ordering::Acquire)
+    }
+
+    /// What the backoffice tab and the metrics read: the status, the fence,
+    /// the chain, and a base backup on demand. It outlives this value: after
+    /// a stop it reads the last status.
+    pub fn monitor(&self) -> BackupsMonitor {
+        self.monitor.clone()
     }
 
     /// A snapshot of the archiver.

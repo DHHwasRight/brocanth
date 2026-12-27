@@ -67,6 +67,9 @@
 //! Unix only (E32): the spool needs `basic_archive`, and the start refuses
 //! WAL archiving elsewhere.
 
+/// The `backups` tab of the backoffice (§8.4). Under the `admin` feature.
+#[cfg(feature = "admin")]
+pub mod admin;
 #[cfg(feature = "runtime")]
 mod archiver;
 #[cfg(feature = "runtime")]
@@ -79,6 +82,11 @@ mod codec;
 mod error;
 #[cfg(feature = "runtime")]
 mod listing;
+/// The backup series on `/metrics` (§8.5). Under the `metrics` feature.
+#[cfg(feature = "metrics")]
+pub mod metrics;
+#[cfg(feature = "runtime")]
+mod monitor;
 #[cfg(feature = "runtime")]
 mod recover;
 #[cfg(feature = "runtime")]
@@ -119,7 +127,9 @@ pub use codec::{decode, sha256_hex, Encryption};
 #[cfg(feature = "runtime")]
 pub use error::BackupError;
 #[cfg(feature = "runtime")]
-pub use listing::{db_backups, read_chains, render, ChainListing, StoredWal};
+pub use listing::{db_backups, read_chains, render, ChainListing, RecoveryWindow, StoredWal};
+#[cfg(feature = "runtime")]
+pub use monitor::{BackupFacts, BackupsHandle, BackupsMonitor, BackupsState};
 #[cfg(feature = "runtime")]
 pub use recover::{
     parse_identities, recover, recover_resume, verify_backup, DatabaseCheck, RecoverConfig,

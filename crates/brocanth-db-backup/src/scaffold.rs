@@ -19,10 +19,10 @@
 //!
 //! Compiled only under the `scaffold` feature, which is off.
 
-use brocanth_scaffold::snippet::{configurable, redact_secrets, settings_derive};
+use brocanth_scaffold::snippet::{configurable, integration, redact_secrets, settings_derive};
 use brocanth_scaffold::{
-    AgentsSection, Category, Contribution, Dep, Manifest, Module, ObjectStore, Project, Scaffold,
-    Setting, Slot,
+    AdminPanel, AgentsSection, Category, Contribution, Dep, Manifest, Module, ObjectStore, Project,
+    Scaffold, Setting, Slot, Tab, Upgrade,
 };
 
 /// WAL and base backups of the embedded server, to a named store.
@@ -54,14 +54,32 @@ impl Module for DbEmbeddedBackup {
             "commands",
             "a restore is the command `db-recover`, run with the application stopped: a backup with no way back is no backup",
         )
+        .contributes::<AdminPanel>(
+            Tab::new(
+                "backups",
+                "a `backups` tab in the admin: the recovery window, the archiver, the base backups, and Back up now",
+            ),
+            true,
+        )
         .krate(
             Dep::brocanth("brocanth-db-backup")
+                .feature_with("admin", "admin")
+                .feature_with("observability-metrics", "metrics")
                 .note("the WAL archiver, the base backups and the restore: zstd, age, pg_basebackup"),
         )
         .absent(
             "brocanth-db-backup",
             "no backups of the embedded database; a lost volume loses everything since the last dump",
         )
+        .adapts_to(
+            "observability-metrics",
+            "the backup series on /metrics: the archive lag, the spool, the failures, the missing segments, the newest base backup's age and the fence",
+        )
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "a `backups` tab in the admin and the backup series on /metrics: the plugin puts a `BackupsHandle` on the request context",
+        ))
     }
 
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
@@ -96,8 +114,26 @@ impl Module for DbEmbeddedBackup {
             s.at(Slot::CommandsMod).line(format!("pub mod {module};"));
         }
         s.at(Slot::AgentsSections).block(AGENTS.to_string());
+        if project.collector::<AdminPanel>().is_some() {
+            integration(
+                s,
+                "db-embedded-backup",
+                "admin",
+                Slot::AdminPanels,
+                ADMIN_TAB,
+            );
+        }
     }
 }
+
+/// The backups tab, when the admin collects tabs. The admin mounts before
+/// the plugin starts the backups, so the tab holds a cell the admin fills
+/// from the request context.
+const ADMIN_TAB: &str = "// The backups, as a tab: the recovery window, the archiver, the base
+// backups, and Back up now for `backups.edit`. A restore stays a command.
+use brocanth_db_backup::{admin::BackupsPanel, BackupsHandle};
+let backups = late.cell(|ctx| ctx.provided::<BackupsHandle, _>().cloned());
+config = config.panel(BackupsPanel::late(backups).binary(crate::app::APP));";
 
 /// `[db_embedded_backup]`, as §8.1 of the design lists it.
 fn settings() -> Vec<Setting> {
@@ -251,6 +287,22 @@ fn plugin_rs(project: &Project, names: &[&str]) -> String {
         .replace("@NOTE@", &note)
         .replace("@DERIVE@", &derive)
         .replace("@STORE@", &store_code(names))
+        .replace("@METRICS@", metrics_code(project))
+}
+
+/// With `observability-metrics`: the backup series on `/metrics`, on the
+/// observer the observability plugin published in `register`.
+fn metrics_code(project: &Project) -> &'static str {
+    if !project.has("observability-metrics") {
+        return "";
+    }
+    "        // The backup series on `/metrics`, read from the handle at each
+        // scrape: the lag, the spool, the failures, the missing segments,
+        // the newest base backup's age and the fence.
+        if let Some(observer) = lc.services().get::<brocanth_observe::Observer>() {
+            brocanth_db_backup::metrics::register(observer.metrics(), self.handle.clone());
+        }
+"
 }
 
 const PLUGIN_RS: &str = r##"//! Backups of the embedded Postgres to a named object store: its WAL, and
@@ -276,6 +328,9 @@ const PLUGIN_RS: &str = r##"//! Backups of the embedded Postgres to a named obje
 //! In `development` and `test` it archives nothing: the development server
 //! is shared by every process on its directory, the tests included.
 //!
+//! Each request context carries a [`BackupsHandle`]: the admin's `backups`
+//! tab reads the status through it, and asks for a base backup.
+//!
 //! The commands `db-backups`, `db-recover` and `db-backup-verify` read the
 //! same settings through [`for_commands`].
 
@@ -284,12 +339,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError, Services};
-use brocanth::plugin_context::NoContext;
+use brocanth::plugin_context::{ContextBuilder, ProvidesContext};
 use brocanth::plugin_shutdown::ShutdownCx;
 use brocanth_command::anyhow;
 use brocanth_db::embedded::{EmbeddedConfig, SuperuserClient};
 use brocanth_db_backup::{
-    ArchiverConfig, BackupError, BackupSettings, Backups, BaseBackupConfig, SettingsText,
+    ArchiverConfig, BackupError, BackupSettings, Backups, BackupsHandle, BaseBackupConfig,
+    SettingsText,
 };
 use brocanth_storage::Bucket;
 
@@ -404,11 +460,14 @@ pub struct DbEmbeddedBackup {
     backups: Option<Backups>,
     /// Set by the fence; the readiness check reads it.
     fenced: Arc<AtomicBool>,
+    /// On every request context: where the backups stand, for the admin's
+    /// `backups` tab and the metrics.
+    handle: BackupsHandle,
 }
 
 impl Plugin for DbEmbeddedBackup {
     type Config = Settings;
-    type Provides = NoContext;
+    type Provides = ProvidesContext<BackupsHandle>;
     const NAME: &'static str = "db_embedded_backup";
 
     fn new(settings: Settings) -> Self {
@@ -417,6 +476,7 @@ impl Plugin for DbEmbeddedBackup {
             prepared: None,
             backups: None,
             fenced: Arc::new(AtomicBool::new(false)),
+            handle: BackupsHandle::new(),
         }
     }
 
@@ -427,6 +487,12 @@ impl Plugin for DbEmbeddedBackup {
                 info,
                 "db_embedded_backup: off in {environment}: the development server is shared"
             );
+            self.handle.set_off(format!(
+                "db_embedded_backup is off in {environment}: the development server is shared \
+                 by every process on its directory, the tests included\n\
+                 help: the backups run outside development and test, where db_embedded runs \
+                 in production mode"
+            ));
             return Ok(());
         }
         let refused = |e: BackupError| PluginError::new(format!("[db_embedded_backup] {e}"));
@@ -463,7 +529,7 @@ impl Plugin for DbEmbeddedBackup {
                 Ok(())
             }
         });
-        Ok(())
+@METRICS@        Ok(())
     }
 
     fn start(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
@@ -474,6 +540,7 @@ impl Plugin for DbEmbeddedBackup {
         let backups = Backups::start(bucket, archiver, base)
             .map_err(|e| PluginError::new(format!("[db_embedded_backup] {e}")))?;
         crate::plugins::say!(info, "db_embedded_backup: archiving to {chain}");
+        self.handle.set_running(backups.monitor());
         self.backups = Some(backups);
         Ok(())
     }
@@ -482,9 +549,14 @@ impl Plugin for DbEmbeddedBackup {
         // Before `db_embedded` stops the server, in `shutdown`. A put in
         // flight is dropped; its spool file waits for the next start.
         if let Some(backups) = self.backups.take() {
+            self.handle.set_stopped();
             backups.stop();
         }
         Ok(())
+    }
+
+    fn provide(&self, cx: &mut ContextBuilder) {
+        cx.insert(self.handle.clone());
     }
 }
 @STORE@
@@ -776,6 +848,11 @@ compressed with zstd and encrypted with `age` to `recipients`.
   the application stopped; the old cluster stays as `data.before-<time>/`.
 - Schedule `db-backup-verify --identity-file <file>` where the identity
   is (a CI job, a cron on another host): only a restore proves a backup.
+- With the admin, the `backups` tab shows the window, the gaps, the
+  archiver and the fence; `backups.edit` may press "Back up now". With
+  `observability-metrics`, alert on `brocanth_db_archive_lag_seconds` past
+  900 and on `brocanth_db_base_backup_age_seconds` past twice
+  `base_backup_every`.
 
 An operator who wants pgBackRest or WAL-G removes this module and sets
 `archive_command` through `[db_embedded] server_settings`. See

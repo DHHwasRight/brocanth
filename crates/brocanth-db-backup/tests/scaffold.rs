@@ -26,8 +26,8 @@ fn shape(name: &str, picks: &[&'static str]) {
     }
 }
 
-/// The shape of §8.6: the backups on a named store, with a config file and
-/// the commands. A disk store, so the generated test of `db-backups` reads
+/// The shape of §8.6: the backups on a named store, with a config file,
+/// the commands, the admin's tab and the metrics. A disk store, so the generated test of `db-backups` reads
 /// a real store with no network.
 #[test]
 fn backups_to_a_named_disk_store_with_a_config_file() {
@@ -42,6 +42,10 @@ fn backups_to_a_named_disk_store_with_a_config_file() {
             "storage-fs",
             "storage-fs@backups",
             "db-embedded-backup",
+            // The `backups` tab and the series on `/metrics`.
+            "admin",
+            "observability",
+            "observability-metrics",
         ],
     );
 }

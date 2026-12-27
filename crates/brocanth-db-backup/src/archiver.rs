@@ -645,6 +645,12 @@ impl Archiver {
             .clone()
     }
 
+    /// The status the uploader writes, for a monitor that outlives this
+    /// value.
+    pub(crate) fn shared_status(&self) -> Arc<Mutex<ArchiverStatus>> {
+        Arc::clone(&self.status)
+    }
+
     /// Stops the uploader and waits for its thread. A put in flight is
     /// dropped: its spool file stays, and the next start sends it.
     pub fn stop(mut self) {

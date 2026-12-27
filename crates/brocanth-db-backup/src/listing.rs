@@ -26,6 +26,27 @@ pub struct StoredWal {
     pub size: u64,
 }
 
+/// A chain's recovery window: what `db-recover --to` can reach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryWindow {
+    /// The oldest complete base backup, by id: the window starts at its
+    /// stop.
+    pub oldest: String,
+    /// Its stop time, RFC 3339 in UTC: the window's start.
+    pub from: String,
+    /// The last WAL segment of the run with no gap from its start: the
+    /// window's end. `None` when the store holds not even the first.
+    pub end: Option<String>,
+    /// The first segment missing after that run, when a later segment or a
+    /// base backup's range needs it: a restore from the oldest base backup
+    /// stops before it.
+    pub gap: Option<String>,
+    /// How many segments are missing from the oldest base backup's start to
+    /// the newest segment held or the newest base backup's stop. Zero for a
+    /// whole chain.
+    pub missing: u64,
+}
+
 /// One chain as the store holds it.
 #[derive(Debug, Clone)]
 pub struct ChainListing {
@@ -133,6 +154,57 @@ impl ChainListing {
     /// The newest base backup on `timeline` or a later one.
     pub fn newest(&self, timeline: u32) -> Option<&BackupJson> {
         self.backups.iter().rev().find(|b| b.timeline >= timeline)
+    }
+
+    /// The recovery window (§3.5): from the stop of the oldest complete
+    /// base backup to the end of the WAL that follows it with no gap.
+    /// `None` when no base backup is complete, or the oldest has no start
+    /// LSN that reads.
+    pub fn window(&self) -> Option<RecoveryWindow> {
+        let oldest = self.backups.first()?;
+        let start = oldest.start_segment()?;
+        let held: std::collections::BTreeSet<u64> = self
+            .wal
+            .iter()
+            .filter(|w| w.name.kind() == WalKind::Segment)
+            .filter_map(|w| w.name.segment())
+            .collect();
+        let mut segment = start;
+        let mut last = None;
+        while held.contains(&segment) {
+            last = Some(segment);
+            segment += 1;
+        }
+        let newest_stop = self
+            .backups
+            .iter()
+            .filter_map(|b| crate::Lsn::parse(&b.stop_lsn).map(crate::Lsn::prev_segment))
+            .max()
+            .unwrap_or(0);
+        let gapped = held.range(segment..).next().is_some() || last.is_none_or(|l| l < newest_stop);
+        let gap = gapped.then(|| crate::chain::segment_name(oldest.timeline, segment));
+        // Every segment from the oldest start to the newest one a restore
+        // could reach: the newest held, or the newest base backup's stop.
+        let upper = held.last().copied().unwrap_or(0).max(newest_stop);
+        let missing = if upper >= start {
+            let have = held.range(start..=upper).count() as u64;
+            (upper - start + 1).saturating_sub(have)
+        } else {
+            0
+        };
+        let end = last.and_then(|l| {
+            self.wal
+                .iter()
+                .find(|w| w.name.kind() == WalKind::Segment && w.name.segment() == Some(l))
+                .map(|w| w.name.as_str().to_string())
+        });
+        Some(RecoveryWindow {
+            oldest: oldest.id.clone(),
+            from: oldest.stop_time.clone(),
+            end,
+            gap,
+            missing,
+        })
     }
 }
 
@@ -293,49 +365,20 @@ fn window(listing: &ChainListing) -> String {
                 one at its start when the chain has none (E13)"
             .to_string();
     };
-    let Some(mut segment) = oldest.start_segment() else {
+    let Some(window) = listing.window() else {
         return format!("recovery window: unknown, {} has no start LSN", oldest.id);
     };
-    let held: std::collections::BTreeSet<u64> = listing
-        .wal
-        .iter()
-        .filter(|w| w.name.kind() == WalKind::Segment)
-        .filter_map(|w| w.name.segment())
-        .collect();
-    let mut last = None;
-    while held.contains(&segment) {
-        last = Some(segment);
-        segment += 1;
-    }
-    let newest_stop = listing
-        .backups
-        .iter()
-        .filter_map(|b| crate::Lsn::parse(&b.stop_lsn).map(crate::Lsn::prev_segment))
-        .max()
-        .unwrap_or(0);
-    let gap = if held.range(segment..).next().is_some() || last.is_none_or(|l| l < newest_stop) {
+    let gap = window.gap.as_ref().map_or_else(String::new, |gap| {
         format!(
-            "\n  gap: {} is missing: a restore from {} stops before it\n  help: a restore from \
+            "\n  gap: {gap} is missing: a restore from {} stops before it\n  help: a restore from \
              a later base backup reaches past the gap",
-            crate::chain::segment_name(oldest.timeline, segment),
-            oldest.id
+            window.oldest
         )
-    } else {
-        String::new()
-    };
-    let end = last.map_or_else(
-        || "no segment".to_string(),
-        |l| {
-            listing
-                .wal
-                .iter()
-                .find(|w| w.name.kind() == WalKind::Segment && w.name.segment() == Some(l))
-                .map_or_else(String::new, |w| w.name.as_str().to_string())
-        },
-    );
+    });
+    let end = window.end.as_deref().unwrap_or("no segment");
     format!(
         "recovery window: from {} to the end of {end}{gap}",
-        oldest.stop_time
+        window.from
     )
 }
 

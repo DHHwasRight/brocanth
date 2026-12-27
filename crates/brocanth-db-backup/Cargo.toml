@@ -50,6 +50,23 @@ tar = { version = "0.4", optional = true }
 # tree already; `std` alone, no clock or time zone database.
 chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
 
+# `BackupsHandle` is a request context item (`ContextItem`), so the
+# generated plugin provides it. The framework every application links.
+brocanth = { workspace = true, optional = true }
+# `admin`: the `backups` tab (`src/admin.rs`), a panel of
+# `brocanth-admin` with its data contract on the backoffice wire. Off, so a
+# project without the backoffice links no admin.
+brocanth-admin = { workspace = true, optional = true }
+# `admin`: the panel traits. The copy `brocanth-admin` takes.
+async-trait = { version = "0.1", optional = true }
+# `metrics`: the backup series on `/metrics` (`src/metrics.rs`), registered
+# on the observer's registry. Off, so a project without metrics links no
+# Prometheus encoder.
+brocanth-observe = { workspace = true, optional = true, features = ["metrics"] }
+# `metrics`: the gauge and counter types the registry takes. The copy
+# `brocanth-observe` takes.
+prometheus-client = { version = "0.25", optional = true }
+
 # `killpg`: a stop or a stall ends the source's whole process group. In the
 # lock already.
 [target.'cfg(unix)'.dependencies]
@@ -58,7 +75,7 @@ libc = { version = "0.2", optional = true }
 [dev-dependencies]
 # This crate with its `scaffold` side, so `cargo test -p brocanth-db-backup`
 # runs tests/scaffold.rs.
-brocanth-db-backup = { path = ".", features = ["scaffold"] }
+brocanth-db-backup = { path = ".", features = ["scaffold", "admin", "metrics"] }
 # The generator, for tests/scaffold.rs. A cycle through dev-dependencies,
 # which cargo allows: the CLI takes this crate's `scaffold` side.
 brocanth-cli = { path = "../brocanth-cli" }
@@ -85,6 +102,7 @@ default = ["runtime"]
 # Everything an application runs: every dependency but the scaffold's. The
 # CLI turns it off, so `brocanth create` links no Postgres, age or zstd.
 runtime = [
+    "dep:brocanth",
     "dep:brocanth-db",
     "dep:brocanth-storage",
     "dep:age",
@@ -101,6 +119,10 @@ runtime = [
     "dep:libc",
 ]
 scaffold = ["dep:brocanth-scaffold"]
+# The `backups` tab of the backoffice (§8.4).
+admin = ["runtime", "dep:brocanth-admin", "dep:async-trait"]
+# The backup series on `/metrics` (§8.5).
+metrics = ["runtime", "dep:brocanth-observe", "dep:prometheus-client"]
 # The cloud buckets, for an application and for tests/clouds.rs, which runs
 # with `BROCANTH_STORAGE_TEST_S3`, `_GCS` and `_AZURE`.
 s3 = ["runtime", "brocanth-storage/s3"]

@@ -2,12 +2,13 @@
 //! server's timeline, and each `base_backup_every` after, in the serving
 //! process. Retention runs after each one.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use brocanth_storage::Bucket;
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 
 use crate::base::{take, BackupJson, BaseBackupConfig};
 use crate::error::BackupError;
@@ -43,6 +44,9 @@ pub fn due(backups: &[BackupJson], timeline: u32, now: SystemTime, every: Durati
 pub struct BaseBackupStatus {
     /// A base backup runs now.
     pub running: bool,
+    /// A base backup was asked for ([`BaseBackups::request`]) and waits
+    /// for the scheduler's next turn.
+    pub requested: bool,
     /// The newest complete base backup of the chain on the server's
     /// timeline: read at the start, then each one this process takes.
     pub last: Option<BackupJson>,
@@ -54,6 +58,11 @@ pub struct BaseBackupStatus {
     pub completed_total: u64,
     /// Base backups, listings and retention runs that failed.
     pub failures_total: u64,
+    /// The WAL segments missing from the chain's recovery window, from the
+    /// last listing (each [`BaseBackupConfig::check_every`]): zero for a
+    /// whole chain, `None` before a base backup is complete.
+    /// `brocanth_db_archive_missing_segments` (E59).
+    pub missing_segments: Option<u64>,
 }
 
 /// The scheduler on a thread of its own, with its own runtime: it reads
@@ -63,6 +72,7 @@ pub struct BaseBackupStatus {
 /// stop kills `pg_basebackup` and drops the put.
 pub struct BaseBackups {
     status: Arc<Mutex<BaseBackupStatus>>,
+    asked: Asked,
     stop: watch::Sender<bool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -75,6 +85,13 @@ impl std::fmt::Debug for BaseBackups {
     }
 }
 
+/// A base backup asked for out of turn, and the wake-up of the loop.
+#[derive(Clone, Default)]
+struct Asked {
+    flag: Arc<AtomicBool>,
+    wake: Arc<Notify>,
+}
+
 impl BaseBackups {
     /// Starts the scheduler of `config.chain` into `bucket`.
     ///
@@ -85,6 +102,8 @@ impl BaseBackups {
         let status = Arc::new(Mutex::new(BaseBackupStatus::default()));
         let (stop, stopped) = watch::channel(false);
         let shared = status.clone();
+        let asked = Asked::default();
+        let theirs = asked.clone();
         let thread = std::thread::Builder::new()
             .name("base-backups".to_string())
             .spawn(move || {
@@ -92,7 +111,7 @@ impl BaseBackups {
                     .enable_all()
                     .build();
                 match runtime {
-                    Ok(runtime) => runtime.block_on(run(bucket, config, shared, stopped)),
+                    Ok(runtime) => runtime.block_on(run(bucket, config, shared, theirs, stopped)),
                     Err(e) => (config.log)(&format!(
                         "db_embedded_backup: the base backup scheduler could not make its \
                          runtime: {e}"
@@ -105,6 +124,7 @@ impl BaseBackups {
             })?;
         Ok(Self {
             status,
+            asked,
             stop,
             thread: Some(thread),
         })
@@ -116,6 +136,37 @@ impl BaseBackups {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Asks for one base backup now, whether one is due or not: the
+    /// backoffice's `backup_now` (§8.4). The scheduler takes it at once,
+    /// and retention runs after it as after any other.
+    ///
+    /// # Errors
+    ///
+    /// The refusal, with a `help:` line: a base backup runs now, or one
+    /// was asked for and has not started.
+    pub fn request(&self) -> Result<(), String> {
+        let mut status = self.status.lock().unwrap_or_else(PoisonError::into_inner);
+        if status.running {
+            return Err(
+                "a base backup runs now\nhelp: wait for it to finish; the tab shows \
+                        it as the newest when it does"
+                    .to_string(),
+            );
+        }
+        if status.requested || self.asked.flag.load(Ordering::Acquire) {
+            return Err(
+                "a base backup was asked for already and starts soon\nhelp: wait \
+                        for it; one at a time runs"
+                    .to_string(),
+            );
+        }
+        status.requested = true;
+        self.asked.flag.store(true, Ordering::Release);
+        drop(status);
+        self.asked.wake.notify_one();
+        Ok(())
     }
 
     /// Stops the scheduler and waits for its thread. A base backup in
@@ -143,6 +194,7 @@ async fn run(
     bucket: Arc<dyn Bucket>,
     config: BaseBackupConfig,
     status: Arc<Mutex<BaseBackupStatus>>,
+    asked: Asked,
     mut stopped: watch::Receiver<bool>,
 ) {
     let update = |change: &dyn Fn(&mut BaseBackupStatus)| {
@@ -163,18 +215,26 @@ async fn run(
             }
             Ok(listing) => {
                 let newest = listing.newest(config.timeline).cloned();
+                let missing = listing.window().map(|w| w.missing);
                 update(&|s| {
                     if s.last.is_none() {
                         s.last.clone_from(&newest);
                     }
+                    s.missing_segments = missing;
                 });
-                if due(
-                    &listing.backups,
-                    config.timeline,
-                    SystemTime::now(),
-                    config.every,
-                ) {
-                    update(&|s| s.running = true);
+                let wanted = asked.flag.swap(false, Ordering::AcqRel);
+                if wanted
+                    || due(
+                        &listing.backups,
+                        config.timeline,
+                        SystemTime::now(),
+                        config.every,
+                    )
+                {
+                    update(&|s| {
+                        s.running = true;
+                        s.requested = false;
+                    });
                     let began = Instant::now();
                     let taken = take(&bucket, &config, stopped.clone()).await;
                     update(&|s| s.running = false);
@@ -220,6 +280,7 @@ async fn run(
         }
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
+            () = asked.wake.notified() => {}
             _ = stopped.wait_for(|s| *s) => break,
         }
     }

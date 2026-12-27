@@ -16,7 +16,6 @@ publish = false
 # field on the context, no bytes in the binary.
 #
 # Not here, because nothing asked for it:
-#   brocanth-observe        no request log, no /up or /readyz, no /metrics; a deploy cannot tell ready from alive
 #   brocanth-analytics      no page-view counts; nothing is measured, so nothing needs consent
 #   brocanth-model          no ORM, no sea-orm anywhere in the lock file
 #   brocanth-cache          no cache; every read does the work a hit would have skipped
@@ -52,7 +51,6 @@ publish = false
 #   brocanth-openapi        no document; a client learns this API by reading the handlers
 #   brocanth-schema         no schema vocabulary; a body is checked by hand, or it is not checked
 #   brocanth-resource       no records API; every CRUD route is a page somebody wrote by hand
-#   brocanth-admin          no backoffice; a row is changed through a page somebody wrote, or SQL
 #   brocanth-admin-model    the admin reads no table; its data source is an empty fixture
 #   brocanth-backoffice     no second binary; the admin is served by the application alone and reads its rows directly
 #   brocanth-webhooks       no webhooks; a payment provider or a partner has no verified way in or out
@@ -83,10 +81,12 @@ publish = false
 #   ci-security             no dependency audit; a crate with a published advisory ships unnoticed
 [dependencies]
 brocanth = { git = "https://github.com/DHHwasRight/brocanth.git" }
+brocanth-observe = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["runtime", "metrics"], default-features = false }
 brocanth-config = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["check"] }
 brocanth-db = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["plugin", "embedded"] }  # the pool, read as `ctx.db()`
-brocanth-db-backup = { git = "https://github.com/DHHwasRight/brocanth.git" }  # the WAL archiver, the base backups and the restore: zstd, age, pg_basebackup
+brocanth-db-backup = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["admin", "metrics"] }  # the WAL archiver, the base backups and the restore: zstd, age, pg_basebackup
 brocanth-storage = { git = "https://github.com/DHHwasRight/brocanth.git" }
+brocanth-admin = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["runtime"], default-features = false }
 brocanth-command = { git = "https://github.com/DHHwasRight/brocanth.git" }
 brocanth-pages = { git = "https://github.com/DHHwasRight/brocanth.git" }
 brocanth-server = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["bridge"] }
@@ -737,7 +737,7 @@ pub async fn dispatch(app: &App, request: &hooks::Request, state: &mut RequestSt
 //!
 //! `brocanth_pages::pages!` and `cargo expand` is how to read the result.
 
-brocanth_pages::pages!("src/pages");
+brocanth_pages::pages!("src/pages", mounts);
 
 use brocanth::plugin_body::{BodyStream, Streaming};
 use brocanth::plugin_context::{Context, ContextItem, Has};
@@ -1289,10 +1289,38 @@ pub fn page_async(
     Box::new(handler)
 }
 
-/// Every route a module mounts, for the `routes` command. No module in this
-/// project mounts one; a module that does replaces this function.
+/// Every route this project did not read off `src/pages`.
+///
+/// One table holds all of them. A module contributes routes by offering a
+/// `mount` and the application decides the prefix, which is the same rule
+/// the core states for a plugin: a path is a decision, so a module that
+/// mounted itself would be making one on the application's behalf.
+///
+/// A prefix two sources both claim is a `BuildError` naming the pattern,
+/// rather than whichever of them happened to run last.
+fn mounted(
+    routes: &mut ::brocanth::routing::RouterBuilder<Handler>,
+) -> Result<(), ::brocanth::routing::BuildError> {
+    crate::plugins::admin::mount(routes, crate::modules::admin::MODULE.mount_at)?;
+    Ok(())
+}
+
+/// Every route `mounted` adds, as `(verb, pattern)`, for the `routes`
+/// command. It runs `mounted` on an empty table, so the list is the one the
+/// server serves and not a second record of it.
 pub fn mounted_routes() -> Result<Vec<(String, String)>, ::brocanth::routing::BuildError> {
-    Ok(Vec::new())
+    let mut routes = ::brocanth::routing::Router::builder();
+    mounted(&mut routes)?;
+    let table = routes.build()?;
+    Ok(table
+        .routes()
+        .iter()
+        .flat_map(|(template, allow)| {
+            allow
+                .iter()
+                .map(move |verb| (verb.as_str().to_string(), template.pattern().to_string()))
+        })
+        .collect())
 }
 
 /// The database, on every request the application dispatches.
@@ -1338,7 +1366,16 @@ mod tests {
             .map(|(template, _)| template.pattern())
             .collect();
         patterns.sort();
-        assert_eq!(patterns, ["/", "/about", "/users/{id}"]);
+        // A module's mount path is read from its file in src/modules/.
+        let mut expected = vec![
+            "/".to_string(),
+            "/about".to_string(),
+            "/users/{id}".to_string(),
+            crate::modules::admin::MODULE.mount_at.to_string(),
+            format!("{}/{{*rest}}", crate::modules::admin::MODULE.mount_at),
+        ];
+        expected.sort();
+        assert_eq!(patterns, expected);
     }
 
     #[test]
@@ -1461,9 +1498,11 @@ pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
 //! generator rewrites it every time the module list changes, and `src/app.rs`
 //! is yours.
 
+pub mod admin;
 pub mod db;
 pub mod db_embedded;
 pub mod db_embedded_backup;
+pub mod observability;
 pub mod shape;
 pub mod storage;
 
@@ -1496,8 +1535,18 @@ macro_rules! register {
         let layers = crate::plugins::layers()?;
         let builder = $builder.with_config(layers.clone());
         let builder = builder.plugin(
+            <crate::plugins::observability::Observe as brocanth::plugin_api::Plugin>::new(
+                crate::plugins::observability_settings(&layers)?,
+            ),
+        );
+        let builder = builder.plugin(
             <crate::plugins::db_embedded::DbEmbedded as brocanth::plugin_api::Plugin>::new(
                 crate::plugins::db_embedded_settings(&layers)?,
+            ),
+        );
+        let builder = builder.plugin(
+            <crate::plugins::admin::AdminSettings as brocanth::plugin_api::Plugin>::new(
+                crate::plugins::admin_settings(&layers)?,
             ),
         );
         // PgPool <- db (chosen). `brocanth.toml` [bindings] records it.
@@ -1535,8 +1584,10 @@ pub(crate) use register;
 /// A plugin that puts nothing on the context folds away, because
 /// `NoContext::Install<E>` is `E`, so this is `Base` in a project whose
 /// plugins all provide nothing.
-type WithDbEmbedded = After<crate::plugins::db_embedded::DbEmbedded, Base>;
-type WithDb = After<crate::plugins::db::Database, WithDbEmbedded>;
+type WithObservability = After<crate::plugins::observability::Observe, Base>;
+type WithDbEmbedded = After<crate::plugins::db_embedded::DbEmbedded, WithObservability>;
+type WithAdmin = After<crate::plugins::admin::AdminSettings, WithDbEmbedded>;
+type WithDb = After<crate::plugins::db::Database, WithAdmin>;
 type WithStorage = After<crate::plugins::storage::Files, WithDb>;
 type WithDbEmbeddedBackup =
     After<crate::plugins::db_embedded_backup::DbEmbeddedBackup, WithStorage>;
@@ -1615,6 +1666,26 @@ pub fn layer(name: &str) -> Option<Layer> {
     None
 }
 
+/// The tabs other modules add to the admin. Each one is behind the module
+/// file of the module that adds it: `integrate.admin` in src/modules/.
+///
+/// A tab reads what a plugin builds at start through a cell from `late`,
+/// which the admin fills from each request's context. No tab reads a
+/// process-wide global, so a tab can move to a backoffice service.
+pub fn admin_panels(
+    mut config: brocanth_admin::AdminConfig,
+    late: &mut brocanth_admin::LateCells<crate::pages::Ctx>,
+) -> brocanth_admin::AdminConfig {
+    // The backups, as a tab: the recovery window, the archiver, the base
+    // backups, and Back up now for `backups.edit`. A restore stays a command.
+    if crate::modules::db_embedded_backup::MODULE.integrate.admin {
+        use brocanth_db_backup::{admin::BackupsPanel, BackupsHandle};
+        let backups = late.cell(|ctx| ctx.provided::<BackupsHandle, _>().cloned());
+        config = config.panel(BackupsPanel::late(backups).binary(crate::app::APP));
+    }
+    config
+}
+
 /// One declared setting, by the key it sets.
 pub struct Setting {
     /// The key, as `config/<env>.toml` spells it. It is also the flag's name,
@@ -1642,6 +1713,36 @@ pub struct Setting {
 /// Every setting the framework and the modules declared. `brocanth add`
 /// rewrites this list; a file in src/modules/ renames or hides a flag.
 pub const SETTINGS: &[Setting] = &[
+    Setting {
+        path: "observability.metrics_path",
+        help: "Prometheus text. Empty turns it off.",
+        flag: true,
+        file: "src/modules/observability.rs",
+        flags: crate::modules::observability::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "observability.metrics_token",
+        help: "When set, /metrics needs `Authorization: Bearer <token>`.",
+        flag: false,
+        file: "src/modules/observability.rs",
+        flags: crate::modules::observability::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "observability.metrics_bind",
+        help: "When set, /metrics is served on this address, not the main listener.",
+        flag: true,
+        file: "src/modules/observability.rs",
+        flags: crate::modules::observability::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
     Setting {
         path: "db_embedded.dir",
         help: "The directory for the server's binaries, data and passwords. Production needs an absolute path on a volume.",
@@ -1818,6 +1919,56 @@ pub const SETTINGS: &[Setting] = &[
         flag: true,
         file: "src/modules/db_embedded_prod.rs",
         flags: crate::modules::db_embedded_prod::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "admin.title",
+        help: "The end of every <title>, and the header and index heading unless set.",
+        flag: true,
+        file: "src/modules/admin.rs",
+        flags: crate::modules::admin::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "admin.header",
+        help: "What the top of the sidebar says. Empty means none.",
+        flag: true,
+        file: "src/modules/admin.rs",
+        flags: crate::modules::admin::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "admin.index_title",
+        help: "The index page's heading. Empty means none.",
+        flag: true,
+        file: "src/modules/admin.rs",
+        flags: crate::modules::admin::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "admin.site_url",
+        help: "Where the sidebar's \"View site\" link points. Empty means none.",
+        flag: true,
+        file: "src/modules/admin.rs",
+        flags: crate::modules::admin::MODULE.flags,
+        none_as: None,
+        text: true,
+        list: false,
+    },
+    Setting {
+        path: "admin.stylesheet",
+        help: "A stylesheet every screen links after the shipped one: the theme. Empty means none.",
+        flag: true,
+        file: "src/modules/admin.rs",
+        flags: crate::modules::admin::MODULE.flags,
         none_as: None,
         text: true,
         list: false,
@@ -2218,6 +2369,9 @@ fn renames() -> Vec<(&'static str, Flag)> {
     for (key, flag) in crate::modules::brocanth::MODULE.rename {
         renames.push((key.path(), *flag));
     }
+    for (key, flag) in crate::modules::observability::MODULE.rename {
+        renames.push((key.path(), *flag));
+    }
     for (key, flag) in crate::modules::db::MODULE.rename {
         renames.push((key.path(), *flag));
     }
@@ -2230,6 +2384,9 @@ fn renames() -> Vec<(&'static str, Flag)> {
     for (key, flag) in crate::modules::storage::MODULE.rename {
         renames.push((key.path(), *flag));
     }
+    for (key, flag) in crate::modules::admin::MODULE.rename {
+        renames.push((key.path(), *flag));
+    }
     renames
 }
 
@@ -2239,6 +2396,9 @@ fn code() -> Vec<(&'static str, &'static str, &'static str)> {
     let mut code = Vec::new();
     for (key, value) in crate::modules::brocanth::MODULE.set {
         code.push((key.path(), *value, "src/modules/brocanth.rs"));
+    }
+    for (key, value) in crate::modules::observability::MODULE.set {
+        code.push((key.path(), *value, "src/modules/observability.rs"));
     }
     for (key, value) in crate::modules::db::MODULE.set {
         code.push((key.path(), *value, "src/modules/db.rs"));
@@ -2251,6 +2411,9 @@ fn code() -> Vec<(&'static str, &'static str, &'static str)> {
     }
     for (key, value) in crate::modules::storage::MODULE.set {
         code.push((key.path(), *value, "src/modules/storage.rs"));
+    }
+    for (key, value) in crate::modules::admin::MODULE.set {
+        code.push((key.path(), *value, "src/modules/admin.rs"));
     }
     code
 }
@@ -2438,12 +2601,26 @@ pub fn flag_args(
 
 /// Each setting as the plugin's `Default` says, before any layer.
 fn defaults() -> Vec<(&'static str, String)> {
+    let observability = crate::plugins::observability::Settings::default();
     let db_embedded = crate::plugins::db_embedded::Settings::default();
+    let admin = crate::plugins::admin::Settings::default();
     let db = crate::plugins::db::Settings::default();
     let storage = crate::plugins::storage::Settings::default();
     let db_embedded_backup = crate::plugins::db_embedded_backup::Settings::default();
     let server = crate::plugins::ServerSettings::default();
     vec![
+        (
+            "observability.metrics_path",
+            format!("{:?}", observability.metrics_path),
+        ),
+        (
+            "observability.metrics_token",
+            format!("{:?}", observability.metrics_token),
+        ),
+        (
+            "observability.metrics_bind",
+            format!("{:?}", observability.metrics_bind),
+        ),
         ("db_embedded.dir", format!("{:?}", db_embedded.dir)),
         ("db_embedded.port", format!("{:?}", db_embedded.port)),
         (
@@ -2498,6 +2675,11 @@ fn defaults() -> Vec<(&'static str, String)> {
             "db_embedded.upgrade_archive",
             format!("{:?}", db_embedded.upgrade_archive),
         ),
+        ("admin.title", format!("{:?}", admin.title)),
+        ("admin.header", format!("{:?}", admin.header)),
+        ("admin.index_title", format!("{:?}", admin.index_title)),
+        ("admin.site_url", format!("{:?}", admin.site_url)),
+        ("admin.stylesheet", format!("{:?}", admin.stylesheet)),
         ("db.url", format!("{:?}", db.url)),
         ("db.max_connections", format!("{:?}", db.max_connections)),
         ("db.min_connections", format!("{:?}", db.min_connections)),
@@ -2574,11 +2756,23 @@ fn defaults() -> Vec<(&'static str, String)> {
     ]
 }
 
+/// `[observability]`, from every settings layer.
+pub fn observability_settings(
+    layers: &Layers,
+) -> Result<crate::plugins::observability::Settings, String> {
+    layers.section("observability").map_err(|e| e.to_string())
+}
+
 /// `[db_embedded]`, from every settings layer.
 pub fn db_embedded_settings(
     layers: &Layers,
 ) -> Result<crate::plugins::db_embedded::Settings, String> {
     layers.section("db_embedded").map_err(|e| e.to_string())
+}
+
+/// `[admin]`, from every settings layer.
+pub fn admin_settings(layers: &Layers) -> Result<crate::plugins::admin::Settings, String> {
+    layers.section("admin").map_err(|e| e.to_string())
 }
 
 /// `[db]`, from every settings layer.
@@ -2682,8 +2876,41 @@ pub fn max_body() -> Result<usize, String> {
 /// What the server is handed for one request.
 pub type Answer = brocanth::plugin_routes::BoxFuture<'static, brocanth_server::Response>;
 
-/// What `serve` answers a request with: `next`, as it is. `brocanth add
-/// observe` logs and counts each request here, and answers the probes.
+/// A handler, as one server wrap hands it to the next.
+pub type Handler = std::sync::Arc<dyn Fn(brocanth_server::Request) -> Answer + Send + Sync>;
+
+/// Something around the whole server: it sees every request, a static
+/// file included, outside the request hooks.
+///
+/// A module writes a type that implements it and names the type in
+/// `Slot::ServerWrap`. Only `wrap` is required.
+pub trait ServerWrap {
+    /// `next`, with this wrap around it.
+    fn wrap(app: &std::sync::Arc<crate::app::App>, next: Handler) -> Handler;
+
+    /// Listeners of its own, beside the main one. Called once, after the
+    /// plugins started.
+    fn side_listeners(
+        app: &crate::app::App,
+    ) -> impl std::future::Future<Output = Result<(), String>> {
+        let _ = app;
+        async { Ok(()) }
+    }
+
+    /// Called when a stop begins, before the listener closes. A wrap that
+    /// must keep answering for a while -- a readiness probe that fails
+    /// first -- waits here.
+    fn before_stop(app: &crate::app::App) -> impl std::future::Future<Output = ()> {
+        let _ = app;
+        async {}
+    }
+}
+
+/// What `serve` answers a request with: `next`, inside each server wrap.
+/// The first is the outermost: it sees a request first and the response
+/// last.
+///
+/// - `observability::serving::Serving`
 pub fn wrap<F, Fut>(
     app: &std::sync::Arc<crate::app::App>,
     next: F,
@@ -2692,19 +2919,21 @@ where
     F: Fn(brocanth_server::Request) -> Fut + Send + Sync + 'static,
     Fut: std::future::Future<Output = brocanth_server::Response> + Send + 'static,
 {
-    let _ = app;
-    move |request| -> Answer { Box::pin(next(request)) }
+    let next: Handler = std::sync::Arc::new(move |request| -> Answer { Box::pin(next(request)) });
+    let next = <observability::serving::Serving as ServerWrap>::wrap(app, next);
+    move |request| next(request)
 }
 
-/// No second listener: nothing here serves probes or metrics.
+/// Each wrap's own listeners, in order.
 pub async fn side_listeners(app: &crate::app::App) -> Result<(), String> {
-    let _ = app;
+    <observability::serving::Serving as ServerWrap>::side_listeners(app).await?;
     Ok(())
 }
 
-/// The first half of a stop: the listener closes at once.
+/// The first half of a stop: each wrap's `before_stop`, in order, then the
+/// listener closes.
 pub async fn stop_accepting(app: &crate::app::App, stopper: brocanth_server::Stopper) {
-    let _ = app;
+    <observability::serving::Serving as ServerWrap>::before_stop(app).await;
     stopper.stop();
 }
 
@@ -2720,7 +2949,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 22e7569070355886
+// brocanth-digest: d4fc34bcd882b721
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -2807,6 +3036,60 @@ pub mod brocanth {
             rename: &[],
             set: &[],
         };
+    }
+}
+
+/// The shape of src/modules/observability.rs.
+pub mod observability {
+    pub use super::{Flag, Flags};
+
+    /// A setting of `[observability]` that has a flag. A secret has two pointer
+    /// flags and no variant here: it cannot be renamed or set in code.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Key {
+        MetricsPath,
+        MetricsBind,
+    }
+
+    impl Key {
+        /// The setting, as `config/<env>.toml` and the flag spell it.
+        pub const fn path(self) -> &'static str {
+            match self {
+                Key::MetricsPath => "observability.metrics_path",
+                Key::MetricsBind => "observability.metrics_bind",
+            }
+        }
+    }
+
+    /// What src/modules/observability.rs holds.
+    pub struct Module {
+        /// Whether the settings of this module have flags.
+        pub flags: Flags,
+        /// Flags under another name, or no flag.
+        pub rename: &'static [(Key, Flag)],
+        /// Values in code, as a flag spells them: over the default, under the
+        /// config file, the environment and the flags.
+        pub set: &'static [(Key, &'static str)],
+    }
+
+    impl Module {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self {
+            flags: Flags::Project,
+            rename: &[],
+            set: &[],
+        };
+    }
+}
+
+/// The shape of src/modules/observability_metrics.rs.
+pub mod observability_metrics {
+    /// What src/modules/observability_metrics.rs holds.
+    pub struct Module {}
+
+    impl Module {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self {};
     }
 }
 
@@ -2987,6 +3270,19 @@ pub mod db_embedded_backup {
         }
     }
 
+    /// The code `db-embedded-backup` writes into another module. A field exists whether
+    /// that module is in the project or not, and does nothing without it.
+    pub struct Integrate {
+        /// With `admin`: a `backups` tab in the admin: the recovery window, the
+        /// archiver, the base backups, and Back up now.
+        pub admin: bool,
+    }
+
+    impl Integrate {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self { admin: true };
+    }
+
     /// What src/modules/db_embedded_backup.rs holds.
     pub struct Module {
         /// Whether the settings of this module have flags.
@@ -2996,6 +3292,8 @@ pub mod db_embedded_backup {
         /// Values in code, as a flag spells them: over the default, under the
         /// config file, the environment and the flags.
         pub set: &'static [(Key, &'static str)],
+        /// The code written into another module.
+        pub integrate: Integrate,
     }
 
     impl Module {
@@ -3004,6 +3302,7 @@ pub mod db_embedded_backup {
             flags: Flags::Project,
             rename: &[],
             set: &[],
+            integrate: Integrate::DEFAULT,
         };
     }
 }
@@ -3064,6 +3363,60 @@ pub mod storage_fs {
     }
 }
 
+/// The shape of src/modules/admin.rs.
+pub mod admin {
+    pub use super::{Flag, Flags};
+
+    /// A setting of `[admin]` that has a flag. A secret has two pointer flags
+    /// and no variant here: it cannot be renamed or set in code.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Key {
+        Title,
+        Header,
+        IndexTitle,
+        SiteUrl,
+        Stylesheet,
+    }
+
+    impl Key {
+        /// The setting, as `config/<env>.toml` and the flag spell it.
+        pub const fn path(self) -> &'static str {
+            match self {
+                Key::Title => "admin.title",
+                Key::Header => "admin.header",
+                Key::IndexTitle => "admin.index_title",
+                Key::SiteUrl => "admin.site_url",
+                Key::Stylesheet => "admin.stylesheet",
+            }
+        }
+    }
+
+    /// What src/modules/admin.rs holds.
+    pub struct Module {
+        /// Whether the settings of this module have flags.
+        pub flags: Flags,
+        /// Flags under another name, or no flag.
+        pub rename: &'static [(Key, Flag)],
+        /// Values in code, as a flag spells them: over the default, under the
+        /// config file, the environment and the flags.
+        pub set: &'static [(Key, &'static str)],
+        /// Where the backoffice answers. A page of yours under this path is a build
+        /// error, not a race. Every environment serves the same routes, so this is
+        /// a constant and not a setting.
+        pub mount_at: &'static str,
+    }
+
+    impl Module {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self {
+            flags: Flags::Project,
+            rename: &[],
+            set: &[],
+            mount_at: "/admin",
+        };
+    }
+}
+
 /// The shape of src/modules/commands.rs.
 pub mod commands {
     /// What src/modules/commands.rs holds.
@@ -3075,7 +3428,7 @@ pub mod commands {
     }
 }
 
-// brocanth-digest: 0ce728b65b60bd37
+// brocanth-digest: cb8ab9e07951f90a
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -3093,27 +3446,33 @@ pub mod commands {
 /// The framework itself: `[server]`.
 pub mod brocanth;
 
+pub mod admin;
 pub mod commands;
 pub mod config;
 pub mod db;
 pub mod db_embedded_backup;
 pub mod db_embedded_prod;
+pub mod observability;
+pub mod observability_metrics;
 pub mod storage;
 pub mod storage_fs;
 
 /// Every module in `brocanth.toml`, in registration order: the list of
 /// `[modules] enabled`, which `brocanth add` and `brocanth remove` keep.
 pub const ALL: &[&str] = &[
+    "observability",
+    "observability-metrics",
     "config",
     "db",
     "db-embedded-prod",
     "db-embedded-backup",
     "storage",
     "storage-fs",
+    "admin",
     "commands",
 ];
 
-// brocanth-digest: f29c6b1a8de3ee90
+// brocanth-digest: 140a593e848daaa6
 ===== src/modules/brocanth.rs =====
 //! The framework itself: `[server]`.
 //!
@@ -3141,6 +3500,55 @@ pub const MODULE: Module = Module {
 
     ..Module::DEFAULT
 };
+===== src/modules/observability.rs =====
+//! `observability`: a request id on every request and a SIGTERM that fails
+//! /readyz first; logs, probes, metrics and traces below.
+//!
+//! Written once by `brocanth`. This file is yours: no command rewrites it.
+//! A change here takes effect on the next `cargo build`.
+//!
+//! A value that differs per deployment is a setting, not a choice:
+//! [observability] in the config file, an environment variable, or a flag.
+
+// `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
+#[allow(unused_imports)]
+use crate::plugins::shape::observability::{Flag, Flags, Key, Module};
+
+// Every field is written out so you can read the choices. The last line
+// gives a default to a field that a later version of the module adds.
+#[allow(clippy::needless_update)]
+pub const MODULE: Module = Module {
+    // The command-line flags of [observability]: on, beside a config file too.
+    // `Flags::Off` turns them off; the variables still work.
+    flags: Flags::Project,
+
+    // Another name for a flag, or no flag. The variable and the config key
+    // keep the declared name. Examples:
+    //   (Key::MetricsPath, Flag::As("metrics-path")),
+    //   (Key::MetricsPath, Flag::Hidden),
+    rename: &[],
+
+    // A value in code, spelled as a flag spells it: over the default,
+    // under the config file, the environment and the flags. Example:
+    //   (Key::MetricsPath, "value"),
+    set: &[],
+
+    ..Module::DEFAULT
+};
+===== src/modules/observability_metrics.rs =====
+//! `observability-metrics`: Prometheus text on /metrics: requests by route and
+//! status, in-flight, job queues.
+//!
+//! Written once by `brocanth`. This file is yours: no command rewrites it.
+//! A change here takes effect on the next `cargo build`.
+//!
+//! Nothing to choose yet. When a later version of the module adds a
+//! choice, this file takes its default.
+
+use crate::plugins::shape::observability_metrics::Module;
+
+#[allow(clippy::needless_update)]
+pub const MODULE: Module = Module { ..Module::DEFAULT };
 ===== src/modules/config.rs =====
 //! `config`: config/<env>.toml, merged; without it nothing links a TOML parser.
 //!
@@ -3236,7 +3644,7 @@ pub const MODULE: Module = Module {
 
 // `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
 #[allow(unused_imports)]
-use crate::plugins::shape::db_embedded_backup::{Flag, Flags, Key, Module};
+use crate::plugins::shape::db_embedded_backup::{Flag, Flags, Integrate, Key, Module};
 
 // Every field is written out so you can read the choices. The last line
 // gives a default to a field that a later version of the module adds.
@@ -3256,6 +3664,14 @@ pub const MODULE: Module = Module {
     // under the config file, the environment and the flags. Example:
     //   (Key::Store, "value"),
     set: &[],
+
+    integrate: Integrate {
+        // A `backups` tab in the admin: the recovery window, the archiver, the
+        // base backups, and Back up now. Without the `admin` module this does
+        // nothing.
+        admin: true,
+        ..Integrate::DEFAULT
+    },
 
     ..Module::DEFAULT
 };
@@ -3308,6 +3724,46 @@ use crate::plugins::shape::storage_fs::Module;
 
 #[allow(clippy::needless_update)]
 pub const MODULE: Module = Module { ..Module::DEFAULT };
+===== src/modules/admin.rs =====
+//! `admin`: a Django-shaped backoffice at /admin, locked until you say who may
+//! in.
+//!
+//! Written once by `brocanth`. This file is yours: no command rewrites it.
+//! A change here takes effect on the next `cargo build`.
+//!
+//! A value that differs per deployment is a setting, not a choice: [admin] in
+//! the config file, an environment variable, or a flag.
+
+// `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
+#[allow(unused_imports)]
+use crate::plugins::shape::admin::{Flag, Flags, Key, Module};
+
+// Every field is written out so you can read the choices. The last line
+// gives a default to a field that a later version of the module adds.
+#[allow(clippy::needless_update)]
+pub const MODULE: Module = Module {
+    // The command-line flags of [admin]: on, beside a config file too.
+    // `Flags::Off` turns them off; the variables still work.
+    flags: Flags::Project,
+
+    // Another name for a flag, or no flag. The variable and the config key
+    // keep the declared name. Examples:
+    //   (Key::Title, Flag::As("title")),
+    //   (Key::Title, Flag::Hidden),
+    rename: &[],
+
+    // A value in code, spelled as a flag spells it: over the default,
+    // under the config file, the environment and the flags. Example:
+    //   (Key::Title, "value"),
+    set: &[],
+
+    // Where the backoffice answers. A page of yours under this path is a build
+    // error, not a race. Every environment serves the same routes, so this is
+    // a constant and not a setting.
+    mount_at: "/admin",
+
+    ..Module::DEFAULT
+};
 ===== src/modules/commands.rs =====
 //! `commands`: this project's own command line, `serve` plus whatever you add.
 //!
@@ -3343,6 +3799,14 @@ shutdown_grace_secs = 25
 # The largest request body the server reads, in bytes; a larger one gets 413.
 # An upload route refuses to start with a limit above it.
 max_body_bytes = 16777216
+
+[observability]
+# Prometheus text. Empty turns it off.
+metrics_path = "/metrics"
+# When set, /metrics needs `Authorization: Bearer <token>`.
+# metrics_token = "a long random string"
+# When set, /metrics is served on this address, not the main listener.
+# metrics_bind = "127.0.0.1:9100"
 
 [db_embedded]
 # The directory for the server's binaries, data and passwords. Production needs an absolute path on a volume.
@@ -3401,6 +3865,18 @@ upgrade = "command"
 # The previous major's postgresql-<version>-<target>.tar.gz, for an upgrade when <dir>/server/<old>/ is gone.
 # Checked against PREVIOUS_ARCHIVE_SHA256 in brocanth-db before extraction. Empty: none.
 upgrade_archive = ""
+
+[admin]
+# The end of every <title>, and the header and index heading unless set.
+title = "My Blog admin"
+# What the top of the sidebar says. Empty means none.
+# header = "Acme backoffice"
+# The index page's heading. Empty means none.
+# index_title = "Site administration"
+# Where the sidebar's "View site" link points. Empty means none.
+# site_url = "/"
+# A stylesheet every screen links after the shipped one: the theme. Empty means none.
+# stylesheet = "/admin-theme.css"
 
 [db]
 # The Postgres URL: postgres://user:password@host:5432/database.
@@ -3499,6 +3975,7 @@ identity = ""
 //! `serve` arrived with the scaffold and is ordinary code here: rename it,
 //! give it flags, or delete it. The framework does not own this command line.
 
+pub mod admin;
 pub mod check;
 pub mod db_backup;
 pub mod db_backup_verify;
@@ -3519,7 +3996,7 @@ pub fn config_checks() -> Vec<brocanth_config::check::Entry> {
     Vec::new()
 }
 
-// brocanth-digest: 680485d1b536ba39
+// brocanth-digest: 983fc2b360aebf68
 // Your commands: one `pub mod` line each, below this line. `brocanth add` keeps them.
 ===== src/commands/settings.rs =====
 //! `settings` -- every settings layer on its own, then the merged values.
@@ -3541,6 +4018,161 @@ impl Command for Settings {
             crate::plugins::settings_report().map_err(anyhow::Error::msg)?
         );
         Ok(())
+    }
+}
+===== src/commands/admin.rs =====
+//! `admin eject` and `admin diff` -- shipped admin screens, copied into
+//! this project and compared with the shipped ones.
+//!
+//! The work is the `brocanth` CLI's. This command runs
+//! `brocanth admin eject <screen> [--model <key>]` or
+//! `brocanth admin diff [<screen>] [--model <key>]` in the project root and
+//! exits with its status, so `cargo run -- admin eject list` and
+//! `brocanth admin eject list` do the same thing. The application does not
+//! link the code that writes source.
+//!
+//! This file is yours. See `docs/admin-customization.md`, level 8.
+
+use std::ffi::OsStr;
+use std::path::Path;
+use std::process;
+
+use brocanth_command::{anyhow, clap, cmd, Command, Context};
+
+/// Work on the admin: `eject` copies a shipped screen into this project,
+/// `diff` compares the copies with the shipped screens.
+#[cmd]
+#[derive(clap::Args)]
+pub struct Admin {
+    #[command(subcommand)]
+    pub action: Action,
+}
+
+#[derive(clap::Subcommand)]
+pub enum Action {
+    /// Copy a shipped screen into this project and install it over the
+    /// default. `brocanth admin eject --help` lists the screens.
+    Eject {
+        /// The screen to copy, such as `list` or `layout`.
+        screen: String,
+        /// Install the copy for this model only. list, detail, form and
+        /// delete take one.
+        #[arg(long, value_name = "KEY")]
+        model: Option<String>,
+    },
+    /// Compare ejected screens with the shipped ones of the installed
+    /// brocanth-admin. Run it after an upgrade.
+    Diff {
+        /// The screen to compare. Without one, every ejected copy.
+        screen: Option<String>,
+        /// Compare the copy for this model only.
+        #[arg(long, value_name = "KEY", requires = "screen")]
+        model: Option<String>,
+    },
+}
+
+impl Command for Admin {
+    fn run(self, ctx: &mut Context) -> anyhow::Result<()> {
+        let status = brocanth(OsStr::new("brocanth"), ctx.root(), &self.action.args())?;
+        if !status.success() {
+            // `brocanth` printed the error and its help line.
+            process::exit(status.code().unwrap_or(1));
+        }
+        Ok(())
+    }
+}
+
+impl Action {
+    /// The `brocanth` arguments this action stands for.
+    fn args(&self) -> Vec<String> {
+        match self {
+            Action::Eject { screen, model } => {
+                let mut args = vec!["admin".to_string(), "eject".to_string(), screen.clone()];
+                if let Some(model) = model {
+                    args.extend(["--model".to_string(), model.clone()]);
+                }
+                args
+            }
+            Action::Diff { screen, model } => {
+                let mut args = vec!["admin".to_string(), "diff".to_string()];
+                args.extend(screen.clone());
+                if let Some(model) = model {
+                    args.extend(["--model".to_string(), model.clone()]);
+                }
+                args
+            }
+        }
+    }
+}
+
+/// Runs `program` with `args` in `root`. A program that is not installed
+/// is an error that says how to install it.
+fn brocanth(program: &OsStr, root: &Path, args: &[String]) -> anyhow::Result<process::ExitStatus> {
+    let name = program.to_string_lossy();
+    process::Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .status()
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::NotFound => anyhow::anyhow!(
+                "`{name}` is not installed or not on PATH\n\
+                 help: install the brocanth CLI: `cargo install --git \
+                 https://github.com/DHHwasRight/brocanth brocanth-cli`, or \
+                 `cargo install --path crates/brocanth-cli` in a brocanth checkout"
+            ),
+            _ => anyhow::anyhow!("could not run `{name}`: {e}"),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eject_passes_the_screen_and_the_model_through() {
+        let action = Action::Eject {
+            screen: "list".to_string(),
+            model: Some("post".to_string()),
+        };
+        assert_eq!(action.args(), ["admin", "eject", "list", "--model", "post"]);
+        let action = Action::Eject {
+            screen: "layout".to_string(),
+            model: None,
+        };
+        assert_eq!(action.args(), ["admin", "eject", "layout"]);
+    }
+
+    #[test]
+    fn diff_passes_the_screen_and_the_model_through() {
+        let action = Action::Diff {
+            screen: Some("list".to_string()),
+            model: Some("post".to_string()),
+        };
+        assert_eq!(action.args(), ["admin", "diff", "list", "--model", "post"]);
+        let action = Action::Diff {
+            screen: None,
+            model: None,
+        };
+        assert_eq!(action.args(), ["admin", "diff"]);
+    }
+
+    #[test]
+    fn a_missing_cli_says_how_to_install_it() {
+        let error = brocanth(
+            OsStr::new("brocanth-that-is-not-installed"),
+            Path::new("."),
+            &[],
+        )
+        .expect_err("no such program");
+        let message = error.to_string();
+        assert!(
+            message.contains("not installed or not on PATH"),
+            "{message}"
+        );
+        assert!(
+            message.contains("help: install the brocanth CLI"),
+            "{message}"
+        );
     }
 }
 ===== src/commands/check.rs =====
@@ -4211,6 +4843,351 @@ impl Command for Serve {
         crate::app::serve(&self.addr).map_err(anyhow::Error::msg)
     }
 }
+===== src/plugins/admin/mod.rs =====
+//! The backoffice, at `mount_at` in `src/modules/admin.rs`.
+//!
+//! Written once by `brocanth create`. This file is yours.
+//!
+//! It ships locked, and two answers are yours to give:
+//!
+//! 1. **Who may open a screen.** The policy is `DenyAll` until
+//!    `AdminConfig::with_policy` names another, so every screen answers 403.
+//! 2. **Who is asking.** [`principal`] returns an anonymous principal until
+//!    it reads your user off the request.
+//!
+//! It has no models yet. A model needs a data source that reads its rows and
+//! a row policy: `AdminConfig::resource(..)`, one per model. A model with no
+//! resource answers 403 on every screen. `brocanth_admin::rows` has the
+//! worked example, and `brocanth-admin-model` is the data source over
+//! SeaORM.
+//!
+//! The routes are in the one table `src/pages/mod.rs` builds:
+//! `pages::mounted` calls [`mount`] with the prefix. A page at that prefix
+//! is therefore a build error, not a race.
+
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+
+use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
+use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
+use brocanth::routing::{BuildError, RouterBuilder, Verb};
+use brocanth_admin::policy::Principal;
+use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, SharedData, Submission};
+
+use crate::pages::{Ctx, Handler, Response};
+
+/// The admin's titles, its "View site" link and its theme: `[admin]` in
+/// the config file, `$<APP>_ADMIN__<KEY>`, or `--admin.<key>`.
+///
+/// It derives `Deserialize` because this application reads it from
+/// `[admin]` in a TOML file. Drop the config plugin and the derive goes
+/// with it: `Plugin::Config` carries no bounds the core imposes.
+#[derive(Debug, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// The end of every `<title>`, and the header and the index heading
+    /// when those are not set.
+    pub title: String,
+    /// What the top of the sidebar says.
+    pub header: Option<String>,
+    /// The index page's heading.
+    pub index_title: Option<String>,
+    /// Where the sidebar's "View site" link points. No link when unset.
+    pub site_url: Option<String>,
+    /// A stylesheet every screen links after the shipped one. More than one
+    /// is `AdminConfig::stylesheet` again, in [`mount`].
+    pub stylesheet: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            title: "My Blog admin".to_string(),
+            header: None,
+            index_title: None,
+            site_url: None,
+            stylesheet: None,
+        }
+    }
+}
+
+/// The settings this application chose, on each request's context, for
+/// [`Later`]. They are this application's: a second application in this
+/// process reads its own.
+pub struct Chosen(Arc<Settings>);
+
+impl ContextItem for Chosen {}
+
+/// Holds the admin's settings and puts them on the context.
+pub struct AdminSettings {
+    settings: Arc<Settings>,
+}
+
+impl Plugin for AdminSettings {
+    type Config = Settings;
+    type Provides = ProvidesContext<Chosen>;
+    const NAME: &'static str = "admin";
+
+    fn new(config: Settings) -> Self {
+        Self {
+            settings: Arc::new(config),
+        }
+    }
+
+    fn configure(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        // A configuration the admin refuses stops the start: the first
+        // request builds the admin, and a deploy must not wait for it.
+        let (config, _late) = configured(crate::modules::admin::MODULE.mount_at);
+        check(check_source(), config, &self.settings)
+    }
+
+    fn provide(&self, cx: &mut ContextBuilder) {
+        cx.insert(Chosen(Arc::clone(&self.settings)));
+    }
+}
+
+/// The admin's configuration under `prefix`, and the cells its tabs read.
+/// `mount` builds it, and `AdminSettings::configure` builds it to check it.
+/// The backoffice wire builds it too, to check each call's row scope
+/// against these rules (docs/backoffice.md §8, S8).
+pub(crate) fn configured(prefix: &str) -> (AdminConfig, LateCells<Ctx>) {
+    // The titles, the link and the theme come with the first request: see
+    // `Later`.
+    let mut config = AdminConfig::new().at(prefix);
+    // The tabs other modules add, such as analytics. Each one is on or off in
+    // the module file of the module that adds it: `integrate.admin`. A tab
+    // reads what a plugin builds at start through `late`, which `screen`
+    // fills from each request's context: no tab reads a global.
+    let mut late = LateCells::new();
+    config = crate::plugins::admin_panels(config, &mut late);
+    (config, late)
+}
+
+/// Every screen of the admin, under `prefix`.
+///
+/// Four routes: the index and everything under it, for GET and for POST.
+/// The admin parses its own paths, so the table gives it the whole path and
+/// does not split it into twelve routes.
+pub fn mount(routes: &mut RouterBuilder<Handler>, prefix: &str) -> Result<(), BuildError> {
+    let (config, late) = configured(prefix);
+    // Built by the first request: see `Later`.
+    let admin = Arc::new(Later::new(config));
+    let late = Arc::new(late);
+    let handler = || screen(Arc::clone(&admin), Arc::clone(&late));
+    let rest = format!("{}/{{*rest}}", prefix.trim_end_matches('/'));
+    for pattern in [prefix, rest.as_str()] {
+        routes.route(pattern, Verb::Get, handler())?;
+        routes.route(pattern, Verb::Post, handler())?;
+    }
+    Ok(())
+}
+
+/// The admin, built once, by the first request.
+///
+/// `mount` runs when the route table is built, before the plugins start,
+/// and takes no argument that could carry the settings. The first request
+/// carries them on its context, and the admin is built from them then.
+/// They are this application's and not the process's: two applications in
+/// one process (two tests, say) each build their own admin.
+///
+/// A configuration the admin refuses -- a row policy for a model that is not
+/// listed, say -- is kept with its `help:` line, and every request answers
+/// with that error until the configuration is fixed.
+///
+/// One per route table. The table `src/app.rs` builds only ever sees a
+/// request the application dispatched. A table a test builds sees a `Ctx`
+/// built by hand, with nothing on it: that admin has the default settings.
+struct Later {
+    config: Mutex<Option<AdminConfig>>,
+    built: OnceLock<Result<Arc<Admin>, String>>,
+}
+
+impl Later {
+    fn new(config: AdminConfig) -> Self {
+        Self {
+            config: Mutex::new(Some(config)),
+            built: OnceLock::new(),
+        }
+    }
+
+    /// The admin, built by the first request that asks, or the error that
+    /// build failed with.
+    fn for_request(&self, ctx: &Ctx) -> Result<Arc<Admin>, brocanth_admin::AdminError> {
+        let built = self.built.get_or_init(|| {
+            let Some(config) = self
+                .config
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            else {
+                return Err("the admin's build stopped before it finished\n\
+                            help: read the first error the server printed"
+                    .to_string());
+            };
+            let defaults = Settings::default();
+            let settings = ctx
+                .provided::<Chosen, _>()
+                .map_or(&defaults, |chosen| &*chosen.0);
+            let config = branded(config, settings);
+            // An empty in-memory source: no models, so no rows to read. Put
+            // your own `AdminData` here, or `brocanth_admin_model::admin_source!`
+            // over your database connection.
+            let admin = Admin::try_new(Arc::new(Fixture::new()), config);
+            admin.map(Arc::new).map_err(|e| match e {
+                brocanth_admin::AdminError::Config(message) => message,
+                other => other.to_string(),
+            })
+        });
+        built.clone().map_err(brocanth_admin::AdminError::Config)
+    }
+}
+
+/// Builds the admin once over `data`, and drops it: an error is the one
+/// `Admin::new` gives, with its `help:` line. `AdminSettings::configure`
+/// runs it, so a configuration the admin refuses never serves.
+fn check(data: SharedData, config: AdminConfig, settings: &Settings) -> Result<(), PluginError> {
+    Admin::try_new(data, branded(config, settings))
+        .map(drop)
+        .map_err(|e| PluginError::new(e.to_string()))
+}
+
+/// The data source [`check`] builds the admin over.
+fn check_source() -> SharedData {
+    Arc::new(Fixture::new())
+}
+
+/// `config` with the titles, the "View site" link and the theme.
+fn branded(mut config: AdminConfig, settings: &Settings) -> AdminConfig {
+    config = config.titled(&settings.title);
+    if let Some(header) = &settings.header {
+        config = config.headed(header);
+    }
+    if let Some(heading) = &settings.index_title {
+        config = config.index_titled(heading);
+    }
+    if let Some(href) = &settings.site_url {
+        config = config.site_url(href);
+    }
+    if let Some(href) = &settings.stylesheet {
+        config = config.stylesheet(href);
+    }
+    config
+}
+
+/// One handler for every screen. The admin reads the path and decides.
+///
+/// The admin is async because a database is, and so is a handler in this
+/// table: the answer is awaited and holds no thread while it waits.
+fn screen(admin: Arc<Later>, late: Arc<LateCells<Ctx>>) -> Handler {
+    Box::new(move |ctx: &mut Ctx| {
+        let admin = Arc::clone(&admin);
+        let late = Arc::clone(&late);
+        Box::pin(async move {
+            let ctx = &*ctx;
+            // Each tab's handle, from the context the plugins put on this
+            // request, the first time it is there.
+            late.fill(ctx);
+            let admin = admin.for_request(ctx)?;
+            // HEAD reaches the GET handler, and the admin knows two verbs.
+            let method = match ctx.verb {
+                Verb::Post => "POST",
+                _ => "GET",
+            };
+            let form = submission(ctx);
+            let who = principal(ctx);
+            // `?` on the admin's own failure: a data source that failed, or
+            // a template that did not render. A refusal is not one: it is a
+            // page.
+            let answer = admin
+                .dispatch(who, method, &ctx.path, &ctx.query, &form)
+                .await?;
+            Ok(match answer {
+                brocanth_admin::Response::Page { status, html } => Response::new(status, html),
+                brocanth_admin::Response::Redirect { status, location } => {
+                    Response::empty(status).with_header("location", location)
+                }
+            })
+        })
+    })
+}
+
+/// Who is asking, as the admin's policy sees it.
+///
+/// Anonymous until this reads your user off the request. When a plugin
+/// publishes one, this is one line:
+///
+/// ```ignore
+/// ctx.provided::<CurrentUser, _>()
+///     .map_or_else(Principal::anonymous, |user| Principal::new(user))
+/// ```
+fn principal(_ctx: &Ctx) -> Principal<'_> {
+    Principal::anonymous()
+}
+
+/// The form a POST sent. Anything that is not urlencoded is an empty form,
+/// so the screen shows its errors and writes nothing.
+fn submission(ctx: &Ctx) -> Submission {
+    let urlencoded = ctx
+        .content_type()
+        .is_some_and(|t| t.starts_with("application/x-www-form-urlencoded"));
+    match ctx.body_text() {
+        Some(body) if urlencoded => Submission::from_urlencoded(body),
+        _ => Submission::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use brocanth::routing::{Dispatch, Verb};
+
+    use crate::pages::Ctx;
+
+    /// The admin is in the table, where src/modules/admin.rs mounts it, and
+    /// it answers 403 until somebody opens it.
+    #[tokio::test]
+    async fn the_admin_is_mounted_and_ships_locked() {
+        let at = crate::modules::admin::MODULE.mount_at;
+        let router = crate::pages::router().expect("the table builds");
+        let Dispatch::Found { handler, matched } = router.dispatch(Verb::Get, at) else {
+            panic!("{at} is not in the table");
+        };
+        let mut ctx = Ctx::new(Verb::Get, at, matched.params());
+        let answer = handler(&mut ctx).await.expect("the admin answers");
+        assert_eq!(answer.status, 403);
+    }
+
+    /// The application's admin is built from the settings its plugin put on
+    /// the request, and not from a process-wide global.
+    #[tokio::test]
+    async fn the_admin_shows_this_applications_title() {
+        let app = crate::app::build().expect("the application builds");
+        let at = crate::modules::admin::MODULE.mount_at;
+        let response = crate::app::handle(&app, brocanth_server::Request::new(Verb::Get, at)).await;
+        assert_eq!(response.status, 403);
+        let body = response.body.bytes().expect("a whole body");
+        let body = std::str::from_utf8(body).expect("utf-8");
+        let title = super::Settings::default().title;
+        assert!(body.contains(&title), "{body}");
+    }
+
+    /// A configuration the admin refuses stops the start, with its `help:`
+    /// line: `AdminSettings::configure` runs this check.
+    #[test]
+    fn a_configuration_the_admin_refuses_fails_at_start() {
+        let (config, _late) = super::configured(crate::modules::admin::MODULE.mount_at);
+        let config = config.model("post", |m| {
+            m.action(brocanth_admin::actions::BulkAction::set(
+                "nope",
+                "Nope",
+                [("no_such_column", true)],
+            ))
+        });
+        let data = std::sync::Arc::new(brocanth_admin::Fixture::blog());
+        let error = super::check(data, config, &super::Settings::default())
+            .expect_err("the admin refuses an action on a missing column");
+        assert!(error.0.contains("no_such_column"), "{}", error.0);
+        assert!(error.0.contains("help:"), "{}", error.0);
+    }
+}
 ===== src/plugins/db/mod.rs =====
 //! The database, as this application registers it.
 //!
@@ -4843,6 +5820,9 @@ mod tests {
 //! In `development` and `test` it archives nothing: the development server
 //! is shared by every process on its directory, the tests included.
 //!
+//! Each request context carries a [`BackupsHandle`]: the admin's `backups`
+//! tab reads the status through it, and asks for a base backup.
+//!
 //! The commands `db-backups`, `db-recover` and `db-backup-verify` read the
 //! same settings through [`for_commands`].
 
@@ -4851,12 +5831,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError, Services};
-use brocanth::plugin_context::NoContext;
+use brocanth::plugin_context::{ContextBuilder, ProvidesContext};
 use brocanth::plugin_shutdown::ShutdownCx;
 use brocanth_command::anyhow;
 use brocanth_db::embedded::{EmbeddedConfig, SuperuserClient};
 use brocanth_db_backup::{
-    ArchiverConfig, BackupError, BackupSettings, Backups, BaseBackupConfig, SettingsText,
+    ArchiverConfig, BackupError, BackupSettings, Backups, BackupsHandle, BaseBackupConfig,
+    SettingsText,
 };
 use brocanth_storage::Bucket;
 
@@ -4994,11 +5975,14 @@ pub struct DbEmbeddedBackup {
     backups: Option<Backups>,
     /// Set by the fence; the readiness check reads it.
     fenced: Arc<AtomicBool>,
+    /// On every request context: where the backups stand, for the admin's
+    /// `backups` tab and the metrics.
+    handle: BackupsHandle,
 }
 
 impl Plugin for DbEmbeddedBackup {
     type Config = Settings;
-    type Provides = NoContext;
+    type Provides = ProvidesContext<BackupsHandle>;
     const NAME: &'static str = "db_embedded_backup";
 
     fn new(settings: Settings) -> Self {
@@ -5007,6 +5991,7 @@ impl Plugin for DbEmbeddedBackup {
             prepared: None,
             backups: None,
             fenced: Arc::new(AtomicBool::new(false)),
+            handle: BackupsHandle::new(),
         }
     }
 
@@ -5017,6 +6002,12 @@ impl Plugin for DbEmbeddedBackup {
                 info,
                 "db_embedded_backup: off in {environment}: the development server is shared"
             );
+            self.handle.set_off(format!(
+                "db_embedded_backup is off in {environment}: the development server is shared \
+                 by every process on its directory, the tests included\n\
+                 help: the backups run outside development and test, where db_embedded runs \
+                 in production mode"
+            ));
             return Ok(());
         }
         let refused = |e: BackupError| PluginError::new(format!("[db_embedded_backup] {e}"));
@@ -5056,6 +6047,21 @@ impl Plugin for DbEmbeddedBackup {
         Ok(())
     }
 
+    fn after_config(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        // The backup series on `/metrics`, read from the handle at each
+        // scrape: the lag, the spool, the failures, the missing segments,
+        // the newest base backup's age and the fence. Here and not in
+        // `configure`: the observability plugin publishes its `Observer`
+        // in `register`, which runs after it. Only where the backups run.
+        if self.prepared.is_none() {
+            return Ok(());
+        }
+        if let Some(observer) = lc.services().get::<brocanth_observe::Observer>() {
+            brocanth_db_backup::metrics::register(observer.metrics(), self.handle.clone());
+        }
+        Ok(())
+    }
+
     fn start(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
         let Some((bucket, archiver, base)) = self.prepared.take() else {
             return Ok(());
@@ -5064,6 +6070,7 @@ impl Plugin for DbEmbeddedBackup {
         let backups = Backups::start(bucket, archiver, base)
             .map_err(|e| PluginError::new(format!("[db_embedded_backup] {e}")))?;
         crate::plugins::say!(info, "db_embedded_backup: archiving to {chain}");
+        self.handle.set_running(backups.monitor());
         self.backups = Some(backups);
         Ok(())
     }
@@ -5072,9 +6079,14 @@ impl Plugin for DbEmbeddedBackup {
         // Before `db_embedded` stops the server, in `shutdown`. A put in
         // flight is dropped; its spool file waits for the next start.
         if let Some(backups) = self.backups.take() {
+            self.handle.set_stopped();
             backups.stop();
         }
         Ok(())
+    }
+
+    fn provide(&self, cx: &mut ContextBuilder) {
+        cx.insert(self.handle.clone());
     }
 }
 
@@ -5195,6 +6207,199 @@ mod tests {
         assert!(!printed.contains("not-for-the-log"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
     }
+}
+===== src/plugins/observability/mod.rs =====
+//! Observability, as this application registers it: Prometheus text on `/metrics`.
+//!
+//! The core assumes no log layer and no probes. This file is where the
+//! application chose them. Delete the registration and this file, and none
+//! of it is compiled. Each piece is its own module: `brocanth add
+//! observability-metrics` and the like.
+//!
+//! `serving.rs` beside this file reads the `Observer` this plugin
+//! publishes: `serve` wraps its handler with it, and stops through it.
+
+use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
+use brocanth::plugin_context::NoContext;
+use brocanth::plugin_shutdown::ShutdownCx;
+use brocanth_observe::{ObserveConfig, ObservePlugin, Observer};
+
+pub mod serving;
+
+/// What this plugin is built from.
+///
+/// It derives `Deserialize` because this application reads it from
+/// `[observability]` in a TOML file. Drop the config plugin and the derive goes
+/// with it: `Plugin::Config` carries no bounds the core imposes.
+#[derive(serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// Prometheus text. Empty turns it off.
+    pub metrics_path: String,
+    /// When set, `/metrics` needs `Authorization: Bearer <token>`.
+    pub metrics_token: String,
+    /// When set, `/metrics` is served on this address and not on the main
+    /// listener.
+    pub metrics_bind: String,
+}
+
+/// Every field but a secret, which prints as `<redacted>`: a log line or
+/// a panic message that prints the settings leaks no secret.
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Settings")
+            .field("metrics_path", &self.metrics_path)
+            .field("metrics_token", &"<redacted>")
+            .field("metrics_bind", &self.metrics_bind)
+            .finish()
+    }
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            metrics_path: "/metrics".to_string(),
+            metrics_token: String::new(),
+            metrics_bind: String::new(),
+        }
+    }
+}
+
+/// The value, trimmed; `None` when nothing is left.
+fn path(value: String) -> Option<String> {
+    let value = value.trim();
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+fn observer(settings: Settings) -> Result<Observer, String> {
+    let mut config = ObserveConfig::new(crate::app::APP);
+    // No `observability-health`: no probe routes.
+    config.live_path = None;
+    config.ready_path = None;
+    config.metrics_path = path(settings.metrics_path);
+    config.metrics_token = path(settings.metrics_token);
+    config.metrics_bind = path(settings.metrics_bind);
+    Observer::new(config)
+}
+
+pub struct Observe {
+    inner: Result<ObservePlugin, String>,
+}
+
+impl Observe {
+    fn inner(&mut self) -> Result<&mut ObservePlugin, PluginError> {
+        self.inner
+            .as_mut()
+            .map_err(|e| PluginError::new(format!("[observability] {e}")))
+    }
+}
+
+impl Plugin for Observe {
+    type Config = Settings;
+    type Provides = NoContext;
+    const NAME: &'static str = "observability";
+
+    fn new(settings: Settings) -> Self {
+        // `Plugin::new` cannot fail. A bad setting fails `register` instead,
+        // with the line to write.
+        Self {
+            inner: observer(settings).map(ObservePlugin::new),
+        }
+    }
+
+    fn register(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        self.inner()?.register(lc)
+    }
+
+    fn after_config(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        self.inner()?.after_config(lc)
+    }
+
+    fn before_start(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        self.inner()?.before_start(lc)
+    }
+
+    fn shutdown(&mut self, sd: &mut ShutdownCx<'_>) -> Result<(), PluginError> {
+        self.inner()?.shutdown(sd)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_printed_settings_never_shows_a_secret() {
+        let settings = super::Settings {
+            metrics_token: "not-for-the-log".to_string(),
+            ..super::Settings::default()
+        };
+        let printed = format!("{settings:?}");
+        assert!(!printed.contains("not-for-the-log"), "{printed}");
+        assert!(printed.contains("<redacted>"), "{printed}");
+    }
+}
+===== src/plugins/observability/serving.rs =====
+//! The `Observer` around the whole server: a server wrap.
+//!
+//! `src/plugins/mod.rs` composes it with any other wrap. It answers the
+//! probes and `/metrics` itself, while their modules are here. Every other
+//! request gets a request id, and the log line, the count and the span of
+//! the modules chosen, under its route template.
+
+use crate::plugins::{Handler, ServerWrap};
+
+/// Names this wrap in `src/plugins/mod.rs`.
+pub struct Serving;
+
+impl ServerWrap for Serving {
+    fn wrap(app: &std::sync::Arc<crate::app::App>, next: Handler) -> Handler {
+        let routes = std::sync::Arc::clone(app);
+        std::sync::Arc::new(observer(app).wrap_routed(
+            move |request| next(request),
+            move |request| {
+                routes
+                    .router
+                    .at(&request.path)
+                    .map(|found| found.template().to_string())
+            },
+        ))
+    }
+
+    /// `/metrics` on a second listener, when `[observability] metrics_bind`
+    /// names one.
+    fn side_listeners(
+        app: &crate::app::App,
+    ) -> impl std::future::Future<Output = Result<(), String>> {
+        let observer = observer(app);
+        async move {
+            let Some(bind) = observer.config().metrics_bind.clone() else {
+                return Ok(());
+            };
+            let server = brocanth_server::Server::bind(&bind)
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::spawn(async move {
+                let _ = observer.serve_admin(server).await;
+            });
+            Ok(())
+        }
+    }
+
+    /// Readiness fails at once, so a load balancer stops sending requests,
+    /// and the listener closes after the drain delay: `drain_delay_secs`
+    /// with `observability-health`, zero without it.
+    fn before_stop(app: &crate::app::App) -> impl std::future::Future<Output = ()> {
+        let observer = observer(app);
+        async move { observer.drain().await }
+    }
+}
+
+/// The `Observer` the `observability` plugin published.
+fn observer(app: &crate::app::App) -> brocanth_observe::Observer {
+    app.core
+        .services()
+        .get::<brocanth_observe::Observer>()
+        .cloned()
+        .expect("`observability` is registered in `register!`")
 }
 ===== src/plugins/storage/mod.rs =====
 //! File storage, as this application registers it.
@@ -5765,8 +6970,11 @@ request.
 - `storage`  uploads addressed by content hash, in the project's object store: a disk, S3, GCS or Postgres
 - `storage-fs`  the object store is a directory on this machine's disk; the default
 - `db-embedded-backup`  WAL and base backups of the embedded Postgres to a named store, encrypted with age: a restore to any second of the last week
+- `admin`  a Django-shaped backoffice at /admin, locked until you say who may in
+- `observability`  a request id on every request and a SIGTERM that fails /readyz first; logs, probes, metrics and traces below
+- `observability-metrics`  Prometheus text on /metrics: requests by route and status, in-flight, job queues
 
-**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `sessions`, `db-embedded`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `auth-api-tokens`, `policy`, `rls`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `input`, `client`, `middleware`, `middleware-csrf`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `errors-tracking`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
+**Absent:** `logging`, `observability-logs`, `observability-health`, `observability-tracing`, `analytics`, `beacon`, `sessions`, `db-embedded`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `auth-api-tokens`, `policy`, `rls`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `input`, `client`, `middleware`, `middleware-csrf`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `errors-tracking`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
 
 That is the framework's central rule: a capability nobody asked for is
 not compiled and not linked. If you need one, add it to `Cargo.toml`
@@ -5853,6 +7061,19 @@ upgrades with `pg_upgrade` (clone, else copy), and keeps the old cluster as
 `<dir>/data.pg<old>`: `db-upgrade --rollback` goes back to it, and
 `db-upgrade --forget-old` deletes it. `--mode=link` or `--mode=swap` needs
 no disk and has no rollback but the dump.
+
+## The admin
+
+`src/plugins/admin/mod.rs` mounts the backoffice at `mount_at` in
+`src/modules/admin.rs` (`/admin` by default). It ships
+locked: the policy is `DenyAll` and `principal` returns an anonymous
+principal, so every screen answers 403. Do not open it with
+`AllowAllUnsafeForDevelopment` outside a test.
+
+A model reaches the admin through `AdminConfig::resource(..)`: a
+`brocanth_admin::AdminResource` with a `brocanth_policy::Policy` over
+the model's rows. A model with no resource answers 403. Never filter
+rows after a read; the row policy goes into the query.
 
 ## Tasks
 
@@ -5976,6 +7197,11 @@ compressed with zstd and encrypted with `age` to `recipients`.
   the application stopped; the old cluster stays as `data.before-<time>/`.
 - Schedule `db-backup-verify --identity-file <file>` where the identity
   is (a CI job, a cron on another host): only a restore proves a backup.
+- With the admin, the `backups` tab shows the window, the gaps, the
+  archiver and the fence; `backups.edit` may press "Back up now". With
+  `observability-metrics`, alert on `brocanth_db_archive_lag_seconds` past
+  900 and on `brocanth_db_base_backup_age_seconds` past twice
+  `base_backup_every`.
 
 An operator who wants pgBackRest or WAL-G removes this module and sets
 `archive_command` through `[db_embedded] server_settings`. See
@@ -5993,6 +7219,7 @@ Not chosen, and recommended by a module that is here. Ask about each:
 
 - `observability-logs`, for `config`: $<APP>_ENV picks the environment; only observability-logs writes JSON when it is production
 - `observability-health`, for `db`: its readiness check, `Db::ping`, is read only by /readyz; without it a deploy sends traffic to an instance whose database is down
+- `middleware-csrf`, for `admin`: the admin checks no CSRF token itself; without the hook only the session cookie's SameSite=Lax stands between another site and a POST that edits or deletes a row
 
 ## After brocanth changes
 
@@ -6023,7 +7250,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 772b07fbf97ffee6 -->
+<!-- brocanth-digest: fc20460ef2647eda -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -6036,7 +7263,7 @@ title = "My Blog"
 revision = 3
 
 [modules]
-enabled = ["config", "db", "db-embedded-prod", "db-embedded-backup", "storage", "storage-fs", "commands"]
+enabled = ["observability", "observability-metrics", "config", "db", "db-embedded-prod", "db-embedded-backup", "storage", "storage-fs", "admin", "commands"]
 
 [bindings]
 ConfigSource = { provider = "config", why = "chosen" }
@@ -6045,6 +7272,24 @@ ObjectStore = { provider = "storage-fs", why = "storage requires ObjectStore" }
 
 [named_bindings]
 ObjectStore = { backups = "storage-fs" }
+
+[modules.observability]
+version = "0.1.0"
+revision = 1
+kind = ["middleware", "enhancer", "routes"]
+files = ["src/modules/observability.rs", "src/plugins/observability/"]
+config = ["observability"]
+crates = ["brocanth-observe"]
+adapted_to = ["observability-metrics"]
+
+[modules.observability-metrics]
+version = "0.1.0"
+revision = 1
+kind = ["routes"]
+files = ["src/modules/observability_metrics.rs"]
+config = []
+crates = ["brocanth-observe"]
+adapted_to = []
 
 [modules.config]
 version = "0.1.0"
@@ -6075,12 +7320,12 @@ adapted_to = ["commands"]
 
 [modules.db-embedded-backup]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer"]
 files = ["src/modules/db_embedded_backup.rs", "src/commands/db_backup_verify.rs", "src/commands/db_backups.rs", "src/commands/db_recover.rs", "src/plugins/db_embedded_backup/"]
 config = ["db_embedded_backup"]
 crates = ["brocanth-db-backup"]
-adapted_to = []
+adapted_to = ["observability-metrics"]
 
 [modules.storage]
 version = "0.1.0"
@@ -6100,6 +7345,15 @@ config = []
 crates = ["brocanth-storage"]
 adapted_to = []
 
+[modules.admin]
+version = "0.1.0"
+revision = 1
+kind = ["routes", "enhancer"]
+files = ["src/modules/admin.rs", "src/commands/admin.rs", "src/plugins/admin/"]
+config = ["admin"]
+crates = ["brocanth-admin"]
+adapted_to = ["commands"]
+
 [modules.commands]
 version = "0.1.0"
 revision = 1
@@ -6109,7 +7363,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: eedf8571c20e3e68
+# brocanth-digest: 51fbbeaf870d046a
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -6122,6 +7376,7 @@ generator = "0.1.0"
 "mise.toml" = { hash = "869b96e802dfcd92", by = ["brocanth", "commands"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
+"src/commands/admin.rs" = { hash = "c38e2a7ce475fc65", by = ["admin", "commands"] }
 "src/commands/check.rs" = { hash = "b1af39e88884286c", by = ["config", "commands"] }
 "src/commands/db_backup.rs" = { hash = "c2cca2384b4b7cad", by = ["db-embedded-prod", "commands"] }
 "src/commands/db_backup_verify.rs" = { hash = "0ede377482391df4", by = ["db-embedded-backup"] }
@@ -6134,24 +7389,30 @@ generator = "0.1.0"
 "src/commands/routes.rs" = { hash = "14a760ba3a7edda8", by = ["commands"] }
 "src/commands/serve.rs" = { hash = "95f4e3e0731f2362", by = ["commands"] }
 "src/commands/settings.rs" = { hash = "b533d31cb7cc3dd2", by = ["commands"] }
+"src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
 "src/modules/brocanth.rs" = { hash = "a2b74883fd7b6b6e", by = ["brocanth"] }
 "src/modules/commands.rs" = { hash = "b68d60359f1da1d9", by = ["commands"] }
 "src/modules/config.rs" = { hash = "fca38b20969dab64", by = ["config"] }
 "src/modules/db.rs" = { hash = "03537a27aff3d7c8", by = ["db"] }
-"src/modules/db_embedded_backup.rs" = { hash = "c9f77a55ef7743cb", by = ["db-embedded-backup"] }
+"src/modules/db_embedded_backup.rs" = { hash = "540725224619730e", by = ["db-embedded-backup"] }
 "src/modules/db_embedded_prod.rs" = { hash = "424ac750cf4a78c6", by = ["db-embedded-prod"] }
+"src/modules/observability.rs" = { hash = "c660036d31328434", by = ["observability", "observability-metrics"] }
+"src/modules/observability_metrics.rs" = { hash = "99314eca1b8d296b", by = ["observability-metrics"] }
 "src/modules/storage.rs" = { hash = "ec89d791f7c2d7e5", by = ["storage"] }
 "src/modules/storage_fs.rs" = { hash = "6dccb25a3176df7a", by = ["storage-fs"] }
 "src/pages/about.rs" = { hash = "e86796090971a81d", by = ["brocanth"] }
 "src/pages/index.rs" = { hash = "1260fc9101dff299", by = ["brocanth"] }
-"src/pages/mod.rs" = { hash = "30f38d7fd4d664bd", by = ["brocanth", "db", "commands"] }
+"src/pages/mod.rs" = { hash = "269b618a28667c93", by = ["brocanth", "db", "admin", "commands"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
+"src/plugins/admin/mod.rs" = { hash = "b35e918266f25afc", by = ["config", "admin"] }
 "src/plugins/db/mod.rs" = { hash = "7834a132300a2ef6", by = ["config", "db", "db-embedded-prod"] }
 "src/plugins/db_embedded/mod.rs" = { hash = "f510947d1c2b73d3", by = ["config", "db-embedded-prod", "commands"] }
-"src/plugins/db_embedded_backup/mod.rs" = { hash = "c12e25d8252d4281", by = ["config", "db-embedded-backup", "storage-fs"] }
+"src/plugins/db_embedded_backup/mod.rs" = { hash = "867c37cac405fc01", by = ["observability-metrics", "config", "db-embedded-backup", "storage-fs"] }
+"src/plugins/observability/mod.rs" = { hash = "cb8655742f84ccb9", by = ["observability", "observability-metrics", "config"] }
+"src/plugins/observability/serving.rs" = { hash = "6f1715ae904491b1", by = ["observability", "observability-metrics"] }
 "src/plugins/storage/mod.rs" = { hash = "59095ff7c6aefd20", by = ["config", "storage", "storage-fs"] }
 "src/plugins/storage/stores.rs" = { hash = "6b423503d3cbf8aa", by = ["config", "storage", "storage-fs"] }
 
 [pending]
 
-# brocanth-digest: 5249e8205bef83ff
+# brocanth-digest: 34d10284a2cedb2b

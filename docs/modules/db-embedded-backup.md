@@ -31,8 +31,8 @@ An option is set at build time in `src/modules/db_embedded_backup.rs`. A setting
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | none |
-| Contributes | `AgentsSection` `db-embedded-backup`: where the backups go, who holds the key, and how a restore runs |
+| Adapts to | [`observability-metrics`](observability-metrics.md): the backup series on /metrics: the archive lag, the spool, the failures, the missing segments, the newest base backup's age and the fence |
+| Contributes | `AgentsSection` `db-embedded-backup`: where the backups go, who holds the key, and how a restore runs; `AdminPanel` `backups`, on: a `backups` tab in the admin: the recovery window, the archiver, the base backups, and Back up now |
 | Collects | none |
 | Exports | none |
 | Hooks | none |
@@ -118,6 +118,34 @@ database keeps running until phase 7 of the design wires its stop.
   secret (`--db_embedded_backup.identity_file=PATH` or `_env=VAR`). A chain
   stored with `encryption = "none"` needs none.
 
+## The `backups` tab and the metrics
+
+With [`admin`](admin.md), the admin has a `backups` tab (RBAC resource
+`backups`). `backups.read` shows the recovery window and its gaps, the
+newest base backup and its age, the archiver (last segment, lag, spool,
+last error), the fence, a page of base backups with the fingerprints of
+their recipients, and the restore commands. `backups.edit` adds "Back up
+now": one base backup at once, refused while one runs. The tab never
+restores, deletes or shows a key. It crosses the backoffice wire, so the
+standalone backoffice shows it too. In `development` and `test` it says
+the backups are off.
+
+With [`observability-metrics`](observability-metrics.md), `/metrics`
+carries:
+
+| Series | Type | Value |
+|---|---|---|
+| `brocanth_db_archive_lag_seconds` | gauge | the age of the oldest WAL file in the spool |
+| `brocanth_db_archive_spool_bytes` | gauge | the WAL waiting in the spool |
+| `brocanth_db_archive_failures_total` | counter | failed puts, deletions and listings of the archiver |
+| `brocanth_db_archive_missing_segments` | gauge | WAL segments missing from the recovery window |
+| `brocanth_db_base_backup_age_seconds` | gauge | since the newest base backup stopped; with none, since the start |
+| `brocanth_db_base_backup_duration_seconds` | gauge | how long the last base backup ran |
+| `brocanth_db_fenced` | gauge | 1 once another server took the chain over |
+
+Alert on the lag past 900 seconds, and on the age past twice
+`base_backup_every`.
+
 ## `check --deploy`
 
 | Rule | Level | When |
@@ -159,7 +187,16 @@ Files:
 Slots: `PluginsMod`, `AppPlugins` (the registration, and the
 `archive_wal` line that asks `db_embedded` for WAL archiving before any
 plugin configures), `PluginsInstalled`, `ConfigSections` (with `config`),
-`CommandsMod`, and `## Backups of the embedded database` in AGENTS.md.
+`CommandsMod`, `AdminPanels` (with `admin`), and `## Backups of the
+embedded database` in AGENTS.md.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done db-embedded-backup@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: a `backups` tab in the admin and the backup series on /metrics: the plugin puts a `BackupsHandle` on the request context.
+<!-- end generated: upgrading -->
 
 ## Read more
 
