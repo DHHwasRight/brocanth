@@ -55,6 +55,10 @@ const SOURCES: &[Row] = &[
         key: "notifications",
         files: &["brocanth-notifications/src/store.rs"],
     },
+    Row {
+        key: "attachments",
+        files: &["brocanth-attachments/src/store.rs"],
+    },
     // The queue's own tables are `queue_*`, shared with every queue user.
     Row {
         key: "jobs",

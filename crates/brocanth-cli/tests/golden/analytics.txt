@@ -61,6 +61,7 @@ publish = false
 #   oauth-client            no connected accounts; nothing calls a provider's API for a person
 #   brocanth-realtime       no broker; a write tells nobody, and a client finds out by asking again
 #   brocanth-notifications  no in-app notifications; an event reaches a person by mail or not at all
+#   brocanth-attachments    no file column; a record keeps a file address in a column of its own and claims it by hand
 #   rsx                     no template engine; a page builds the String it returns
 #   jt                      no JSON templates; a page that answers JSON builds the String it returns, or derives a struct for the shape
 #   sanitize                no sanitizer; HTML a user wrote can only be shown escaped, as text
@@ -3805,7 +3806,7 @@ request.
 - `analytics`  page views counted on the server: no cookie, no script, no third party; rows in your Postgres
 - `admin`  a Django-shaped backoffice at /admin, locked until you say who may in
 
-**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `beacon`, `sessions`, `db-embedded`, `db-embedded-prod`, `db-embedded-backup`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `auth-api-tokens`, `policy`, `rls`, `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `input`, `client`, `middleware`, `middleware-csrf`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `commands`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `errors-tracking`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
+**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `beacon`, `sessions`, `db-embedded`, `db-embedded-prod`, `db-embedded-backup`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `auth-api-tokens`, `policy`, `rls`, `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `input`, `client`, `middleware`, `middleware-csrf`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `attachments`, `commands`, `rsx`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `errors-tracking`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
 
 That is the framework's central rule: a capability nobody asked for is
 not compiled and not linked. If you need one, add it to `Cargo.toml`
@@ -3958,7 +3959,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: c887ee70d456870f -->
+<!-- brocanth-digest: 0520f28a2ac9781f -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -4006,14 +4007,14 @@ adapted_to = []
 
 [modules.admin]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes", "enhancer"]
 files = ["src/modules/admin.rs", "src/plugins/admin/"]
 config = ["admin"]
 crates = ["brocanth-admin"]
 adapted_to = []
 
-# brocanth-digest: a9014ce9b2464df2
+# brocanth-digest: 140414a25ba7add5
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

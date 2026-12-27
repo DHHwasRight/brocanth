@@ -51,7 +51,7 @@
 use brocanth_scaffold::snippet::{configurable, module_ref, settings_derive};
 use brocanth_scaffold::{
     AdminPanel, AgentsSection, Category, Contribution, Dep, Manifest, Module, MountRole, Opt,
-    Project, Scaffold, Setting, Slot,
+    Project, Scaffold, Setting, Slot, Upgrade,
 };
 
 /// The backoffice, as a choice on the `brocanth create` menu.
@@ -74,6 +74,13 @@ impl Module for Backoffice {
         // every screen it copies. `brocanth.toml` and the header then name
         // one version by construction, not by the workspace's agreement.
         .version(env!("CARGO_PKG_VERSION"))
+        // 2: with `attachments`, a multipart form reaches a page with its
+        // files (docs/attachments.md A11).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with `attachments`, the admin reads a multipart form with its files, for a file widget under a record",
+        ))
         .category(Category::Routes)
         .category(Category::Enhancer)
         .adapts_to("middleware-csrf", "every form carries the CSRF token")
@@ -96,6 +103,10 @@ impl Module for Backoffice {
         .adapts_to(
             "commands",
             "the binary gets `admin eject` and `admin diff`, which run `brocanth admin` in the project",
+        )
+        .adapts_to(
+            "attachments",
+            "a multipart form reaches a page with its files, for a file widget under a record",
         )
         .asked_in("doors", "A backoffice at /admin, locked until you open it")
         .recommends(
@@ -221,6 +232,16 @@ impl Module for Backoffice {
                         STAMPED_FN
                     } else {
                         ""
+                    },
+                )
+                // With `attachments`, a page under a record takes a file
+                // (`docs/attachments.md` A11), so a multipart body is read.
+                .replace(
+                    "@SUBMISSION@",
+                    if project.has("attachments") {
+                        SUBMISSION_FILES
+                    } else {
+                        SUBMISSION
                     },
                 ),
         );
@@ -1273,19 +1294,7 @@ fn screen(admin: Arc<Later>, late: Arc<LateCells<Ctx>>) -> Handler {
     })
 }
 
-@STAMPED@@PRINCIPAL@
-/// The form a POST sent. Anything that is not urlencoded is an empty form,
-/// so the screen shows its errors and writes nothing.
-fn submission(ctx: &Ctx) -> Submission {
-    let urlencoded = ctx
-        .content_type()
-        .is_some_and(|t| t.starts_with("application/x-www-form-urlencoded"));
-    match ctx.body_text() {
-        Some(body) if urlencoded => Submission::from_urlencoded(body),
-        _ => Submission::new(),
-    }
-}
-
+@STAMPED@@PRINCIPAL@@SUBMISSION@
 #[cfg(test)]
 mod tests {
     use brocanth::routing::{Dispatch, Verb};
@@ -1390,4 +1399,56 @@ fn stamped(ctx: &Ctx, html: String) -> String {
     }
 }
 
+"#;
+
+/// The form a POST sent, urlencoded only.
+const SUBMISSION: &str = r#"
+/// The form a POST sent. Anything that is not urlencoded is an empty form,
+/// so the screen shows its errors and writes nothing.
+fn submission(ctx: &Ctx) -> Submission {
+    let urlencoded = ctx
+        .content_type()
+        .is_some_and(|t| t.starts_with("application/x-www-form-urlencoded"));
+    match ctx.body_text() {
+        Some(body) if urlencoded => Submission::from_urlencoded(body),
+        _ => Submission::new(),
+    }
+}
+"#;
+
+/// With `attachments`: a multipart form too, with its files, for a file
+/// widget under a record.
+const SUBMISSION_FILES: &str = r#"
+/// The form a POST sent: urlencoded, or multipart with its files for a
+/// file widget (`brocanth_admin_model::attachments`). Anything else is an
+/// empty form, so the screen shows its errors and writes nothing.
+fn submission(ctx: &Ctx) -> Submission {
+    let kind = ctx.content_type().unwrap_or_default();
+    if kind.starts_with("application/x-www-form-urlencoded") {
+        return ctx
+            .body_text()
+            .map(Submission::from_urlencoded)
+            .unwrap_or_default();
+    }
+    let boundary = kind
+        .strip_prefix("multipart/form-data")
+        .and_then(|rest| {
+            rest.split(';')
+                .find_map(|p| p.trim().strip_prefix("boundary="))
+        })
+        .map(|b| b.trim_matches('"'));
+    let Some(Ok(form)) = boundary.map(|b| brocanth_input::Multipart::parse(&ctx.body, b)) else {
+        return Submission::new();
+    };
+    let mut submission = Submission::from_pairs(form.fields().iter().cloned());
+    for file in form.files() {
+        submission = submission.with_file(brocanth_admin::SubmittedFile {
+            name: file.name().to_string(),
+            filename: file.filename().unwrap_or_default().to_string(),
+            declared_type: file.declared_type().unwrap_or_default().to_string(),
+            bytes: file.bytes().to_vec(),
+        });
+    }
+    submission
+}
 "#;

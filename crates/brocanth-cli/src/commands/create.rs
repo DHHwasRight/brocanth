@@ -6637,6 +6637,10 @@ mod tests {
                     // `everything` keeps the linked binary it had
                     // (docs/backoffice.md §8.9).
                     "backoffice-standalone",
+                    // Attachments need the files index and conflict with
+                    // `rls`: their shapes are in brocanth-attachments'
+                    // tests (docs/attachments.md A13).
+                    "attachments",
                 ]
                 .contains(key)
             })
@@ -7839,16 +7843,21 @@ mod tests {
         );
         // `everything` leaves out the modules that cannot stand beside the
         // rest. Each shares its crate with a module that is in, but
-        // `db-embedded-backup`, which needs `db-embedded-prod`: its crate
-        // is the one line.
+        // `db-embedded-backup`, which needs `db-embedded-prod`, and
+        // `attachments`, which conflicts with `rls`: their crates are the
+        // two lines.
         let everything = cargo_toml(&answers(&everything()), &built(&everything()));
         let receipt: Vec<&str> = everything
             .lines()
             .filter(|line| line.starts_with("#   "))
             .collect();
-        assert_eq!(receipt.len(), 1, "{everything}");
+        assert_eq!(receipt.len(), 2, "{everything}");
         assert!(
             receipt[0].starts_with("#   brocanth-db-backup "),
+            "{everything}"
+        );
+        assert!(
+            receipt[1].starts_with("#   brocanth-attachments "),
             "{everything}"
         );
     }
@@ -8164,7 +8173,7 @@ mod tests {
             .1;
         assert!(
             full.contains(
-                "**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `db-embedded-backup`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `backoffice-standalone`, `static` —"
+                "**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `db-embedded-backup`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `backoffice-standalone`, `attachments`, `static` —"
             ),
             "{full}"
         );

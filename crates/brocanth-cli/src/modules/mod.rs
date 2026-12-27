@@ -255,6 +255,9 @@ pub const ALL: &[&dyn Module] = &[
     &brocanth_realtime::scaffold::WebSocket,
     // An inbox per account, after mail and realtime, which it adapts to.
     &brocanth_notifications::scaffold::Notifications,
+    // A file column on a model: rows over the files index, after the
+    // storage modules, auth and the admin, which it adapts to.
+    &brocanth_attachments::scaffold::Attachments,
     &commands::Commands,
     &rsx::Rsx,
     // The second renderer, and the reason there is a seam for one. It

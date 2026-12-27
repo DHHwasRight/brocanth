@@ -54,7 +54,7 @@ azurite_key='Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq%2FK1
 # of the full list) greps crates/*/src and crates/*/tests for the variable
 # names and fails when a crate that names one is not here.
 DB_CRATES=(
-  brocanth-admin-model brocanth-analytics brocanth-audit
+  brocanth-admin-model brocanth-analytics brocanth-attachments brocanth-audit
   brocanth-auth brocanth-backoffice brocanth-cache
   brocanth-cache-redis brocanth-db
   brocanth-db-backup

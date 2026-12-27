@@ -637,7 +637,7 @@ mod tests {
         // one for the core.
         let revisions = crate::commands::project::revisions(&doc);
         assert_eq!(revisions["config"], 1);
-        assert_eq!(revisions["admin"], 1);
+        assert_eq!(revisions["admin"], 2);
         assert_eq!(
             doc["project"]["revision"].as_integer(),
             Some(i64::from(crate::commands::create::CORE_REVISION))

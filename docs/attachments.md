@@ -90,8 +90,9 @@ let files = attachments.list(&PHOTOS, &post_id, &read_rule).await?;
 
 1. `brocanth-attachments`: the table, `One`, `Many`, attach, replace,
    detach, release, list, and the Postgres tests.
-2. The CSRF field in a collected multipart body (A12); files on the
-   admin's `Submission`; the admin widget page.
+2. The CSRF lift on named paths (A12); files on the admin's
+   `Submission`; the admin widget page; with `attachments`, the generated
+   admin reads a multipart form (admin revision 2).
 3. The `attachments` module: the plugin, `url` and `picture` helpers, the
    avatar page at `/account/avatar`, its test through the page's form.
 

@@ -11,7 +11,7 @@ The wizard calls it: *Row-level security: Postgres hides the rows of other tenan
 | Default | off |
 | Presets | none |
 | Part of | nothing |
-| Conflicts | [`static`](static.md): this module needs a running server |
+| Conflicts | [`attachments`](attachments.md): under rls only the storage_index role writes brocanth_files, and the record's check runs as the request's role: two roles in one transaction is a follow-up (docs/attachments.md A13); [`static`](static.md): this module needs a running server |
 | Outside the runtime | no |
 | Crates | `brocanth-rls` |
 | Without it | no row-level security; a query that forgets its WHERE shows every tenant's rows |

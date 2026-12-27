@@ -159,6 +159,8 @@ fn plugin_rs(image: bool) -> String {
             },
         )
         .replace("@PICTURE@", if image { PICTURE } else { "" })
+        .replace("@ESCAPE@", if image { "escape, " } else { "" })
+        .replace("@FIELD@", if image { "Field, " } else { "" })
 }
 
 const PICTURE: &str = r#"
@@ -214,7 +216,7 @@ const PLUGIN_RS: &str = r#"//! Files on records: the plugin, the account's pictu
 //! sweep_after` has passed.
 
 use brocanth_attachments::policy::{Column, Condition, Dialect, Entity, Ident, Pred};
-use brocanth_attachments::{escape, Attachment, Attachments as Store, One};
+use brocanth_attachments::{@ESCAPE@Attachment, Attachments as Store, @FIELD@One};
 use brocanth_auth::session::Privilege;
 
 use crate::pages::{Ctx, Error};
@@ -299,7 +301,11 @@ pub fn link(ctx: &Ctx, file: &Attachment) -> Result<String, Error> {
         )
     })?;
     let token = files.tokens.issue(&file.key);
-    Ok(format!("{PATH}/{}?token={}", file.key.to_hex(), token.as_str()))
+    Ok(format!(
+        "{PATH}/{}?token={}",
+        file.key.to_hex(),
+        token.as_str()
+    ))
 }
 @PICTURE@
 #[cfg(test)]
@@ -421,12 +427,21 @@ mod tests {
         );
         let password = "correct horse battery";
         auth.accounts().register(&email, password).await.unwrap();
-        let proof = auth.accounts().login(&email, password).await.unwrap().into_proof();
+        let proof = auth
+            .accounts()
+            .login(&email, password)
+            .await
+            .unwrap()
+            .into_proof();
         let enrolled = auth.mfa().unwrap().second_factors(&proof).await.unwrap();
         let Admission::Admit(admitted) = FactorPolicy::recommended().admit(&enrolled, proof) else {
             panic!("the policy admits a password sign-in");
         };
-        let started = auth.sessions().begin_with_factors(admitted, None).await.unwrap();
+        let started = auth
+            .sessions()
+            .begin_with_factors(admitted, None)
+            .await
+            .unwrap();
         let session = started.cookie.to_string();
         let (name, value) = session
             .split(';')
@@ -451,14 +466,20 @@ mod tests {
         }
         request.body = sent.body_bytes().to_vec().into();
         let saved = browser.send(request).await;
-        assert_eq!(saved.status, 303, "{:?}", String::from_utf8(bytes(saved).await));
+        let status = saved.status;
+        let body = String::from_utf8(bytes(saved).await);
+        assert_eq!(status, 303, "{body:?}");
 
         let page = browser.get("/account/avatar").await;
         let html = Html::new(String::from_utf8(bytes(page).await).unwrap());
         let link = html
             .links()
             .into_iter()
-            .find_map(|a| a.href().filter(|h| h.contains("?token=")).map(str::to_string))
+            .find_map(|a| {
+                a.href()
+                    .filter(|h| h.contains("?token="))
+                    .map(str::to_string)
+            })
             .unwrap_or_else(|| panic!("a download link: {}", html.source()));
         let download = browser.get(&link).await;
         assert_eq!(download.status, 200);
@@ -472,9 +493,9 @@ fn page_rs(image: bool) -> String {
         .replace(
             "@SHOWN@",
             if image {
-                "        let picture = picture(ctx, &file, \"avatar\")?.unwrap_or_default();\n"
+                "            let picture = picture(ctx, &file, \"avatar\")?.unwrap_or_default();\n"
             } else {
-                "        let picture = String::new();\n"
+                "            let picture = String::new();\n"
             },
         )
         .replace(
@@ -518,8 +539,7 @@ pub async fn handle(ctx: &mut Ctx) -> Result<Response, Error> {
         .hooked::<brocanth_middleware::CsrfToken>()
         .map(|token| token.hidden_field())
         .unwrap_or_default();
-    let mut body =
-        String::from("<!doctype html><title>Your picture</title><h1>Your picture</h1>");
+    let mut body = String::from("<!doctype html><title>Your picture</title><h1>Your picture</h1>");
     match current {
         Some(file) => {
 @SHOWN@            let href = link(ctx, &file)?;
@@ -562,7 +582,10 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
                 .map_err(|e| Error::new(400, format!("{e}\nhelp: send the page's own form")))?;
             let Some(file) = form.file("file").filter(|f| !f.is_empty()) else {
                 let _ = verified.release();
-                return Err(Error::new(422, "choose a file\nhelp: pick a picture, then upload"));
+                return Err(Error::new(
+                    422,
+                    "choose a file\nhelp: pick a picture, then upload",
+                ));
             };
             let source = Source::upload(
                 file.bytes().to_vec(),
@@ -583,12 +606,12 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
                 .and_then(|v| v.parse::<i64>().ok());
             let Some(id) = id else {
                 let _ = verified.release();
-                return Err(Error::new(400, "send remove=<id>\nhelp: send the page's own form"));
+                return Err(Error::new(
+                    400,
+                    "send remove=<id>\nhelp: send the page's own form",
+                ));
             };
-            store
-                .detach(&AVATAR, verified, id)
-                .await
-                .map_err(refused)?;
+            store.detach(&AVATAR, verified, id).await.map_err(refused)?;
         }
     }
     Ok(Response::empty(303).with_header("location", "/account/avatar"))

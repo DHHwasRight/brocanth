@@ -1,0 +1,90 @@
+//! The `attachments` module, written into a project by the CLI's
+//! generator.
+//!
+//! Bless with `BROCANTH_BLESS=1`; build each project too with
+//! `BROCANTH_BUILD=1`. Its own tests upload a picture through the page's
+//! form and download it, against `[db] url` (`$MY_BLOG_DB__URL`), and
+//! print `!! SKIPPED` without a database.
+
+use brocanth_attachments::scaffold::Attachments;
+use brocanth_scaffold::testing;
+
+fn shape(name: &str, picks: &[&'static str]) -> Vec<(String, String)> {
+    let files = brocanth_cli::testing::generate("my-blog", picks, &[&Attachments])
+        .unwrap_or_else(|e| panic!("{e}"));
+    testing::assert_formatted(&files);
+    testing::golden(
+        format!("{}/tests/golden/{name}.txt", env!("CARGO_MANIFEST_DIR")),
+        &testing::snapshot(&files),
+    );
+    if testing::building() {
+        let built = brocanth_cli::testing::generate_for_build("my-blog", picks, &[&Attachments])
+            .unwrap_or_else(|e| panic!("{e}"));
+        testing::build(&built).unwrap_or_else(|e| panic!("{e}"));
+    }
+    files
+}
+
+fn file<'a>(files: &'a [(String, String)], path: &str) -> &'a str {
+    files
+        .iter()
+        .find(|(p, _)| p == path)
+        .map(|(_, text)| text.as_str())
+        .unwrap_or_else(|| panic!("{path} is generated"))
+}
+
+const BASE: &[&str] = &[
+    "config",
+    "commands",
+    "db",
+    "auth",
+    "middleware",
+    "middleware-csrf",
+    "storage",
+    "storage-fs",
+    "storage-routes",
+    "storage-index",
+    "attachments",
+];
+
+/// The plugin, the avatar page, the lift on that page, and no picture
+/// helper without `image`.
+#[test]
+fn the_avatar_page_attaches_through_a_plain_form() {
+    let files = shape("attachments", BASE);
+    let plugin = file(&files, "src/plugins/attachments/mod.rs");
+    assert!(
+        plugin.contains("pub const AVATAR: One<Account> = One::new(\"avatar\");"),
+        "{plugin}"
+    );
+    assert!(!plugin.contains("pub fn picture"), "{plugin}");
+    let page = file(&files, "src/pages/account/avatar.rs");
+    assert!(
+        page.contains(".attach(&AVATAR, verified, source)"),
+        "{page}"
+    );
+    let plugins = file(&files, "src/plugins/mod.rs");
+    assert!(
+        plugins.contains(".lift_on([\"/account/avatar\"])"),
+        "{plugins}"
+    );
+    let config = file(&files, "config/development.toml");
+    assert!(config.contains("[attachments]"), "{config}");
+}
+
+/// With `image` and `admin`: the field lists the `avatar` preset, the page
+/// writes a `<picture>`, and the lift covers the admin.
+#[test]
+fn with_image_and_admin_the_picture_and_the_admin_lift() {
+    let mut picks = BASE.to_vec();
+    picks.extend(["storage-thumbnails", "image", "admin"]);
+    let files = shape("attachments-image-admin", &picks);
+    let plugin = file(&files, "src/plugins/attachments/mod.rs");
+    assert!(plugin.contains(".variants(&[\"avatar\"])"), "{plugin}");
+    assert!(plugin.contains("pub fn picture("), "{plugin}");
+    let plugins = file(&files, "src/plugins/mod.rs");
+    assert!(
+        plugins.contains("crate::modules::admin::MODULE.mount_at"),
+        "{plugins}"
+    );
+}

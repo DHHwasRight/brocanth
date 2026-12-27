@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/admin.rs`. A setting is read at r
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`middleware-csrf`](middleware-csrf.md): every form carries the CSRF token; [`superuser`](superuser.md): the principal is the signed-in member of staff, read from the session; [`admin-model`](admin-model.md): the rows are read through the ORM, from `src/plugins/admin/models.rs`; [`rls`](rls.md): with `admin-model` and `policy`, the ORM source runs each request as the staff member's database identity; [`policy`](policy.md): with `admin-model` and `rls`, the staff member's database identity is the policy's `Visitor`; [`commands`](commands.md): the binary gets `admin eject` and `admin diff`, which run `brocanth admin` in the project |
+| Adapts to | [`middleware-csrf`](middleware-csrf.md): every form carries the CSRF token; [`superuser`](superuser.md): the principal is the signed-in member of staff, read from the session; [`admin-model`](admin-model.md): the rows are read through the ORM, from `src/plugins/admin/models.rs`; [`rls`](rls.md): with `admin-model` and `policy`, the ORM source runs each request as the staff member's database identity; [`policy`](policy.md): with `admin-model` and `rls`, the staff member's database identity is the policy's `Visitor`; [`commands`](commands.md): the binary gets `admin eject` and `admin diff`, which run `brocanth admin` in the project; [`attachments`](attachments.md): a multipart form reaches a page with its files, for a file widget under a record |
 | Contributes | `AgentsSection` `admin`: how a model gets an admin screen |
 | Collects | `AdminPanel`: each tab in the sidebar, behind its RBAC resource; `plugins::admin_panels` lists them |
 | Exports | none |
@@ -68,6 +68,14 @@ Section `[admin]`. Environment variable: `$<APP>_ADMIN__<KEY>`. Flag: `--admin.<
 | `index_title` | text | `"Site administration"` (commented out) | `--admin.index_title` | The index page's heading. Empty means none. |
 | `site_url` | text | `"/"` (commented out) | `--admin.site_url` | Where the sidebar's "View site" link points. Empty means none. |
 | `stylesheet` | text | `"/admin-theme.css"` (commented out) | `--admin.stylesheet` | A stylesheet every screen links after the shipped one: the theme. Empty means none. |
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done admin@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `attachments`, the admin reads a multipart form with its files, for a file widget under a record.
+<!-- end generated: upgrading -->
 
 ## Read more
 

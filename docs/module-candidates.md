@@ -151,7 +151,7 @@ Date: 2026-11-09. brocanth read at `25e908a` (44 modules, `docs/module-catalog.m
 | `errors` | Error reporting to Sentry or a log, with context; HTML 404/500 pages; dev error page | Django technical 500, `ADMINS` mail, sentry-sdk; `Rails.error`, exceptions_app, better_errors | partly: `ErrorHook` seam only | Enhancer | M | 4 | No HTML error page and no reporter today |
 | `debug-toolbar` | **Built** ([page](modules/debug-toolbar.md)). Dev panel: SQL queries, N+1, timings, context per request | django-debug-toolbar, django-silk; rack-mini-profiler, bullet | partly: `brocanth-model` probe | Middleware | M | 4 | 27% of Django users name it a favourite; probe already finds N+1 |
 | `storage-s3` | S3-compatible backend for `storage` | django-storages; Active Storage S3 service | no, by decision (later crate) | Enhancer | M | 4 | Most deployments have no persistent disk |
-| `attachments` | A file column on a model: attach, purge, variants by name | FileField, ImageField; `has_one_attached` | no | Enhancer | M | 4 | Joins `storage` and `model`; admin file widget needs it |
+| `attachments` | **Built** ([page](modules/attachments.md)). A file column on a model: attach, purge, variants by name | FileField, ImageField; `has_one_attached` | yes (`brocanth-attachments`) | Enhancer | M | 4 | Joins `storage` and `model`; admin file widget needs it |
 | `sanitize` | Allow-list HTML sanitizer (ammonia) as a template filter | bleach / nh3; `sanitize` helper | yes (`sanitize`) | Renderer | S | 4 | Needed before any user HTML or Markdown reaches a page |
 | `rich-text` | Rich text field: an editor island, sanitized storage, attachments | django-ckeditor-5, Wagtail RichText; Action Text (Trix) | no | Renderer | L | 3 | Needs `sanitize` and `attachments`; one JS island |
 | `impersonate` | Staff signs in as a user, with a banner and an audit line | django-hijack; pretender, devise_masquerade | yes (`impersonate`) | Routes | S | 3 | Built: admin tab, banner hook, audit entry |
@@ -204,7 +204,7 @@ Rank = value first, then effort, then what it unblocks.
 14. **`flags`** (M, 4). Flipper / waffle with an admin panel.
 15. **`admin-actions`** (M, 4). Bulk actions with a confirm page, then inlines.
 
-Next after these: ~~`debug-toolbar`~~ (built), `storage-s3` with `attachments`, ~~`impersonate`~~ (built),
+Next after these: ~~`debug-toolbar`~~ (built), `storage-s3` with ~~`attachments`~~ (built), ~~`impersonate`~~ (built),
 ~~`notifications`~~, ~~`ci-security`~~, ~~`humanize`~~ (built).
 
 ## Next.js and PocketBase scan

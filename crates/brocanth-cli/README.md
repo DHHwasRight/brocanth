@@ -440,7 +440,7 @@ project without the `commands` module has no command line, and
 
 ## Modules
 
-The CLI offers 91 modules, grouped here by their main category
+The CLI offers 92 modules, grouped here by their main category
 ([docs/module-map.md](../../docs/module-map.md) has every category, the
 seams and the dependency graph). `brocanth create --help` prints each
 module with what it costs.
@@ -449,7 +449,7 @@ module with what it costs.
 |---|---|---|
 | Middleware | request and response hooks, layers, context items | `logging`, `observability`, `observability-logs`, `observability-tracing`, `analytics`, `beacon`, `sessions`, `auth`, `policy`, `validation`, `middleware`, `middleware-csrf`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `i18n`, `i18n-routing`, `gtag`, `audit`, `storage-routes`, `storage-thumbnails`, `webhooks-in`, `backoffice`, `backoffice-standalone`, `debug`, `debug-toolbar`, `debug-reload` |
 | Routes | a mount at a prefix, or a page file | `observability-health`, `observability-metrics`, `openapi`, `resource`, `auth-screens`, `auth-otp`, `auth-mfa`, `impersonate`, `auth-api-tokens`, `admin`, `admin-model`, `auth-oauth`, `oauth-client`, `realtime-sse`, `realtime-websocket`, `robots`, `sitemap`, `feed`, `search`, `notifications` |
-| Enhancer | a plugin with a lifecycle, a subcommand, settings | `config`, `db`, `db-embedded`, `db-embedded-prod`, `db-embedded-backup`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `mail`, `auth-lockout`, `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `realtime`, `input`, `client`, `commands`, `flags`, `admin-actions`, `webhooks`, `webhooks-out`, `oauth`, `oauth-client-memory`, `superuser`, `roles`, `rls`, `content`, `errors-tracking` |
+| Enhancer | a plugin with a lifecycle, a subcommand, settings | `config`, `db`, `db-embedded`, `db-embedded-prod`, `db-embedded-backup`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `mail`, `auth-lockout`, `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `realtime`, `input`, `client`, `commands`, `flags`, `admin-actions`, `webhooks`, `webhooks-out`, `oauth`, `oauth-client-memory`, `superuser`, `roles`, `rls`, `content`, `errors-tracking`, `attachments` |
 | Renderer | a file type in `src/pages`, or a function on `pages` | `rsx`, `rsx-htmx`, `jt`, `sanitize`, `markdown`, `pagination`, `filters`, `meta`, `errors`, `humanize`, `image`, `image-avif` |
 | External | files only: build, ship, check | `rsx-tailwind`, `static`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` |
 
