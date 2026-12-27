@@ -15,6 +15,13 @@
 //
 // 18.7.0: taken from the release and confirmed against a download of each
 // archive, 2026-11-22.
+//
+// The previous major (`PREVIOUS_VERSION`, `PREVIOUS_ARCHIVE_SHA256`) follows
+// the same rule: BUMP BOTH TOGETHER, and bump them with each new major of
+// `POSTGRES_VERSION`. `db-upgrade` reads them only when `server/<old>/` is
+// gone from the volume (docs/embedded-postgres-operations.md E26).
+// 17.12.0: taken from the release's `.sha256` files and confirmed against a
+// download of each archive (`shasum -a 256 -c`), 2026-12-27.
 
 /// The Postgres release the server runs. Pinned, so a start never asks
 /// which release is the latest, and every machine runs the same server.
@@ -58,10 +65,67 @@ pub const ARCHIVE_SHA256: &[(&str, &str)] = &[
     ),
 ];
 
+/// One release of the previous major, the one `db-upgrade` upgrades from
+/// when the old binaries are not on the volume. Bump it together with
+/// [`PREVIOUS_ARCHIVE_SHA256`], and with each new major of
+/// [`POSTGRES_VERSION`].
+// `build.rs` includes this file and reads the current pins only.
+#[allow(dead_code)]
+pub const PREVIOUS_VERSION: &str = "17.12.0";
+
+/// The SHA-256 of `postgresql-<PREVIOUS_VERSION>-<target>.tar.gz`, per
+/// target, in lower-case hex. Bump it together with [`PREVIOUS_VERSION`].
+#[allow(dead_code)]
+pub const PREVIOUS_ARCHIVE_SHA256: &[(&str, &str)] = &[
+    (
+        "aarch64-apple-darwin",
+        "2f752033b208f9a6a12ef64a9ee23bf19149cff160841980db1e221bf7d24809",
+    ),
+    (
+        "x86_64-apple-darwin",
+        "34ba0eca0f15776b4ab9a07b2decc6fb0b1910a57870ad7d7dacb7399b43c9bd",
+    ),
+    (
+        "x86_64-unknown-linux-gnu",
+        "af316b6e42266ec0a153bdc9194e0b1b5f12c9ce4f0b13d9a96dfca77d9aaecc",
+    ),
+    (
+        "aarch64-unknown-linux-gnu",
+        "9b3ca376cbdecb297711f9b09bfe834ae0f7c231042de58b7cb4bb2c0a526301",
+    ),
+    (
+        "x86_64-unknown-linux-musl",
+        "7d8c14c474d12d3521847a35d139e19af874802505965e05d5e939e267717c50",
+    ),
+    (
+        "aarch64-unknown-linux-musl",
+        "82c5331d3c9b3c3041c6bb19369f5d07372045141e44793e22c37fa7d1562db4",
+    ),
+    (
+        "x86_64-pc-windows-msvc",
+        "11c843939c303aceb70ad79d4c3c27da4b7dec2ffb2d5022ec8edd501517b21b",
+    ),
+    (
+        "aarch64-pc-windows-msvc",
+        "65de60f8b27d64266483f1f34d49ea69d207984f7485210f110a3f75abdbfda1",
+    ),
+];
+
 /// The pinned SHA-256 of the archive for `target`, or `None` for a target
 /// with no archive.
 pub fn pinned_sha256(target: &str) -> Option<&'static str> {
-    ARCHIVE_SHA256
+    lookup(ARCHIVE_SHA256, target)
+}
+
+/// The pinned SHA-256 of the previous major's archive for `target`, or
+/// `None` for a target with no archive.
+#[allow(dead_code)]
+pub fn previous_pinned_sha256(target: &str) -> Option<&'static str> {
+    lookup(PREVIOUS_ARCHIVE_SHA256, target)
+}
+
+fn lookup(table: &[(&str, &'static str)], target: &str) -> Option<&'static str> {
+    table
         .iter()
         .find(|(t, _)| *t == target)
         .map(|(_, hash)| *hash)

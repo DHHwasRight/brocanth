@@ -961,3 +961,286 @@ fn a_socket_path_over_the_limit_is_refused_at_start() {
     assert!(text.contains("help: set `socket_dir`"), "{text}");
     assert!(!dir.join("server").join(POSTGRES_VERSION).exists());
 }
+
+// The major upgrade from the previous major (docs/embedded-postgres-operations.md
+// §5, §8.6): real archives of both majors, the previous one checked against
+// its pin before use.
+
+/// The previous release's binaries, under `dir/server/<version>/`, with
+/// the system's `tar`: the cluster an older brocanth made.
+fn install_previous(dir: &std::path::Path) -> std::path::PathBuf {
+    use brocanth_db::embedded::{fetch_previous_archive, PREVIOUS_VERSION};
+    let archive = fetch_previous_archive().unwrap_or_else(|e| panic!("{e}"));
+    let target = dir.join("server").join(PREVIOUS_VERSION);
+    std::fs::create_dir_all(&target).expect("the directory");
+    run(std::process::Command::new("tar")
+        .arg("xzf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&target)
+        .arg("--strip-components=1"));
+    target.join("bin")
+}
+
+/// Runs `command` and returns its stdout; a failure fails the test.
+fn run(command: &mut std::process::Command) -> String {
+    let out = command.output().expect("the command runs");
+    assert!(
+        out.status.success(),
+        "{:?}: {}\n{}",
+        command,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// A server of `bin` on `dir/data`, on a socket in a short private
+/// directory, started and stopped by `pg_ctl` (its own session).
+struct OldServer {
+    bin: std::path::PathBuf,
+    data: std::path::PathBuf,
+    socket: std::path::PathBuf,
+    password: String,
+}
+
+impl OldServer {
+    fn start(bin: &std::path::Path, dir: &std::path::Path) -> Self {
+        let socket =
+            std::path::PathBuf::from(format!("/tmp/brocanth-up-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&socket);
+        std::fs::create_dir(&socket).expect("the socket directory");
+        let server = Self {
+            bin: bin.to_path_buf(),
+            data: dir.join("data"),
+            socket,
+            password: password(dir),
+        };
+        run(std::process::Command::new(server.bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(&server.data)
+            .arg("-l")
+            .arg(dir.join("old-server.log"))
+            .arg("-o")
+            .arg(format!(
+                "-c listen_addresses= -c unix_socket_directories={} -c port=5432",
+                server.socket.display()
+            ))
+            .args(["-w", "start"]));
+        server
+    }
+
+    fn psql(&self, database: &str, sql: &str) -> String {
+        run(std::process::Command::new(self.bin.join("psql"))
+            .env("PGPASSWORD", &self.password)
+            .args(["-X", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1", "-h"])
+            .arg(&self.socket)
+            .args(["-p", "5432", "-U", "postgres", "-d", database, "-c", sql]))
+        .trim()
+        .to_string()
+    }
+}
+
+impl Drop for OldServer {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new(self.bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(&self.data)
+            .args(["-m", "fast", "-w", "stop"])
+            .output();
+        let _ = std::fs::remove_dir_all(&self.socket);
+    }
+}
+
+fn pg_version(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("data/PG_VERSION"))
+        .expect("PG_VERSION")
+        .trim()
+        .to_string()
+}
+
+/// The rows of `kept`, through the production server's pool, with
+/// `pg_trgm` working.
+fn rows_on_the_new_server(config: &EmbeddedConfig) -> i64 {
+    let server = EmbeddedPostgres::start(config).unwrap_or_else(|e| panic!("{e}"));
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let n = runtime.block_on(async {
+        let db = select_one(server.url()).await;
+        let (similar,): (f32,) = brocanth_db::sqlx::query_as("SELECT similarity('kept', 'kept')")
+            .fetch_one(db.pool())
+            .await
+            .expect("pg_trgm works on the new server");
+        assert!((similar - 1.0).abs() < f32::EPSILON);
+        let n = count(&db).await;
+        db.close().await;
+        n
+    });
+    server.stop().expect("the server stops");
+    n
+}
+
+/// From a Postgres 17 cluster with rows and `pg_trgm`: a failed check
+/// changes nothing; `--check` passes; the upgrade installs the old binaries
+/// from the pinned archive, backs up, clones or copies, swaps, and keeps
+/// the old spool; the new server serves the rows and runs the statistics
+/// pass; `--rollback` leaves the old cluster usable; `upgrade = "on-start"`
+/// upgrades at start; a link upgrade refuses a rollback, and `--forget-old`
+/// deletes the old cluster and binaries.
+#[cfg(unix)]
+#[test]
+fn production_upgrades_a_cluster_of_the_previous_major() {
+    use brocanth_db::embedded::upgrade::{forget_old, rollback, upgrade, UpgradeOptions};
+    use brocanth_db::embedded::{
+        fetch_previous_archive, previous_archive_on_machine, UpgradeMode, UpgradeTrigger,
+        PREVIOUS_VERSION,
+    };
+    let test = "production_upgrades_a_cluster_of_the_previous_major";
+    if !can_run(test) {
+        return;
+    }
+    if !previous_archive_on_machine() && std::env::var_os("BROCANTH_EMBEDDED_TEST").is_none() {
+        eprintln!(
+            "{test}: skipped, no {PREVIOUS_VERSION} archive in the cache\n\
+             help: set BROCANTH_EMBEDDED_TEST=1 to download it once (`mise run embedded`)"
+        );
+        return;
+    }
+    let dir = temp_dir("prod-upgrade");
+    if let Ok(entries) = std::fs::read_dir(&*dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
+        }
+    }
+    std::fs::create_dir_all(&*dir).expect("the directory");
+    let config = production(&dir, Some(archive()));
+
+    // The cluster an older brocanth made: initdb's arguments of
+    // postgresql_embedded, scram in pg_hba.conf, a generated password.
+    let old_bin = install_previous(&dir);
+    std::fs::write(dir.join("password"), "old-cluster-password").expect("written");
+    run(std::process::Command::new(old_bin.join("initdb"))
+        .arg("-D")
+        .arg(dir.join("data"))
+        .args(["-U", "postgres", "--auth=password", "-E", "UTF8"])
+        .arg(format!("--pwfile={}", dir.join("password").display())));
+    std::fs::write(
+        dir.join("data/pg_hba.conf"),
+        "local all all scram-sha-256\nhost all all 127.0.0.1/32 scram-sha-256\n\
+         host all all ::1/128 scram-sha-256\n",
+    )
+    .expect("written");
+    {
+        let old = OldServer::start(&old_bin, &dir);
+        // The application role, as a start of the old binary made it.
+        old.psql("postgres", "CREATE ROLE app LOGIN");
+        old.psql("postgres", "CREATE DATABASE app OWNER app");
+        old.psql(
+            "app",
+            "CREATE EXTENSION pg_trgm; CREATE TABLE kept (n int); \
+             INSERT INTO kept SELECT generate_series(1, 100); \
+             ALTER TABLE kept OWNER TO app; CREATE TABLE refused (p regproc)",
+        );
+    }
+    assert_eq!(pg_version(&dir), "17");
+    let refused = EmbeddedPostgres::start(&config)
+        .expect_err("an older major")
+        .to_string();
+    assert!(refused.contains("db-upgrade"), "{refused}");
+
+    // A check that fails (a `regproc` column) changes nothing.
+    let check = UpgradeOptions {
+        check_only: true,
+        ..UpgradeOptions::default()
+    };
+    let failed = upgrade(&config, &check).expect_err("regproc").to_string();
+    assert!(failed.contains("reg"), "{failed}");
+    assert!(failed.contains("nothing changed"), "{failed}");
+    assert_eq!(pg_version(&dir), "17");
+    assert!(!dir.join("data.next").exists());
+    assert!(!dir.join("upgrade.json").exists());
+    assert!(!dir.join("pre-upgrade-17.dump").exists());
+    OldServer::start(&old_bin, &dir).psql("app", "DROP TABLE refused");
+
+    // The check alone.
+    let checked = upgrade(&config, &check).unwrap_or_else(|e| panic!("{e}"));
+    assert!(checked.check_only);
+    assert!(checked.render().contains("nothing changed"));
+    assert_eq!(pg_version(&dir), "17");
+    assert!(!dir.join("data.next").exists());
+
+    // The upgrade, with the old binaries from the pinned archive, and a
+    // spool file the store does not have yet.
+    std::fs::remove_dir_all(dir.join("server").join(PREVIOUS_VERSION)).expect("removed");
+    std::fs::create_dir_all(dir.join("wal-spool")).expect("spool");
+    std::fs::write(dir.join("wal-spool/000000010000000000000009"), "old wal").expect("written");
+    let mut with_archive = config.clone();
+    with_archive.upgrade_archive = Some(fetch_previous_archive().expect("the archive"));
+    let done = upgrade(&with_archive, &UpgradeOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    eprintln!("{}", done.render());
+    assert!(done.mode.keeps_old(), "clone or copy by default");
+    assert_eq!(done.old_version, PREVIOUS_VERSION);
+    assert_eq!(pg_version(&dir), "18");
+    let old_version = std::fs::read_to_string(dir.join("data.pg17/PG_VERSION")).expect("old");
+    assert_eq!(old_version.trim(), "17");
+    assert!(dir
+        .join("wal-spool.pg17/000000010000000000000009")
+        .is_file());
+    assert!(dir.join("pre-upgrade-17.dump").is_file());
+    assert!(!dir.join("data.next").exists());
+    assert!(!dir.join("delete_old_cluster.sh").exists());
+
+    // The new server serves the rows; the statistics pass ends and says so.
+    let server = EmbeddedPostgres::start(&config).unwrap_or_else(|e| panic!("{e}"));
+    let busy = rollback(&config).expect_err("the server runs").to_string();
+    assert!(busy.contains("stop the application"), "{busy}");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    while std::fs::read_to_string(dir.join("upgrade.json"))
+        .expect("the record")
+        .contains("\"stats_pending\": true")
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the statistics pass ends"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    server.stop().expect("the server stops");
+    assert_eq!(rows_on_the_new_server(&config), 100);
+
+    // The rollback: the old cluster, its spool, and the old binaries work.
+    let back = rollback(&config).unwrap_or_else(|e| panic!("{e}"));
+    eprintln!("{}", back.render());
+    assert_eq!(pg_version(&dir), "17");
+    assert!(back.upgraded_aside.join("PG_VERSION").is_file());
+    assert!(dir.join("wal-spool/000000010000000000000009").is_file());
+    assert!(!dir.join("upgrade.json").exists());
+    let old_bin = dir.join("server").join(PREVIOUS_VERSION).join("bin");
+    let rows = OldServer::start(&old_bin, &dir).psql("app", "SELECT count(*) FROM kept");
+    assert_eq!(rows, "100");
+
+    // `upgrade = "on-start"`: the start upgrades, then serves.
+    let mut on_start = config.clone();
+    on_start.upgrade = UpgradeTrigger::OnStart;
+    assert_eq!(rows_on_the_new_server(&on_start), 100);
+    assert_eq!(pg_version(&dir), "18");
+    rollback(&config).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(pg_version(&dir), "17");
+
+    // Link mode, typed: no rollback but the backup; --forget-old.
+    let link = UpgradeOptions {
+        mode: Some(UpgradeMode::Link),
+        ..UpgradeOptions::default()
+    };
+    let linked = upgrade(&config, &link).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(linked.mode, UpgradeMode::Link);
+    let refused = rollback(&config).expect_err("link").to_string();
+    assert!(refused.contains("pre-upgrade-17.dump"), "{refused}");
+    let forgotten = forget_old(&config).unwrap_or_else(|e| panic!("{e}"));
+    eprintln!("{}", forgotten.render());
+    assert!(!dir.join("data.pg17").exists());
+    assert!(!dir.join("server").join(PREVIOUS_VERSION).exists());
+    assert!(!dir.join("upgrade.json").exists());
+    assert!(dir.join("pre-upgrade-17.dump").is_file());
+    assert_eq!(rows_on_the_new_server(&config), 100);
+}

@@ -64,7 +64,66 @@ use sha2::{Digest, Sha256};
 use sqlx::Connection;
 use thiserror::Error;
 
-pub use crate::embedded_pins::{pinned_sha256, ARCHIVE_SHA256, POSTGRES_VERSION};
+pub use crate::embedded_pins::{
+    pinned_sha256, previous_pinned_sha256, ARCHIVE_SHA256, POSTGRES_VERSION,
+    PREVIOUS_ARCHIVE_SHA256, PREVIOUS_VERSION,
+};
+
+pub mod upgrade;
+
+pub use upgrade::{UpgradeMode, UpgradeTrigger};
+
+/// One pinned release: its version and the SHA-256 of its archive per
+/// target. Every archive is checked against one before it is extracted.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pins {
+    pub(crate) version: &'static str,
+    table: &'static [(&'static str, &'static str)],
+}
+
+/// The release the server runs.
+pub(crate) const CURRENT: Pins = Pins {
+    version: POSTGRES_VERSION,
+    table: ARCHIVE_SHA256,
+};
+
+/// One release of the previous major, for `db-upgrade` (E26).
+pub(crate) const PREVIOUS: Pins = Pins {
+    version: PREVIOUS_VERSION,
+    table: PREVIOUS_ARCHIVE_SHA256,
+};
+
+impl Pins {
+    /// The major version: the first number of the version.
+    pub(crate) fn major(self) -> u32 {
+        major_of(self.version)
+    }
+
+    /// `postgresql-<version>-<target>.tar.gz`, the release asset's name.
+    pub(crate) fn archive_name(self) -> String {
+        format!(
+            "postgresql-{}-{}.tar.gz",
+            self.version,
+            postgresql_archive::matcher::target()
+        )
+    }
+
+    fn pinned(self, target: &str) -> Option<&'static str> {
+        self.table
+            .iter()
+            .find(|(t, _)| *t == target)
+            .map(|(_, hash)| *hash)
+    }
+}
+
+/// The first number of a version such as `18.7.0`; 0 when it does not read.
+pub(crate) fn major_of(version: &str) -> u32 {
+    version
+        .split('.')
+        .next()
+        .and_then(|m| m.parse().ok())
+        .unwrap_or(0)
+}
 
 /// The variable that names an archive file to install from, in place of the
 /// cache and the download: `postgresql-<POSTGRES_VERSION>-<target>.tar.gz`
@@ -441,6 +500,15 @@ pub struct EmbeddedConfig {
     /// WAL archiving into `<dir>/wal-spool/`. `None`: off, as before. A
     /// process that joins a running development server does not apply it.
     pub wal_archiving: Option<WalArchiving>,
+    /// What a start does with a cluster of the previous major: refuse and
+    /// name `db-upgrade` ([`UpgradeTrigger::Command`], the default), or
+    /// upgrade it first ([`UpgradeTrigger::OnStart`])
+    /// (`docs/embedded-postgres-operations.md` E25).
+    pub upgrade: UpgradeTrigger,
+    /// The previous major's archive, for an upgrade when `server/<old>/` is
+    /// gone from the volume: checked against [`PREVIOUS_ARCHIVE_SHA256`]
+    /// before extraction (E26).
+    pub upgrade_archive: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for EmbeddedConfig {
@@ -472,6 +540,8 @@ impl std::fmt::Debug for EmbeddedConfig {
             )
             .field("server", &self.server)
             .field("wal_archiving", &self.wal_archiving)
+            .field("upgrade", &self.upgrade)
+            .field("upgrade_archive", &self.upgrade_archive)
             .finish()
     }
 }
@@ -495,6 +565,8 @@ impl EmbeddedConfig {
             superuser_password_previous: None,
             server: ServerSettings::default(),
             wal_archiving: None,
+            upgrade: UpgradeTrigger::Command,
+            upgrade_archive: None,
         }
     }
 }
@@ -589,6 +661,9 @@ struct Running {
     _in_use: File,
     /// Production: the thread that copies the server log to stderr.
     follower: Option<Follower>,
+    /// The statistics pass of the first start after a major upgrade
+    /// (`vacuumdb --missing-stats-only`, E29), stopped before the server.
+    stats: Option<upgrade::StatsPass>,
 }
 
 /// One entry per canonical directory, for the life of the process.
@@ -671,6 +746,11 @@ impl EmbeddedPostgres {
             source,
             help: "set `dir` under [db_embedded] to a directory this process can read",
         })?;
+        if config.upgrade == UpgradeTrigger::OnStart && upgrade::older_major(&dir).is_some() {
+            // Takes the locks itself, and does nothing when another process
+            // upgraded first.
+            upgrade::upgrade_on_start(config)?;
+        }
         check_major(&dir.join("data"))?;
         let socket = socket_dir(config, &dir)?;
         let shared = registry(&dir);
@@ -688,6 +768,7 @@ impl EmbeddedPostgres {
             // Under `setup.lock`: a `db-recover` holds it from its start to
             // the end of its swap, so this sees the swap done or cut.
             check_recover_swap(&dir)?;
+            upgrade::check_record(&dir)?;
             runtime.block_on(async {
                 if state.running.is_none() {
                     state.running = Some(join_or_start(&dir, &config, socket, &mut pick).await?);
@@ -899,12 +980,22 @@ async fn join_or_start(
             });
             start_server(&mut server, config, &log, pick).await?;
             let settings = server.settings().clone();
+            // This process started the server: no other one runs older
+            // binaries of this directory (E30).
+            prune_minors(&dir.join("server"));
+            let stats = upgrade::StatsPass::start_if_pending(
+                dir,
+                settings.port,
+                &password.value,
+                socket.as_deref(),
+            );
             if config.mode == Mode::Production {
                 // Kept exclusive: a second process is refused.
                 return Ok(Running {
                     settings,
                     _in_use: users,
                     follower: Some(Follower::start(log, log_start, collected)),
+                    stats,
                 });
             }
             // Still under `setup.lock`: no process sees the switch.
@@ -914,6 +1005,7 @@ async fn join_or_start(
                 settings,
                 _in_use: users,
                 follower: None,
+                stats,
             })
         }
         Err(TryLockError::WouldBlock) if config.mode == Mode::Production => {
@@ -934,6 +1026,7 @@ async fn join_or_start(
                 settings,
                 _in_use: users,
                 follower: None,
+                stats: None,
             })
         }
         Err(TryLockError::Error(source)) => Err(lock_io(source)),
@@ -1043,10 +1136,15 @@ async fn release(state: &mut Shared, dir: &Path) -> Result<(), EmbeddedError> {
         settings,
         _in_use: in_use,
         follower,
+        stats,
     }) = state.running.take()
     else {
         return Ok(());
     };
+    // Before the server: it would fail on the stop anyway.
+    if let Some(stats) = stats {
+        stats.finish();
+    }
     drop(in_use);
     let stopped = stop_if_last(settings, dir).await;
     // After the stop, so the shutdown lines reach stderr too.
@@ -1892,18 +1990,32 @@ fn check_production_dir(dir: &Path) -> Result<(), EmbeddedError> {
 }
 
 /// Refuses a cluster of another major version: Postgres cannot read its
-/// files, and nothing here upgrades them.
+/// files. An older one names `db-upgrade` (E25); a newer one, the dump.
 fn check_major(data: &Path) -> Result<(), EmbeddedError> {
     let Ok(found) = std::fs::read_to_string(data.join("PG_VERSION")) else {
         return Ok(());
     };
     let found = found.trim();
-    let major = POSTGRES_VERSION
-        .split('.')
-        .next()
-        .unwrap_or(POSTGRES_VERSION);
+    let major = CURRENT.major().to_string();
     if found == major {
         return Ok(());
+    }
+    if found.parse::<u32>().is_ok_and(|old| old < CURRENT.major()) {
+        return Err(EmbeddedError::Config {
+            message: format!(
+                "{} holds a Postgres {found} cluster, and this binary runs Postgres \
+                 {POSTGRES_VERSION}",
+                data.display()
+            ),
+            help: format!(
+                "upgrade it with the application stopped: `db-upgrade --check`, then \
+                 `db-upgrade` (it backs up first, and `db-upgrade --rollback` goes back); or set \
+                 `upgrade = \"on-start\"` under [db_embedded] to upgrade at start; a major \
+                 other than {} needs a dump: `db-backup <file>` with the old binary, \
+                 `db-restore <file>` with this one",
+                PREVIOUS.major()
+            ),
+        });
     }
     Err(EmbeddedError::Config {
         message: format!(
@@ -2024,15 +2136,46 @@ fn pinned_version() -> VersionReq {
 
 /// `postgresql-<version>-<target>.tar.gz`, the release asset's name.
 fn archive_name() -> String {
-    format!(
-        "postgresql-{POSTGRES_VERSION}-{}.tar.gz",
-        postgresql_archive::matcher::target()
-    )
+    CURRENT.archive_name()
 }
 
 /// The cached archive, shared by every checkout on the machine.
 fn cached_archive() -> Option<PathBuf> {
-    std::env::home_dir().map(|home| home.join(".theseus/postgresql").join(archive_name()))
+    cached_archive_of(CURRENT)
+}
+
+/// The cached archive of `pins`'s release.
+fn cached_archive_of(pins: Pins) -> Option<PathBuf> {
+    std::env::home_dir().map(|home| home.join(".theseus/postgresql").join(pins.archive_name()))
+}
+
+/// The previous major's archive ([`PREVIOUS_VERSION`]), from the cache, or
+/// downloaded and checked against [`PREVIOUS_ARCHIVE_SHA256`] when the
+/// cache does not hold it. For the upgrade test and a tool that prepares an
+/// `upgrade_archive`; production never downloads.
+///
+/// # Errors
+///
+/// [`EmbeddedError::Install`] when the download fails or the archive does
+/// not match its pin.
+pub fn fetch_previous_archive() -> Result<PathBuf, EmbeddedError> {
+    if let Some(file) = cached_archive_of(PREVIOUS).filter(|file| file.is_file()) {
+        let bytes = std::fs::read(&file).map_err(|e| EmbeddedError::Install {
+            version: PREVIOUS_VERSION,
+            message: format!("{}: {e}", file.display()),
+            help: "delete the file, and it is downloaded again".to_string(),
+        })?;
+        verify(&bytes, PREVIOUS)?;
+        return Ok(file);
+    }
+    on_own_runtime(|runtime| runtime.block_on(download(PREVIOUS)))?;
+    cached_archive_of(PREVIOUS)
+        .filter(|file| file.is_file())
+        .ok_or_else(|| EmbeddedError::Install {
+            version: PREVIOUS_VERSION,
+            message: "the archive was downloaded, and the cache could not be written".to_string(),
+            help: "check that the home directory is writable".to_string(),
+        })
 }
 
 /// The archive file on this machine: the one [`ARCHIVE_ENV`] names, or the
@@ -2052,6 +2195,12 @@ pub fn archive_on_machine() -> bool {
     bundled() || local_archive().is_some()
 }
 
+/// Whether the cache holds the previous major's archive
+/// ([`PREVIOUS_VERSION`]): the upgrade test reads it to skip offline.
+pub fn previous_archive_on_machine() -> bool {
+    cached_archive_of(PREVIOUS).is_some_and(|file| file.is_file())
+}
+
 /// The cached archive, downloaded and checked against the pin when the
 /// cache does not hold it. For a test or a tool that needs the file; a
 /// start does this itself in development.
@@ -2064,8 +2213,8 @@ pub fn fetch_archive() -> Result<PathBuf, EmbeddedError> {
     if let Some(file) = local_archive() {
         return Ok(file);
     }
-    let bytes = on_own_runtime(|runtime| runtime.block_on(download()))?;
-    verify(&bytes)?;
+    let bytes = on_own_runtime(|runtime| runtime.block_on(download(CURRENT)))?;
+    verify(&bytes, CURRENT)?;
     cached_archive()
         .filter(|file| file.is_file())
         .ok_or_else(|| {
@@ -2097,7 +2246,7 @@ async fn install(server_dir: &Path, config: &EmbeddedConfig) -> Result<(), Embed
         std::fs::remove_dir_all(&installed).map_err(|e| io(&installed, e))?;
     }
     let bytes = archive_bytes(config).await?;
-    verify(&bytes)?;
+    verify(&bytes, CURRENT)?;
     let partial = server_dir.join(format!(".{POSTGRES_VERSION}.partial"));
     let _ = std::fs::remove_dir_all(&partial);
     postgresql_archive::extract(theseus::URL, &bytes, &partial)
@@ -2111,6 +2260,46 @@ async fn install(server_dir: &Path, config: &EmbeddedConfig) -> Result<(), Embed
     std::fs::rename(&partial, &installed).map_err(|e| io(&installed, e))
 }
 
+/// Deletes every `server/<version>/` of the current major but the current
+/// one and the newest older one, after a clean start (E30): a minor keeps
+/// the file format, so the previous binaries are a rollback, and each more
+/// copy costs about 100 MB. Another major's copies stay: `db-upgrade` and
+/// its rollback read them. Best effort: a copy that cannot be deleted
+/// stays.
+fn prune_minors(server_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(server_dir) else {
+        return;
+    };
+    let names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    for name in minors_to_prune(&names, POSTGRES_VERSION) {
+        let _ = std::fs::remove_dir_all(server_dir.join(name));
+    }
+}
+
+/// The names [`prune_minors`] deletes: the versions of `current`'s major,
+/// but `current` and the newest older one. Names that are not a version
+/// (`.18.7.0.partial`) stay.
+fn minors_to_prune(names: &[String], current: &str) -> Vec<String> {
+    let parse = |name: &str| -> Option<Vec<u64>> {
+        name.split('.').map(|part| part.parse().ok()).collect()
+    };
+    let Some(now) = parse(current) else {
+        return Vec::new();
+    };
+    let mut older: Vec<(Vec<u64>, &String)> = names
+        .iter()
+        .filter_map(|name| parse(name).map(|v| (v, name)))
+        .filter(|(v, _)| v.first() == now.first() && *v < now)
+        .collect();
+    older.sort();
+    older.pop();
+    older.into_iter().map(|(_, name)| name.clone()).collect()
+}
+
 /// Whether `dir` holds every binary in [`REQUIRED_BINARIES`], each a file
 /// that is not empty.
 fn is_installed(dir: &Path) -> bool {
@@ -2122,29 +2311,35 @@ fn is_installed(dir: &Path) -> bool {
     })
 }
 
-/// Checks `bytes` against the SHA-256 pinned for this target.
-fn verify(bytes: &[u8]) -> Result<(), EmbeddedError> {
+/// Checks `bytes` against the SHA-256 `pins` holds for this target.
+pub(crate) fn verify(bytes: &[u8], pins: Pins) -> Result<(), EmbeddedError> {
     let target = postgresql_archive::matcher::target();
-    let Some(pinned) = pinned_sha256(target) else {
-        return Err(install_error(
-            format!("Postgres {POSTGRES_VERSION} has no archive for {target}"),
-            "run on one of the targets in brocanth_db::embedded::ARCHIVE_SHA256",
+    let version = pins.version;
+    let error = |message: String, help: String| EmbeddedError::Install {
+        version,
+        message,
+        help,
+    };
+    let Some(pinned) = pins.pinned(target) else {
+        return Err(error(
+            format!("Postgres {version} has no archive for {target}"),
+            "run on one of the targets in brocanth_db::embedded::ARCHIVE_SHA256".to_string(),
         ));
     };
     let found = sha256_hex(bytes);
     if found == pinned {
         return Ok(());
     }
-    Err(install_error(
+    Err(error(
         format!(
             "the archive's SHA-256 is {found}, and brocanth-db pins {pinned} for {}; nothing \
              was extracted",
-            archive_name()
+            pins.archive_name()
         ),
         format!(
             "the file is not the release archive: delete it and download {} again from \
-             {}/releases/tag/{POSTGRES_VERSION}",
-            archive_name(),
+             {}/releases/tag/{version}",
+            pins.archive_name(),
             theseus::URL
         ),
     ))
@@ -2198,29 +2393,29 @@ async fn archive_bytes(config: &EmbeddedConfig) -> Result<Vec<u8>, EmbeddedError
     if let Some(bytes) = cached_archive().and_then(|file| std::fs::read(file).ok()) {
         return Ok(bytes);
     }
-    download().await
+    download(CURRENT).await
 }
 
-/// One download from the GitHub releases, written to the cache. The caller
-/// checks the pin.
-async fn download() -> Result<Vec<u8>, EmbeddedError> {
-    let (_, bytes) = postgresql_archive::get_archive(theseus::URL, &pinned_version())
+/// One download of `pins`'s release from GitHub, written to the cache once
+/// it matches its pin.
+async fn download(pins: Pins) -> Result<Vec<u8>, EmbeddedError> {
+    let version = VersionReq::parse(&format!("={}", pins.version)).expect("a pinned version");
+    let (_, bytes) = postgresql_archive::get_archive(theseus::URL, &version)
         .await
-        .map_err(|e| {
-            install_error(
-                format!("the download failed: {e}"),
-                format!(
-                    "the first start downloads {} from {}/releases: check the network, set \
-                     GITHUB_TOKEN behind a rate limit, or download it by hand and set {ARCHIVE_ENV} \
-                     to its path",
-                    archive_name(),
-                    theseus::URL
-                ),
-            )
+        .map_err(|e| EmbeddedError::Install {
+            version: pins.version,
+            message: format!("the download failed: {e}"),
+            help: format!(
+                "the first start downloads {} from {}/releases: check the network, set \
+                 GITHUB_TOKEN behind a rate limit, or download it by hand and set {ARCHIVE_ENV} \
+                 to its path",
+                pins.archive_name(),
+                theseus::URL
+            ),
         })?;
     // Not cached unless it matches the pin.
-    verify(&bytes)?;
-    if let Some(file) = cached_archive() {
+    verify(&bytes, pins)?;
+    if let Some(file) = cached_archive_of(pins) {
         // Best effort: a cache that cannot be written costs a download at the
         // next install, nothing more. Written aside and renamed, so a reader
         // never sees half a file.
@@ -2918,12 +3113,52 @@ mod tests {
     }
 
     #[test]
+    fn the_previous_major_has_a_pin_for_every_target() {
+        assert_eq!(PREVIOUS.major() + 1, CURRENT.major());
+        let targets = |table: &[(&'static str, &'static str)]| -> Vec<&'static str> {
+            table.iter().map(|(t, _)| *t).collect()
+        };
+        assert_eq!(targets(PREVIOUS_ARCHIVE_SHA256), targets(ARCHIVE_SHA256));
+        for (target, hash) in PREVIOUS_ARCHIVE_SHA256 {
+            assert_eq!(hash.len(), 64, "{target}");
+            assert!(
+                hash.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')),
+                "{target}"
+            );
+            assert_ne!(Some(*hash), pinned_sha256(target), "{target}");
+        }
+        assert!(previous_pinned_sha256(postgresql_archive::matcher::target()).is_some());
+    }
+
+    #[test]
     fn an_archive_that_does_not_match_its_pin_is_refused() {
-        let refused = verify(b"not the release archive").expect_err("refused");
-        let text = refused.to_string();
-        assert!(text.contains("SHA-256"), "{text}");
-        assert!(text.contains("nothing was extracted"), "{text}");
-        assert!(text.contains("help:"), "{text}");
+        for pins in [CURRENT, PREVIOUS] {
+            let refused = verify(b"not the release archive", pins).expect_err("refused");
+            let text = refused.to_string();
+            assert!(text.contains("SHA-256"), "{text}");
+            assert!(text.contains("nothing was extracted"), "{text}");
+            assert!(text.contains(&pins.archive_name()), "{text}");
+            assert!(text.contains("help:"), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_clean_start_keeps_the_current_minor_and_one_previous() {
+        let names: Vec<String> = [
+            "18.5.0",
+            "18.6.1",
+            "18.7.0",
+            "17.12.0",
+            ".18.7.0.partial",
+            "18.10.0",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let mut pruned = minors_to_prune(&names, "18.7.0");
+        pruned.sort();
+        assert_eq!(pruned, vec!["18.5.0".to_string()]);
+        assert!(minors_to_prune(&["18.7.0".to_string()], "18.7.0").is_empty());
     }
 
     #[test]
@@ -2948,6 +3183,12 @@ mod tests {
         std::fs::write(dir.join("PG_VERSION"), "17\n").expect("written");
         let text = check_major(&dir).expect_err("17").to_string();
         assert!(text.contains("Postgres 17 cluster"), "{text}");
+        assert!(
+            text.contains("help:") && text.contains("db-upgrade") && text.contains("on-start"),
+            "{text}"
+        );
+        std::fs::write(dir.join("PG_VERSION"), "19\n").expect("written");
+        let text = check_major(&dir).expect_err("19").to_string();
         assert!(
             text.contains("help:") && text.contains("db-restore"),
             "{text}"
