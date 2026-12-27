@@ -6817,9 +6817,10 @@ mod tests {
             eprintln!("skipped: rustfmt is not on PATH");
             return;
         }
-        // One shape per worker at a time, a worker per core: thousands of
-        // rustfmt runs one after another made this the slowest test.
-        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        // One shape per worker at a time, a worker per core (or
+        // `BROCANTH_TEST_WORKERS`): thousands of rustfmt runs one after
+        // another made this the slowest test.
+        let cores = crate::revisions::workers();
         let per_shape = on_workers(cores, &shapes(), |_, (name, picks)| {
             let mut unformatted = Vec::new();
             for (path, source) in written(picks) {

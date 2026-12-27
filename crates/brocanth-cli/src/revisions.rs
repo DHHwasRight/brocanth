@@ -32,15 +32,27 @@ use crate::commands::create::{self, Answers, Door};
 /// A generated project, as `(path, text)` pairs.
 type Files = Vec<(String, String)>;
 
+/// How many threads a fan-out over the modules or the shapes uses: one per
+/// core, or `BROCANTH_TEST_WORKERS` when it is set. A test that fans out
+/// runs beside other tests, so a shared machine caps it there; without the
+/// cap, four test threads each started a thread per core.
+pub(crate) fn workers() -> usize {
+    std::env::var("BROCANTH_TEST_WORKERS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
+}
+
 /// Each module of the registry that writes something, with its revision
 /// and fingerprint, then the core as `core`. A blocked module writes
 /// nothing and is left out.
 ///
 /// The registry's modules only: the modules a test adds live in one
-/// thread, and this runs on a thread per core.
+/// thread, and this runs on [`workers`] threads.
 pub fn all() -> Vec<(&'static str, u32, String)> {
     let keys = create::all();
-    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let cores = workers();
     let chunk = keys.len().div_ceil(cores).max(1);
     let mut out: Vec<(&'static str, u32, String)> = std::thread::scope(|scope| {
         let workers: Vec<_> = keys
