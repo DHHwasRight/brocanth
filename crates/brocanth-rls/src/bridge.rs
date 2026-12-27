@@ -963,8 +963,13 @@ impl IntoPolicies for RulePolicies {
         for link in self.link_tables() {
             schema = schema.link_grant(link, &self.role);
         }
+        // A writer that several tables share (the `orgs` role writes three)
+        // is one role: added once. A second role of that name that differs
+        // is still added, and the snapshot refuses the pair.
         for (writer, _) in &self.writers {
-            schema = schema.role(writer.clone());
+            if !schema.has_role(writer) {
+                schema = schema.role(writer.clone());
+            }
         }
         match self.build() {
             Ok((table, policies)) => schema.table(table).extend_policies(policies),

@@ -60,6 +60,11 @@ impl Schema {
         self
     }
 
+    /// Whether the schema holds `role`, with the same definition.
+    pub(crate) fn has_role(&self, role: &Role) -> bool {
+        self.roles.contains(role)
+    }
+
     /// Adds a policy. Its table must be added too.
     pub fn policy(mut self, policy: Policy) -> Schema {
         self.policies.push(policy);
