@@ -123,8 +123,9 @@ A value outside its range stops the start with a `help:` line. So does a
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-api-tokens@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done auth-api-tokens@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: `too_many_bad_tokens_from_one_address_wait` tries again from a new address when its requests cross the end of a failure window, so a slow machine does not fail it.
 - **Revision 2**: with `i18n-routing`, `/account/tokens`, `/account/tokens/revoke` and `/api/token` say `pub const LOCALIZED: bool = false;`: one URL for every locale, no redirect.
 <!-- end generated: upgrading -->
 

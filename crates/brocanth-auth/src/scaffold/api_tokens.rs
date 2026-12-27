@@ -65,10 +65,15 @@ impl Module for ApiTokens {
         .category(Category::Enhancer)
         // 2: with `i18n-routing`, the token pages and `/api/token` keep one
         // URL (docs/i18n-urls.md, U25 and U31).
-        .revision(2)
+        // 3: the throttle test judges only a try inside one failure window.
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "with `i18n-routing`, `/account/tokens`, `/account/tokens/revoke` and `/api/token` say `pub const LOCALIZED: bool = false;`: one URL for every locale, no redirect",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "`too_many_bad_tokens_from_one_address_wait` tries again from a new address when its requests cross the end of a failure window, so a slow machine does not fail it",
         ))
         .adapts_to(
             "i18n-routing",
@@ -773,13 +778,25 @@ mod tests {
         assert_eq!(after.status, 401);
     }
 
+    /// The window the failures count in now, as the counter numbers it:
+    /// the Unix time over the window's length. The windows are fixed and
+    /// line up with the clock, so a run of requests can cross the end of
+    /// one, and the count starts again there.
+    fn window_now() -> u64 {
+        let length = u64::try_from(super::Settings::default().window_secs).expect("a window");
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock after 1970")
+            .as_secs()
+            / length
+    }
+
     #[tokio::test]
     async fn too_many_bad_tokens_from_one_address_wait() {
         let mut browser = Browser::new().await;
         let ada = elevated(&mut browser, "ada@example.com").await;
         let good = token(&browser, &ada, &["read"]).await;
-        let peer: std::net::SocketAddr = "192.0.2.7:4000".parse().expect("an address");
-        let from = |token: &str| {
+        let from = |peer: std::net::SocketAddr, token: &str| {
             let mut request = Request::new(Verb::Get, "/api/token")
                 .with_header("authorization", &format!("Bearer {token}"));
             request.peer = Some(peer);
@@ -791,17 +808,29 @@ mod tests {
             "0".repeat(16),
             "0".repeat(64)
         );
-        for _ in 0..super::Settings::default().max_failures {
-            assert_eq!(browser.send(from(&bad)).await.status, 401);
-        }
-        let waiting = browser.send(from(&good)).await;
-        assert_eq!(waiting.status, 429);
-        assert!(waiting.header("retry-after").is_some());
+        // A run that crosses the end of a window is let through: the count
+        // starts again in the next one. Each try comes from its own
+        // address, and only a try inside one window is judged. Two tries
+        // in a row cross an end only when one of them takes a whole window.
+        for host in 1..=3 {
+            let peer = std::net::SocketAddr::from(([192, 0, 2, host], 4000));
+            let started = window_now();
+            for _ in 0..super::Settings::default().max_failures {
+                assert_eq!(browser.send(from(peer, &bad)).await.status, 401);
+            }
+            let waiting = browser.send(from(peer, &good)).await;
+            if window_now() != started {
+                continue;
+            }
+            assert_eq!(waiting.status, 429);
+            assert!(waiting.header("retry-after").is_some());
 
-        // Another address is not held up.
-        let mut other = from(&good);
-        other.peer = Some("198.51.100.1:4000".parse().expect("an address"));
-        assert_eq!(browser.send(other).await.status, 200);
+            // Another address is not held up.
+            let other = std::net::SocketAddr::from(([198, 51, 100, 1], 4000));
+            assert_eq!(browser.send(from(other, &good)).await.status, 200);
+            return;
+        }
+        panic!("each try crossed the end of a failure window: one try took a whole window");
     }
 
     #[test]
