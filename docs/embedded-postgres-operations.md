@@ -1,8 +1,8 @@
 # Embedded Postgres operations: PITR, replicas, major upgrades
 
 **Status:** accepted (2026-12-07): the owner took every recommendation in
-§12, including ADR 18. Phases 0 to 7 are built (§1.4, §3.9, §3.10,
-§3.11, §3.12, §3.13, §4.5, §5.9). It
+§12, including ADR 18. Phases 0 to 8 are built (§1.4, §3.9, §3.10,
+§3.11, §3.12, §3.13, §4.2.1, §4.5, §5.9). It
 answers the three items deferred in
 [`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
 point-in-time recovery, replication and `pg_upgrade` in place.
@@ -108,6 +108,18 @@ stores) and §13 (streaming).
 | E84 | `db-promote` runs beside the standby's serving process and connects to its server as the superuser. It watches the store for `archive_timeout` and 10 s: a new WAL file refuses the promotion (the old primary still archives) unless `--force` is typed. It downloads the rest of the store, waits until the replay reached the newest segment and stays there a second, then calls `pg_promote(true, 60)`. (Phase 7; in place of §4.3's "the primary still answers on its replication address", which v2 has.) | A store-fed standby knows no address of the primary; the store is what both see. `archive_timeout` bounds how long a live primary stays quiet. The catch-up means a promotion loses no write the store holds. |
 | E85 | The fence stops the database too: `pg_ctl stop -D <dir>/data -m fast`, by its path, after the archiver, the scheduler and the readiness flag. (Phase 7; amends E54.) | Phase 7 makes a second primary likely. A stopped server takes no write that the new primary's chain will never hold; the failed `/readyz` alone leaves a client that bypasses the load balancer writing. |
 | E86 | `db-upgrade` stops a server left on `<dir>/data` or `<dir>/data.next` (`pg_ctl stop -m fast`, by those two paths only) before it clears a clone or copy upgrade cut during `pg_upgrade`, and `db-upgrade --resume` does it first. (Phase 6 follow-up.) | `pg_upgrade` starts each cluster through `pg_ctl`, which detaches the server from the command's process group: a SIGKILL of `db-upgrade` leaves it running, and the next run would delete `data.next/` under a live server. A path names that cluster and no other process. |
+| E90 | The primary's side of streaming is `EmbeddedConfig::streaming` (`StreamingPrimary`) in `brocanth_db::embedded::replication`, in production mode only, with a fixed `port`. (Phase 8. Numbered from E90: phase 7 adds E78 and up in parallel.) | The listen address, TLS, the hba lines and the role are server start settings, as `WalArchiving` is (E34). A development server is shared by every process on its directory and has no owner to open a port. A standby names the port in `primary`, and `port = 0` picks a new one at each start. |
+| E91 | `listen` is one IP address, not a name. `0.0.0.0` and `::` are accepted. `allow` is a list of addresses or networks, and it must not be empty. (Phase 8.) | A name can resolve to more than one address. In a container the address is not known before the start, so the `hostssl replication` lines, not `listen_addresses`, are the limit. With no `allow`, no standby can connect, and the start says so. |
+| E92 | The start writes the streaming lines into `pg_hba.conf` between two marker comments, and replaces the block at each start. With streaming on, it refuses any other line that is not `local` or loopback (`include*` too). With streaming off, it removes the block and refuses nothing. (Phase 8; amends §4.2.) | One block that the start owns can change with `allow`, and a removed setting goes back to localhost only. An operator's own network line is refused only when the server listens on the network. Without streaming it listens on localhost, so the line is harmless. |
+| E93 | `brocanth_replicator` gets `LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT` and the password at each production start. With streaming off, it loses `LOGIN`. A server in recovery skips both. (Phase 8.) | A changed secret takes effect at the next start, as `app_password` does. A role that cannot log in needs no password rotation. A standby is read-only, and it gets the role and the password from the primary's WAL. |
+| E94 | The passfile holds one line, `*:*:replication:brocanth_replicator:<password>`, with `:` and `\` escaped. Every client that reaches the primary gets the password from that file, through `passfile=` in the connection string. (Phase 8.) | Only one role and one primary use the file, so a host and port match adds nothing, and the line stays the same when the primary changes address. `psql` with `replication=true` needs `dbname=replication` to match it (found in the test). |
+| E95 | The standby creates its slot: `pg_basebackup --create-slot` at a clone, else `ensure_slot` over the replication protocol (`READ_REPLICATION_SLOT`, then `CREATE_REPLICATION_SLOT … RESERVE_WAL`). An invalidated slot (no restart LSN) is dropped and created again by the standby, never by the primary. (Phase 8; amends §4.2.) | A standby cloned from the store has no slot. Only a live standby asks for its slot again, so a dead standby's slot stays invalidated and holds nothing. If the primary created the slot again, the slot would hold up to the cap again and again. A slot made again holds WAL from that moment, so the standby replays the gap from the store and then streams. |
+| E96 | `brocanth_db_replica_lag_bytes{slot}` is the replay lag while the standby streams, else the WAL the slot holds. An invalidated slot has no value. (Phase 8.) | The replay lag is what a failover loses. A disconnected standby is behind by at least what its slot holds. An invalidated slot measures nothing: the standby reads from the store, and `wal_status` shows `lost` in the tab. |
+| E97 | The streaming test listens on the host's outbound address (the laptop's network, a container's eth0), not on a loopback address, and makes its CA and certificate with `rcgen` (a dev-dependency). It skips on a host with loopback only. (Phase 8; adds to §8.6.) | A loopback client matches `initdb`'s `host replication all 127.0.0.1/32` line. Only another address shows that the `hostssl` line lets a standby in and that plain text is refused. 127.0.0.2 does not do it: Linux sends to it from 127.0.0.1 (found in `mise run linux`), and macOS does not have it. No key or certificate is checked in. |
+| E98 | A streaming standby's first start clones the primary over TLS (`pg_basebackup --create-slot --wal-method=stream`), and falls back to the store's clone (E80) on any failure, with the error in the log. `clone_from_primary_standby` is its own call beside `clone_standby`. (Phase 8; amends §4.2.) | A clone from the primary is current to the second and makes the slot in the same step. The store is the second source of §4.2: a primary that is down at the standby's first start costs lag, not a failed start. `Cloned` names a base backup of the store, which a clone from the primary has none of. |
+| E99 | The store's prefetch (E81) keeps running on a streaming standby, and a `SlotKeeper` thread beside it calls `ensure_slot` every 30 s while `standby.signal` exists. A failure is logged once until the next success. (Phase 8.) | `restore_command` stays set (§4.2): Postgres reads the store whenever the stream stops, and needs the files there. 30 s bounds the time a store clone or a lost slot streams from the store only; one replication command each time costs nothing beside it. |
+| E100 | `db-promote` on a streaming standby refuses while a TCP connection to `primary` opens within 3 s, before its watch of the store; `--force` skips both. (Phase 8; adds to E84.) | §4.3: a primary that answers on its replication address is alive. The check needs no credential, and a connection that a firewall drops answers nothing, as a dead primary does. |
+| E101 | `StreamingPrimary` and `StreamingStandby` reach `db_embedded` through the services at registration (`stream` in `register!`), as `WalArchiving` does (E53); `db-embedded-prod` moves to revision 5 and `db-embedded-replica` to revision 2. (Phase 8.) | `db_embedded` starts the server in its own `configure`: the replica plugin's `configure` is too late for `listen_addresses` and `primary_conninfo`. One mechanism for every setting another module adds to the server. |
 
 ## 1. What exists today
 
@@ -785,6 +797,96 @@ my-app serve                             my-app serve --db_embedded_replica.role
   store (`restore_command` stays set), and it catches up from there.
 - **Lag** under one second on a LAN, asynchronous.
 
+### 4.2.1 Built: phase 8, streaming (2026-12-28)
+
+What works now: `source = "stream"` on a standby of `db-embedded-replica`
+(revision 2), `listen` on its primary, in the library
+(`brocanth_db::embedded::replication`, feature `embedded`) and the
+module:
+
+- **The primary** (`EmbeddedConfig::streaming`, `StreamingPrimary`, E90):
+  the start adds `listen` to `listen_addresses` on the fixed `port`, sets
+  `ssl = on` with the operator's certificate and key, and sets
+  `max_slot_wal_keep_size` (2GB) and `idle_replication_slot_timeout` (1d)
+  (E21). It writes the `hostssl replication brocanth_replicator <allow>
+  scram-sha-256` lines between two markers in `pg_hba.conf` and refuses
+  any other line that is not local (E92). It gives `brocanth_replicator`
+  `LOGIN REPLICATION` and nothing else, with the password of the secret,
+  at each start, and takes `LOGIN` away when streaming is off (E93).
+  `server_settings` may not set what streaming sets. The start refuses a
+  development server, `port = 0`, a name for `listen`, an empty or wrong
+  `allow`, a missing TLS file, a key that others can read, and a bad cap,
+  each with a `help:` line.
+- **The standby** (`StreamingStandby`): `conninfo` is `primary_conninfo`,
+  with `sslmode=verify-full`, the CA, and the password in
+  `<dir>/replication.pgpass` (`write_passfile`, `remove_passfile`, E94).
+  `clone_from_primary` takes a base backup over TLS with
+  `pg_basebackup --create-slot`, and names a slot that another standby
+  holds. `ensure_slot` creates a missing slot, and drops and creates
+  again a slot that the primary invalidated (E95).
+- **The slots** (`replication_slots`): each `brocanth_*` slot, its
+  `wal_status`, why it was invalidated, the WAL it holds, and the
+  standby's address and replay lag. `ReplicaSlot::lag_bytes` is the
+  value of the series (E96).
+- **`check --deploy`**: `deploy/replica-plain`, on the primary (`listen`
+  without the two TLS files) and on a streaming standby (no
+  `tls_ca_file`).
+- **The tab and the series** (`brocanth-db-backup`): `BackupsMonitor`
+  reads the slots through a `ReplicaSource`, the server's own
+  `SuperuserClient` in a serving process. The `replicas` call
+  (`ReplicasView`, `read`) shows each slot, its standby, its state
+  (streaming, disconnected, invalidated and why), its WAL status, the WAL
+  it holds and the replay lag; it crosses the backoffice wire. A failed
+  read is an answer with its `help:` line. `brocanth_db_replica_lag_bytes`
+  has one value per slot that measures a lag, read at each scrape (E96);
+  a slot that is gone leaves the series.
+- **The standby's start** (`EmbeddedConfig::streaming_standby`): on a
+  standby (E78), `primary_conninfo` and `primary_slot_name` beside the
+  store's `restore_command`, and the passfile, which the stop removes.
+  `db-embedded-prod` (revision 5) reads both sides from the services
+  (E101).
+- **The module** (`db-embedded-replica`, revision 2): the keys of §8.1
+  and `name`, with `replication_password` a secret (`_file`, `_env`); the
+  `stream` line in `register!`; the clone from the primary with the store
+  as fallback (`clone_from_primary_standby`, E98); the `SlotKeeper` beside
+  the prefetch (E99); `db-promote` refuses while the primary answers
+  (E100); the AGENTS section and
+  [`docs/modules/db-embedded-replica.md`](modules/db-embedded-replica.md)
+  give both sides' settings. `deploy/replica-settings` (phase 7) accepts
+  `stream`.
+
+Tests. Each pull request: the hba block written, replaced and removed; a
+network line refused with streaming only; each refusal of a setting; the
+role's statements; the passfile's escapes and mode; the connection
+string; the slot states and the slot rows (unit tests in `brocanth-db`);
+the `deploy/replica-plain` rule (`brocanth-config`); in `tests/panel.rs`,
+the `replicas` call and answer through JSON, the two slots of a synthetic
+source on the page in this process and over `Loopback`, and the series
+with a value for the streaming slot and none for the invalidated one. The
+`embedded-postgres` group (`production_streams_to_a_standby_over_tls`,
+E97): a CA and a certificate made in the test; a primary that streams on
+a second address; a clone over TLS with its slot, and a second clone with
+the same name refused; plain text, a wrong CA and the superuser refused
+on the streaming address; a raw standby that receives the rows, over TLS,
+and whose lag reaches zero; a slot that passes a 48 MB cap while the
+standby is stopped, reads `lost` and `wal_removed`, and that
+`ensure_slot` makes again; then a missing slot created; with streaming
+off, the lines go and the role cannot log in. The nightly test of §8.6
+(`brocanth-db-backup`,
+`a_streaming_standby_falls_back_to_the_store_when_the_cap_takes_its_slot`):
+a primary that archives to the store and streams; a standby cloned from
+it over TLS with its slot and no passfile left; the standby streams the
+rows (`pg_stat_wal_receiver` reads `streaming`) with its passfile at mode
+0600 while it runs; the primary's monitor reads the active slot;
+`db-promote` refuses while the primary answers; the standby stopped, the
+primary writes past the 48 MB cap and the slot reads `lost`; at the next
+start the standby replays the gap from the store, its keeper makes the
+slot again, and it streams again. The module's goldens and generated
+tests (`stream` makes both sides, `source = "stream"` is a source).
+
+Measured on a laptop (2026-12-28): the library test runs in 17 s (9 s in
+the Linux container); the nightly test with the fallback in 22 s.
+
 ### 4.3 Failover
 
 ```text
@@ -1172,6 +1274,7 @@ spool_warn = "2GB"
 [db_embedded_replica]
 role = "primary"               # or "standby"
 source = "store"               # or "stream" (v2)
+name = ""                      # standby, v2: the slot is brocanth_<name>
 listen = ""                    # primary, v2: one address for replication
 allow = []                     # primary, v2: CIDRs for the hba line
 primary = ""                   # standby, v2: host:port
@@ -1221,14 +1324,14 @@ flags only, as `superuser_password` has (production §8).
 | `deploy/backup-no-store` | error | `store` names no named store, or one on `storage-db` (E57) |
 | `deploy/backup-recipients` | error | `encryption = "age"` with no recipient: the start refuses it (E57) |
 | `deploy/backup-retention` | warning | `retain_days` is shorter than `base_backup_every` (E57) |
-| `deploy/replica-plain` | error | `listen` set without `tls_cert_file` and `tls_key_file` (phase 8) |
+| `deploy/replica-plain` | error | `listen` set without `tls_cert_file` and `tls_key_file`, or `source = "stream"` without `tls_ca_file` (phase 8) |
 | `deploy/replica-settings` | error | `role` is not `primary` or `standby`, or `source` is not `store` (built in phase 7) |
 
 ### 8.4 Backoffice: the `backups` tab
 
 A panel in `brocanth-db-backup` (feature `admin`, E58), with a data
 contract `BackupsData` (backoffice §7.6, P1 to P7). Built in phase 5
-(§3.13); `replicas` comes with phase 8:
+(§3.13); `replicas` in phase 8 (§4.2.1):
 
 | Call | Level | Shows or does |
 |---|---|---|
@@ -1248,7 +1351,8 @@ With `metrics`: `brocanth_db_archive_lag_seconds`,
 `brocanth_db_base_backup_duration_seconds`,
 `brocanth_db_replica_lag_bytes` (per slot), `brocanth_db_fenced` (0 or
 1), and `brocanth_db_archive_missing_segments` (E59). Built in phase 5
-(§3.13) but the replica series (phase 8). The AGENTS section gives two alerts: the archive lag past 15 min, and
+(§3.13), the replica series in phase 8 (§4.2.1, E96). The AGENTS
+section gives two alerts: the archive lag past 15 min, and
 the newest base backup older than twice `base_backup_every`.
 
 ### 8.6 Tests
@@ -1330,7 +1434,7 @@ today. The AGENTS section says so.
 | 5 (**built** 2026-12-27, §3.13) | Backoffice `backups` tab and metrics | panel tests over `Loopback`; the tab in the standalone run (`mise run standalone`) | 8-10 |
 | 6 (**built** 2026-12-27, §5.9) | Major upgrade: `PREVIOUS_*` pins, `verify` over a table, `db-upgrade` (check, backup, modes, swap, rollback, forget), `upgrade = "on-start"`, extensions, stats pass; minor cleanup (E30) | nightly: the upgrade test from the previous major with the pinned download; a wrong hash fails the step | 18-24 |
 | 7 (**built** 2026-12-27, §4.5) | Archive-fed standby: clone from the store, prefetch, `standby.signal`, `/readyz` reason, `db-promote`, the fence end to end; `db-embedded-replica` module (store source) | nightly: standby catch-up, promote, old primary fenced | 12-16 |
-| 8 | Streaming: the extra listen address, the hba lines, TLS, the role and its secret, the slot and its caps, the passfile, the store fallback; `replicas` in the tab | nightly: TLS standby, slot invalidation and fallback; `deploy/replica-plain` | 16-22 |
+| 8 (**built** 2026-12-28, §4.2.1) | Streaming: the extra listen address, the hba lines, TLS, the role and its secret, the slot and its caps, the passfile, the store fallback; `replicas` in the tab | nightly: TLS standby, slot invalidation and fallback; `deploy/replica-plain` | 16-22 |
 | 9 | Later, not in this total: incremental base backups (`pg_combinebackup`), `pg_rewind` rejoin, a standby that takes the base backups, read routing (its own design) | | — |
 | 10 | Docs: ADR 18 in `PLAN.md` (amends §12), production §6 marked answered, `docs/modules/db-embedded-prod.md`, this doc to "accepted" with "Built" notes | `docs_check` | 3-4 |
 | | Total (phases 0 to 8 and 10) | | 116-153 |

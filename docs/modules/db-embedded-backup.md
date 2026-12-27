@@ -128,7 +128,9 @@ With [`admin`](admin.md), the admin has a `backups` tab (RBAC resource
 `backups`). `backups.read` shows the recovery window and its gaps, the
 newest base backup and its age, the archiver (last segment, lag, spool,
 last error), the fence, a page of base backups with the fingerprints of
-their recipients, and the restore commands. `backups.edit` adds "Back up
+their recipients, the streaming standbys (each replication slot, its
+standby, its state, the WAL it holds and the replay lag), and the restore
+commands. `backups.edit` adds "Back up
 now": one base backup at once, refused while one runs. The tab never
 restores, deletes or shows a key. It crosses the backoffice wire, so the
 standalone backoffice shows it too. In `development` and `test` it says
@@ -146,6 +148,7 @@ carries:
 | `brocanth_db_base_backup_age_seconds` | gauge | since the newest base backup stopped; with none, since the start |
 | `brocanth_db_base_backup_duration_seconds` | gauge | how long the last base backup ran |
 | `brocanth_db_fenced` | gauge | 1 once another server took the chain over |
+| `brocanth_db_replica_lag_bytes{slot}` | gauge | per replication slot: the standby's replay lag while it streams, else the WAL its slot holds; none once Postgres invalidated the slot |
 
 Alert on the lag past 900 seconds, and on the age past twice
 `base_backup_every`.
