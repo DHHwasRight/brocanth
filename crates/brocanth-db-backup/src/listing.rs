@@ -340,7 +340,7 @@ fn window(listing: &ChainListing) -> String {
 }
 
 /// A size for a person: `5.3 MB`.
-fn bytes(n: u64) -> String {
+pub(crate) fn bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "kB", "MB", "GB", "TB"];
     let mut value = n as f64;
     let mut unit = 0;

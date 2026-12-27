@@ -31,6 +31,17 @@
 //! 7. [`db_backups`] lists every chain under a prefix with its window, with
 //!    no identity: the `db-backups` command prints it.
 //!
+//! Phase 3, restore:
+//!
+//! 8. [`recover`] restores the cluster to a time, an LSN or the end of the
+//!    archive with the application stopped: the base backup unpacked into
+//!    `data.restore/`, every WAL file it needs downloaded first (E15), a
+//!    replay by Postgres, the current superuser password set in
+//!    single-user mode (E16), and a swap for `data/` that a crash cannot
+//!    leave half done (E14).
+//! 9. [`verify_backup`] proves a chain by a restore into a temporary
+//!    directory, `pg_verifybackup`, and checks on the started server (E17).
+//!
 //! Map:
 //!
 //! - [`BackupSettings`]: the `[db_embedded_backup]` values, parsed and
@@ -45,6 +56,11 @@
 //!   rule.
 //! - [`ChainListing`], [`Retention`]: what a chain holds, and what it
 //!   drops.
+//! - [`RecoveryTarget`], [`plan_restore`]: where a recovery stops, and the
+//!   base backup and WAL it needs.
+//! - [`recover`], [`recover_resume`]: `db-recover`; [`swap_in`] and
+//!   [`resume_swap`], its swap and the swap's recovery after a crash.
+//! - [`verify_backup`]: `db-backup-verify`, a restore that proves a chain.
 //!
 //! Unix only (E32): the spool needs `basic_archive`, and the start refuses
 //! WAL archiving elsewhere.
@@ -55,9 +71,13 @@ mod chain;
 mod codec;
 mod error;
 mod listing;
+mod recover;
 mod retention;
 mod scheduler;
+mod server;
 mod settings;
+mod swap;
+mod target;
 
 pub use archiver::{
     Archiver, ArchiverConfig, ArchiverState, ArchiverStatus, Log, OnFence, Pass, Uploader,
@@ -72,9 +92,15 @@ pub use chain::{
 pub use codec::{decode, sha256_hex, Encryption};
 pub use error::BackupError;
 pub use listing::{db_backups, read_chains, render, ChainListing, StoredWal};
+pub use recover::{
+    parse_identities, recover, recover_resume, verify_backup, DatabaseCheck, RecoverConfig,
+    Recovered, Verified, VerifyConfig, RECOVER_LOG, RESTORE_WAL,
+};
 pub use retention::{Retention, RetentionPlan};
 pub use scheduler::{due, BaseBackupStatus, BaseBackups};
 pub use settings::{parse_count, parse_duration, parse_size, BackupSettings, SettingsText};
+pub use swap::{next_step, resume_swap, swap_in, SwapMarker, SwapState, SwapStep};
+pub use target::{choose_chain, plan_restore, RecoveryTarget, RestorePlan};
 
 /// The object metadata key that holds the SHA-256 of the WAL file before
 /// compression and encryption. A retry compares it: encryption is not

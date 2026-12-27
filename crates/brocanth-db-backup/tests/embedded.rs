@@ -433,3 +433,247 @@ fn two_base_backups_make_a_chain_and_retention_drops_the_first() {
     runtime.block_on(db.close());
     server.stop().expect("the server stops");
 }
+
+/// A superuser pool on the `postgres` database with `password`.
+async fn superuser_with(server: &EmbeddedPostgres, password: &str) -> Db {
+    let url = format!(
+        "postgres://postgres:{password}@localhost:{}/postgres",
+        server.port()
+    );
+    Db::connect(&DbConfig::new(url))
+        .await
+        .expect("the pool connects")
+}
+
+/// The labels in `marks`, sorted.
+async fn marks(db: &Db) -> Vec<String> {
+    let rows: Vec<(String,)> =
+        brocanth_db::sqlx::query_as("SELECT label FROM marks ORDER BY label")
+            .fetch_all(db.pool())
+            .await
+            .expect("marks");
+    rows.into_iter().map(|(label,)| label).collect()
+}
+
+async fn mark(db: &Db, label: &str) {
+    brocanth_db::sqlx::query("INSERT INTO marks VALUES ($1)")
+        .bind(label)
+        .execute(db.pool())
+        .await
+        .expect("a mark");
+}
+
+/// `data/` is there, and nothing a recovery makes is left beside it.
+fn untouched(pg: &Path) {
+    assert!(pg.join("data/PG_VERSION").is_file(), "data/ stays");
+    for scratch in [
+        brocanth_db::embedded::DATA_RESTORE,
+        brocanth_db_backup::RESTORE_WAL,
+        brocanth_db::embedded::RECOVER_SWAP,
+    ] {
+        assert!(!pg.join(scratch).exists(), "{scratch} is left");
+    }
+}
+
+/// The nightly test of phase 3 (§10): rows written before and after a
+/// noted time, `db-recover --to` that time, and the rows match; a target
+/// past the end of the archive and a wrong identity fail and leave
+/// `data/`; `--latest` onto a new volume, and a swap a crash cut short;
+/// `db-backup-verify` on the chain.
+#[test]
+fn a_recovery_to_a_time_keeps_the_rows_before_it_and_refuses_what_it_cannot_reach() {
+    if !can_run("a_recovery_to_a_time_keeps_the_rows_before_it_and_refuses_what_it_cannot_reach") {
+        return;
+    }
+    use brocanth_db_backup::{
+        recover, recover_resume, verify_backup, RecoverConfig, RecoveryTarget, VerifyConfig,
+    };
+    use std::time::SystemTime;
+
+    let dir = fresh("recover");
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let store: Arc<dyn Bucket> = Arc::new(FsBucket::open(dir.join("store")).expect("a store"));
+    let key = age::x25519::Identity::generate();
+    let mut config_pg = production(&dir);
+    config_pg.superuser_password = Some("first-password".to_string());
+    let server = EmbeddedPostgres::start(&config_pg).expect("the server starts");
+    let identity = server.cluster().expect("the identity");
+    let chain = Chain::new("app", &identity).expect("a chain");
+    let db = runtime.block_on(superuser_with(&server, "first-password"));
+    let archiver = Archiver::start(
+        store.clone(),
+        config(server.wal_spool(), chain.clone(), identity.timeline, &key),
+    )
+    .unwrap();
+    runtime.block_on(async {
+        brocanth_db::sqlx::query("CREATE TABLE marks (label text)")
+            .execute(db.pool())
+            .await
+            .expect("create");
+        write_and_switch(&db, 100).await;
+        brocanth_db::sqlx::query("CHECKPOINT")
+            .execute(db.pool())
+            .await
+            .expect("a checkpoint");
+    });
+    let client = server.superuser_client(&config_pg).expect("a client");
+    let mut base = BaseBackupConfig::new(
+        chain.clone(),
+        identity.timeline,
+        Encryption::Age(vec![key.to_public()]),
+        BaseSource::pg_basebackup(client),
+    );
+    base.poll = Duration::from_millis(50);
+    base.wal_wait = Duration::from_secs(120);
+    let first = BaseBackup::new(store.clone(), base)
+        .run()
+        .expect("a base backup");
+
+    // A row, the noted time, a row: each a second apart, so the target
+    // falls between the two commits.
+    runtime.block_on(mark(&db, "before"));
+    std::thread::sleep(Duration::from_millis(1100));
+    let noted = SystemTime::now();
+    std::thread::sleep(Duration::from_millis(1100));
+    runtime.block_on(mark(&db, "after"));
+    let last = runtime.block_on(write_and_switch(&db, 1));
+    let object = ObjectPath::parse(&format!("{}{last}.zst.age", chain.wal_prefix())).unwrap();
+    wait_long("the last segment in the store", || {
+        runtime.block_on(store.head(&object)).is_ok()
+    });
+
+    let pg = dir.join("pg");
+    let to = |embedded: &EmbeddedConfig, target, identities: Vec<age::x25519::Identity>| {
+        let mut config = RecoverConfig::new(embedded.clone(), "app", target, identities);
+        config.log = Arc::new(|_: &str| {});
+        config
+    };
+    // The application runs: refused before anything is read.
+    let error = recover(
+        store.clone(),
+        &to(&config_pg, RecoveryTarget::Time(noted), vec![key.clone()]),
+    )
+    .expect_err("the application runs")
+    .to_string();
+    assert!(error.contains("a process runs the server"), "{error}");
+    archiver.stop();
+    runtime.block_on(db.close());
+    server.stop().expect("the server stops");
+    untouched(&pg);
+
+    // A wrong identity fails at the backup's header.
+    let stranger = age::x25519::Identity::generate();
+    let error = recover(
+        store.clone(),
+        &to(&config_pg, RecoveryTarget::Time(noted), vec![stranger]),
+    )
+    .expect_err("a wrong identity")
+    .to_string();
+    assert!(
+        error.contains("no identity given opens the base backup"),
+        "{error}"
+    );
+    assert!(error.contains("help: "), "{error}");
+    untouched(&pg);
+
+    // Past the end: no commit in the archive after this time. Postgres
+    // refuses to promote short of it.
+    std::thread::sleep(Duration::from_millis(1100));
+    let error = recover(
+        store.clone(),
+        &to(
+            &config_pg,
+            RecoveryTarget::Time(SystemTime::now()),
+            vec![key.clone()],
+        ),
+    )
+    .expect_err("past the end")
+    .to_string();
+    assert!(
+        error.contains("the archive ends before the target"),
+        "{error}"
+    );
+    assert!(error.contains("recovery ended before"), "{error}");
+    untouched(&pg);
+
+    // --latest onto a new volume: both rows, the binaries installed from
+    // the archive, a password generated.
+    let mut fresh_pg = config_pg.clone();
+    fresh_pg.dir = dir.join("pg-new");
+    fresh_pg.superuser_password = None;
+    let latest = recover(
+        store.clone(),
+        &to(&fresh_pg, RecoveryTarget::Latest, vec![key.clone()]),
+    )
+    .expect("a recovery to the end");
+    assert_eq!(latest.base, first);
+    assert!(latest.before.is_none());
+    assert!(
+        latest.render().contains("there was no old cluster"),
+        "{}",
+        latest.render()
+    );
+    // A swap marker a crash left refuses the start, and --resume ends it.
+    std::fs::write(
+        dir.join("pg-new").join(brocanth_db::embedded::RECOVER_SWAP),
+        r#"{"before":null,"started":"t"}"#,
+    )
+    .unwrap();
+    let error = EmbeddedPostgres::start(&fresh_pg)
+        .expect_err("a swap is pending")
+        .to_string();
+    assert!(error.contains("db-recover --resume"), "{error}");
+    let resumed = recover_resume(&fresh_pg).expect("resumed");
+    assert!(resumed.contains("finished the swap"), "{resumed}");
+    let server = EmbeddedPostgres::start(&fresh_pg).expect("the new volume starts");
+    let password = std::fs::read_to_string(dir.join("pg-new/password")).unwrap();
+    let db = runtime.block_on(superuser_with(&server, password.trim()));
+    assert_eq!(runtime.block_on(marks(&db)), ["after", "before"]);
+    runtime.block_on(db.close());
+    server.stop().expect("the server stops");
+
+    // The recovery in place, with a new superuser password (E16).
+    let mut second = config_pg.clone();
+    second.superuser_password = Some("second-password".to_string());
+    let recovered = recover(
+        store.clone(),
+        &to(&second, RecoveryTarget::Time(noted), vec![key.clone()]),
+    )
+    .expect("a recovery to the noted time");
+    let report = recovered.render();
+    assert_eq!(recovered.base, first);
+    assert_eq!(recovered.timeline, 2, "{report}");
+    let before = recovered.before.clone().expect("the old cluster");
+    assert!(before.join("PG_VERSION").is_file(), "{report}");
+    assert!(report.contains(&before.display().to_string()), "{report}");
+    untouched(&pg);
+    // The new timeline's history waits in the spool for the archiver.
+    assert!(pg.join(WAL_SPOOL).join("00000002.history").is_file());
+    let server = EmbeddedPostgres::start(&second).expect("it starts with the new password");
+    assert_eq!(server.cluster().unwrap().timeline, 2);
+    let db = runtime.block_on(superuser_with(&server, "second-password"));
+    assert_eq!(runtime.block_on(marks(&db)), ["before"]);
+    runtime.block_on(db.close());
+    server.stop().expect("the server stops");
+
+    // db-backup-verify restores the chain beside, checks it, and cleans up.
+    let mut verify = VerifyConfig::new(second.clone(), "app", vec![key.clone()]);
+    verify.work_dir = dir.join("verify");
+    verify.log = Arc::new(|_: &str| {});
+    let verified = verify_backup(store.clone(), &verify).expect("the chain verifies");
+    let text = verified.render();
+    assert_eq!(verified.base, first);
+    assert!(
+        verified
+            .databases
+            .iter()
+            .any(|d| d.name == "app" && d.relations > 0),
+        "{text}"
+    );
+    assert!(text.contains("pg_verifybackup"), "{text}");
+    assert_eq!(
+        std::fs::read_dir(dir.join("verify")).unwrap().count(),
+        0,
+        "the temporary restore is deleted"
+    );
+}

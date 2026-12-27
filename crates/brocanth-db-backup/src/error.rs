@@ -37,6 +37,28 @@ pub enum BackupError {
          it is due; retention deletes the directory without backup.json"
     )]
     Stopped,
+    /// A server on a restored directory failed, or a check on it did: the
+    /// recovery or the verification stops, and `data/` is as it was.
+    #[error("db_embedded_backup: {message}{}\nhelp: {help}", indented(.log))]
+    Recovery {
+        /// What failed.
+        message: String,
+        /// The last lines the server or the client wrote.
+        log: String,
+        /// What to do next.
+        help: String,
+    },
+    /// The embedded server refused: its binaries, its locks, its password.
+    #[error(transparent)]
+    Embedded(#[from] brocanth_db::embedded::EmbeddedError),
+}
+
+/// `log` under the message, each line indented; nothing when it is empty.
+fn indented(log: &str) -> String {
+    log.lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| format!("\n  {line}"))
+        .collect()
 }
 
 impl BackupError {

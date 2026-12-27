@@ -39,6 +39,9 @@ futures-core = "0.3"
 # tree already.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# A restore unpacks the base backup's tar into `data.restore/` (§3.5). It
+# writes nothing outside the directory it is given. In the lock already.
+tar = "0.4"
 # The times of `backup.json` (RFC 3339) and a base backup's id. In the
 # tree already; `std` alone, no clock or time zone database.
 chrono = { version = "0.4", default-features = false, features = ["std"] }

@@ -62,6 +62,15 @@ impl Chain {
         id.parse().ok()
     }
 
+    /// The Postgres major the root's last segment names: 18 for
+    /// `pg18-7441892203011542817`.
+    pub fn major(&self) -> Option<u32> {
+        let name = self.root.rsplit('/').next()?;
+        let (major, id) = name.strip_prefix("pg")?.split_once('-')?;
+        id.parse::<u64>().ok()?;
+        major.parse().ok()
+    }
+
     /// `<root>/wal/`, for a listing.
     pub fn wal_prefix(&self) -> String {
         format!("{}/wal/", self.root)
