@@ -1,8 +1,8 @@
 # Embedded Postgres operations: PITR, replicas, major upgrades
 
 **Status:** accepted (2026-12-07): the owner took every recommendation in
-§12, including ADR 18. Phases 0 to 4 and 6 are built (§1.4, §3.9, §3.10,
-§3.11, §3.12, §5.9). It
+§12, including ADR 18. Phases 0 to 6 are built (§1.4, §3.9, §3.10,
+§3.11, §3.12, §3.13, §5.9). It
 answers the three items deferred in
 [`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
 point-in-time recovery, replication and `pg_upgrade` in place.
@@ -83,6 +83,14 @@ stores) and §13 (streaming).
 | E55 | The commands open the store's bucket from the storage settings (`stores::bucket`) and the server's config from the layers. They never build the application. (Phase 4.) | Building the application runs `db_embedded`'s `configure`, which starts the server: `db-recover` refuses a running server, and in production a second owner is refused. |
 | E56 | The named binding is not a generation-time requirement. Without a named store, the generated plugin and commands stop with a `help:` line that names `brocanth add storage-s3@backups`, and `deploy/backup-no-store` reports it. (Phase 4.) | A named binding never meets a `requires` (object storage D20), and `store` is a run-time setting: the name the binding needs is known only to the config. The project still builds, so `add` can come in either order. |
 | E57 | `check --deploy` has three rules beyond §8.3: `deploy/backup-no-store` (error: `store` names no named store, or one on `storage-db`), `deploy/backup-recipients` (error: `age` with no recipient) and `deploy/backup-retention` (warning: `retain_days` shorter than `base_backup_every`). (Phase 4.) | The first two are starts that fail: the check finds them before the deploy. The third is a window shorter than the setting says: retention then keeps `retain_min` backups by count alone. |
+| E58 | The `backups` tab lives in `brocanth-db-backup` (feature `admin`), not in `brocanth-db`. (Phase 5; amends §8.4.) | The tab reads the archiver, the scheduler and the chain, which are in `brocanth-db-backup`. That crate depends on `brocanth-db`, and Cargo refuses the cycle back (E34). |
+| E59 | The chain gaps are a gauge, `brocanth_db_archive_missing_segments`: the segments missing from the recovery window, counted from the scheduler's listing each minute. A scrape never lists the store. (Phase 5; adds to §8.5.) | A listing of a week of WAL at every scrape (each 15 to 60 s) costs store requests, and money on a cloud. The scheduler lists the chain each minute already, and a gap appears no faster than the archive. |
+| E60 | With no base backup on the server's timeline, `brocanth_db_base_backup_age_seconds` counts from the start of the backups in this process. (Phase 5.) | `prometheus-client` writes an infinity as `inf`, which OpenMetrics does not accept. The time since the start is a lower bound of the real age: the alert at twice `base_backup_every` still trips, and a new install does not alert in its first minute. |
+| E61 | `backup_now` asks the scheduler: a flag and a wake-up, and the scheduler takes one base backup at its next turn, with retention after. It is refused while one runs or one waits. A refusal is an answer (`BackupNow::Refused`), shown on the page the POST answers, never through the query string. (Phase 5.) | One at a time is the scheduler's rule, so the scheduler keeps it. A refusal in a link would let any link put words in front of an operator (the cache tab's rule). |
+| E62 | The metrics live in `brocanth-db-backup` (feature `metrics`): `metrics::register` adds the series to the `brocanth-observe` registry and reads them from memory at each scrape. `brocanth-observe` gains no backup code. (Phase 5.) | The jobs series live in `brocanth-observe` behind a feature, but this crate links `age`, zstd and the Postgres tools: a project with metrics and no backups must not compile them. |
+| E63 | The plugin puts a `BackupsHandle` on every request context from its construction: `Off` with the reason in `development` and `test`, `Running` once the tasks start, `Stopped` at the shutdown. The tab and the metrics read it. (Phase 5.) | The admin fills its late cell from the first request. A handle that exists before the start lets the tab say why there is nothing to show, where a missing one would be an error page. |
+| E64 | The plugin registers the series in `after_config`, and only where the backups run. (Phase 5.) | The observability plugin publishes its `Observer` in `register`, and the framework runs `configure` before `register`: a lookup in `configure` finds none, and the series never show (found in the standalone run). In `development` the gauges would read zero, which looks like health. |
+| E65 | `mise run standalone` checks the tab on a second project (`db-embedded-prod`, `db-embedded-backup` on a disk store, `observability-metrics`), run in `staging` beside the first. Its server starts from the archive in the per-user cache that `mise run embedded` downloads, checked against the pin at the start; the step downloads nothing, and `BROCANTH_STANDALONE_BACKUPS=0` skips it. (Phase 5.) | The first project runs on a Postgres container, and the backups need the embedded server. `staging` is outside `development` and `test` (E51) with the production rules, and needs no SMTP server beyond a setting. A second download path would need its own pin. |
 | E70 | The upgrade library is `brocanth_db::embedded::upgrade` (feature `embedded`), not a part of `brocanth-db-backup`. (Phase 6; amends §8.2. Numbered from E70: phase 5 may add E58 and up in parallel.) | `db-upgrade` is a command of `db-embedded-prod` (E31), and a project without the backup module links no `brocanth-db-backup`. |
 | E71 | Step 2 reads the old cluster with `pg_controldata` only: its checksum state, and a clean shutdown (a cluster that crashed is started and stopped once). `initdb` of the new cluster takes `-E UTF8` and the old checksum state; encoding and locale are not matched. (Phase 6; amends §5.2 steps 2 and 3.) | Checked on the real archives: `pg_upgrade` 16 and later gives the new `template0` the old one's encoding and locale (a new cluster made with `SQL_ASCII` and `C` came out `UTF8`, `en_US.UTF-8`). A checksum mismatch fails the check, and Postgres 17's `initdb` has checksums off where 18's has them on. No server start is needed to read either. |
 | E72 | Step 5 is always a `pg_dump --format=custom` of the database with the old binaries, to `<dir>/pre-upgrade-<old>.dump`, with or without the backup module. (Phase 6; amends §5.2 step 5.) | `db-upgrade` belongs to `db-embedded-prod` and opens no store (E55); a base backup of the old cluster needs the archiver on the old major's chain, with the old binaries. The dump is the way back after a link or swap upgrade, and both majors' `pg_restore` read it. With the module, the old chain stays in the store until retention drops it. |
@@ -646,6 +654,72 @@ generated -- brocanth-db-backup` builds both shapes and runs their own
 tests: the plugin's environment rule and settings refusals, and
 `db-backups` on a disk store.
 
+### 3.13 Built: phase 5, the tab and the metrics (2026-12-27)
+
+What works now: with `admin`, a `backups` tab in the admin and in the
+standalone backoffice; with `observability-metrics`, the backup series on
+`/metrics`. `db-embedded-backup` moves to revision 2.
+
+- **The monitor** (`brocanth-db-backup`): `Backups::monitor` gives a
+  `BackupsMonitor` that outlives the tasks: the archiver's and the
+  scheduler's status, the fence, the settings a person reads
+  (`BackupFacts`: the schedule, the retention, the recipients'
+  fingerprints), a listing of the chain, and `request_base_backup`.
+  `BackupsHandle` is the cell the plugin puts on each request context
+  (E63).
+- **The scheduler**: `BaseBackups::request` (E61), and two more status
+  fields, `requested` and `missing_segments` (E59).
+  `ChainListing::window` gives the recovery window as data
+  (`RecoveryWindow`: from, end, first gap, missing count); `db-backups`
+  prints it as before.
+- **The tab** (`brocanth_db_backup::admin`, feature `admin`, E58):
+  `BackupsData` with `overview`, `chain` (a keyset page, newest first, at
+  most 50) and `backup_now`; `BackupsServe` and `RemoteBackups` carry it
+  over the wire, and the data side checks `backups.read` and
+  `backups.edit` itself (P3). The screen shows the window and its gap,
+  the newest base backup and its age, the scheduler, the archiver (last
+  segment, lag against `max_archive_lag`, spool, failures, last error),
+  the fence, the encryption by fingerprint, a page of the chain (start,
+  duration, sizes, LSN range, recipients, incomplete and damaged
+  directories), and the restore commands with the application's binary
+  name. "Back up now" shows for `edit` only. No restore, delete, key or
+  credential crosses (P7).
+- **The metrics** (`brocanth_db_backup::metrics`, feature `metrics`,
+  E62): `register(metrics, handle)` and `BackupSample`, the seven series
+  of `docs/modules/db-embedded-backup.md`. The failure counter adds what
+  the archiver counted since the last scrape.
+- **The module**: the dependency takes `admin` with `admin` and
+  `metrics` with `observability-metrics`; the `AdminPanels` line; the
+  plugin provides the handle and registers the series in `after_config`
+  (E64). The
+  AGENTS section names the two alerts of §8.5.
+- **Not yet:** `replicas` and `brocanth_db_replica_lag_bytes` (phase 8).
+
+Tests. Each pull request: `tests/panel.rs` over `FsBucket` with a
+synthetic chain (two base backups, segment 4 missing): every call and
+answer survives JSON; the page is the same in this process and over
+`Loopback`, with the window, the gap and the chain; RBAC on both sides (a
+reader sees and has no button, a reader's POST is 403 in the application
+and refused by the data side over the wire, nobody else reads, an editor
+queues one and a second press while it runs is refused with the reason);
+a tab whose backups are off says why; the metrics of the running backups
+by name and value. Unit tests: each series' name, type and value, the
+counter's increments, the duration words, the id check. The module's
+shapes and goldens (the disk shape with `admin` and
+`observability-metrics`), and `mise run generated -- brocanth-db-backup`.
+`mise run standalone` (E65): a second project in `staging` takes its
+first base backup at the start; through the standalone backoffice the tab
+is 403 with no session, and for the superuser shows the window, the
+archiver and the chain; "Back up now" answers 303 to `?queued=1` and the
+second base backup completes; the application's `/metrics` carries the
+seven series.
+
+Measured on a laptop (2026-12-27), the standalone backoffice over the
+wire: the first base backup of a new cluster took 101 s (the spread
+checkpoint), with the tab showing "a base backup runs now" until its
+`backup.json`; a second press while it ran answered "Not queued: a base
+backup runs now".
+
 ## 4. Replication
 
 ### 4.1 v1: a standby fed from the store
@@ -1051,8 +1125,9 @@ flags only, as `superuser_password` has (production §8).
 
 ### 8.4 Backoffice: the `backups` tab
 
-A panel in `brocanth-db` (feature `admin`), with a data contract
-`BackupsData` (backoffice §7.6, P1 to P7):
+A panel in `brocanth-db-backup` (feature `admin`, E58), with a data
+contract `BackupsData` (backoffice §7.6, P1 to P7). Built in phase 5
+(§3.13); `replicas` comes with phase 8:
 
 | Call | Level | Shows or does |
 |---|---|---|
@@ -1071,7 +1146,8 @@ With `metrics`: `brocanth_db_archive_lag_seconds`,
 `brocanth_db_base_backup_age_seconds`,
 `brocanth_db_base_backup_duration_seconds`,
 `brocanth_db_replica_lag_bytes` (per slot), `brocanth_db_fenced` (0 or
-1). The AGENTS section gives two alerts: the archive lag past 15 min, and
+1), and `brocanth_db_archive_missing_segments` (E59). Built in phase 5
+(§3.13) but the replica series (phase 8). The AGENTS section gives two alerts: the archive lag past 15 min, and
 the newest base backup older than twice `base_backup_every`.
 
 ### 8.6 Tests
@@ -1150,7 +1226,7 @@ today. The AGENTS section says so.
 | 2 (**built** 2026-12-26, §3.10) | Base backups: the streamed `pg_basebackup`, the WAL range wait, `backup.json`, the scheduler, retention, `db-backups` | nightly: a chain with two base backups and retention that drops the first | 12-16 |
 | 3 (**built** 2026-12-27, §3.11) | Restore: `db-recover` (time, LSN, latest), the single-user password, the swap and its recovery; `db-backup-verify` | nightly: the PITR row test; a target past the end; a wrong identity | 16-20 |
 | 4 (**built** 2026-12-27, §3.12) | Modules: `db-embedded-backup` manifest, settings, secrets, plugin file, commands, `NamedStore::bucket`, `check --deploy` rules, AGENTS text, `docs/modules/db-embedded-backup.md`, goldens | `mise run scaffold`, goldens, `docs_check`, the generated shape builds and its tests pass | 10-14 |
-| 5 | Backoffice `backups` tab and metrics | panel tests over `Loopback`; the tab in the standalone run (`mise run standalone`) | 8-10 |
+| 5 (**built** 2026-12-27, §3.13) | Backoffice `backups` tab and metrics | panel tests over `Loopback`; the tab in the standalone run (`mise run standalone`) | 8-10 |
 | 6 (**built** 2026-12-27, §5.9) | Major upgrade: `PREVIOUS_*` pins, `verify` over a table, `db-upgrade` (check, backup, modes, swap, rollback, forget), `upgrade = "on-start"`, extensions, stats pass; minor cleanup (E30) | nightly: the upgrade test from the previous major with the pinned download; a wrong hash fails the step | 18-24 |
 | 7 | Archive-fed standby: clone from the store, prefetch, `standby.signal`, `/readyz` reason, `db-promote`, the fence end to end; `db-embedded-replica` module (store source) | nightly: standby catch-up, promote, old primary fenced | 12-16 |
 | 8 | Streaming: the extra listen address, the hba lines, TLS, the role and its secret, the slot and its caps, the passfile, the store fallback; `replicas` in the tab | nightly: TLS standby, slot invalidation and fallback; `deploy/replica-plain` | 16-22 |

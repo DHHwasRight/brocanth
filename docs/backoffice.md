@@ -631,6 +631,7 @@ What crosses, by tab (the level each call needs):
 | `impersonate` | `SubjectsData` | a page of accounts | none (the start is the application's route) |
 | `roles` | `RolesData` | the roles (P6) | each button (P6) |
 | `files`, `files_<name>` | `FilesData` | a page of a store's files (filters, keyset, at most 100), one file with its preview URL | delete one file |
+| `backups` | `BackupsData` | the overview (window, gaps, archiver, fence), a page of base backups (keyset, at most 50) | back up now (`docs/embedded-postgres-operations.md` §3.13) |
 
 **The Files tab** (`brocanth_storage::admin`, feature `admin`; built
 2026-11-30, `docs/object-storage.md` §10.4). One tab per store, so a role
