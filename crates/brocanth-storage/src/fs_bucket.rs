@@ -522,10 +522,14 @@ fn walk(root: &Path, dir: &Path, prefix: &str, out: &mut Vec<Listed>) -> Result<
             let Ok(path) = ObjectPath::parse(&rel) else {
                 continue;
             };
-            let size = entry
-                .metadata()
-                .map_err(|e| StorageError::io("read an object's size", e))?
-                .len();
+            // A delete between the directory read and here: the object is
+            // gone, so the listing leaves it out, as one taken a moment
+            // later would.
+            let size = match entry.metadata() {
+                Ok(meta) => meta.len(),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(StorageError::io("read an object's size", e)),
+            };
             out.push(Listed { path, size });
         }
     }
