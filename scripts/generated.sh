@@ -24,8 +24,27 @@
 #
 # The builds share one warm target directory, the seed: `target/generated`.
 #
+# The generated builds carry no debug info: `BROCANTH_BUILD_DEBUG`
+# (default: 0) becomes their `CARGO_PROFILE_DEV_DEBUG` and
+# `CARGO_PROFILE_TEST_DEBUG`, and this workspace's own test binaries keep
+# theirs. Built with `line-tables-only`, the same crates took a third more
+# disk, and on macOS one object file per codegen unit stayed beside each
+# library (21 000 of the seed's 36 000 files). A failing test still names
+# the `file:line` of its panic. A seed built with other debug info is
+# deleted at the start: none of its artifacts would serve again.
+#
+# A project that passes leaves no artifact of its own behind:
+# `brocanth_scaffold::testing::clean` runs `cargo clean --package` on it.
+# Its sources are new at each build, so it rebuilds anyway; kept, the old
+# builds took 6.8 GB of a 33 GB seed (all named `my-blog`).
+#
 # On macOS the units run on workers. Cargo locks a target directory, and
-# two builds in one take turns, so each worker has its own. Worker 1 builds
+# two builds in one take turns, so each worker has its own. One shared
+# target is not safe here either: cargo leaves the path of a root package
+# out of its hash, so two projects of one name get one test binary, and
+# cargo runs the binary of the first for the second when the second's
+# files are older than it. The test's own lock orders the builds of one
+# process only. Worker 1 builds
 # in the seed itself. Each other worker builds in a copy-on-write clone of
 # the seed (APFS `clonefile`), taken before the workers start: a clone takes
 # seconds and no disk until a build rewrites a file. A seed that has never
@@ -35,8 +54,14 @@
 #
 # The worker count is `BROCANTH_GENERATED_JOBS`, or else half the cores, as
 # many as the free disk allows: each worker other than the first takes up
-# to `BROCANTH_GENERATED_WORKER_GB` (default: 3) for what it rebuilds, over
+# to `BROCANTH_GENERATED_WORKER_GB` (default: 6) for what it rebuilds, over
 # a floor of `BROCANTH_GENERATED_MIN_FREE_GB` (default: 25) left free. A
+# clone grows only by what its builds rewrite. Measured on 2026-12-27: 0.03
+# to 0.4 GB per clone when the framework and its dependencies have not
+# changed since the seed; 1.9 GB for a clone that built three shapes after
+# a new `syn` release rebuilt every crate above it; about 8 GB per worker
+# for a whole run after a change to `brocanth` (60 GB free fell to 25 GB
+# with 4 workers, with debug info). The default covers that last case. A
 # worker other than the first stops taking units, and deletes its clone,
 # when the free disk falls under that floor; worker 1 does the rest. The
 # build jobs are shared out: each worker gets twice CARGO_BUILD_JOBS
@@ -62,7 +87,17 @@ root=$PWD
 seed="$root/target/generated"
 golden=the_golden_shapes_build_and_pass_their_own_tests
 export BROCANTH_BUILD=1
+# The generated builds carry no debug info (see the head of this file).
+export BROCANTH_BUILD_DEBUG=${BROCANTH_BUILD_DEBUG:-0}
+# A seed built with other debug info holds no artifact these builds can
+# use, only disk: it starts over.
+stamp="$seed/.brocanth-build-debug"
+if [ -d "$seed/debug" ] && [ "$(cat "$stamp" 2>/dev/null)" != "$BROCANTH_BUILD_DEBUG" ]; then
+  echo "generated: the seed was built with other debug info; deleting it"
+  rm -rf "$seed"
+fi
 mkdir -p "$seed"
+echo "$BROCANTH_BUILD_DEBUG" > "$stamp"
 started=$(date +%s)
 
 # Whether an argument picks the unit: it names it, or a group above it.
@@ -148,7 +183,7 @@ done | sort -rn -s -k1,1 | cut -d' ' -f2)
 # than the units.
 free_gb() { df -k "$root" | awk 'NR == 2 { print int($4 / 1048576) }'; }
 floor=${BROCANTH_GENERATED_MIN_FREE_GB:-25}
-per=${BROCANTH_GENERATED_WORKER_GB:-3}
+per=${BROCANTH_GENERATED_WORKER_GB:-6}
 if [ "$(uname)" != Darwin ]; then
   workers=1
 elif [ -n "${BROCANTH_GENERATED_JOBS:-}" ]; then

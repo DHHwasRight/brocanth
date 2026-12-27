@@ -7274,8 +7274,11 @@ mod tests {
                 }
             }
             eprintln!("{name}: {}s", started.elapsed().as_secs());
-            // Passed: the project is not needed to debug anything.
+            // Passed: the project is not needed to debug anything, and its
+            // own artifacts rebuild next time anyway. A worker builds one
+            // shape at a time in its target, so none other uses them.
             if std::env::var_os("BROCANTH_SHAPES_KEEP").is_none() {
+                brocanth_scaffold::testing::clean(&root, target);
                 let _ = std::fs::remove_dir_all(&root);
             }
             None

@@ -112,11 +112,25 @@ there, so the clones do not each build the framework. Never merge a clone back i
 finds a fingerprint without its `.rmeta`. The slowest units start first,
 by the times of the last run (`target/generated-times`).
 
+The generated builds carry no debug info (`BROCANTH_BUILD_DEBUG`, default
+`0`; this workspace's test binaries keep theirs): a third less disk than
+`line-tables-only`, and no object files beside each library on macOS. A
+panic still names its `file:line`. A seed built with other debug info is
+deleted at the start of a run. A project that passes leaves none of its
+own artifacts behind (`testing::clean`, `cargo clean --package`): they
+rebuild each time anyway, and kept they took 6.8 GB of a 33 GB seed.
+
 Workers: `BROCANTH_GENERATED_JOBS`, or half the cores, as many as the free
 disk allows. A worker other than the first takes up to
-`BROCANTH_GENERATED_WORKER_GB` (default 3) for what it rebuilds, and the
+`BROCANTH_GENERATED_WORKER_GB` (default 6) for what it rebuilds, and the
 run keeps `BROCANTH_GENERATED_MIN_FREE_GB` (default 25) free: a worker
 other than the first stops, and deletes its clone, under that floor.
+Measured cost of a clone (2026-12-27): 0.03 to 0.4 GB when nothing below
+the projects changed since the seed; 1.9 GB for three shapes after a new
+`syn` release; about 8 GB per worker for a whole run after a change to
+`brocanth` (with debug info). One target shared by all workers is not
+safe: two projects of one name get one test binary, and cargo can run
+the first one's binary for the second.
 Elsewhere a clone is a full copy, so the units run one after another in
 the seed. A cargo that a test starts goes through
 `brocanth_scaffold::testing::cargo()`: it drops the test's `CARGO_PKG_*`
@@ -177,7 +191,11 @@ not rerun at each crate.
   project at a time under a process-wide lock. `mise run generated` runs
   each of those tests alone with `cargo test`, one process per target
   directory at a time; do not move them to nextest without a group. Two
-  processes must never share one `BROCANTH_BUILD_TARGET`.
+  processes must never share one `BROCANTH_BUILD_TARGET`: cargo's own lock
+  orders the builds, but a project whose files are older than the test
+  binary of a same-named project gets that binary (seen with cargo 1.98).
+  A project that passes is cleaned out of that directory
+  (`testing::clean`).
 - The trybuild tests share one target directory (`target/tests/trybuild`)
   and run in the nextest group `trybuild`, one at a time.
 - CLI golden files live in `crates/brocanth-cli/tests/golden/`. When the

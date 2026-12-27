@@ -45,7 +45,7 @@
 //! }
 //! ```
 //!
-//! Two environment variables steer it:
+//! These environment variables steer it:
 //!
 //! * `BROCANTH_BLESS=1` writes the golden file instead of comparing.
 //! * `BROCANTH_BUILD=1` makes [`building`] true, so a test builds the
@@ -54,7 +54,15 @@
 //! * `BROCANTH_BUILD_TARGET=<dir>` gives every build one target directory,
 //!   so the framework compiles once for all of them. Unset, each project
 //!   has its own, deleted with it. The builds of one process then run one
-//!   at a time; do not point two processes at the same directory.
+//!   at a time; do not point two processes at the same directory. A
+//!   project that passes leaves nothing there: its own artifacts go (see
+//!   [`clean`]), and its dependencies stay for the next build.
+//! * `BROCANTH_BUILD_DEBUG=<level>` sets the debug info of the generated
+//!   builds (`CARGO_PROFILE_DEV_DEBUG` and `CARGO_PROFILE_TEST_DEBUG`).
+//!   `mise run generated` sets `0`: a third less disk than
+//!   `line-tables-only`, and no object files kept beside the libraries on
+//!   macOS. A panic still names its `file:line`; a backtrace loses its
+//!   lines.
 
 use std::io::Write;
 use std::path::Path;
@@ -778,10 +786,17 @@ pub fn write(dir: &Path, files: &Files) -> std::io::Result<()> {
 /// that rebuilt `ring`, `rustls` and `sqlx` again and again. This command
 /// leaves those variables out, so each project sees the same environment.
 /// It also leaves out `CARGO_TARGET_DIR`: the caller names the target
-/// directory.
+/// directory. `BROCANTH_BUILD_DEBUG`, when set, becomes the debug info of
+/// the dev and test profiles of the generated project only: the test
+/// binaries of this workspace keep theirs.
 #[must_use]
 pub fn cargo() -> Command {
     let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    if let Some(debug) = std::env::var_os("BROCANTH_BUILD_DEBUG").filter(|d| !d.is_empty()) {
+        command
+            .env("CARGO_PROFILE_DEV_DEBUG", &debug)
+            .env("CARGO_PROFILE_TEST_DEBUG", &debug);
+    }
     for (name, _) in std::env::vars_os() {
         let name = name.to_string_lossy();
         let of_the_test = [
@@ -802,6 +817,43 @@ pub fn cargo() -> Command {
     command
 }
 
+/// Deletes what the project in `dir` built for itself in `target`: every
+/// artifact of its package, by `cargo clean --package`. Its dependencies
+/// stay.
+///
+/// The project's own crates rebuild at each build anyway: its files are
+/// new each time. Left in a shared target directory they pile up, tens to
+/// hundreds of megabytes per project, and in a copy-on-write clone of that
+/// directory each one is new disk. Cargo deletes the package under every
+/// hash, so an older project of the same name goes too.
+///
+/// Call it only while no other build of a project of that name uses
+/// `target`: [`build`] calls it inside its turn.
+pub fn clean(dir: &Path, target: &Path) {
+    let Ok(manifest) = std::fs::read_to_string(dir.join("Cargo.toml")) else {
+        return;
+    };
+    let Some(name) = package_name(&manifest) else {
+        return;
+    };
+    // Best effort: a failure costs disk, not correctness.
+    let _ = cargo()
+        .args(["clean", "--quiet", "--package", &name])
+        .env("CARGO_TARGET_DIR", target)
+        .current_dir(dir)
+        .output();
+}
+
+/// The `name` of a project's package: the first `name = "..."` line of its
+/// manifest, which the generator writes under `[package]`.
+fn package_name(manifest: &str) -> Option<String> {
+    manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("name = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .map(str::to_string)
+}
+
 /// Writes the project into a fresh directory under the system's temporary
 /// directory and runs `cargo test` in it: cargo builds the project, then
 /// runs the tests the generator wrote into it. A build alone proves the
@@ -820,12 +872,7 @@ pub fn build(files: &Files) -> Result<(), String> {
     let name = files
         .iter()
         .find(|(path, _)| path == "Cargo.toml")
-        .and_then(|(_, text)| {
-            text.lines()
-                .find_map(|line| line.strip_prefix("name = \""))
-                .and_then(|rest| rest.strip_suffix('"'))
-                .map(str::to_string)
-        })
+        .and_then(|(_, text)| package_name(text))
         .unwrap_or_else(|| "project".to_string());
     // Tests run in parallel in one process, so the process id alone names
     // one directory for all of them: a counter keeps each call apart.
@@ -871,6 +918,10 @@ pub fn build(files: &Files) -> Result<(), String> {
         out = run(&["build", "--bins", "--quiet"])?;
     }
     if out.status.success() {
+        // Inside the turn: no other build of this process uses the target.
+        if let Some(target) = &shared {
+            clean(&dir, Path::new(target));
+        }
         // A target directory of a few gigabytes per project.
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
