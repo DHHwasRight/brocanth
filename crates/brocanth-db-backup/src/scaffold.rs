@@ -296,12 +296,21 @@ fn metrics_code(project: &Project) -> &'static str {
     if !project.has("observability-metrics") {
         return "";
     }
-    "        // The backup series on `/metrics`, read from the handle at each
+    "
+    fn after_config(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        // The backup series on `/metrics`, read from the handle at each
         // scrape: the lag, the spool, the failures, the missing segments,
-        // the newest base backup's age and the fence.
+        // the newest base backup's age and the fence. Here and not in
+        // `configure`: the observability plugin publishes its `Observer`
+        // in `register`, which runs after it. Only where the backups run.
+        if self.prepared.is_none() {
+            return Ok(());
+        }
         if let Some(observer) = lc.services().get::<brocanth_observe::Observer>() {
             brocanth_db_backup::metrics::register(observer.metrics(), self.handle.clone());
         }
+        Ok(())
+    }
 "
 }
 
@@ -529,9 +538,9 @@ impl Plugin for DbEmbeddedBackup {
                 Ok(())
             }
         });
-@METRICS@        Ok(())
+        Ok(())
     }
-
+@METRICS@
     fn start(&mut self, _lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
         let Some((bucket, archiver, base)) = self.prepared.take() else {
             return Ok(());

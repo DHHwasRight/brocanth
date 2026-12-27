@@ -926,20 +926,17 @@ fn render_index(
     }
 
     if let Some(f) = &o.facts {
-        let keys = if f.encryption == "none" {
-            "none: the backups are not encrypted".to_string()
+        let body = if f.encryption == "none" {
+            "<p>none: the backups are not encrypted (`encryption = \"none\"`).</p>".to_string()
         } else {
-            format!("age, to {}", f.recipients.join(", "))
-        };
-        html.push_str(&card(
-            "Encryption",
-            &format!(
+            format!(
                 "<p>{}</p><p class=\"{}\">Fingerprints of the recipients' public keys. The \
                  identity that decrypts stays off this host.</p>",
-                escape(&keys),
+                escape(&format!("age, to {}", f.recipients.join(", "))),
                 parts::muted()
-            ),
-        ));
+            )
+        };
+        html.push_str(&card("Encryption", &body));
     }
 
     // The chain.
