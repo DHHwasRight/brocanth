@@ -93,8 +93,12 @@ A store outage never fails `/readyz` (E18): the WAL waits in the spool,
 and the log gets an error each minute past `max_archive_lag`. A higher
 timeline in the store means another server took this chain over (a
 `db-recover` elsewhere, or a promoted standby): the archiver and the base
-backups stop, and `/readyz` fails with `fenced` (E23, E54). The
-database keeps running until phase 7 of the design wires its stop.
+backups stop, the database stops (`pg_ctl stop -m fast`), and `/readyz`
+fails with `fenced` (E23, E85).
+
+On a standby ([`db-embedded-replica`](db-embedded-replica.md)) the
+plugin archives nothing and takes no base backup: both start on the new
+timeline when `db-promote` promotes it (E82).
 
 ## Restore
 

@@ -19,6 +19,10 @@
 //!
 //! Compiled only under the `scaffold` feature, which is off.
 
+mod replica;
+
+pub use replica::DbEmbeddedReplica;
+
 use brocanth_scaffold::snippet::{configurable, integration, redact_secrets, settings_derive};
 use brocanth_scaffold::{
     AdminPanel, AgentsSection, Category, Contribution, Dep, Manifest, Module, ObjectStore, Project,

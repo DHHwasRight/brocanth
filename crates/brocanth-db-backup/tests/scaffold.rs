@@ -6,10 +6,10 @@
 //! each project too with `BROCANTH_BUILD=1` (`mise run generated --
 //! brocanth-db-backup`).
 
-use brocanth_db_backup::scaffold::DbEmbeddedBackup;
+use brocanth_db_backup::scaffold::{DbEmbeddedBackup, DbEmbeddedReplica};
 use brocanth_scaffold::{testing, Module};
 
-const MODULES: &[&dyn Module] = &[&DbEmbeddedBackup];
+const MODULES: &[&dyn Module] = &[&DbEmbeddedBackup, &DbEmbeddedReplica];
 
 fn shape(name: &str, picks: &[&'static str]) {
     let files = brocanth_cli::testing::generate("my-blog", picks, MODULES)
@@ -98,6 +98,26 @@ fn without_a_named_store_the_project_says_how_to_add_one() {
     );
 }
 
+/// The standby of phase 7 (§10): the backups on a named disk store, with
+/// `db-embedded-replica` and its `db-promote` command.
+#[test]
+fn a_standby_fed_from_a_named_disk_store() {
+    shape(
+        "db-embedded-replica",
+        &[
+            "config",
+            "db",
+            "db-embedded-prod",
+            "commands",
+            "storage",
+            "storage-fs",
+            "storage-fs@backups",
+            "db-embedded-backup",
+            "db-embedded-replica",
+        ],
+    );
+}
+
 /// The manifest keeps the rules the CLI holds its own modules to.
 #[test]
 fn the_module_keeps_the_manifest_rules() {
@@ -105,6 +125,8 @@ fn the_module_keeps_the_manifest_rules() {
         .iter()
         .map(|m| m.manifest().key)
         .collect();
-    let wrong = testing::check_module(&DbEmbeddedBackup, &known);
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    for module in MODULES {
+        let wrong = testing::check_module(*module, &known);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }

@@ -6630,8 +6630,9 @@ mod tests {
             .into_iter()
             .filter(|key| {
                 // `db-embedded-prod` conflicts with `db-embedded`; its own
-                // shapes are in brocanth-db's tests. Its backups need it,
-                // and have their shapes in brocanth-db-backup's tests.
+                // shapes are in brocanth-db's tests. Its backups and its
+                // standby need it, and have their shapes in
+                // brocanth-db-backup's tests.
                 ![
                     "logging",
                     "static",
@@ -6640,6 +6641,7 @@ mod tests {
                     "sessions",
                     "db-embedded-prod",
                     "db-embedded-backup",
+                    "db-embedded-replica",
                     // One object store: `storage-db`, as `storage` with
                     // `db` was before the Kind.
                     "storage-fs",
@@ -8192,7 +8194,7 @@ mod tests {
             .1;
         assert!(
             full.contains(
-                "**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `db-embedded-backup`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `backoffice-standalone`, `attachments`, `static` —"
+                "**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `db-embedded-backup`, `db-embedded-replica`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `backoffice-standalone`, `attachments`, `static` —"
             ),
             "{full}"
         );

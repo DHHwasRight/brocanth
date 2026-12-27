@@ -108,6 +108,9 @@ pub const ALL: &[&dyn Module] = &[
     // Its backups to a named store: WAL and base backups, and the restore
     // commands (docs/embedded-postgres-operations.md phase 4).
     &brocanth_db_backup::scaffold::DbEmbeddedBackup,
+    // A standby fed from that store, promoted by hand with `db-promote`
+    // (docs/embedded-postgres-operations.md phase 7).
+    &brocanth_db_backup::scaffold::DbEmbeddedReplica,
     // The ORM, from the crate that is the ORM.
     &brocanth_model::scaffold::Model,
     // From `brocanth-cache` itself, which is the point: a module can live in

@@ -70,6 +70,7 @@ A hyphenated key (`parent-child`) is part of the module before the dash.
 | [`db-embedded`](db-embedded.md) | a Postgres server started from the binary, for development with no Postgres installed; never in production | Enhancer | db |
 | [`db-embedded-prod`](db-embedded-prod.md) | a Postgres server started from the binary, in production too: one binary, one data directory, an archive pinned by hash | Enhancer | db |
 | [`db-embedded-backup`](db-embedded-backup.md) | WAL and base backups of the embedded Postgres to a named store, encrypted with age: a restore to any second of the last week | Enhancer | db |
+| [`db-embedded-replica`](db-embedded-replica.md) | a standby of the embedded Postgres on a second instance, fed from the backup store and promoted by hand with db-promote | Enhancer | db |
 | [`model`](model.md) | SeaORM, validations, migrations; without it no SQL driver at all | Enhancer, Middleware |  |
 | [`flags`](flags.md) | feature flags: on for all, a percentage, users or groups; rows in your Postgres | Enhancer |  |
 | [`audit`](audit.md) | change history: who changed which row, when, and what; rows in your Postgres | Middleware, Enhancer |  |
