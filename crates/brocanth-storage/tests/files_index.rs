@@ -476,6 +476,26 @@ fn scope(p: &Principal<'_>, rule: FileRule) -> Result<Option<brocanth_policy::Co
         .map_err(|e| e.to_string())
 }
 
+/// `html` with the value of each `token=` cut out.
+///
+/// A preview token carries its expiry, in seconds from the render. Two
+/// renders a second apart differ there and nowhere else, and on a loaded
+/// machine the local and the wire render of one page are often seconds
+/// apart. Each token still has to be there.
+fn without_tokens(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find("token=") {
+        let (head, tail) = rest.split_at(at + "token=".len());
+        out.push_str(head);
+        out.push('…');
+        let end = tail.find(['&', '"']).unwrap_or(tail.len());
+        rest = &tail[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn tokens(secret: &[u8]) -> FileTokens {
     FileTokens::new(FileTokenKey::from_secret(secret))
 }
@@ -730,7 +750,13 @@ async fn the_files_tab_is_the_same_over_the_wire_and_its_data_side_holds_the_rul
     ] {
         let local = send(&here, &ada_reader, "GET", &path, &[]).await;
         let remote = send(&there, &ada_reader, "GET", &path, &[]).await;
-        assert_eq!(local, remote, "{path}");
+        assert_eq!(
+            local.map(|(status, html)| (status, without_tokens(&html))),
+            remote
+                .clone()
+                .map(|(status, html)| (status, without_tokens(&html))),
+            "{path}"
+        );
         let (status, html) = remote.unwrap();
         assert_eq!(status, 200);
         assert!(!html.contains("bob"), "{html}");
