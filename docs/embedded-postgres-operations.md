@@ -1,8 +1,8 @@
 # Embedded Postgres operations: PITR, replicas, major upgrades
 
 **Status:** accepted (2026-12-07): the owner took every recommendation in
-§12, including ADR 18. Phases 0, 1, 2 and 3 are built (§1.4, §3.9,
-§3.10, §3.11). It
+§12, including ADR 18. Phases 0 to 4 are built (§1.4, §3.9, §3.10,
+§3.11, §3.12). It
 answers the three items deferred in
 [`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
 point-in-time recovery, replication and `pg_upgrade` in place.
@@ -76,6 +76,13 @@ stores) and §13 (streaming).
 | E48 | `db-recover` holds `setup.lock` and `users.lock` from its start to the end of its swap. A start reads the marker `recover.swap` under `setup.lock`, and refuses while it exists, or while `data.restore/` exists without `data/`. `db-recover --resume` finishes a cut swap; a start does not. (Phase 3.) | A start that waits on `setup.lock` never sees a half-replaced cluster. A start with no `data/` would `initdb` an empty cluster beside the restored one. §7 says the start refuses; the way to finish stays a person's choice. |
 | E49 | The base backup is downloaded whole to `<dir>/restore-base.partial` and its SHA-256 checked against `backup.json`; then it is decrypted, decompressed and unpacked. Before the download, a ranged read of its first 64 KiB checks the identity against the `age` header. (Phase 3.) | E10 checks the bytes before any decryption. The file costs the stored size, a fraction of the cluster (3.8 MB for 33 MB, §3.10), for the time of the unpack. A wrong identity fails after one small read (§7). |
 | E50 | `db-backup-verify` replays the newest base backup to the end of the archive, or `--backup <id>` to its consistent point (`recovery_target = 'immediate'`). It sets a random superuser password in single-user mode and checks through `psql` on the private socket. It runs the binaries under `--db_embedded.dir`, installed there from the archive when missing, and changes no cluster there. (Phase 3.) | A named backup is proved by its own consistency, not by WAL that a newer backup also covers. The single-user step is E16's, so the check proves it too. The host that holds the identity may have no install. |
+| E51 | The backup plugin archives and takes base backups only outside `development` and `test`, where `db_embedded` runs in production mode. In those two it starts nothing and logs one line. (Phase 4.) | The development server is shared by every process on its directory, the tests in parallel included: each would run an uploader on one spool, and a test run would fill the store. Production mode has one owner. |
+| E52 | `db-embedded-backup` needs `commands`. (Phase 4; amends §8.2, which wrote the commands only with `commands`.) | The restore is `db-recover`, a command of the same binary. A project that archives and cannot restore has no backup. One code path, not two. |
+| E53 | The backup module asks for WAL archiving at registration: a line in `register!` puts `WalArchiving` in the services, and the `db_embedded` plugin reads it in `configure` before it starts the server, then publishes its `SuperuserClient`. The backup plugin registers after `db_embedded` and `storage`, starts its two tasks in `start` and stops them in `begin_shutdown`. (Phase 4; amends §8.2, which said `configure` and `shutdown`.) | `needs` orders the backup plugin after `db_embedded`, whose `configure` starts the server: the backup plugin's own `configure` is too late for `archive_mode`, which needs a restart. Registration runs before any `configure`. `start` runs after the readiness gate, so a store probe that fails stops the start first. `begin_shutdown` of every plugin runs before `shutdown` of any, so the tasks stop before the server. |
+| E54 | In phase 4 the fence (E23) stops the archiver and the base backups and fails `/readyz` with `fenced`. It does not stop the database. (Phase 4; amends E23 until phase 7.) | The server belongs to the `db_embedded` plugin, and its pool holds open connections: a stop from the backup plugin turns each request into an error, while a failed `/readyz` already takes the instance out of the load balancer. The stop comes with `db-promote` in phase 7, the step that makes a second primary likely. |
+| E55 | The commands open the store's bucket from the storage settings (`stores::bucket`) and the server's config from the layers. They never build the application. (Phase 4.) | Building the application runs `db_embedded`'s `configure`, which starts the server: `db-recover` refuses a running server, and in production a second owner is refused. |
+| E56 | The named binding is not a generation-time requirement. Without a named store, the generated plugin and commands stop with a `help:` line that names `brocanth add storage-s3@backups`, and `deploy/backup-no-store` reports it. (Phase 4.) | A named binding never meets a `requires` (object storage D20), and `store` is a run-time setting: the name the binding needs is known only to the config. The project still builds, so `add` can come in either order. |
+| E57 | `check --deploy` has three rules beyond §8.3: `deploy/backup-no-store` (error: `store` names no named store, or one on `storage-db`), `deploy/backup-recipients` (error: `age` with no recipient) and `deploy/backup-retention` (warning: `retain_days` shorter than `base_backup_every`). (Phase 4.) | The first two are starts that fail: the check finds them before the deploy. The third is a window shorter than the setting says: retention then keeps `retain_min` backups by count alone. |
 
 ## 1. What exists today
 
@@ -578,6 +585,59 @@ Measured on a laptop (2026-12-27): each replay of the test's chain, from
 the start of `postgres` to its stop, takes about one second. The whole
 test takes about 140 s.
 
+### 3.12 Built: phase 4, the module (2026-12-27)
+
+What works now: `brocanth add db-embedded-backup` in a project with
+`db-embedded-prod`, `storage`, `commands` and a named store
+(`storage-s3@backups`).
+
+- **The store** (`brocanth-storage`): `NamedStore::bucket` is the bucket
+  under a disk, S3, GCS or Azure store, `None` for a store in Postgres or a
+  cloud store with no bucket; `stores::bucket` opens it from the settings
+  alone, for a command (E55). `storage` moves to revision 2,
+  `storage-routes` to 3.
+- **The server** (`db-embedded-prod`, revision 3): its plugin reads
+  `WalArchiving` from the services before it starts the server, and with
+  archiving publishes its `SuperuserClient` (E53).
+  `SuperuserClient::dir` gives the spool and the data directory.
+- **The library** (`brocanth-db-backup`): `Backups` reads the cluster's
+  identity, starts the archiver and then the scheduler, and wires the
+  fence: it sets a flag, runs the caller's `on_fence`, and stops the
+  scheduler (E54). The crate has `runtime` (default) and `scaffold`
+  features: the CLI links the module and no `age`, zstd or Postgres.
+- **The module** (`db-embedded-backup`, revision 1, part of `db`, needs
+  `db-embedded-prod`, `storage` and `commands`, E52): the plugin file with
+  `[db_embedded_backup]` (§8.1; `identity` is a secret with `_file` and
+  `_env` only), the `archive_wal` line in `register!`, a readiness check
+  that fails only on the fence (E18, E54), and the commands `db-backups`,
+  `db-recover` (`--to`, `--lsn`, `--latest`, `--identity-file`,
+  `--backup`, `--system-identifier`, `--resume`) and `db-backup-verify`
+  (`--identity-file`, `--backup`, `--system-identifier`, `--work-dir`). The
+  identity comes from `--identity-file`, else the `identity` secret. Off
+  in `development` and `test` (E51). Without a named store the project
+  builds and refuses at start (E56). The AGENTS section and
+  [`docs/modules/db-embedded-backup.md`](modules/db-embedded-backup.md)
+  say where the identity lives, the bucket's lifecycle and object lock,
+  and the schedule of `db-backup-verify`.
+- **`check --deploy`** (`brocanth-config`): the rules of §8.3 but
+  `deploy/backup-identity-on-host`'s standby exception (no replica module
+  yet), and the three of E57.
+- **Not yet:** the metrics and the backoffice tab (phase 5); the
+  database stop of the fence (phase 7); a pgBackRest or WAL-G switch
+  inside the module (§9 keeps it as `server_settings` without the module).
+
+Tests. Each pull request: the module's shapes
+(`crates/brocanth-db-backup/tests/scaffold.rs`: a disk store with a config
+file, an S3 store from flags, no named store, the manifest rules) against
+their goldens and rustfmt; `Backups` over `FsBucket` (`tests/serving.rs`:
+the archiver sends, the fence sets the flag, runs the caller's part and
+stops the scheduler, a stop during a base backup is prompt); the
+`check --deploy` rules (`brocanth-config`, each rule on the configuration
+that trips it); the storage and `db-embedded-prod` goldens. `mise run
+generated -- brocanth-db-backup` builds both shapes and runs their own
+tests: the plugin's environment rule and settings refusals, and
+`db-backups` on a disk store.
+
 ## 4. Replication
 
 ### 4.1 v1: a standby fed from the store
@@ -903,6 +963,9 @@ flags only, as `superuser_password` has (production §8).
 | `deploy/backup-unencrypted` | warning | `encryption = "none"` |
 | `deploy/backup-store-local` | warning | the `backups` binding is `storage-fs`: the backups may share the volume they protect |
 | `deploy/backup-identity-on-host` | warning | an `identity` is set in a production config without `role = "standby"` |
+| `deploy/backup-no-store` | error | `store` names no named store, or one on `storage-db` (E57) |
+| `deploy/backup-recipients` | error | `encryption = "age"` with no recipient: the start refuses it (E57) |
+| `deploy/backup-retention` | warning | `retain_days` is shorter than `base_backup_every` (E57) |
 | `deploy/replica-plain` | error | `listen` set without `tls_cert_file` and `tls_key_file` |
 
 ### 8.4 Backoffice: the `backups` tab
@@ -1005,7 +1068,7 @@ today. The AGENTS section says so.
 | 1 (**built** 2026-12-07, §3.9) | Archiver: settings on the command line, owned settings, the spool uploader, the layout, zstd, `age`, create-only with hash, the fence check, status | PR tests on `FsBucket` and the clouds; nightly: a real server archives and a restart resumes | 16-20 |
 | 2 (**built** 2026-12-26, §3.10) | Base backups: the streamed `pg_basebackup`, the WAL range wait, `backup.json`, the scheduler, retention, `db-backups` | nightly: a chain with two base backups and retention that drops the first | 12-16 |
 | 3 (**built** 2026-12-27, §3.11) | Restore: `db-recover` (time, LSN, latest), the single-user password, the swap and its recovery; `db-backup-verify` | nightly: the PITR row test; a target past the end; a wrong identity | 16-20 |
-| 4 | Modules: `db-embedded-backup` manifest, settings, secrets, plugin file, commands, `NamedStore::bucket`, `check --deploy` rules, AGENTS text, `docs/modules/db-embedded-backup.md`, goldens | `mise run scaffold`, goldens, `docs_check`, the generated shape builds and its tests pass | 10-14 |
+| 4 (**built** 2026-12-27, §3.12) | Modules: `db-embedded-backup` manifest, settings, secrets, plugin file, commands, `NamedStore::bucket`, `check --deploy` rules, AGENTS text, `docs/modules/db-embedded-backup.md`, goldens | `mise run scaffold`, goldens, `docs_check`, the generated shape builds and its tests pass | 10-14 |
 | 5 | Backoffice `backups` tab and metrics | panel tests over `Loopback`; the tab in the standalone run (`mise run standalone`) | 8-10 |
 | 6 | Major upgrade: `PREVIOUS_*` pins, `verify` over a table, `db-upgrade` (check, backup, modes, swap, rollback, forget), `upgrade = "on-start"`, extensions, stats pass; minor cleanup (E30) | nightly: the upgrade test from the previous major with the pinned download; a wrong hash fails the step | 18-24 |
 | 7 | Archive-fed standby: clone from the store, prefetch, `standby.signal`, `/readyz` reason, `db-promote`, the fence end to end; `db-embedded-replica` module (store source) | nightly: standby catch-up, promote, old primary fenced | 12-16 |
