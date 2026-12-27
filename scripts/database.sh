@@ -61,7 +61,7 @@ DB_CRATES=(
   brocanth-filters brocanth-flags brocanth-jobs brocanth-mail
   brocanth-middleware
   brocanth-migrate brocanth-model brocanth-notifications
-  brocanth-oauth-client
+  brocanth-oauth-client brocanth-orgs
   brocanth-pagination brocanth-policy brocanth-policy-macros
   brocanth-queue-postgres brocanth-resource brocanth-rls
   brocanth-search brocanth-storage brocanth-webhooks

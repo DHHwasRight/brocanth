@@ -66,6 +66,7 @@ publish = false
 #   brocanth-realtime       no broker; a write tells nobody, and a client finds out by asking again
 #   brocanth-notifications  no in-app notifications; an event reaches a person by mail or not at all
 #   brocanth-attachments    no file column; a record keeps a file address in a column of its own and claims it by hand
+#   brocanth-orgs           no organizations; every row belongs to one account, and nobody shares one
 #   jt                      no JSON templates; a page that answers JSON builds the String it returns, or derives a struct for the shape
 #   sanitize                no sanitizer; HTML a user wrote can only be shown escaped, as text
 #   brocanth-robots         no robots.txt; every crawler reads every page, and so does every staging server's
@@ -3256,7 +3257,7 @@ request.
 - `markdown`  Markdown to cleaned HTML: GFM tables and footnotes, heading ids, TOML front matter; links html5ever
 - `content`  Markdown files with typed front matter, checked by the build, listed at /posts; no database
 
-**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `config`, `sessions`, `db`, `db-embedded`, `db-embedded-prod`, `db-embedded-backup`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `auth-api-tokens`, `policy`, `rls`, `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `input`, `client`, `middleware`, `middleware-csrf`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `attachments`, `commands`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `static`, `robots`, `sitemap`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `errors-tracking`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
+**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `config`, `sessions`, `db`, `db-embedded`, `db-embedded-prod`, `db-embedded-backup`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `mail`, `auth`, `auth-oauth`, `auth-screens`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `auth-api-tokens`, `policy`, `rls`, `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `input`, `client`, `middleware`, `middleware-csrf`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `flash`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `attachments`, `orgs`, `commands`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `static`, `robots`, `sitemap`, `feed`, `pagination`, `filters`, `search`, `i18n`, `i18n-routing`, `humanize`, `meta`, `errors`, `errors-tracking`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
 
 That is the framework's central rule: a capability nobody asked for is
 not compiled and not linked. If you need one, add it to `Cargo.toml`
@@ -3431,7 +3432,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 7f5801dea0c49194 -->
+<!-- brocanth-digest: c4db24047ffedb63 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.

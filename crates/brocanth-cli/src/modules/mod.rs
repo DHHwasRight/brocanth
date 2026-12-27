@@ -258,6 +258,9 @@ pub const ALL: &[&dyn Module] = &[
     // A file column on a model: rows over the files index, after the
     // storage modules, auth and the admin, which it adapts to.
     &brocanth_attachments::scaffold::Attachments,
+    // Organizations: members, roles and invitations, after the account
+    // screens and mail it needs.
+    &brocanth_orgs::scaffold::Orgs,
     &commands::Commands,
     &rsx::Rsx,
     // The second renderer, and the reason there is a seam for one. It

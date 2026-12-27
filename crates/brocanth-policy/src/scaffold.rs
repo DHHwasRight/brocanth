@@ -52,7 +52,7 @@
 //! Compiled only under the `scaffold` feature, which is off. See the
 //! dependency comment in `Cargo.toml`.
 
-use brocanth_scaffold::{Category, Dep, Manifest, Module, Project, Scaffold, Slot};
+use brocanth_scaffold::{Category, Dep, Manifest, Module, Project, Scaffold, Slot, Upgrade};
 
 /// Authorisation, as a choice on the `brocanth create` menu.
 ///
@@ -72,6 +72,12 @@ impl Module for Authorisation {
             "policy",
             "typed predicates over an entity's columns; no ORM, no driver, no core",
         )
+        // 2: with `orgs`, `Visitor` carries the account and the org.
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with `orgs`, `Visitor` has `account` and `org`, which a member's subject sets",
+        ))
         .category(Category::Middleware)
         .adapts_to(
             "realtime",
@@ -88,6 +94,10 @@ impl Module for Authorisation {
         .adapts_to(
             "storage-index",
             "`Visitor` gets `account`, the signed-in account as text, which the files policy compares with a file's owner",
+        )
+        .adapts_to(
+            "orgs",
+            "`Visitor` gets `account` and `org`: a member's subject carries its account and the org of the path, which the orgs policies read",
         )
         .asked_in(
             "doors",
@@ -141,9 +151,14 @@ fn plugin_rs(project: &Project) -> String {
         ACCOUNT_ATTR
     } else if project.has("storage-index") {
         ACCOUNT_ATTR_FILES
+    } else if project.has("orgs") {
+        ACCOUNT_ATTR_ORGS
     } else {
         ""
     };
+    // With `orgs`, the org of the request's path: a member's subject
+    // carries it (docs/orgs.md, O2).
+    let org = if project.has("orgs") { ORG_ATTR } else { "" };
     // One extra paragraph when the broker is here, because this is the pair
     // §10 is about and a reader with both should be told where the join is.
     let realtime = if project.has("realtime") {
@@ -258,7 +273,7 @@ pub struct Visitor {{
     pub account_id: Option<i64>,
     /// Whether this one may see everything.
     #[attr]
-    pub admin: bool,{account}
+    pub admin: bool,{account}{org}
 }}
 
 impl Visitor {{
@@ -501,6 +516,22 @@ const ACCOUNT_ATTR_FILES: &str = r#"
     /// files policy (`storage-index`) compares a file's owner with it.
     #[attr]
     pub account: Option<String>,"#;
+
+/// With `orgs` and neither of the above: the account a member's subject
+/// carries.
+const ACCOUNT_ATTR_ORGS: &str = r#"
+    /// The signed-in account as text, as `brocanth-auth` and the orgs
+    /// store it. The orgs policies compare a membership's account with it.
+    #[attr]
+    pub account: Option<String>,"#;
+
+/// With `orgs`: the org of the request's path.
+const ORG_ATTR: &str = r#"
+    /// The org of the request's path, when it is an org page: what
+    /// `crate::plugins::orgs::current` answered. An org-owned row's rule
+    /// compares its `org_id` with it, and checks the membership too.
+    #[attr]
+    pub org: Option<i64>,"#;
 
 /// With `notifications` and `rls`: the attribute its `#[db]` policy reads.
 /// `account_id` is the example's `i64`; the notifications store the account

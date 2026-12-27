@@ -30,6 +30,7 @@
 
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Manifest, Module, PgPool, Project, Scaffold, Slot,
+    Upgrade,
 };
 
 /// Row-level security, as a choice on the `brocanth create` menu.
@@ -40,6 +41,23 @@ impl Module for Rls {
         Manifest::new(
             "rls",
             "Postgres row-level security declared in Rust; `rls make` writes the migration",
+        )
+        // 2: with `orgs` and `policy`, `schema()` takes the orgs tables'
+        // policies, and the identity test expects `org`.
+        .revision(2)
+        .upgrade(
+            Upgrade::to(
+                2,
+                "with `orgs` and `policy`, `schema()` takes the policies of the three orgs tables",
+            )
+            .run(
+                "brocanth rls make <name>",
+                "the orgs tables' policies and the `orgs` role are in no migration yet; the org \
+                 pages fail with `role \"orgs\" does not exist` until they are",
+            )
+            .only_with("orgs")
+            .run("migrate up", "`rls make` writes the new policies and applies nothing")
+            .only_with("orgs"),
         )
         .contributes::<AgentsSection>(Contribution::new("rls", "how row-level security is declared in Rust and migrated"), true)
         .category(Category::Enhancer)
@@ -71,6 +89,10 @@ impl Module for Rls {
         .adapts_to(
             "notifications",
             "with `policy`, `schema()` takes the policies of the function `notifications` exports as `db_policies`, and the identity test expects its `account` key",
+        )
+        .adapts_to(
+            "orgs",
+            "with `policy`, `schema()` takes the policies of the three orgs tables that `orgs` exports as `db_policies`, with its `orgs` role, and the identity test expects the `account` and `org` keys",
         )
         .adapts_to(
             "storage-index",
@@ -161,7 +183,7 @@ fn schema_rs(project: &Project) -> String {
     // A module with a `#[db]` policy of its own writes a function
     // `fn(&Role) -> RulePolicies` beside it and exports its path: the
     // policy, its table and its sequence have one home, in that module.
-    let theirs: Vec<&str> = ["notifications", "storage-index"]
+    let theirs: Vec<&str> = ["notifications", "storage-index", "orgs"]
         .iter()
         .flat_map(|key| project.export(key, "db_policies").unwrap_or_default())
         .copied()
@@ -184,12 +206,17 @@ fn schema_rs(project: &Project) -> String {
     if project.has("admin-model") {
         out.push_str(STAFF_RS);
     }
-    // `Visitor` has `account` when `notifications` reads it.
-    let keys = match theirs.is_empty() {
-        true => r#"["account_id", "admin"]"#,
-        false => r#"["account_id", "admin", "account"]"#,
-    };
-    out.push_str(&REQUEST_TESTS_RS.replace("@KEYS@", keys));
+    // `Visitor` has `account` when a module's policy reads it, and `org`
+    // with `orgs`.
+    let mut keys = vec!["\"account_id\"", "\"admin\""];
+    if !theirs.is_empty() {
+        keys.push("\"account\"");
+    }
+    if project.has("orgs") {
+        keys.push("\"org\"");
+    }
+    let keys = format!("[{}]", keys.join(", "));
+    out.push_str(&REQUEST_TESTS_RS.replace("@KEYS@", &keys));
     out
 }
 

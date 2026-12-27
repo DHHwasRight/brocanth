@@ -77,13 +77,14 @@ observability-logs = { revision = 1, fingerprint = "df5fb4acc4d53269" }
 observability-metrics = { revision = 1, fingerprint = "701154803c7f61a8" }
 observability-tracing = { revision = 1, fingerprint = "cb687b16fcb5c5c5" }
 openapi = { revision = 1, fingerprint = "c3ddb1f18eab227a" }
+orgs = { revision = 1, fingerprint = "c2cb14f9a5d6bb70" }
 pagination = { revision = 1, fingerprint = "2fcd6da5501bc9dd" }
-policy = { revision = 1, fingerprint = "57f06f3ba015e9fd" }
+policy = { revision = 2, fingerprint = "2a06a78c36f2d5dd" }
 realtime = { revision = 1, fingerprint = "a877228917211590" }
 realtime-sse = { revision = 1, fingerprint = "f19b557a38eca2f7" }
 realtime-websocket = { revision = 1, fingerprint = "8162168384aab3ea" }
 resource = { revision = 1, fingerprint = "be8bdc5aad9eed04" }
-rls = { revision = 1, fingerprint = "171236411eb18c20" }
+rls = { revision = 2, fingerprint = "3c8b02409a6f0cec" }
 robots = { revision = 1, fingerprint = "f3519ad37e61e147" }
 roles = { revision = 1, fingerprint = "8e8ceb16b7156f1c" }
 rsx = { revision = 2, fingerprint = "332f785a00afd668" }

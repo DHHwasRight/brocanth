@@ -53,7 +53,7 @@
     {
       "key": "policy",
       "version": "0.1.0",
-      "revision": 1,
+      "revision": 2,
       "why": [
         "chosen"
       ]
@@ -61,7 +61,7 @@
     {
       "key": "rls",
       "version": "0.1.0",
-      "revision": 1,
+      "revision": 2,
       "why": [
         "chosen"
       ]

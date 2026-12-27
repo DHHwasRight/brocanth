@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/policy.rs`. A setting is read at 
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`realtime`](realtime.md): the docs say where a rule joins a broadcast key; [`rls`](rls.md): the example policy gets a `db { … }` clause: `cargo test` compares it with its database policies on `[db] url`; [`notifications`](notifications.md): with `rls`, `Visitor` gets `account`, the signed-in account as text, which the notifications' `#[db]` policy reads; [`storage-index`](storage-index.md): `Visitor` gets `account`, the signed-in account as text, which the files policy compares with a file's owner |
+| Adapts to | [`realtime`](realtime.md): the docs say where a rule joins a broadcast key; [`rls`](rls.md): the example policy gets a `db { … }` clause: `cargo test` compares it with its database policies on `[db] url`; [`notifications`](notifications.md): with `rls`, `Visitor` gets `account`, the signed-in account as text, which the notifications' `#[db]` policy reads; [`storage-index`](storage-index.md): `Visitor` gets `account`, the signed-in account as text, which the files policy compares with a file's owner; [`orgs`](orgs.md): `Visitor` gets `account` and `org`: a member's subject carries its account and the org of the path, which the orgs policies read |
 | Contributes | none |
 | Collects | none |
 | Exports | none |
@@ -65,6 +65,14 @@ Section `[policy]`. Environment variable: `$<APP>_POLICY__<KEY>`. Flag: `--polic
 | Key | Kind | File value | Flag | Help |
 |---|---|---|---|---|
 | `dialect` | text | `"postgres"` | `--policy.dialect` | The SQL a condition compiles to: postgres, the only dialect. |
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done policy@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `orgs`, `Visitor` has `account` and `org`, which a member's subject sets.
+<!-- end generated: upgrading -->
 
 ## Read more
 

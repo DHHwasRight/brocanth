@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/rls.rs`. A setting is read at run
 | Provides | none |
 | Requires | `PgPool` (a Postgres pool): the policies live in the database the `db` module opens, and `Db::transact_as` sets the principal; providers: [`db`](db.md) |
 | Uses | none |
-| Adapts to | [`model`](model.md): `rls make` writes a SeaORM migration file, not a SQL file; [`admin-model`](admin-model.md): with `policy`, `staff` is the identity the admin runs each request as; without it, AGENTS.md says the admin queries as the login role; [`policy`](policy.md): `schema()` writes the rules of the `#[db]` `PostPolicy` as database policies, and the `RowSecurity` plugin puts the request's `DbIdentity`, built from the policy's `Visitor`, on the context; [`resource`](resource.md): AGENTS.md says how a resource runs each operation as the request's identity; [`notifications`](notifications.md): with `policy`, `schema()` takes the policies of the function `notifications` exports as `db_policies`, and the identity test expects its `account` key; [`storage-index`](storage-index.md): with `policy`, `schema()` takes the policies of `brocanth_files` that `storage-index` exports as `db_policies`, with its `storage_index` role, and the identity test expects the `account` key |
+| Adapts to | [`model`](model.md): `rls make` writes a SeaORM migration file, not a SQL file; [`admin-model`](admin-model.md): with `policy`, `staff` is the identity the admin runs each request as; without it, AGENTS.md says the admin queries as the login role; [`policy`](policy.md): `schema()` writes the rules of the `#[db]` `PostPolicy` as database policies, and the `RowSecurity` plugin puts the request's `DbIdentity`, built from the policy's `Visitor`, on the context; [`resource`](resource.md): AGENTS.md says how a resource runs each operation as the request's identity; [`notifications`](notifications.md): with `policy`, `schema()` takes the policies of the function `notifications` exports as `db_policies`, and the identity test expects its `account` key; [`orgs`](orgs.md): with `policy`, `schema()` takes the policies of the three orgs tables that `orgs` exports as `db_policies`, with its `orgs` role, and the identity test expects the `account` and `org` keys; [`storage-index`](storage-index.md): with `policy`, `schema()` takes the policies of `brocanth_files` that `storage-index` exports as `db_policies`, with its `storage_index` role, and the identity test expects the `account` key |
 | Contributes | `AgentsSection` `rls`: how row-level security is declared in Rust and migrated |
 | Collects | none |
 | Exports | none |
@@ -127,3 +127,13 @@ tables it edits out of row-level security.
 `USAGE` on a table's serial sequence (`.sequence(…)`), column grants, default privileges, and login roles. Write those in a SQL
 migration. Declare a login with `Role::existing` so a policy or a
 membership can name it.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done rls@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `orgs` and `policy`, `schema()` takes the policies of the three orgs tables.
+  - **Run** `brocanth rls make <name>` (only with [`orgs`](orgs.md)). Why: the orgs tables' policies and the `orgs` role are in no migration yet; the org pages fail with `role "orgs" does not exist` until they are.
+  - **Run** `migrate up` (only with [`orgs`](orgs.md)). Why: `rls make` writes the new policies and applies nothing.
+<!-- end generated: upgrading -->

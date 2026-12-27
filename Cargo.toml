@@ -37,6 +37,7 @@ members = [
     "crates/brocanth-humanize",
     "crates/brocanth-debug",
     "crates/brocanth-notifications",
+    "crates/brocanth-orgs",
     "crates/brocanth-markdown",
     "crates/brocanth-content",
     "crates/brocanth-pagination",
@@ -99,6 +100,7 @@ brocanth-humanize = { path = "crates/brocanth-humanize", version = "0.1.0" }
 brocanth-debug = { path = "crates/brocanth-debug", version = "0.1.0", default-features = false }
 brocanth-notifications = { path = "crates/brocanth-notifications", version = "0.1.0", default-features = false }
 brocanth-attachments = { path = "crates/brocanth-attachments", version = "0.1.0", default-features = false }
+brocanth-orgs = { path = "crates/brocanth-orgs", version = "0.1.0", default-features = false }
 brocanth-markdown = { path = "crates/brocanth-markdown", version = "0.1.0", default-features = false }
 brocanth-content = { path = "crates/brocanth-content", version = "0.1.0", default-features = false }
 brocanth-pagination = { path = "crates/brocanth-pagination", version = "0.1.0", default-features = false }

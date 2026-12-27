@@ -132,6 +132,7 @@ A hyphenated key (`parent-child`) is part of the module before the dash.
 | [`realtime-websocket`](realtime-websocket.md) | a duplex socket per subscriber, frames both ways | Routes | realtime |
 | [`notifications`](notifications.md) | in-app notifications: an inbox per account at /notifications, unread count, mark read | Routes, Enhancer |  |
 | [`attachments`](attachments.md) | a file column on a model: attach, replace, detach, purge by the sweep, variants by name | Enhancer, Routes, Middleware |  |
+| [`orgs`](orgs.md) | organizations: members with a role, invitations by mail, an org page under /account/orgs | Routes, Enhancer |  |
 | [`commands`](commands.md) | this project's own command line, `serve` plus whatever you add | Enhancer |  |
 | [`rsx`](rsx.md) | `.rsx` templates compiled into the binary; without it a page builds a String | Renderer |  |
 | [`jt`](jt.md) | `.jt` templates compiled into the binary; a JSON answer without a struct per shape | Renderer, Routes |  |
