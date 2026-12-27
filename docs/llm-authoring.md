@@ -366,6 +366,14 @@ else, or that element is replaced too. A request carrying `DP-Partial: n`
 drops the outermost `n` layouts, which `html!` resolves as a `match` over the
 chain it already knows. A handler never reads the header.
 
+**A swap replaces; `dp-swap="morph"` merges.** Replace is the default and is
+right for navigation. Write `dp-swap="morph"` on a form that re-renders its
+errors, a search box above live results, or a panel with open `<details>`:
+focus, the caret, typed values and scroll positions survive. Give each row or
+card that can move an `id`. `dp-morph-reset` on a field makes the server's
+value win; `dp-morph-skip` leaves a widget's subtree alone. The handler sends
+the same HTML either way (docs/middleware.md §9).
+
 ### The crates, and what each is for
 
 | Crate | Reach for it when |

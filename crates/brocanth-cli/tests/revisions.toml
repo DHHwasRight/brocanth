@@ -88,7 +88,7 @@ rls = { revision = 2, fingerprint = "3c8b02409a6f0cec" }
 robots = { revision = 1, fingerprint = "f3519ad37e61e147" }
 roles = { revision = 1, fingerprint = "8e8ceb16b7156f1c" }
 rsx = { revision = 2, fingerprint = "332f785a00afd668" }
-rsx-htmx = { revision = 2, fingerprint = "622a39887fe20daf" }
+rsx-htmx = { revision = 3, fingerprint = "55f50368022e0d07" }
 rsx-tailwind = { revision = 1, fingerprint = "7662a0582036e979" }
 sanitize = { revision = 1, fingerprint = "f73637749c467740" }
 search = { revision = 1, fingerprint = "7e830a795ae9ee78" }

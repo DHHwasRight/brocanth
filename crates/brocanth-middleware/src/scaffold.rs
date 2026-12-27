@@ -61,6 +61,11 @@ use brocanth_scaffold::{
     Scaffold, Setting, Slot, Upgrade,
 };
 
+/// dp-morph's script, the file `dp::MORPH` holds in a
+/// runtime build. Here for the generator, which links this crate without
+/// the runtime: `rsx-htmx` writes it after dp-swap in `public/dpswap.min.js`.
+pub const DP_MORPH: &str = include_str!("../assets/dpmorph.js");
+
 /// The edge hooks, as a choice on the `brocanth create` menu.
 pub struct Middleware;
 

@@ -2596,6 +2596,353 @@ impl Command for Settings {
 "use strict";var dpswap=(()=>{var q=Object.defineProperty;var Me=Object.getOwnPropertyDescriptor;var qe=Object.getOwnPropertyNames;var Ce=Object.prototype.hasOwnProperty;var T=(e,t)=>{for(var n in t)q(e,n,{get:t[n],enumerable:!0})},Pe=(e,t,n,r)=>{if(t&&typeof t=="object"||typeof t=="function")for(let o of qe(t))!Ce.call(e,o)&&o!==n&&q(e,o,{get:()=>t[o],enumerable:!(r=Me(t,o))||r.enumerable});return e};var Re=e=>Pe(q({},"__esModule",{value:!0}),e);var ht={};T(ht,{config:()=>l,configure:()=>oe,fragmentUrl:()=>y,hydrate:()=>D,perform:()=>h,prefetch:()=>gt,process:()=>M,start:()=>ne,swapping:()=>pt});var l={fragmentSuffix:"/_fragment.html",fragmentMode:"suffix",partialHeader:"DP-Partial",layoutAttr:"dp-layout",requestClass:"dp-request",settlingClass:"dp-settling",defaultBoostTarget:"body",timeout:1e4,headOrigins:[],styleTimeout:3e3,prefetchLimit:32,fetch:(...e)=>globalThis.fetch(...e)};function oe(e){Object.assign(l,e)}function y(e,t){let n=new URL(e,t??"http://localhost");return l.fragmentMode==="header"||(n.pathname=n.pathname.replace(/\/+$/,"")+l.fragmentSuffix),n.pathname+n.search+n.hash}function L(e,t=1){let n={"DP-Request":"true"};return e&&l.fragmentMode==="header"&&(n[l.partialHeader]=t>1?String(t):"true"),n}var x=["innerHTML","outerHTML","beforebegin","afterbegin","beforeend","afterend","delete","none"];var P="dp-";function p(e,t){return e.getAttribute(P+t)}function R(e,t){return e.hasAttribute(P+t)}function d(e,t){let n=e;for(;n;){let r=n.getAttribute(P+t);if(r!==null)return r;n=n.parentElement}return null}function S(e,t){return!t||t==="this"?e:t.startsWith("closest ")?e.closest(t.slice(8).trim()):t.startsWith("find ")?e.querySelector(t.slice(5).trim()):t==="next"?e.nextElementSibling:t==="previous"?e.previousElementSibling:e.ownerDocument.querySelector(t)}var ie={style:"innerHTML",scroll:null,delay:0};function N(e){if(!e)return{...ie};let t=e.trim().split(/\s+/),n={...ie};for(let r of t)Ne(r)?n.style=r:r==="scroll:top"||r==="scroll:bottom"?n.scroll=r.slice(7):r.startsWith("swap:")&&(n.delay=C(r.slice(5)));return n}function Ne(e){return x.includes(e)}function se(e,t){let n={event:Oe(t),once:!1,delay:0,throttle:0,from:null,changed:!1};if(!e)return n;let r=e.trim().split(/\s+/),[o,...i]=r;o&&(n.event=o);for(let s of i)s==="once"?n.once=!0:s==="changed"?n.changed=!0:s.startsWith("delay:")?n.delay=C(s.slice(6)):s.startsWith("throttle:")?n.throttle=C(s.slice(9)):s.startsWith("from:")&&(n.from=s.slice(5));return n}function Oe(e){let t=e.tagName.toLowerCase();return t==="form"?"submit":t==="input"||t==="textarea"||t==="select"?"change":"click"}function C(e){let t=/^(\d+(?:\.\d+)?)(ms|s)?$/.exec(e.trim());if(!t)return 0;let n=Number(t[1]);return t[2]==="s"?n*1e3:n}function f(e,t,n={}){let o=e.ownerDocument.defaultView?.CustomEvent??globalThis.CustomEvent;return e.dispatchEvent(new o(t,{detail:n,bubbles:!0,cancelable:!0}))}var ae=new WeakSet;function D(e){for(let t of Array.from(e.querySelectorAll("[dp-island]")))le(t);Fe(e)&&e.hasAttribute("dp-island")&&le(e)}function Fe(e){return"hasAttribute"in e}function le(e){if(ae.has(e))return;ae.add(e);let t=Ue(p(e,"client")),n=()=>void Be(e);switch(t.kind){case"load":n();return;case"idle":Ie(e,n);return;case"visible":Ve(e,n);return;case"media":_e(e,t.query,n);return}}function Ue(e){if(!e)return{kind:"load"};let t=e.trim();return t.startsWith("media:")?{kind:"media",query:t.slice(6).trim()}:t==="idle"?{kind:"idle"}:t==="visible"?{kind:"visible"}:{kind:"load"}}async function Be(e){let t=p(e,"island");if(t)try{let n=await import(t),r=n.default??n.mount;if(typeof r!="function")throw new TypeError(`${t} exports no default function and no mount`);r(e,We(e)),f(e,"dp:island",{source:t})}catch(n){f(e,"dp:islandError",{source:t,error:n})}}function We(e){let t=p(e,"props");if(!t)return{};try{let n=JSON.parse(t);return n&&typeof n=="object"?n:{}}catch{return{}}}function Ie(e,t){let n=e.ownerDocument.defaultView,r=n?.requestIdleCallback;r?r.call(n,()=>t()):setTimeout(t,1)}function Ve(e,t){let n=e.ownerDocument.defaultView;if(!n||typeof n.IntersectionObserver!="function"){t();return}let r=new n.IntersectionObserver(o=>{for(let i of o)i.isIntersecting&&(r.disconnect(),t())});r.observe(e)}function _e(e,t,n){let r=e.ownerDocument.defaultView;if(!r||typeof r.matchMedia!="function"){n();return}let o=r.matchMedia(t);if(o.matches){n();return}let i=()=>{o.matches&&(o.removeEventListener("change",i),n())};o.addEventListener("change",i)}var O="dpswap";function ue(e,t,n){e.defaultView?.history?.pushState({[O]:n},"",t)}function ce(e,t,n){e.defaultView?.history?.replaceState({[O]:n},"",t)}function F(e){if(!e||typeof e!="object")return null;let t=e[O];if(!t||typeof t!="object")return null;let{target:n,select:r}=t;return typeof n!="string"?null:{target:n,select:typeof r=="string"?r:null}}var W={};T(W,{clear:()=>Ke,prefetch:()=>U,size:()=>ze,take:()=>B});var g=new Map;function Ke(){g.clear()}function ze(){return g.size}function U(e,t){let n=y(e,t);g.has(n)||(je(),g.set(n,Ye(n)))}function B(e){return g.get(e)??null}async function Ye(e){try{let t=await l.fetch(e,{headers:L(!0)});return t.ok?await t.text():(g.delete(e),null)}catch{return g.delete(e),null}}function je(){if(g.size<l.prefetchLimit)return;let e=g.keys().next();e.done||g.delete(e.value)}var z={};T(z,{mergeScripts:()=>$,mergeStyles:()=>_,responseBase:()=>I,responseHead:()=>Qe,tracksChanged:()=>V,wholeDocument:()=>b});var fe='link[rel~="stylesheet"][href]',de="script[src]",Je='[data-dp-track="reload"]',Xe=["rel","media","type","title","crossorigin","integrity","referrerpolicy","fetchpriority","blocking","data-dp-track"],Ge=["type","nomodule","crossorigin","integrity","referrerpolicy","fetchpriority","blocking","data-dp-track"],me=globalThis.document?.currentScript?.nonce||null;function b(e,t){let n=t.replace(/^(?:\s|﻿|<!--[\s\S]*?-->)*/,"");if(!/^(?:<!doctype\s|<html[\s>]|<head[\s>])/i.test(n))return null;let r=e.defaultView?.DOMParser??globalThis.DOMParser;return typeof r!="function"?null:new r().parseFromString(t,"text/html")}function Qe(e,t){return b(e,t)?.head??null}function I(e,t){let n=e.querySelector("base[href]")?.getAttribute("href");return A(n??null,t)??t}function V(e,t,n){let r=pe(e.head,K(e)),o=pe(t,n);return r.size!==o.size||[...o].some(i=>!r.has(i))}function _(e,t,n){let r=ye(e,fe,"href"),o=he(e,t,fe,"href",n),i=[];return o.forEach(({source:s,url:a},u)=>{if(r.has(a))return;let c=we(e,s,"link","href",a,Xe),m=o.slice(u+1).find(v=>r.has(v.url)),E=m?r.get(m.url):null;e.head.insertBefore(c,E?.parentNode===e.head?E:null),r.set(a,c),i.push(c)}),i.length===0?Promise.resolve():new Promise(s=>{let a=setTimeout(s,l.styleTimeout);Promise.all(i.map(u=>Ee(e,u,be(u,"href")))).then(()=>{clearTimeout(a),s()})})}function $(e,t,n){let r=ye(e,de,"src"),o=[];for(let{source:s,url:a}of he(e,t,de,"src",n)){if(r.has(a))continue;let u=we(e,s,"script","src",a,Ge);u.async=s.hasAttribute("async"),e.head.appendChild(u),r.set(a,u),o.push(u)}let i=t.querySelector("title");return i&&(e.title=i.textContent??""),Promise.all(o.map(s=>Ee(e,s,be(s,"src")))).then(()=>{})}function he(e,t,n,r,o){let i=new Set([ge(K(e)),...l.headOrigins]),s=[];for(let a of Array.from(t.querySelectorAll(n))){let u=A(a.getAttribute(r),o);u&&i.has(ge(u))&&s.push({source:a,url:u})}return s}function ye(e,t,n){let r=K(e),o=new Map;for(let i of Array.from(e.querySelectorAll(t))){let s=A(i.getAttribute(n),r);s&&!o.has(s)&&o.set(s,i)}return o}function pe(e,t){let n=new Set;for(let r of Array.from(e.querySelectorAll(Je))){let o=A(r.getAttribute("src")??r.getAttribute("href"),t);o&&n.add(o)}return n}function K(e){return e.baseURI||e.defaultView?.location?.href||"http://localhost/"}function A(e,t){if(!e)return null;try{return new URL(e,t).href}catch{return null}}function ge(e){return new URL(e).origin}function be(e,t){return e.getAttribute(t)??""}function we(e,t,n,r,o,i){let s=e.createElement(n);for(let u of i){let c=t.getAttribute(u);c!==null&&s.setAttribute(u,c)}s.setAttribute(r,o);let a=Ze(e);return a&&s.setAttribute("nonce",a),s}function Ze(e){if(me)return me;let t=e.querySelector("script[nonce], link[nonce], style[nonce]");return t&&(t.nonce||t.getAttribute("nonce"))||null}function Ee(e,t,n){return new Promise(r=>{t.addEventListener("load",()=>r(),{once:!0}),t.addEventListener("error",()=>{t.remove(),f(e.documentElement,"dp:headError",{url:n,element:t}),r()},{once:!0})})}var ee={};T(ee,{applyOutOfBand:()=>J,layerTarget:()=>Z,narrowToSharedLayout:()=>G,parseFragment:()=>Y,selectFrom:()=>j,settle:()=>X,sharedLayerDepth:()=>Q,swapInto:()=>k});function Y(e,t,n=b(e,t)){let r=e.createElement("template");return r.innerHTML=n?n.body.innerHTML:t,r.content}function j(e,t,n){if(!n)return t;let r=e.createDocumentFragment();for(let o of Array.from(t.querySelectorAll(n)))r.appendChild(o);return r}function J(e,t){let n=Array.from(t.querySelectorAll("[dp-swap-oob]"));for(let r of n){let o=p(r,"swap-oob")??"outerHTML",[i,s]=et(o),a=s??(r.id?`#${r.id}`:null);if(r.removeAttribute("dp-swap-oob"),r.remove(),!a)continue;let u=e.querySelector(a);if(!u)continue;let c=e.createDocumentFragment();i==="outerHTML"?c.appendChild(r):c.append(...Array.from(r.childNodes)),k(u,c,{style:i,scroll:null,delay:0})}}function et(e){let t=e.indexOf(":"),n=t===-1?e:e.slice(0,t),r=t===-1?null:e.slice(t+1);return[tt(n)?n:"outerHTML",r||null]}function tt(e){return x.includes(e)}function k(e,t,n){switch(n.style){case"innerHTML":e.replaceChildren(t);break;case"outerHTML":e.replaceWith(t);break;case"beforebegin":e.parentElement?.insertBefore(t,e);break;case"afterbegin":e.insertBefore(t,e.firstChild);break;case"beforeend":e.appendChild(t);break;case"afterend":e.parentElement?.insertBefore(t,e.nextSibling);break;case"delete":e.remove();break;case"none":break}}function X(e,t){t.style==="delete"||t.style==="none"||e.isConnected&&(e.classList.add(l.settlingClass),queueMicrotask(()=>e.classList.remove(l.settlingClass)),t.scroll==="top"&&(e.scrollTop=0),t.scroll==="bottom"&&(e.scrollTop=e.scrollHeight))}function G(e,t){let n=l.layoutAttr;if(!n)return{target:e,content:t};let r=`[${n}]`,o=e,i=t;for(;;){let a=o.querySelector(r),u=i.querySelector(r);if(!a||!u||a.getAttribute(n)!==u.getAttribute(n))break;o=a,i=u}if(o===e)return{target:e,content:t};let s=e.ownerDocument.createDocumentFragment();return s.append(...Array.from(i.childNodes)),{target:o,content:s}}function Q(e,t){let n=l.layoutAttr;if(!n)return 1;let r=new URL(t,e.defaultView?.location?.href??"http://localhost").pathname,o=[...e.querySelectorAll(`[${n}]`)].map(s=>s.getAttribute(n)??""),i=0;for(let s of o){if(!(s==="/"||r===s||r.startsWith(`${s}/`)))break;i++}return Math.max(1,i)}function Z(e,t){let n=l.layoutAttr;if(!n||t<1)return null;let r=e,o=null;for(let i=0;i<t;i++){let s=r.querySelector(`[${n}]`);if(!s)return null;o=s,r=s}return o}async function h(e){if(!f(e.source,"dp:beforeRequest",{spec:e}))return;let t=ot(e),n=e.indicator;n?.classList.add(l.requestClass);try{let r=e.fragment?Q(e.target.ownerDocument,e.url):1,o=await B(t)?.catch(()=>null);if(o!=null){await Se(e,o,ve(e,t),r);return}let i=await it(t,e.fragment,r);if(!i.ok){f(e.source,"dp:responseError",{spec:e,response:i}),e.boosted&&te(e.source,e.url);return}await Se(e,await i.text(),i.url||ve(e,t),r)}catch(r){f(e.source,"dp:sendError",{spec:e,error:r}),e.boosted&&te(e.source,e.url)}finally{n?.classList.remove(l.requestClass),f(e.source,"dp:afterRequest",{spec:e})}}async function Se(e,t,n,r=1){let o=e.target.ownerDocument,i=b(o,t),s=i&&nt(e)?i.head:null,a=s?I(s,n):n;if(s&&V(o,s,a)){te(e.source,e.url);return}let u=Y(o,t,i);J(o,u);let c=j(o,u,e.select),m=e.target;if(!e.select&&e.swap.style==="innerHTML"){let v=r>1?Z(o,r):null;if(v)m=v;else{let re=G(m,c);m=re.target,c=re.content}}if(!f(m,"dp:beforeSwap",{spec:e,content:c}))return;let E=rt({...e,target:m});s&&await _(o,s,a),k(m,c,e.swap),f(E,"dp:afterSwap",{spec:e}),X(m,e.swap),f(E,"dp:afterSettle",{spec:e}),s&&$(o,s,a).then(()=>f(o.documentElement,"dp:headLoaded",{spec:e}))}function nt(e){return e.boosted||e.pushUrl!==null}function ve(e,t){return new URL(t,Te(e.source)??"http://localhost/").href}function rt(e){switch(e.swap.style){case"innerHTML":case"afterbegin":case"beforeend":case"none":return e.target;default:return e.target.parentElement??e.target.ownerDocument.documentElement}}function ot(e){let t=Te(e.source);if(e.fragment)return y(e.url,t);let n=new URL(e.url,t??"http://localhost");return n.pathname+n.search+n.hash}async function it(e,t,n){let r=new AbortController,o=setTimeout(()=>r.abort(),l.timeout);try{return await l.fetch(e,{signal:r.signal,headers:L(t,n)})}finally{clearTimeout(o)}}function Te(e){return e.ownerDocument.defaultView?.location.href}function te(e,t){e.ownerDocument.defaultView?.location?.assign(t)}var H=new WeakSet;function M(e){for(let t of Array.from(e.querySelectorAll("[dp-get]")))xe(t);Le(e)&&R(e,"get")&&xe(e);for(let t of Array.from(e.querySelectorAll("[dp-boost]")))De(t);Le(e)&&R(e,"boost")&&De(e)}function Le(e){return"getAttribute"in e}function xe(e){if(H.has(e))return;H.add(e);let t=se(p(e,"trigger"),e),n=dt(t.throttle,o=>{if(ct(e)&&o.preventDefault(),t.changed&&!ft(e))return;let i=st(e);i&&(t.delay>0?setTimeout(()=>void h(i),t.delay):h(i))});if(t.event==="load"){n(new Event("load"));return}if(t.event==="revealed"){mt(e,n);return}(t.from?e.ownerDocument.querySelector(t.from)??e:e).addEventListener(t.event,n,{once:t.once})}function st(e){let t=p(e,"get");if(!t)return null;let n=S(e,d(e,"target"));if(!n)return null;let r=d(e,"push-url");return{source:e,url:t,target:n,swap:N(d(e,"swap")),select:d(e,"select"),pushUrl:r==="true"?t:r==="false"||r===null?null:r,indicator:S(e,d(e,"indicator")),boosted:!1,fragment:d(e,"fragment")!==null}}function De(e){H.has(e)||(H.add(e),at(e),e.addEventListener("click",t=>{let n=ke(t);if(!n)return;t.preventDefault();let r=d(n,"target")??l.defaultBoostTarget,o=S(n,r);if(!o)return;let i=d(n,"select"),s=n.getAttribute("href")??"";ue(n.ownerDocument,s,{target:r,select:i}),h({source:n,url:s,target:o,swap:N(d(n,"swap")??"innerHTML"),select:i,pushUrl:s,indicator:S(n,d(n,"indicator")),boosted:!0,fragment:!0})}))}function ke(e){if(e.defaultPrevented)return null;let t=e;if(typeof t.button=="number"&&t.button!==0||t.metaKey||t.ctrlKey||t.shiftKey||t.altKey)return null;let n=e.target?.closest("a");if(!n||n.tagName.toLowerCase()!=="a")return null;let r=n.getAttribute("href");if(!r||r.startsWith("#")||n.hasAttribute("download"))return null;let o=n.getAttribute("target");if(o&&o!=="_self"||p(n,"boost")==="false")return null;let i=n.ownerDocument.defaultView;return i&&new URL(r,i.location.href).origin!==i.location.origin?null:n}function at(e){let t=n=>{let r=ke(n)??lt(n);if(!r)return;let o=d(r,"prefetch");if(o===null||o==="false")return;let i=r.getAttribute("href");i&&U(i,r.ownerDocument.defaultView?.location.href)};e.addEventListener("pointerenter",t,{capture:!0}),e.addEventListener("focusin",t),e.addEventListener("touchstart",t,{passive:!0})}function lt(e){let t=e.target?.closest("a");if(!t||t.tagName.toLowerCase()!=="a")return null;let n=t.getAttribute("href");return!n||n.startsWith("#")||n.includes("://")?null:t}function ut(e){return e.querySelector("[dp-boost][dp-target]")?.getAttribute("dp-target")||l.defaultBoostTarget}function He(e){let t=e.defaultView;t&&(F(t.history?.state)||ce(e,t.location.pathname+t.location.search,{target:ut(e),select:null}),t.addEventListener("popstate",n=>{let r=F(n.state);if(!r)return;let o=e.querySelector(r.target);o&&h({source:e.documentElement,url:t.location.pathname+t.location.search,target:o,swap:{style:"innerHTML",scroll:"top",delay:0},select:r.select,pushUrl:null,indicator:null,boosted:!0,fragment:!0})}))}function ct(e){let t=e.tagName.toLowerCase();return t==="a"||t==="form"||t==="button"}var Ae=new WeakMap;function ft(e){let t=e.value??"";return Ae.get(e)===t?!1:(Ae.set(e,t),!0)}function dt(e,t){if(e<=0)return t;let n=0;return r=>{let o=Date.now();o-n<e||(n=o,t(r))}}function mt(e,t){let n=e.ownerDocument.defaultView;if(!n||typeof n.IntersectionObserver!="function"){t(new Event("revealed"));return}let r=new n.IntersectionObserver(o=>{for(let i of o)i.isIntersecting&&(r.disconnect(),t(new Event("revealed")))});r.observe(e)}function ne(e=document){M(e),D(e),He(e),e.addEventListener("dp:afterSwap",t=>{let n=t.target;!n||!("querySelectorAll"in n)||(M(n),D(n))})}var pt={...ee,...z},gt=W,w=globalThis.document;w&&w.currentScript?.getAttribute("data-dp-auto")!=="false"&&(w.readyState==="loading"?w.addEventListener("DOMContentLoaded",()=>ne(w),{once:!0}):ne(w));return Re(ht);})();
 //# sourceMappingURL=dpswap.min.js.map
 dpswap.configure({fragmentMode:"header"});
+// dp-morph: a swap that merges the response into the page.
+//
+// `dp-swap="morph"` swaps the target's children as `innerHTML` does, but
+// it does not throw the old nodes away. It walks the live children and the
+// new ones side by side, keeps each live node that matches, and changes
+// only what differs. What the browser holds on a node stays with it: focus
+// and the caret, a value the user typed, a `<details>` the user opened, the
+// scroll position of a list, a video that plays.
+//
+//   <form dp-get="/search" dp-trigger="input delay:200ms" dp-target="#results" dp-swap="morph">
+//   <form method="post" action="/cart" dp-post dp-target="#cart" dp-swap="morph">
+//
+// The rules:
+//
+// - A new element with an `id` matches the live element with that id and
+//   tag, wherever it is under the target, and moves there. Give an id to
+//   each element that can move: a row of a list, a card.
+// - Any other node matches the next live sibling of the same kind: the same
+//   tag and the same `name`, with no id. A text node matches a text node.
+// - An unmatched new node goes in as it came; an unmatched live node goes.
+// - Attributes follow the response, except `open` on `<details>` and
+//   `<dialog>`, which stays as the user left it.
+// - A field the user changed keeps its value: the browser does not apply a
+//   new `value`, `checked` or `selected` attribute to a field the user
+//   edited. `dp-morph-reset` on the new element makes the response win
+//   for that element: its value, checkedness, selection and `open`.
+// - `dp-morph-skip` on an element leaves it and its subtree as they are,
+//   for markup a third-party widget owns.
+// - A `<script>` stays when it is the same and is replaced when it is not.
+//   Neither runs: a swap never runs a script, as `innerHTML` never does.
+// - The element that had focus gets it back, with its selection, and each
+//   element under the target keeps its scroll position.
+//
+// The events are the swap's own: `dp:beforeSwap`, `dp:afterSwap`,
+// `dp:afterSettle`, and the settling class. dp-swap still binds the new
+// elements; the kept ones are bound already.
+//
+// Without this script, dp-swap and dp-mutate read `morph` as `innerHTML`,
+// so a page that loses it still swaps, only without keeping state.
+(() => {
+  "use strict";
+  const g = globalThis;
+  const doc = g.document;
+  if (!doc || g.dpmorph) return;
+
+  const config = { skipAttr: "dp-morph-skip", resetAttr: "dp-morph-reset" };
+
+  // Merges `content` (a fragment, or an element whose children are the new
+  // content) into the children of `target`.
+  function morph(target, content) {
+    const kept = remember(target);
+    morphChildren(target, content, context(target, content));
+    restore(kept);
+  }
+
+  // --- Matching ----------------------------------------------------------
+
+  function context(live, fresh) {
+    const liveIds = new Map();
+    for (const el of live.querySelectorAll("[id]")) {
+      if (skipped(el, live) || liveIds.has(el.id)) continue;
+      liveIds.set(el.id, el);
+    }
+    const freshIds = new Set();
+    for (const el of fresh.querySelectorAll("[id]")) freshIds.add(el.id);
+    return {
+      liveIds,
+      freshIds,
+      liveSets: idSets(live),
+      freshSets: idSets(fresh),
+      used: new Set(),
+    };
+  }
+
+  // An id inside a skipped subtree belongs to its widget, not to the page.
+  function skipped(el, root) {
+    const owner = el.parentElement?.closest(`[${config.skipAttr}]`);
+    return Boolean(owner && root.contains(owner));
+  }
+
+  // For each node, the ids its subtree holds. A live `<div>` that holds the
+  // focused `<input id="q">` is the one to match with the new `<div>` that
+  // holds an `id="q"`, even when another `<div>` comes first.
+  function idSets(root) {
+    const sets = new Map();
+    for (const el of root.querySelectorAll("[id]")) {
+      for (let at = el.parentNode; at && at !== root; at = at.parentNode) {
+        let set = sets.get(at);
+        if (!set) sets.set(at, (set = new Set()));
+        set.add(el.id);
+      }
+    }
+    return sets;
+  }
+
+  function morphChildren(parent, from, ctx) {
+    // The last node placed under `parent`. The next new node goes after
+    // it. Recomputed at each step, because a deeper level can move a node
+    // with an id out from under this one.
+    let placed = null;
+    for (const fresh of Array.from(from.childNodes)) {
+      const cursor = placed ? placed.nextSibling : parent.firstChild;
+      const match = findMatch(parent, cursor, fresh, ctx);
+      if (match) {
+        ctx.used.add(match);
+        if (match !== cursor) move(parent, match, cursor);
+        morphNode(match, fresh, ctx);
+        placed = match;
+      } else if (holdsLiveIds(fresh, ctx)) {
+        // A new wrapper around a live element with an id: build the
+        // wrapper, then match inside it, so that element is moved in and
+        // not recreated.
+        const shell = fresh.cloneNode(false);
+        parent.insertBefore(shell, cursor);
+        morphChildren(shell, fresh, ctx);
+        placed = shell;
+      } else {
+        parent.insertBefore(fresh, cursor);
+        placed = fresh;
+      }
+    }
+    let rest = placed ? placed.nextSibling : parent.firstChild;
+    while (rest) {
+      const next = rest.nextSibling;
+      parent.removeChild(rest);
+      rest = next;
+    }
+  }
+
+  function findMatch(parent, cursor, fresh, ctx) {
+    if (fresh.nodeType === 1 && fresh.id) {
+      const live = ctx.liveIds.get(fresh.id);
+      const ok =
+        live &&
+        !ctx.used.has(live) &&
+        live.tagName === fresh.tagName &&
+        !live.contains(parent) &&
+        sameScript(live, fresh);
+      return ok ? live : null;
+    }
+    const ids = ctx.freshSets.get(fresh);
+    let fallback = null;
+    for (let at = cursor; at; at = at.nextSibling) {
+      if (ctx.used.has(at) || !similar(at, fresh)) continue;
+      if (ids && shares(ctx.liveSets.get(at), ids)) return at;
+      if (!fallback && !claimed(at, ctx)) {
+        fallback = at;
+        // Nothing to prefer: the first one that fits is the match.
+        if (!ids) break;
+      }
+    }
+    return fallback;
+  }
+
+  function similar(live, fresh) {
+    if (live.nodeType !== fresh.nodeType) return false;
+    if (live.nodeType !== 1) return true;
+    if (live.tagName !== fresh.tagName || live.id) return false;
+    // A field is its name: the value typed into `email` must not end up in
+    // `phone` because the two swapped places.
+    if (live.getAttribute("name") !== fresh.getAttribute("name")) return false;
+    return sameScript(live, fresh);
+  }
+
+  // A script is kept only when it is the same script. Changing a script
+  // that already ran does not run it again; a new one is the honest form.
+  function sameScript(live, fresh) {
+    return live.tagName !== "SCRIPT" || live.outerHTML === fresh.outerHTML;
+  }
+
+  function shares(liveSet, ids) {
+    if (!liveSet) return false;
+    for (const id of ids) if (liveSet.has(id)) return true;
+    return false;
+  }
+
+  // A live subtree with ids the response places elsewhere is kept for them.
+  function claimed(live, ctx) {
+    const set = ctx.liveSets.get(live);
+    if (!set) return false;
+    for (const id of set) if (ctx.freshIds.has(id)) return true;
+    return false;
+  }
+
+  function holdsLiveIds(fresh, ctx) {
+    const set = ctx.freshSets.get(fresh);
+    if (!set) return false;
+    for (const id of set) {
+      const live = ctx.liveIds.get(id);
+      if (live && !ctx.used.has(live)) return true;
+    }
+    return false;
+  }
+
+  // `moveBefore` moves a node and keeps its state: focus, a playing video,
+  // an iframe's document. `insertBefore` removes it first and loses them,
+  // and `restore` then gives focus back.
+  function move(parent, node, before) {
+    if (typeof parent.moveBefore === "function") {
+      try {
+        parent.moveBefore(node, before);
+        return;
+      } catch {
+        // Not in the same document tree: a node an earlier step removed.
+      }
+    }
+    parent.insertBefore(node, before);
+  }
+
+  // --- Merging one node ---------------------------------------------------
+
+  function morphNode(live, fresh, ctx) {
+    if (live.nodeType !== 1) {
+      if (live.nodeValue !== fresh.nodeValue) live.nodeValue = fresh.nodeValue;
+      return;
+    }
+    if (live.hasAttribute(config.skipAttr) || fresh.hasAttribute(config.skipAttr)) return;
+    const reset = fresh.hasAttribute(config.resetAttr);
+    attributes(live, fresh, reset);
+    if (live.tagName === "TEMPLATE") {
+      if (live.innerHTML !== fresh.innerHTML) live.innerHTML = fresh.innerHTML;
+    } else if (live.tagName !== "SCRIPT") {
+      morphChildren(live, fresh, ctx);
+    }
+    if (reset) resetState(live);
+  }
+
+  function attributes(live, fresh, reset) {
+    const keepOpen = !reset && (live.tagName === "DETAILS" || live.tagName === "DIALOG");
+    for (const { name, value } of Array.from(fresh.attributes)) {
+      if (keepOpen && name === "open") continue;
+      if (live.getAttribute(name) !== value) live.setAttribute(name, value);
+    }
+    for (const { name } of Array.from(live.attributes)) {
+      if (keepOpen && name === "open") continue;
+      if (!fresh.hasAttribute(name)) live.removeAttribute(name);
+    }
+  }
+
+  // The attributes are the response's by now; this makes the state follow
+  // them, as a fresh element's would.
+  function resetState(el) {
+    switch (el.tagName) {
+      case "INPUT":
+        if (el.type === "checkbox" || el.type === "radio") el.checked = el.defaultChecked;
+        else if (el.type !== "file") el.value = el.defaultValue;
+        break;
+      case "TEXTAREA":
+        el.value = el.defaultValue;
+        break;
+      case "SELECT":
+        for (const option of el.options) option.selected = option.defaultSelected;
+        break;
+      case "DETAILS":
+      case "DIALOG":
+        el.open = el.hasAttribute("open");
+        break;
+    }
+  }
+
+  // --- What the browser holds outside the DOM ------------------------------
+
+  function remember(root) {
+    const active = doc.activeElement;
+    const focus =
+      active && active !== doc.body && root.contains(active)
+        ? { el: active, range: selection(active) }
+        : null;
+    const scrolled = [];
+    for (const el of [root, ...root.querySelectorAll("*")]) {
+      if (el.scrollTop || el.scrollLeft) scrolled.push([el, el.scrollTop, el.scrollLeft]);
+    }
+    return { focus, scrolled };
+  }
+
+  function selection(el) {
+    try {
+      if (el.selectionStart === null || el.selectionStart === undefined) return null;
+      return [el.selectionStart, el.selectionEnd, el.selectionDirection];
+    } catch {
+      return null;
+    }
+  }
+
+  function restore({ focus, scrolled }) {
+    if (focus && focus.el.isConnected && doc.activeElement !== focus.el) {
+      focus.el.focus({ preventScroll: true });
+      if (focus.range) {
+        try {
+          focus.el.setSelectionRange(...focus.range);
+        } catch {
+          // A field type without a selection.
+        }
+      }
+    }
+    for (const [el, top, left] of scrolled) {
+      if (!el.isConnected) continue;
+      if (el.scrollTop !== top) el.scrollTop = top;
+      if (el.scrollLeft !== left) el.scrollLeft = left;
+    }
+  }
+
+  // --- dp-swap's GET requests ---------------------------------------------
+  //
+  // dp-swap does not know `morph`: it parses the token as nothing and swaps
+  // `innerHTML`, which is also what makes the token safe without this
+  // script. So the request runs as an `innerHTML` swap, with its layout
+  // narrowing, and this takes over the swap itself: `dp:beforeSwap` sets
+  // the style to `none` for this request, and `dp:afterSwap` morphs and
+  // sets it back, before dp-swap settles and binds the new elements. The
+  // spec is built for each request, so the change ends with it.
+
+  const pending = new WeakMap();
+
+  function wantsMorph(el) {
+    for (let at = el; at; at = at.parentElement) {
+      const value = at.getAttribute("dp-swap");
+      if (value !== null) return value.trim().split(/\s+/).includes("morph");
+    }
+    return false;
+  }
+
+  doc.addEventListener("dp:beforeSwap", (event) => {
+    const { spec, content } = event.detail ?? {};
+    // dp-mutate morphs on its own: its spec names a verb.
+    if (event.defaultPrevented || !spec || spec.verb || !content) return;
+    if (spec.swap?.style !== "innerHTML" || !wantsMorph(spec.source)) return;
+    pending.set(spec, { target: event.target, content });
+    spec.swap.style = "none";
+  });
+
+  // Capture: before dp-swap's own listener binds what arrived.
+  doc.addEventListener(
+    "dp:afterSwap",
+    (event) => {
+      const spec = event.detail?.spec;
+      const job = spec && pending.get(spec);
+      if (!job) return;
+      pending.delete(spec);
+      spec.swap.style = "innerHTML";
+      morph(job.target, job.content);
+    },
+    true,
+  );
+
+  g.dpmorph = { config, morph };
+})();
 ===== src/assets.rs =====
 //! Every static file this binary serves.
 //!
@@ -3204,6 +3551,25 @@ A request carrying `DP-Partial: n` drops the outermost `n` layouts, and
 `html!` resolves that into a `match` over the chain. A handler never reads the
 header and never changes for it.
 
+### Replace or morph
+
+A swap replaces the target's children by default: every node in it is new.
+That is right for a page change and for content the user does not touch.
+
+Add `dp-swap="morph"` when the target holds state the user made: a form
+that re-renders with its errors, a search box above live results, a list
+with an open `<details>`, a scrolled panel. A morph merges the response into
+the live nodes, so focus, the caret, typed values, open `<details>` and
+scroll positions stay. The handler sends the same HTML either way.
+
+- Give an `id` to each element that can move or be inserted before another
+  (list rows, cards). Without one, a node matches by its position.
+- `dp-morph-reset` on a field makes the server's value win over what the
+  user typed (clear a box after a send).
+- `dp-morph-skip` on an element leaves its subtree alone (a map or an editor
+  a script built).
+- A morph runs no `<script>` from the response, as a replace runs none.
+
 ## Tasks
 
 A command is a `clap::Args` struct with `#[cmd]` on it, in its own file under
@@ -3263,7 +3629,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 7ef819065747c559 -->
+<!-- brocanth-digest: c605e63506c167c8 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -3300,7 +3666,7 @@ adapted_to = []
 
 [modules.rsx-htmx]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["renderer"]
 files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "src/pages/link.rsx"]
 config = []
@@ -3316,7 +3682,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: baf3752a322edbd2
+# brocanth-digest: 15d8eba602ce5c59
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -3330,7 +3696,7 @@ generator = "0.1.0"
 "assets/css/site.css" = { hash = "b49df8f6c0db2254", by = ["rsx-tailwind"] }
 "mise.toml" = { hash = "a2cba77ef68178dd", by = ["brocanth", "rsx-tailwind", "commands"] }
 "package.json" = { hash = "e0ac82cee7a383b5", by = ["rsx-tailwind"] }
-"public/dpswap.min.js" = { hash = "f05746dde953a9e3", by = ["rsx-htmx"] }
+"public/dpswap.min.js" = { hash = "9b3dd71bac89519a", by = ["rsx-htmx"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
 "src/assets.rs" = { hash = "8f2d2771fc1976a2", by = ["rsx"] }
@@ -3357,4 +3723,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: e86e1937e1bba5bf
+# brocanth-digest: a73d8f759ef281d2

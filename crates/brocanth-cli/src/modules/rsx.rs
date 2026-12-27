@@ -211,10 +211,16 @@ impl Module for Htmx {
         )
         // 2: with `i18n-routing`, `<Link>`'s example passes the locale to
         // the route helper (docs/i18n-urls.md, phase 3).
-        .revision(2)
+        // 3: `public/dpswap.min.js` carries dp-morph, so `dp-swap="morph"`
+        // keeps focus and typed values (docs/middleware.md §9).
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "with `i18n-routing`, `<Link>`'s example passes the locale to the route helper",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "`public/dpswap.min.js` carries dp-morph after dp-swap: copy the file from a new project, and `dp-swap=\"morph\"` then merges a response into the page and keeps focus, typed values and open `<details>`",
         ))
         .adapts_to(
             "i18n-routing",
@@ -240,7 +246,9 @@ impl Module for Htmx {
 }
 
 /// The script as the project serves it: dp-swap, then one line that sets
-/// header mode.
+/// header mode, then dp-morph, the merge `dp-swap="morph"` asks for. One
+/// file, so the layout loads one script and a project that copies the file
+/// gets all three.
 ///
 /// dp-swap's default asks for `<url>/_fragment.html`, a prerendered file a
 /// static site has and this server does not: every boosted click got a 404
@@ -248,7 +256,10 @@ impl Module for Htmx {
 /// own URL with `DP-Partial`, which `Ctx::partial_depth` reads. The admin
 /// sets the same mode for the same reason.
 fn dpswap_js() -> String {
-    format!("{DPSWAP_JS}{DPSWAP_HEADER_MODE}")
+    format!(
+        "{DPSWAP_JS}{DPSWAP_HEADER_MODE}{}",
+        brocanth_middleware::scaffold::DP_MORPH
+    )
 }
 
 /// The line that turns on header mode.
@@ -483,6 +494,25 @@ replaced with them, so a sidebar or a scroll position belongs outside it.
 A request carrying `DP-Partial: n` drops the outermost `n` layouts, and
 `html!` resolves that into a `match` over the chain. A handler never reads the
 header and never changes for it.
+
+### Replace or morph
+
+A swap replaces the target's children by default: every node in it is new.
+That is right for a page change and for content the user does not touch.
+
+Add `dp-swap="morph"` when the target holds state the user made: a form
+that re-renders with its errors, a search box above live results, a list
+with an open `<details>`, a scrolled panel. A morph merges the response into
+the live nodes, so focus, the caret, typed values, open `<details>` and
+scroll positions stay. The handler sends the same HTML either way.
+
+- Give an `id` to each element that can move or be inserted before another
+  (list rows, cards). Without one, a node matches by its position.
+- `dp-morph-reset` on a field makes the server's value win over what the
+  user typed (clear a box after a send).
+- `dp-morph-skip` on an element leaves its subtree alone (a map or an editor
+  a script built).
+- A morph runs no `<script>` from the response, as a replace runs none.
 "#;
 
 /// The CSS build, for a project with Tailwind.
@@ -1222,8 +1252,14 @@ mod tests {
         let served = dpswap_js();
         assert!(served.starts_with(DPSWAP_JS));
         assert!(
-            served.ends_with("\ndpswap.configure({fragmentMode:\"header\"});\n"),
+            DPSWAP_JS.ends_with('\n')
+                && served[DPSWAP_JS.len()..]
+                    .starts_with("dpswap.configure({fragmentMode:\"header\"});\n"),
             "header mode, on its own line after the script"
+        );
+        assert!(
+            served.ends_with(brocanth_middleware::scaffold::DP_MORPH),
+            "dp-morph, after dp-swap"
         );
         // And the server reads it, and says the answer varies on it.
         assert!(PARTIAL_DEPTH_HEADER.contains(r#"self.header("dp-partial")"#));

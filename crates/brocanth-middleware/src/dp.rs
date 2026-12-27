@@ -46,6 +46,18 @@ pub const SCRIPT: &str = include_str!("../assets/dpmutate.js");
 /// and it guards against a second copy on the page as [`SCRIPT`] does.
 pub const PREFETCH: &str = include_str!("../assets/dpprefetch.js");
 
+/// The morph script: `dp-swap="morph"` merges the response into the
+/// target instead of replacing it, so focus, the caret, a typed value, an
+/// open `<details>` and scroll positions survive the swap. Inline it after
+/// dp-swap's script and [`SCRIPT`].
+///
+/// The handler sends the same HTML for a morph as for a replace; the
+/// choice is the element's. Without this script, dp-swap and [`SCRIPT`]
+/// swap `morph` as `innerHTML`. It holds no `</script>`, and it guards
+/// against a second copy on the page as [`SCRIPT`] does. The rules are in
+/// the file's header and in `docs/middleware.md` §9.
+pub const MORPH: &str = include_str!("../assets/dpmorph.js");
+
 /// The request header dp-swap sends on every request it makes.
 pub const REQUEST: &str = "dp-request";
 /// How many layout layers the client already holds.
@@ -105,7 +117,8 @@ pub fn partial_depth(value: Option<&str>) -> u32 {
     }
 }
 
-/// How the client puts the response into the page. dp-swap's eight.
+/// How the client puts the response into the page. dp-swap's eight, and
+/// [`MORPH`]'s merge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
     /// Replace the target's children.
@@ -124,6 +137,10 @@ pub enum Style {
     Delete,
     /// Swap nothing. Out-of-band fragments still apply.
     None,
+    /// Merge into the target's children and keep what the browser holds
+    /// on the nodes that stay. Needs [`MORPH`] on the page; without it the
+    /// client swaps `innerHTML`.
+    Morph,
 }
 
 impl Style {
@@ -138,6 +155,7 @@ impl Style {
             Style::AfterEnd => "afterend",
             Style::Delete => "delete",
             Style::None => "none",
+            Style::Morph => "morph",
         }
     }
 }

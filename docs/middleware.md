@@ -481,3 +481,99 @@ CPU and gains nothing. Each reads its section, `[conditional_get]` and
   hooks, so neither hook sees them. They carry `brocanth-assets`'s strong
   content-hash `ETag` and go out uncompressed. Precompressed copies at
   build time are the next step there, not a hook.
+
+## 9. Morph swaps
+
+`dp-swap="morph"` merges a response into the target instead of replacing
+its children. The script is `assets/dpmorph.js`, `dp::MORPH` in Rust. A
+generated `rsx-htmx` project serves it after dp-swap in
+`public/dpswap.min.js`. A page that inlines dp-swap adds
+`<script>{! brocanth_middleware::dp::MORPH }</script>` after `dp::SCRIPT`;
+the default CSP allows it by hash.
+
+```html
+<form dp-get="/search" dp-trigger="input delay:200ms" dp-target="#results" dp-swap="morph">
+<form method="post" action="/profile" dp-post dp-target="this" dp-swap="morph">
+```
+
+What it keeps: the focused element with its caret and selection, a value
+the user typed or a box the user ticked, a `<details>` or `<dialog>` the
+user opened, the scroll position of each element under the target, and
+the identity of each node that matches. The rules are in the header of
+`dpmorph.js`. In short: an element with an `id` matches the live element
+with the same id and tag; any other node matches the next live sibling of
+the same tag and `name`; attributes follow the response.
+
+The handler does not change. A morph and a replace take the same HTML,
+and `Directive::reswap(Style::Morph)` asks for a morph from the server
+side.
+
+**Decision M1: the morph is a brocanth script beside dp-swap, not a
+change to dp-swap.** dp-swap is a separate project, vendored here as a
+build. The morph rides on its public lifecycle: on `dp:beforeSwap` it
+sets the request's style to `none`, and on `dp:afterSwap` (capture phase,
+before dp-swap binds the new nodes) it morphs and sets the style back, so
+dp-swap's settle, scroll and binding run as for a replace. dp-mutate calls
+it directly. Reason: one file in this repository, tested here, and no
+fork of dp-swap to keep in step. A `morph` style inside dp-swap itself is
+the clean end state; when dp-swap gets one, this hook goes and the
+attribute stays.
+
+**Decision M2: replace stays the default.** A morph costs a walk of both
+trees, and it keeps state the server may mean to drop: a page change that
+morphs would keep the scroll position of a list on a new page. Replace is
+right for navigation and for content nobody types into. The form, the
+live search and the panel with open sections ask for `morph`.
+
+**Decision M3: `morph` degrades to `innerHTML`.** dp-swap parses an
+unknown style word as nothing, so without `dpmorph.js` the swap is the
+default replace; dp-mutate does the same on purpose. A page that loses
+the script still works, only without keeping state.
+
+**Decision M4: in-house, about 350 lines with comments, no idiomorph.**
+Idiomorph (0BSD) does the same job in over a thousand lines, with
+features this does not need (head merging, lifecycle callbacks).
+Vendoring it means a pinned, hash-checked file, a second update path
+beside dp-swap's, and a dependency whose behaviour the tests here would
+still have to pin. The algorithm needed is small: id match first,
+position match by tag and `name` second, the id sets of each subtree to
+pick the parent that holds the focused field. If the cases grow past
+that, idiomorph is the replacement, not a third design.
+
+**Decision M5: the browser keeps typed values, not the morph.** The morph
+sets attributes; it never writes `value`, `checked` or `selected`. A
+browser applies a new `value` attribute only to a field the user has not
+edited (the dirty flag), so a field the user did not touch follows the
+server and a field the user typed in keeps what they typed.
+`dp-morph-reset` on the new element is the exception the server asks for:
+the morph then copies the response's state into the field, and into
+`open` on a `<details>` or a `<dialog>`.
+
+**Decision M6: `dp-morph-skip` opts a subtree out, both sides.** On the
+live or the new element, it leaves the element, its attributes and its
+children as they are. An id inside a skipped subtree does not match
+anything outside it: a widget's own ids are not the page's.
+
+**Decision M7: scripts never run.** A replace inserts parsed nodes, and
+the browser does not run a `<script>` parsed that way. The morph keeps a
+script only when it is the same; a changed one is a new, inert node.
+Either way no script runs twice and none runs once from a swap. Code for
+new content goes in a dp-swap extension or a `dp:afterSwap` listener.
+
+**Decision M8: the tests run in a real browser.** Focus, the caret, the
+dirty flag, `<details open>` and scroll offsets do not exist in a stub
+DOM, and they are what a morph is for. `tests/morph.rs` loads dp-swap,
+dp-mutate, dp-morph and `tests/morph/morph.test.js` into headless Chrome
+and reads the results out of the dumped DOM. Chrome is on the laptop and
+on GitHub's Ubuntu runners, so there is nothing to download or pin; a
+machine without it skips the case and says so, as the `node` cases of
+`tests/prefetch.rs` do. `BROCANTH_TEST_CHROME` names another binary.
+
+**What is open.**
+
+- `dp-swap-oob` elements swap as before. dp-swap applies them before
+  `dp:beforeSwap`, so the hook cannot reach them; a native `morph` style
+  in dp-swap would.
+- The admin inlines dp-swap and dp-mutate but not dp-morph.
+- A CSS-only change under `debug-reload` still reloads the page. A morph
+  of the whole document could keep the page instead; not done here.

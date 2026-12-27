@@ -14,6 +14,9 @@
 //   form around it, and its own `name` and `value`.
 // - `dp-target`, `dp-swap` and `dp-select` mean what they mean to dp-swap,
 //   and are inherited the same way. `dp-confirm` asks first.
+// - `dp-swap="morph"` merges the response into the target with dp-morph
+//   (dpmorph.js), so a re-rendered form keeps focus and what the user
+//   typed. Without dp-morph on the page it swaps as `innerHTML`.
 // - The CSRF token goes in a header. It comes from
 //   `<meta name="csrf-token" content=".." data-header="x-csrf-token">`.
 //   A page without the meta tag falls back to the cookie: `config.csrfCookie`
@@ -45,7 +48,7 @@
   const SELECTOR = VERBS.map((v) => `[dp-${v}]`).join(",");
   const STYLES = [
     "innerHTML", "outerHTML", "beforebegin", "afterbegin",
-    "beforeend", "afterend", "delete", "none",
+    "beforeend", "afterend", "delete", "none", "morph",
   ];
   const config = {
     csrfMeta: "csrf-token",
@@ -219,9 +222,11 @@
     const content = s.selectFrom(doc, fragment, spec.select);
     const empty = (opaque || response.status === 204) && swap.style !== "delete";
     if (!empty && emit(target, "dp:beforeSwap", { spec, content })) {
-      const inside = ["innerHTML", "afterbegin", "beforeend", "none"].includes(swap.style);
+      const inside = ["innerHTML", "afterbegin", "beforeend", "none", "morph"].includes(swap.style);
       const settled = inside ? target : (target.parentElement ?? doc.documentElement);
-      s.swapInto(target, content, swap);
+      if (swap.style !== "morph") s.swapInto(target, content, swap);
+      else if (g.dpmorph) g.dpmorph.morph(target, content);
+      else s.swapInto(target, content, { ...swap, style: "innerHTML" });
       // dp-swap listens for this and enhances whatever arrived.
       emit(settled, "dp:afterSwap", { spec });
       s.settle(target, swap);

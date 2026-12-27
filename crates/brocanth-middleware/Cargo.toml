@@ -25,7 +25,7 @@ http = { version = "1", optional = true }
 # lengths in as well and does not return early on them.
 getrandom = { version = "0.4", optional = true }
 
-# The Content-Security-Policy hashes. dp-swap's two scripts are inlined
+# The Content-Security-Policy hashes. dp-swap's scripts are inlined
 # as compile-time constants, and a `'sha256-...'` source is what lets them
 # run without `'unsafe-inline'`. `brocanth-auth` and `brocanth-storage`
 # take the same two versions, so this adds no second copy. The rate
