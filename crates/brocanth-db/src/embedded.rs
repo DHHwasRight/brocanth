@@ -69,8 +69,13 @@ pub use crate::embedded_pins::{
     PREVIOUS_ARCHIVE_SHA256, PREVIOUS_VERSION,
 };
 
+pub mod standby;
 pub mod upgrade;
 
+pub use standby::{
+    check_standby_passwords, cluster_role, installed_pg_ctl, running_client, stop_cluster,
+    ClusterRole, RESTORE_WAL, STANDBY_SIGNAL,
+};
 pub use upgrade::{UpgradeMode, UpgradeTrigger};
 
 /// One pinned release: its version and the SHA-256 of its archive per
@@ -752,6 +757,9 @@ impl EmbeddedPostgres {
             upgrade::upgrade_on_start(config)?;
         }
         check_major(&dir.join("data"))?;
+        if cluster_role(&dir) == ClusterRole::Standby {
+            check_standby_passwords(config)?;
+        }
         let socket = socket_dir(config, &dir)?;
         let shared = registry(&dir);
         let (config, held) = (config.clone(), shared.clone());
@@ -946,6 +954,13 @@ async fn join_or_start(
         .insert("listen_addresses".to_string(), listen.to_string());
     if let Some(archiving) = &config.wal_archiving {
         for (name, value) in archive_options(dir, archiving)? {
+            settings.configuration.insert(name, shell_value(&value));
+        }
+    }
+    // A standby replays the WAL its prefetch task puts in `restore-wal/`
+    // (docs/embedded-postgres-operations.md §4.1).
+    if cluster_role(dir) == ClusterRole::Standby {
+        for (name, value) in standby::standby_options() {
             settings.configuration.insert(name, shell_value(&value));
         }
     }
@@ -1275,6 +1290,9 @@ async fn connect_url(
     settings: &Settings,
     config: &EmbeddedConfig,
 ) -> Result<String, EmbeddedError> {
+    if cluster_role(dir) == ClusterRole::Standby {
+        return standby_url(dir, settings, config).await;
+    }
     sync_superuser(dir, settings, &superuser_password(dir, config)?).await?;
     let database = &config.database;
     let server = ManuallyDrop::new(PostgreSQL::new(settings.clone()));
@@ -1326,6 +1344,55 @@ async fn connect_url(
     app.username.clone_from(role);
     app.password = url_encoded(&password);
     Ok(app.url(database))
+}
+
+/// The URL of a standby, which writes nothing: each password is the
+/// primary's, checked by a connection and never set (E79). The database and
+/// the role come from the primary too.
+async fn standby_url(
+    dir: &Path,
+    settings: &Settings,
+    config: &EmbeddedConfig,
+) -> Result<String, EmbeddedError> {
+    let not_primarys = |key: &str| EmbeddedError::Config {
+        message: format!(
+            "the standby of {} refused `{key}`: a standby holds the primary's cluster, with the \
+             primary's passwords",
+            dir.display()
+        ),
+        help: format!(
+            "give the primary's `{key}` (--db_embedded.{key}_file=PATH or _env=VAR), or copy the \
+             primary's file into {}",
+            dir.display()
+        ),
+    };
+    let superuser = superuser_password(dir, config)?;
+    match connect_as_superuser(settings, &superuser.value).await {
+        Ok(conn) => {
+            let _ = conn.close().await;
+        }
+        Err(e) if refused_password(&e) => return Err(not_primarys("superuser_password")),
+        Err(e) => return Err(create_error(&e.to_string())),
+    }
+    let Some(role) = &config.app_role else {
+        return Ok(settings.url(&config.database));
+    };
+    let password = match app_password(config)? {
+        Some(given) => given.to_string(),
+        None => secret(&dir.join("app_password"))?,
+    };
+    let mut app = settings.clone();
+    app.username.clone_from(role);
+    app.password = url_encoded(&password);
+    let url = app.url(&config.database);
+    match sqlx::PgConnection::connect(&url).await {
+        Ok(conn) => {
+            let _ = conn.close().await;
+            Ok(url)
+        }
+        Err(e) if refused_password(&e) => Err(not_primarys("app_password")),
+        Err(e) => Err(create_error(&e.to_string())),
+    }
 }
 
 /// The application role's password from [`EmbeddedConfig::app_password`],

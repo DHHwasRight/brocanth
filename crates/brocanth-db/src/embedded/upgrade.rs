@@ -1489,7 +1489,7 @@ impl StatsPass {
 /// Runs `command` to its end, in a process group of its own, stdin closed.
 /// Its stdout and stderr go to `log` (appended) when given, and come back
 /// as text: `Ok` on a zero exit, `Err` otherwise.
-fn run_to_end(mut command: Command, log: Option<&Path>) -> Result<String, String> {
+pub(crate) fn run_to_end(mut command: Command, log: Option<&Path>) -> Result<String, String> {
     let name = command.get_program().to_string_lossy().into_owned();
     command
         .stdin(Stdio::null())
