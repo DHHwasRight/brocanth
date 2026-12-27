@@ -1,8 +1,8 @@
 # Embedded Postgres operations: PITR, replicas, major upgrades
 
 **Status:** accepted (2026-12-07): the owner took every recommendation in
-§12, including ADR 18. Phases 0 to 4 are built (§1.4, §3.9, §3.10,
-§3.11, §3.12). It
+§12, including ADR 18. Phases 0 to 4 and 6 are built (§1.4, §3.9, §3.10,
+§3.11, §3.12, §5.9). It
 answers the three items deferred in
 [`embedded-postgres-production.md`](embedded-postgres-production.md) §6:
 point-in-time recovery, replication and `pg_upgrade` in place.
@@ -83,6 +83,14 @@ stores) and §13 (streaming).
 | E55 | The commands open the store's bucket from the storage settings (`stores::bucket`) and the server's config from the layers. They never build the application. (Phase 4.) | Building the application runs `db_embedded`'s `configure`, which starts the server: `db-recover` refuses a running server, and in production a second owner is refused. |
 | E56 | The named binding is not a generation-time requirement. Without a named store, the generated plugin and commands stop with a `help:` line that names `brocanth add storage-s3@backups`, and `deploy/backup-no-store` reports it. (Phase 4.) | A named binding never meets a `requires` (object storage D20), and `store` is a run-time setting: the name the binding needs is known only to the config. The project still builds, so `add` can come in either order. |
 | E57 | `check --deploy` has three rules beyond §8.3: `deploy/backup-no-store` (error: `store` names no named store, or one on `storage-db`), `deploy/backup-recipients` (error: `age` with no recipient) and `deploy/backup-retention` (warning: `retain_days` shorter than `base_backup_every`). (Phase 4.) | The first two are starts that fail: the check finds them before the deploy. The third is a window shorter than the setting says: retention then keeps `retain_min` backups by count alone. |
+| E70 | The upgrade library is `brocanth_db::embedded::upgrade` (feature `embedded`), not a part of `brocanth-db-backup`. (Phase 6; amends §8.2. Numbered from E70: phase 5 may add E58 and up in parallel.) | `db-upgrade` is a command of `db-embedded-prod` (E31), and a project without the backup module links no `brocanth-db-backup`. |
+| E71 | Step 2 reads the old cluster with `pg_controldata` only: its checksum state, and a clean shutdown (a cluster that crashed is started and stopped once). `initdb` of the new cluster takes `-E UTF8` and the old checksum state; encoding and locale are not matched. (Phase 6; amends §5.2 steps 2 and 3.) | Checked on the real archives: `pg_upgrade` 16 and later gives the new `template0` the old one's encoding and locale (a new cluster made with `SQL_ASCII` and `C` came out `UTF8`, `en_US.UTF-8`). A checksum mismatch fails the check, and Postgres 17's `initdb` has checksums off where 18's has them on. No server start is needed to read either. |
+| E72 | Step 5 is always a `pg_dump --format=custom` of the database with the old binaries, to `<dir>/pre-upgrade-<old>.dump`, with or without the backup module. (Phase 6; amends §5.2 step 5.) | `db-upgrade` belongs to `db-embedded-prod` and opens no store (E55); a base backup of the old cluster needs the archiver on the old major's chain, with the old binaries. The dump is the way back after a link or swap upgrade, and both majors' `pg_restore` read it. With the module, the old chain stays in the store until retention drops it. |
+| E73 | A WAL spool that holds files at the swap moves to `wal-spool.pg<old>/`; a rollback puts it back. (Phase 6.) | The new cluster has a new system identifier and starts again at timeline 1. The uploader would put the old cluster's waiting segments into the new chain, under names the new cluster writes later: create-only puts with another hash then stop the uploader as a split brain (E11). |
+| E74 | The statistics pass (`vacuumdb --all --analyze-in-stages --missing-stats-only`) runs at the first start after the upgrade, in the serving process, as a child in its own process group. The record keeps `stats_pending` until it exits 0; a stop ends it first, and the next start runs it again. (Phase 6; amends §5.2 step 8.) | The command stops its server when it ends, and a pass in the background would die with it. The pass does not block serving. |
+| E75 | `<dir>/upgrade.json`, the record, holds the state (`upgrading`, `swapping`, `upgraded`, `rolling-back`), the mode, the old version, the old directory, the dump, and the renames as an ordered list. The next rename is a pure function of which sources and targets exist. A start refuses every state but `upgraded`; `db-upgrade --resume` finishes a cut swap; `--rollback` again finishes a cut rollback; a clone or copy upgrade cut during `pg_upgrade` starts again at the next `db-upgrade`. (Phase 6.) | One record answers the start check, the rollback (it needs the mode and the old directory) and `--forget-old`. One state machine covers the swap, the spool and the rollback. |
+| E76 | The nightly test gets the previous archive from `fetch_previous_archive`, which checks it against `PREVIOUS_ARCHIVE_SHA256` before it caches or returns it. No `curl` and `sha256sum -c` in the job. (Phase 6; amends §8.6.) | The same check as the current archive's, in one place, run by the code under test. A wrong hash fails the step (`an_archive_that_does_not_match_its_pin_is_refused` covers both tables). |
+| E77 | Without `--mode`, `pg_upgrade --check --clone` decides: a "could not clone" failure falls back to copy, which needs 1.1 times `data/` free (`statvfs`). (Phase 6.) | It is `pg_upgrade`'s own clone test, on the two directories it will use: no code per platform and file system. |
 
 ## 1. What exists today
 
@@ -96,7 +104,7 @@ stores) and §13 (streaming).
 | `pg_hba.conf` | `initdb`'s default with `password` replaced by `scram-sha-256` (`scram_only`). It holds `local replication all` and `host replication all` for `127.0.0.1/32` and `::1/128` | `pg_basebackup` connects over the socket or localhost as the superuser with no edit. |
 | Server settings | `-c name=value` on the command line at each start (`ServerSettings::options`, production §11). `OWNED_SETTINGS` lists what a user may not set | E3's settings go the same way. The backup module adds `archive_mode`, `archive_library`, `basic_archive.archive_directory`, `archive_timeout` and `restore_command` to the owned list when it is on. |
 | An operator's own archiver | Today `server_settings` may set `archive_mode` and `archive_command` | An operator can run pgBackRest or WAL-G now, if the image holds it. This stays possible without the backup module (§9). |
-| Major version check | `check_major` refuses a `data/` of another major, and its `help:` line gives the dump-and-restore steps | E25 changes the `help:` line to name `db-upgrade`. |
+| Major version check | `check_major` refuses a `data/` of another major, and its `help:` line gives the dump-and-restore steps | E25 changes the `help:` line to name `db-upgrade` (built, §5.9). |
 | Install check | `REQUIRED_BINARIES` (`postgres`, `pg_ctl`, `initdb`, `pg_dump`, `pg_restore`) | The modules add `pg_basebackup`, `pg_verifybackup`, `pg_controldata`, `pg_upgrade`, `pg_rewind`. An older copy without them is extracted again. |
 | Superuser password | `superuser_password`, `superuser_password_previous`, the single-user recovery (production §8) | E16 reuses the single-user step. |
 | Port retry | `start_server` picks again when a picked port is taken (production §12) | Every temporary server here (recover, verify, upgrade) starts with `port = 0` on a Unix socket and gets the retry for free. |
@@ -743,6 +751,7 @@ my-app db-upgrade --check                                       # the check alon
 my-app db-upgrade --mode=link                                   # explicit: no rollback but a restore
 my-app db-upgrade --rollback                                    # back to the old cluster (clone, copy)
 my-app db-upgrade --forget-old                                  # delete the old cluster and binaries
+my-app db-upgrade --resume                                      # finish a swap a crash cut (E75)
 ```
 
 With `[db_embedded] upgrade = "on-start"`, `serve` runs the same steps
@@ -834,7 +843,79 @@ A rollback to the previous minor is a deploy of the previous binary.
   `server/`) adds one `ADD --checksum=sha256:<previous pin>` line by
   hand; the module's page shows it.
 - The nightly test downloads the previous archive with its pin checked
-  before use (§8.3).
+  before use (§8.3, E76).
+
+### 5.9 Built: phase 6, major upgrades (2026-12-27)
+
+What works now: `db-upgrade` in a project with `db-embedded-prod` and
+`commands` (revision 4), and `upgrade = "on-start"`.
+
+- **The pins** (`embedded_pins.rs`): `PREVIOUS_VERSION = "17.12.0"` and
+  `PREVIOUS_ARCHIVE_SHA256`, eight hashes taken from the release's
+  `.sha256` files and confirmed against a download of each archive
+  (`shasum -a 256 -c`). `verify` takes the pins to check against;
+  `fetch_previous_archive` downloads the previous archive for a test or a
+  tool, and caches it only once it matches.
+- **The library** (`brocanth_db::embedded::upgrade`, E70): `upgrade`
+  (`UpgradeOptions { mode, check_only }`), `resume`, `rollback`,
+  `forget_old`, each with a `render` of what it did. The steps of §5.2 with
+  E71 to E77. Every child (`postgres`, `initdb`, `pg_dump`, `pg_upgrade`,
+  `vacuumdb`) runs in a process group of its own and is stopped by the
+  group; a server it starts listens on a private socket directory only.
+  `pg_upgrade` runs in `<dir>` and its output goes to `<dir>/upgrade.log`;
+  a failed check quotes its last lines and the files it wrote under
+  `pg_upgrade_output.d`, then deletes `data.next/`.
+- **The start**: a cluster of the previous major is refused with a
+  `help:` line that names `db-upgrade` and `on-start`; a newer or older
+  one keeps the dump steps. With `upgrade = "on-start"` it upgrades in the
+  default mode first, under the same locks, and logs the summary. It
+  refuses a record in any state but `upgraded`, and `data.next/` without
+  `data/` (§7). The first start after an upgrade runs the statistics pass
+  (E74).
+- **Minor cleanup** (E30): a start that started the server deletes every
+  `server/<version>/` of the current major but the current one and the
+  newest older one. Another major's binaries stay for the rollback, until
+  `--forget-old`.
+- **The module** (`db-embedded-prod`, revision 4): `[db_embedded] upgrade`
+  (`command` or `on-start`) and `upgrade_archive`, and with `commands`
+  `src/commands/db_upgrade.rs` (`--check`, `--mode`, `--rollback`,
+  `--forget-old`, `--resume`). The AGENTS section and
+  [`docs/modules/db-embedded-prod.md`](modules/db-embedded-prod.md) give
+  the steps and the `ADD --checksum` line for an image that needs the
+  previous archive.
+- **Not yet**: a base backup of the old cluster in step 5 (E72); a
+  `pg_upgrade` cut by a SIGKILL of the command can leave the servers it
+  started through `pg_ctl` (which calls `setsid`, so they leave its group)
+  running: stop them with `pg_ctl stop -D <dir>/data` or `-D
+  <dir>/data.next`; a standby (phase 7) is rebuilt by hand after an
+  upgrade (§5.6).
+
+Tests. Each pull request: the modes and the trigger, the `pg_upgrade`
+arguments, the clone fallback and the free space rule, the
+`pg_controldata` reader, the rename state machine with a crash after each
+step and a state no rename leaves, the record and each refusal of a
+start, a taken name, the old binaries (the volume's newest minor first, a
+missing archive, a wrong pin with nothing extracted), the previous pins
+for every target, the pruning of minors, and the refusals of
+`check_major` (unit tests in `brocanth-db`); the module's goldens and its
+generated tests (`upgrade` parses, a bad value is refused). The
+`embedded-postgres` group (`tests/embedded.rs`,
+`production_upgrades_a_cluster_of_the_previous_major`, `mise run
+embedded`), the nightly test of §8.6: a Postgres 17.12 cluster made with
+the old binaries, with rows, `pg_trgm` and the application role; a check
+that fails (a `regproc` column) changes nothing; `--check` passes; the
+upgrade installs the old binaries from the pinned archive, dumps, clones
+(APFS) or copies (ext4), and moves a waiting spool file aside; the new
+production server serves the rows and `pg_trgm`, and the statistics pass
+ends; a rollback while the server runs is refused; `--rollback` brings
+back the old cluster, its spool and its rows on the old binaries; `upgrade
+= "on-start"` upgrades at start; a typed link upgrade refuses a rollback
+and names the dump; `--forget-old` deletes the old cluster, spool and
+binaries and keeps the dump.
+
+Measured on a laptop (2026-12-27): a clone upgrade of the test's cluster
+(49 MB, one database) takes 11 s with the archive extraction, 5 s
+without; the whole test takes about 40 s.
 
 ## 6. RPO and RTO
 
@@ -883,7 +964,7 @@ standby promotes in seconds: its RTO is the DNS or load balancer switch.
 | Restored cluster with an old superuser password | E16 sets the current one in single-user mode | nothing to do |
 | `pg_upgrade --check` fails | Nothing changed. The `help:` line quotes the check | `data/` as it was |
 | `pg_upgrade` fails after the check | `data/` is intact in clone and copy mode. `data.next/` keeps the logs | the old cluster; the backup of step 5 |
-| Crash between the two renames of a swap | The next start finds `data.next/` or `data.restore/` and no `data/`. It refuses with a `help:` line that names the rename to finish | both directories |
+| Crash between the two renames of a swap | The next start finds `data.next/` or `data.restore/` and no `data/`, or a marker (`recover.swap`, `upgrade.json` in `swapping`). It refuses with a `help:` line that names `--resume` | both directories |
 | Old binaries missing for an upgrade | Refused, with the archive name and the previous pin in the `help:` line | `data/` as it was |
 
 ## 8. Code, config, modules, tests
@@ -939,8 +1020,8 @@ flags only, as `superuser_password` has (production §8).
   `zstd`, and `brocanth-db` with `embedded`):
   `Archiver`, `BaseBackups`, `Chain` (list, plan a restore, plan
   retention, pure functions over a listing), `recover`, `verify`,
-  `promote`, `upgrade`. Each blocks on its own runtime, as `backup` and
-  `restore` do.
+  `promote`. Each blocks on its own runtime, as `backup` and `restore` do.
+  `upgrade` is in `brocanth-db` (E70).
 - `brocanth-storage`: `NamedStore::bucket`, `Some` for `storage-s3`,
   `storage-gcs`, `storage-azure` (the inner `CloudBucket`) and for
   `storage-fs` (an `FsBucket` on the binding's root), `None` for
@@ -1070,7 +1151,7 @@ today. The AGENTS section says so.
 | 3 (**built** 2026-12-27, §3.11) | Restore: `db-recover` (time, LSN, latest), the single-user password, the swap and its recovery; `db-backup-verify` | nightly: the PITR row test; a target past the end; a wrong identity | 16-20 |
 | 4 (**built** 2026-12-27, §3.12) | Modules: `db-embedded-backup` manifest, settings, secrets, plugin file, commands, `NamedStore::bucket`, `check --deploy` rules, AGENTS text, `docs/modules/db-embedded-backup.md`, goldens | `mise run scaffold`, goldens, `docs_check`, the generated shape builds and its tests pass | 10-14 |
 | 5 | Backoffice `backups` tab and metrics | panel tests over `Loopback`; the tab in the standalone run (`mise run standalone`) | 8-10 |
-| 6 | Major upgrade: `PREVIOUS_*` pins, `verify` over a table, `db-upgrade` (check, backup, modes, swap, rollback, forget), `upgrade = "on-start"`, extensions, stats pass; minor cleanup (E30) | nightly: the upgrade test from the previous major with the pinned download; a wrong hash fails the step | 18-24 |
+| 6 (**built** 2026-12-27, §5.9) | Major upgrade: `PREVIOUS_*` pins, `verify` over a table, `db-upgrade` (check, backup, modes, swap, rollback, forget), `upgrade = "on-start"`, extensions, stats pass; minor cleanup (E30) | nightly: the upgrade test from the previous major with the pinned download; a wrong hash fails the step | 18-24 |
 | 7 | Archive-fed standby: clone from the store, prefetch, `standby.signal`, `/readyz` reason, `db-promote`, the fence end to end; `db-embedded-replica` module (store source) | nightly: standby catch-up, promote, old primary fenced | 12-16 |
 | 8 | Streaming: the extra listen address, the hba lines, TLS, the role and its secret, the slot and its caps, the passfile, the store fallback; `replicas` in the tab | nightly: TLS standby, slot invalidation and fallback; `deploy/replica-plain` | 16-22 |
 | 9 | Later, not in this total: incremental base backups (`pg_combinebackup`), `pg_rewind` rejoin, a standby that takes the base backups, read routing (its own design) | | — |

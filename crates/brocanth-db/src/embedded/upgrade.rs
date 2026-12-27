@@ -1,5 +1,5 @@
 //! Major upgrades of the embedded cluster: `db-upgrade`
-//! (`docs/embedded-postgres-operations.md` §5, E25 to E29, E70 to E76).
+//! (`docs/embedded-postgres-operations.md` §5, E25 to E29, E70 to E77).
 //!
 //! The application is stopped. [`upgrade`] runs the steps of §5.2:
 //!
