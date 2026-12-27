@@ -21,15 +21,17 @@ Toolchain is pinned by `mise.toml` (Rust 1.98). Run through mise:
 
 ```
 mise run ci        # the merge gate: fmt, lint, test, scaffold, database
-mise run ci-full   # the same, then generated and embedded
+mise run ci-full   # the same, then generated, embedded and (Mac) linux
 mise run fmt       # cargo fmt --all --check
 mise run lint      # clippy -D warnings, default features, then --all-features
 mise run test      # cargo nextest run --workspace, then the doctests
 mise run scaffold  # the scaffold side of each module crate
 mise run database  # the Postgres, Redis and object store tests (needs Docker)
+mise run linux -p <crate>   # the tests on Linux, in a container (needs Docker)
 mise run build     # cargo build --workspace
 mise run generated -- <crate>... shape   # generated projects, scoped
 mise run golden    # the golden shapes alone
+mise run disk      # where the disk goes, and how many agents fit (reports only)
 ```
 
 The local gate is the merge gate. Run `mise run ci` and merge when it
@@ -69,6 +71,36 @@ the containers at the end, also after a failure or Ctrl-C.
   variable but is not in `DB_CRATES` (each full run checks it too).
 - `BROCANTH_DB_STREAM_1GIB=1`: also the stream memory rows at 1 GiB (CI
   does it nightly).
+
+`mise run linux [nextest args]` (`scripts/linux.sh`) runs `cargo nextest
+run` on Linux, in a container, from the Mac. CI runs on Linux, and some
+behaviour differs from macOS: `sh -c` is dash and forks a child where
+macOS execs (a kill of the shell then leaves the child), signals,
+`/proc`, file system rules. The image (`scripts/linux.Dockerfile`) has
+the toolchain of `mise.toml` and the cargo-nextest it pins (hash-checked);
+the script builds it when the Dockerfile changes. The worktree is mounted
+read-only; the Linux target is the Docker volume
+`brocanth-linux-target-<hash of the worktree path>`, so each worktree has
+its own and it stays warm. `--clean` removes it. `--doc` adds the
+doctests. `--database` reaches the services that `bash
+scripts/database.sh --up` starts and keeps (`--down` removes them):
+`mise run linux --database --all-features -p <db crate>`. The tests run
+as a user that is not root, as on a runner. The cargo registry is the
+shared volume `brocanth-linux-cargo`. Each container has a unique name
+and the label `brocanth.linux=<worktree>`; a trap removes it on exit,
+failure or Ctrl-C. The last line gives the size of the target volume.
+`mise run ci-full` runs it on a Mac;
+`mise run ci` does not: a full Linux run is not yet measured under ten
+minutes warm, and colima's VM (8 GB) is the bottleneck.
+
+Agents and the Linux gate:
+- A change that touches processes, signals, file systems, paths or shell
+  commands runs `mise run linux -p <each touched crate>` before the
+  merge. macOS hides this class of bug: a base backup's stop took 30 s
+  on Linux only (fixed in 96199a8b).
+- At teardown, beside `rm -rf target`, run `mise run linux --clean`. It
+  removes the worktree's target volume and containers. A volume left
+  behind holds gigabytes on the colima disk, which does not shrink.
 
 `mise run standalone` (`scripts/standalone.sh`) is opt-in and local, not
 a CI job: run it before a merge that touches the standalone backoffice

@@ -54,7 +54,7 @@ cleanup() {
   for pid in "${pids[@]:-}"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null || true
   done
-  docker rm -f "$id-pg" "$id-image-pg" "$id-app" "$id-office" >/dev/null 2>&1 || true
+  docker rm -f -v "$id-pg" "$id-image-pg" "$id-app" "$id-office" >/dev/null 2>&1 || true
   docker network rm "$id-net" >/dev/null 2>&1 || true
   docker rmi -f "$id:test" >/dev/null 2>&1 || true
 }
@@ -228,7 +228,7 @@ CARGO_TARGET_DIR="$target" cargo build --bins --manifest-path "$project/Cargo.to
 bin="$target/debug"
 
 echo "standalone: starting Postgres"
-docker run -d --name "$id-pg" -e POSTGRES_USER=standalone -e POSTGRES_PASSWORD=standalone \
+docker run -d --name "$id-pg" --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=standalone -e POSTGRES_PASSWORD=standalone \
   -e POSTGRES_DB=standalone -p "127.0.0.1:$pg_port:5432" "$pg_image" >/dev/null
 until docker exec "$id-pg" pg_isready -U standalone >/dev/null 2>&1; do sleep 0.5; done
 sleep 1
@@ -300,7 +300,7 @@ wait_for "http://127.0.0.1:$office_port/readyz" 200 60
 kill -TERM "$app_pid" "${pids[0]}" 2>/dev/null || true
 wait 2>/dev/null || true
 pids=()
-docker rm -f "$id-pg" >/dev/null
+docker rm -f -v "$id-pg" >/dev/null
 echo "standalone: the live run passed"
 
 if [ "${BROCANTH_STANDALONE_IMAGE:-1}" = 0 ]; then
@@ -341,7 +341,7 @@ cmp -s "$project/Dockerfile" "$context/Dockerfile" || fail "the image's Dockerfi
 docker build -t "$id:test" "$context"
 
 docker network create "$id-net" >/dev/null
-docker run -d --name "$id-image-pg" --network "$id-net" -e POSTGRES_USER=standalone \
+docker run -d --name "$id-image-pg" --network "$id-net" --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=standalone \
   -e POSTGRES_PASSWORD=standalone -e POSTGRES_DB=standalone "$pg_image" >/dev/null
 until docker exec "$id-image-pg" pg_isready -U standalone >/dev/null 2>&1; do sleep 0.5; done
 sleep 1

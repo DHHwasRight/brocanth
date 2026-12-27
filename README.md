@@ -376,9 +376,16 @@ one command; a merge waits for it, not for remote CI:
 
 ```sh
 mise run ci          # fmt, clippy, tests, scaffold, database; a table at the end
-mise run ci-full     # the same, then the generated projects and embedded Postgres
+mise run ci-full     # the same, then the generated projects, embedded Postgres and (Mac) linux
 mise run database    # only the database tests (Docker), or: mise run database <crate>...
+mise run linux       # the tests on Linux in a container (Docker), or: mise run linux -p <crate>
+mise run disk        # where the disk goes and how many agents fit; deletes nothing
 ```
+
+`mise run linux` runs the tests on Linux, the system of CI, from a Mac:
+`sh`, signals, `/proc` and file systems differ between the two. The
+Linux target directory is a Docker volume per worktree; `mise run linux
+--clean` removes it.
 
 `mise run database` starts Postgres 16, Redis 7, MinIO, a GCS emulator and
 Azurite in containers (by digest, on free local ports), runs the database

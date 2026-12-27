@@ -13,7 +13,8 @@ cargo-nextest = "0.9.152"
 # The gates. `mise run ci` runs fmt, lint, test, scaffold and database,
 # one after another, and prints a table of results (scripts/ci.sh). A merge
 # is gated by it on the laptop; each CI job runs the task of its name again
-# on the push. `mise run ci-full` adds generated and embedded.
+# on the push. `mise run ci-full` adds generated and embedded, and on a
+# Mac the tests on Linux (`linux`).
 [tasks.ci]
 run = "bash scripts/ci.sh"
 [tasks.ci-full]
@@ -99,3 +100,17 @@ run = "bash scripts/standalone.sh"
 # `scripts/database.sh`.
 [tasks.database]
 run = "bash scripts/database.sh"
+# The workspace tests on Linux, in a container (CI runs on Linux; `sh`,
+# signals, /proc and file systems differ from macOS). The arguments go to
+# nextest: `mise run linux -p <crate>`. The target directory is a Docker
+# volume per worktree; `--clean` removes it. `--doc` adds the doctests,
+# `--database` reaches the services of `scripts/database.sh --up`. See
+# `scripts/linux.sh`.
+[tasks.linux]
+run = "bash scripts/linux.sh"
+# Where the disk goes: the free disk, the target directories of main and
+# each agent worktree, Docker (colima disk, dangling volumes, the
+# `brocanth-linux-*` volumes), sccache, and the agents that still fit.
+# It reports only. See `scripts/disk.sh`.
+[tasks.disk]
+run = "bash scripts/disk.sh"

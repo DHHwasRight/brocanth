@@ -4,7 +4,8 @@
 # on each push, after the fact.
 #
 #   scripts/ci.sh              fmt, lint, test, scaffold, database
-#   scripts/ci.sh --full       the same, then generated and embedded
+#   scripts/ci.sh --full       the same, then generated, embedded and, on a
+#                              Mac, linux (the tests in a Linux container)
 #   scripts/ci.sh --fail-fast  stop at the first gate that fails
 #
 # Each gate is a mise task (mise.toml), the one the CI job of the same
@@ -19,7 +20,11 @@ gates=(fmt lint test scaffold database)
 fail_fast=0
 for arg in "$@"; do
   case "$arg" in
-    --full) gates+=(generated embedded) ;;
+    --full)
+      gates+=(generated embedded)
+      # On Linux the test gate already ran on Linux.
+      [ "$(uname)" = Darwin ] && gates+=(linux)
+      ;;
     --fail-fast) fail_fast=1 ;;
     *)
       echo "ci: unknown option $arg" >&2

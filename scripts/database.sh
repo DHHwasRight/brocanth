@@ -15,11 +15,13 @@
 # Usage:
 #   scripts/database.sh [crate ...]   the crates given, or all of DB_CRATES
 #   scripts/database.sh --down        remove the containers a kept run left
+#   scripts/database.sh --up          start and keep the containers, run no test
 #   scripts/database.sh --check       check DB_CRATES against the tests only
 #
 # BROCANTH_DB_KEEP=1 keeps the containers after the run and writes their
 # variables to target/database/services.env. The next run with
-# BROCANTH_DB_KEEP=1 uses them again; `--down` removes them.
+# BROCANTH_DB_KEEP=1 uses them again; `--down` removes them. `--up` keeps
+# them too, for `mise run linux --database` (scripts/linux.sh).
 # BROCANTH_DB_STREAM_1GIB=1 also runs the stream memory rows at 1 GiB
 # (docs/object-storage.md §13.8; CI does it nightly).
 #
@@ -94,11 +96,13 @@ check_crates() {
     "add them to DB_CRATES in scripts/database.sh"
 }
 
+# `-v`: the images declare volumes (Postgres, Redis, MinIO); without it
+# each run left one anonymous volume per service on the Docker disk.
 remove_run() {
   local run=$1 ids
   ids=$(docker ps -aq --filter "label=brocanth.database=$run")
   # shellcheck disable=SC2086 # one id per word
-  [ -z "$ids" ] || docker rm -f $ids >/dev/null
+  [ -z "$ids" ] || docker rm -f -v $ids >/dev/null
 }
 
 case "${1:-}" in
@@ -117,7 +121,12 @@ case "${1:-}" in
     fi
     exit 0
     ;;
-  -*) fail "unknown option $1" "use [crate ...], --down or --check" ;;
+  --up)
+    export BROCANTH_DB_KEEP=1
+    up_only=1
+    shift
+    ;;
+  -*) fail "unknown option $1" "use [crate ...], --up, --down or --check" ;;
 esac
 
 if [ $# -gt 0 ]; then
@@ -156,7 +165,7 @@ start() {
       echo "$port"
       return 0
     fi
-    docker rm -f "$run-$service" >/dev/null 2>&1 || true
+    docker rm -f -v "$run-$service" >/dev/null 2>&1 || true
   done
   cat "$state_dir/$run-$service.err" >&2
   fail "$service did not start" "read the Docker error above"
@@ -178,11 +187,14 @@ http_answers() { [ "$(curl -s -o /dev/null -w '%{http_code}' "$1")" != 000 ]; }
 
 start_services() {
   run="brocanth-db-$(date +%s)-$$"
-  pg_port=$(start pg 5432 -e POSTGRES_USER=brocanth -e POSTGRES_PASSWORD=brocanth \
-    -e POSTGRES_DB=brocanth -- "$pg_image")
-  queue_port=$(start queue 5432 -e POSTGRES_USER=brocanth -e POSTGRES_PASSWORD=brocanth \
-    -e POSTGRES_DB=queue -- "$pg_image")
-  redis_port=$(start redis 6379 -- "$redis_image")
+  # The data of Postgres and Redis in memory (tmpfs): faster, and no
+  # volume to leave behind. MinIO keeps its volume: the 1 GiB stream rows
+  # would fill the VM's memory.
+  pg_port=$(start pg 5432 --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=brocanth \
+    -e POSTGRES_PASSWORD=brocanth -e POSTGRES_DB=brocanth -- "$pg_image")
+  queue_port=$(start queue 5432 --tmpfs /var/lib/postgresql/data -e POSTGRES_USER=brocanth \
+    -e POSTGRES_PASSWORD=brocanth -e POSTGRES_DB=queue -- "$pg_image")
+  redis_port=$(start redis 6379 --tmpfs /data -- "$redis_image")
   minio_port=$(start minio 9000 -e MINIO_ROOT_USER=minioadmin -e MINIO_ROOT_PASSWORD=minioadmin \
     -- "$minio_image" server /data)
   gcs_port=$(start gcs same -- "$gcs_image" \
@@ -251,6 +263,10 @@ else
     env_file=$state
     say "keeps the containers ($run); remove them with: scripts/database.sh --down"
   fi
+fi
+if [ "${up_only:-}" = 1 ]; then
+  say "the services are up ($env_file)"
+  exit 0
 fi
 
 # Only the variables of this run: a per-crate override in the shell would
