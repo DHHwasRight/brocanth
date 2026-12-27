@@ -411,6 +411,72 @@ the disk allows it.
 | removing duplicate versions | each old version is also pulled by a dependency (`sha2` 0.10 by `sqlx`, `jsonwebtoken`, `age`; `getrandom` 0.3 by `ahash`, `rand_core`), so nothing would leave the build |
 | one target directory for the workspace and the generated projects | the generated runs need their own warm seed and its clones; one directory would make every workspace build wait on the generated builds' lock |
 
+### Pinned versions of the generated projects
+
+A generated project has no `Cargo.lock` of its own. Before 2026-12-27
+each test build resolved the newest crates.io versions: a new `syn`
+release during one run rebuilt every crate above it in every worker (one
+clone grew 1.9 GB) and left the old versions in the seed. Two runs of the
+same code could also build different crates.
+
+Now each project that a test builds starts from the workspace's
+`Cargo.lock` (`brocanth_scaffold::testing::pin`, called by
+`testing::build` and by the golden shapes test):
+
+1. It copies the first `Cargo.lock` above `CARGO_MANIFEST_DIR` into the
+   project: this repository's, or a module crate's own elsewhere.
+2. `cargo update --workspace --offline` keeps every locked version the
+   project uses, drops the rest and adds the project's own package. It
+   reads the registry index that the workspace's builds left on the
+   machine; only when an entry is missing there does it go online.
+3. A package in the project's lock that the workspace's lock does not hold
+   fails the test, with its name, version and source. No version is
+   picked in silence.
+4. Every cargo step then runs with `--locked`.
+
+A crate that only generated projects use must still be in the workspace's
+lock. `qrcode` (written by `auth-mfa`) is the one such crate: it is a
+dev-dependency of `brocanth-auth` for that reason only. A module that
+writes a new crate (`Dep::version`) adds it the same way: to the
+`[dev-dependencies]` of its crate, with the same requirement and features,
+and commits the new `Cargo.lock`. The test says so when it is missing.
+
+To move the generated projects to newer versions, update the workspace:
+`cargo update` (or `cargo update -p <crate>`), and commit `Cargo.lock`.
+The next generated run rebuilds what changed, once. `mise run
+clean-stale` then deletes the old units from the seed.
+
+Why the workspace's lock, and not a lockfile of their own: one file to
+update, and the generated projects build the versions that the
+workspace's tests and CI already passed with. The workspace's lock is
+resolved with every feature of its members, so a feature that only a
+generated project turns on finds its optional dependencies there (checked
+on every golden shape: only `qrcode` was missing).
+
+Measured on 2026-12-27, `CARGO_BUILD_JOBS=4`, third-party compilations
+counted by a `RUSTC_WRAPPER` that logs each one:
+
+| Run | Workers | Time | Third-party compilations | Seed |
+|---|---|---|---|---|
+| `-- shape`, first with the lock | 2 | 569 s | (not logged) | 6.5 → 9.0 GB |
+| `-- shape` | 2 | 194 s | 75 in the seed, 155 in the clone | 9.0 → 9.2 GB |
+| `-- shape` | 1 | 402 s | 155 | 9.2 → 9.8 GB |
+| `-- shape` | 1 | 206 s | 0 | 9.8 → 9.8 GB |
+| `-- brocanth-auth` | 1 | 502 s | 170 | 9.8 → 10.4 GB |
+| `-- brocanth-auth` | 1 | 149 s | 0 | 10.4 → 10.4 GB |
+
+Every compiled version was one of the lock. The first run moves the seed
+to the lock's versions, once. The compilations after it are feature
+variants, not versions: a unit that only a clone built is deleted with
+the clone, so the next run builds it again wherever its project lands.
+With the seed alone (one worker), the second run compiles no third-party
+crate and the seed does not grow.
+
+`brocanth create` still writes no `Cargo.lock`: a user's first build
+resolves one, and the user commits it. The CLI cannot know which brocanth
+commit the user's project builds (a git dependency on the default
+branch), so a lock it wrote could hold versions that commit never used.
+
 ### Stale units: `mise run clean-stale`
 
 Cargo never deletes a unit. A new feature set, a new `Cargo.lock` or a new

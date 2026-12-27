@@ -916,11 +916,118 @@ fn package_name(manifest: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// Gives the project in `dir` the versions of the workspace whose test
+/// builds it: the first `Cargo.lock` above `CARGO_MANIFEST_DIR`, which
+/// `cargo test` sets for the test process. For a brocanth crate that is
+/// this repository's `Cargo.lock`; for a module crate elsewhere, its own.
+/// With no such file it does nothing, and cargo resolves as before.
+///
+/// Without a lock, each build resolved the newest crates.io versions: a
+/// new `syn` release during one run rebuilt every crate above it in every
+/// worker, and two runs of the same code could build different versions.
+/// With one, the versions change only when the workspace's `Cargo.lock`
+/// does, and a warm target directory stays warm.
+///
+/// Cargo keeps every locked version the project uses, drops the rest and
+/// adds the project's own package. It resolves offline first, from the
+/// registry index the workspace's own builds left on the machine, and
+/// online only when that index lacks an entry. Then the project's lock is
+/// checked: a package that the workspace's lock does not hold fails the
+/// build, so a version is never picked in silence. Build with `--locked`
+/// after it: the lock is then complete, and cargo may not change it.
+///
+/// # Errors
+///
+/// When the lock cannot be copied, cargo cannot resolve the project, or
+/// the project needs a package that the workspace's lock does not hold.
+pub fn pin(dir: &Path) -> Result<(), String> {
+    let Some(lock) = std::env::var_os("CARGO_MANIFEST_DIR").and_then(|start| {
+        Path::new(&start)
+            .ancestors()
+            .map(|d| d.join("Cargo.lock"))
+            .find(|p| p.is_file())
+    }) else {
+        return Ok(());
+    };
+    let workspace =
+        std::fs::read_to_string(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
+    let ours = dir.join("Cargo.lock");
+    std::fs::write(&ours, &workspace).map_err(|e| format!("{}: {e}", ours.display()))?;
+    let resolve = |offline: bool| {
+        let mut command = cargo();
+        command
+            .args(["update", "--workspace", "--quiet"])
+            .current_dir(dir);
+        if offline {
+            command.arg("--offline");
+        }
+        command.output().map_err(|e| format!("cargo: {e}"))
+    };
+    let mut out = resolve(true)?;
+    if !out.status.success() {
+        out = resolve(false)?;
+    }
+    if !out.status.success() {
+        return Err(format!(
+            "error: cargo cannot resolve the generated project in {} from {}\n{}\n\
+             help: run `cargo update --workspace` there to read the error in place",
+            dir.display(),
+            lock.display(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let resolved =
+        std::fs::read_to_string(&ours).map_err(|e| format!("{}: {e}", ours.display()))?;
+    let root = std::fs::read_to_string(dir.join("Cargo.toml"))
+        .ok()
+        .and_then(|m| package_name(&m));
+    let known = locked_packages(&workspace);
+    let added: Vec<String> = locked_packages(&resolved)
+        .into_iter()
+        .filter(|p| !known.contains(p))
+        .filter(|(name, _, source)| !(source.is_empty() && Some(name) == root.as_ref()))
+        .map(|(name, version, source)| format!("  {name} {version} {source}"))
+        .collect();
+    if added.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "error: the generated project in {} needs packages that {} does not hold:\n{}\n\
+         help: add each crate, with the version requirement the module writes, to the \
+         [dev-dependencies] of the crate whose module writes it, and commit the new \
+         Cargo.lock (docs/tooling.md \"Pinned versions of the generated projects\")",
+        dir.display(),
+        lock.display(),
+        added.join("\n")
+    ))
+}
+
+/// Each `[[package]]` of a `Cargo.lock`, as `(name, version, source)`; the
+/// source is empty for a path package.
+fn locked_packages(lock: &str) -> std::collections::BTreeSet<(String, String, String)> {
+    let mut out = std::collections::BTreeSet::new();
+    for block in lock.split("[[package]]").skip(1) {
+        let field = |key: &str| {
+            block
+                .lines()
+                .find_map(|l| l.strip_prefix(key))
+                .and_then(|rest| rest.strip_prefix(" = \""))
+                .and_then(|rest| rest.strip_suffix('"'))
+                .unwrap_or_default()
+                .to_string()
+        };
+        out.insert((field("name"), field("version"), field("source")));
+    }
+    out
+}
+
 /// Writes the project into a fresh directory under the system's temporary
 /// directory and runs `cargo test` in it: cargo builds the project, then
 /// runs the tests the generator wrote into it. A build alone proves the
 /// code compiles, not that the project passes its own tests. The directory
 /// is deleted when the tests pass, and kept for a look when they fail.
+/// The project builds the versions of the workspace's `Cargo.lock`: see
+/// [`pin`].
 ///
 /// The project must name its brocanth crates by path or by a source cargo
 /// can reach. `brocanth_cli::testing::generate_for_build` writes path
@@ -959,6 +1066,7 @@ pub fn build(files: &Files) -> Result<(), String> {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     write(&dir, files).map_err(|e| format!("{}: {e}", dir.display()))?;
+    pin(&dir)?;
     // Not the target directory of the test that runs it, so the build does
     // not wait on that lock: the project's own, or `BROCANTH_BUILD_TARGET`.
     let run = |args: &[&str]| {
@@ -969,7 +1077,8 @@ pub fn build(files: &Files) -> Result<(), String> {
         }
         command.output().map_err(|e| format!("cargo: {e}"))
     };
-    let mut out = run(&["test", "--quiet"])?;
+    // `--locked`: `pin` gave the project a complete lock.
+    let mut out = run(&["test", "--quiet", "--locked"])?;
     // `cargo test` builds no binary whose tests it does not run: a second
     // binary that runs the application (`Scaffold::app_binary`) has
     // `test = false`. Built here, so it compiles at least once.
@@ -977,7 +1086,7 @@ pub fn build(files: &Files) -> Result<(), String> {
         .iter()
         .any(|(path, text)| path == "Cargo.toml" && text.contains("\ntest = false\n"));
     if out.status.success() && untested {
-        out = run(&["build", "--bins", "--quiet"])?;
+        out = run(&["build", "--bins", "--quiet", "--locked"])?;
     }
     if out.status.success() {
         // Inside the turn: no other build of this process uses the target.
@@ -1002,6 +1111,27 @@ pub fn build(files: &Files) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::{Category, Manifest, Module, PgPool, Project, Scaffold};
+
+    #[test]
+    fn a_lock_reads_as_name_version_and_source() {
+        let lock = "version = 4\n\n\
+            [[package]]\nname = \"my-blog\"\nversion = \"0.1.0\"\ndependencies = [\n \"qrcode\",\n]\n\n\
+            [[package]]\nname = \"qrcode\"\nversion = \"0.14.1\"\n\
+            source = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"d6\"\n";
+        let got: Vec<_> = locked_packages(lock).into_iter().collect();
+        let own = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+        assert_eq!(
+            got,
+            [
+                own("my-blog", "0.1.0", ""),
+                own(
+                    "qrcode",
+                    "0.14.1",
+                    "registry+https://github.com/rust-lang/crates.io-index"
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn an_upgrade_chain_with_a_hole_a_stray_or_an_undeclared_module_is_wrong() {

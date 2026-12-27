@@ -176,6 +176,11 @@ libc = "0.2"
 # rustc's own diagnostics, so they are pinned to the toolchain in `mise.toml`;
 # a toolchain bump regenerates them with `TRYBUILD=overwrite`.
 trybuild = "1.0.122"
+# No test uses it: `auth-mfa` writes it into a generated project, and this
+# line puts it in the workspace's Cargo.lock, which those projects build
+# from (`brocanth_scaffold::testing::pin`). Keep the requirement and the
+# features equal to the `Dep` in `src/scaffold/mfa.rs`.
+qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 
 # This crate, as a dev-dependency on itself, with `admin` on, so the panel's
 # tests render the real screens through the real `Admin` rather than asserting

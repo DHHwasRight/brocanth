@@ -7183,6 +7183,11 @@ mod tests {
                 std::fs::create_dir_all(full.parent().unwrap()).unwrap();
                 std::fs::write(&full, contents).unwrap();
             }
+            // The versions of this workspace's `Cargo.lock`, and each cargo
+            // step below with `--locked`, so no build picks a newer crate.
+            if let Err(e) = brocanth_scaffold::testing::pin(&root) {
+                return Some(format!("{name}: {e}"));
+            }
             // The project's tests, then a page that awaits and a page that
             // streams, then clippy as the project's own CI runs it, then the
             // new pages' tests. The generator writes only sync pages, and
@@ -7265,7 +7270,9 @@ mod tests {
                     continue;
                 }
                 let output = brocanth_scaffold::testing::cargo()
-                    .args(step)
+                    .arg(step[0])
+                    .arg("--locked")
+                    .args(&step[1..])
                     .env("CARGO_TARGET_DIR", target)
                     .env("CARGO_BUILD_JOBS", jobs.to_string())
                     .envs(closed_db.iter().copied())

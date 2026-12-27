@@ -251,6 +251,14 @@ decisions. In short:
   binary of a same-named project gets that binary (seen with cargo 1.98).
   A project that passes is cleaned out of that directory
   (`testing::clean`).
+- A project that a test builds (`testing::build`, the golden shapes)
+  builds the versions of the workspace's `Cargo.lock`
+  (`testing::pin`), with `--locked`. A package that lock does not hold
+  fails the test: add the crate to the `[dev-dependencies]` of the module
+  crate that writes it (as `brocanth-auth` does for `qrcode`) and commit
+  `Cargo.lock`. To move the generated projects to newer versions, run
+  `cargo update` in the workspace and commit `Cargo.lock`.
+  docs/tooling.md "Pinned versions of the generated projects" has why.
 - The trybuild tests share one target directory (`target/tests/trybuild`)
   and run in the nextest group `trybuild`, one at a time.
 - CLI golden files live in `crates/brocanth-cli/tests/golden/`. When the

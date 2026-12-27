@@ -23,6 +23,9 @@
 # does not hide the next. The task fails at the end if any unit failed.
 #
 # The builds share one warm target directory, the seed: `target/generated`.
+# Each project builds the versions of this workspace's Cargo.lock, with
+# `--locked` (`brocanth_scaffold::testing::pin`), so a new crates.io release
+# changes nothing here until `cargo update` changes that file.
 #
 # The generated builds carry no debug info: `BROCANTH_BUILD_DEBUG`
 # (default: 0) becomes their `CARGO_PROFILE_DEV_DEBUG` and
