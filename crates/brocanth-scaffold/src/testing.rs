@@ -978,14 +978,16 @@ pub fn pin(dir: &Path) -> Result<(), String> {
     }
     let resolved =
         std::fs::read_to_string(&ours).map_err(|e| format!("{}: {e}", ours.display()))?;
-    let root = std::fs::read_to_string(dir.join("Cargo.toml"))
-        .ok()
-        .and_then(|m| package_name(&m));
     let known = locked_packages(&workspace);
+    // A package with no source is on disk by path: the project's own, a
+    // brocanth crate, or a local checkout a test points a git dependency
+    // to (jt, zod). A lock cannot pin files on disk, so only the packages
+    // with a source (a registry or a git commit) are checked; the path
+    // packages' own dependencies have one and are checked with them.
     let added: Vec<String> = locked_packages(&resolved)
         .into_iter()
         .filter(|p| !known.contains(p))
-        .filter(|(name, _, source)| !(source.is_empty() && Some(name) == root.as_ref()))
+        .filter(|(_, _, source)| !source.is_empty())
         .map(|(name, version, source)| format!("  {name} {version} {source}"))
         .collect();
     if added.is_empty() {
