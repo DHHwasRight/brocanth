@@ -144,6 +144,8 @@ fn needs_cancel(c: &Capabilities) -> Option<&'static str> {
 // ---------------------------------------------------------------- helpers
 
 const PATIENCE: Duration = Duration::from_secs(3);
+/// How many times [`unclaimed_is_buried`] runs before it gives up.
+const UNCLAIMED_ATTEMPTS: u32 = 7;
 const POLL: Duration = Duration::from_millis(20);
 
 fn job(queue: &str, kind: &str) -> NewJob {
@@ -593,37 +595,55 @@ async fn unclaimed_is_buried(cx: &Ctx) -> Result<(), String> {
     // kind it runs, and the unknown kind on a queue it does not claim
     // from. Then one more of the unknown kind arrives, too young. Only the
     // first one is buried.
-    let q = cx.queue("unclaimed");
-    let other = cx.queue("unclaimed-other");
-    let after = Duration::from_millis(300);
-    push(
-        cx,
-        vec![
-            job(&q, "k.retired"),
-            job(&q, "k.known"),
-            job(&other, "k.retired"),
-        ],
-    )
-    .await?;
-    tokio::time::sleep(after + Duration::from_millis(200)).await;
-    push(cx, vec![job(&q, "k.retired")]).await?;
+    //
+    // The young job is young only while the time from its push to the end
+    // of the burial is under the grace. On a loaded machine those two
+    // round trips can take longer, and the young job is then old enough to
+    // bury. So an attempt that buried two jobs that late proves nothing,
+    // and the case runs again on fresh queues with a wait and a grace
+    // twice as long: 300 ms of grace up to 19.2 s.
+    let mut attempt = 0;
+    let (q, other) = loop {
+        let wait = Duration::from_millis(500) * 2u32.pow(attempt);
+        let after = wait * 3 / 5;
+        let q = cx.queue(&format!("unclaimed-{attempt}"));
+        let other = cx.queue(&format!("unclaimed-other-{attempt}"));
+        push(
+            cx,
+            vec![
+                job(&q, "k.retired"),
+                job(&q, "k.known"),
+                job(&other, "k.retired"),
+            ],
+        )
+        .await?;
+        tokio::time::sleep(wait).await;
+        let young = Instant::now();
+        push(cx, vec![job(&q, "k.retired")]).await?;
 
-    let ask = Unclaimed {
-        queues: vec![q.clone()],
-        known: vec!["k.known".into()],
-        after,
-    };
-    match cx.backend.bury_unclaimed(&ask).await {
-        Ok(1) => {}
-        // Optional: a backend that cannot answers so, and buries nothing.
-        Err(BackendError::Unsupported(_)) => return Ok(()),
-        Ok(n) => {
-            return Err(format!(
-                "buried {n} jobs; only the old k.retired one qualifies"
-            ))
+        let ask = Unclaimed {
+            queues: vec![q.clone()],
+            known: vec!["k.known".into()],
+            after,
+        };
+        match cx.backend.bury_unclaimed(&ask).await {
+            Ok(1) => break (q, other),
+            // Optional: a backend that cannot answers so, and buries nothing.
+            Err(BackendError::Unsupported(_)) => return Ok(()),
+            Ok(2) if young.elapsed() >= after && attempt + 1 < UNCLAIMED_ATTEMPTS => {
+                cx.backend.purge(&q).await.map_err(|e| e.to_string())?;
+                cx.backend.purge(&other).await.map_err(|e| e.to_string())?;
+                attempt += 1;
+            }
+            Ok(n) => {
+                return Err(format!(
+                    "buried {n} jobs with a grace of {after:?}; only the old k.retired one \
+                     qualifies"
+                ))
+            }
+            Err(e) => return Err(e.to_string()),
         }
-        Err(e) => return Err(e.to_string()),
-    }
+    };
 
     let lease = Duration::from_secs(30);
     let left = claim_until(cx, &req(&q, 10, lease), 2).await?;
