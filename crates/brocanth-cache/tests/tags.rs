@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use brocanth_cache::{Cache, CacheExt, FetchError, FetchPolicy, Namespace, PgCache, Tag};
-use common::{cache, cache_with_manual_clock, clean_up, namespace, MINUTE};
+use common::{cache, cache_with_manual_clock, clean_up, eventually, namespace, MINUTE};
 use sqlx::Row as _;
 
 /// A tag no other test uses.
@@ -310,14 +310,15 @@ async fn the_route_cache_stores_in_postgres_and_a_row_tag_drops_the_page() {
     };
 
     assert_eq!(request().await, "miss");
-    // The store is spawned after the response; wait for the row.
-    let key = ns.key("GET /posts/1").unwrap();
-    for _ in 0..200 {
-        if cache.get(&key).await.unwrap().is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    // The store is spawned after the response; wait for the row. The key
+    // names the host too (`key_text` in src/route.rs), here none. With the
+    // key of the path alone this wait never saw the row, and only its two
+    // seconds of polling gave the store the time to land.
+    let key = ns.key("GET /posts/1 | host=").unwrap();
+    eventually("the stored page", || async {
+        cache.get(&key).await.unwrap().is_some()
+    })
+    .await;
     assert_eq!(request().await, "hit");
     assert_eq!(runs.load(Ordering::SeqCst), 1);
 
@@ -365,12 +366,10 @@ async fn a_row_change_invalidates_its_table_and_row_tags() {
     assert!(!sink.wants("users"));
     sink.publish(&RowChange::updated(table.as_str(), 42_i64, &["title"][..]));
 
-    for _ in 0..200 {
-        if cache.get(&page).await.unwrap().is_none() && cache.get(&index).await.unwrap().is_none() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    eventually("the invalidation of the page and the index", || async {
+        cache.get(&page).await.unwrap().is_none() && cache.get(&index).await.unwrap().is_none()
+    })
+    .await;
     assert_eq!(cache.get(&page).await.unwrap(), None);
     assert_eq!(cache.get(&index).await.unwrap(), None);
     assert_eq!(cache.get(&unrelated).await.unwrap(), Some(b"u".to_vec()));

@@ -205,3 +205,23 @@ pub async fn clean_up(cache: &PgCache, namespace: &Namespace) {
 
 /// A duration spelled out, for readability at a call site.
 pub const MINUTE: Duration = Duration::from_secs(60);
+
+/// Polls `cond` until it holds, and panics with `what` after a minute.
+///
+/// For a write the code under test spawns, such as the route cache's store
+/// after a response. On a loaded machine it can land seconds later, so the
+/// bound is not part of what a test checks: it only stops a hang.
+pub async fn eventually<F, Fut>(what: &str, mut cond: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = std::time::Instant::now() + MINUTE;
+    while !cond().await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{what} did not happen within {MINUTE:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}

@@ -25,7 +25,8 @@ use brocanth_cache::{
 };
 use chrono::{TimeZone, Utc};
 use common::{
-    cache, cache_in_own_schema, cache_with_manual_clock, clean_up, drop_schema, namespace, MINUTE,
+    cache, cache_in_own_schema, cache_with_manual_clock, clean_up, drop_schema, eventually,
+    namespace, MINUTE,
 };
 
 // ---------------------------------------------------------------------------
@@ -176,16 +177,11 @@ async fn the_plugin_sweep_removes_expired_rows_without_being_asked() {
         .unwrap();
     app.start().unwrap();
 
-    let mut left = 1;
-    for _ in 0..100 {
-        left = rows(cache.clone(), ns.as_str().to_string()).await;
-        if left == 0 {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    eventually("the scheduled sweep of the expired row", || async {
+        rows(cache.clone(), ns.as_str().to_string()).await == 0
+    })
+    .await;
     let _ = app.shutdown(ShutdownReason::Requested, None);
-    assert_eq!(left, 0, "the scheduled sweep left the expired row");
 
     drop_schema(&cache, &schema).await;
 }
