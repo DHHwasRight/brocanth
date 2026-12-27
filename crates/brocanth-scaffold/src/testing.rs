@@ -853,7 +853,17 @@ impl Drop for ScratchDir {
 /// binaries of this workspace keep theirs.
 #[must_use]
 pub fn cargo() -> Command {
-    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+}
+
+/// A command for `program` with the environment of [`cargo`]: the test's
+/// own cargo variables left out, and `BROCANTH_BUILD_DEBUG` as the debug
+/// info of the dev and test profiles. For a program that starts cargo on
+/// a generated project itself, such as the `brocanth` binary: `brocanth
+/// check` builds the project to run its `check` command.
+#[must_use]
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
     if let Some(debug) = std::env::var_os("BROCANTH_BUILD_DEBUG").filter(|d| !d.is_empty()) {
         command
             .env("CARGO_PROFILE_DEV_DEBUG", &debug)
@@ -1023,6 +1033,30 @@ fn locked_packages(lock: &str) -> std::collections::BTreeSet<(String, String, St
     out
 }
 
+/// The shared target directory of the generated builds:
+/// `BROCANTH_BUILD_TARGET`, or `None` when each project builds in its own.
+#[must_use]
+pub fn build_target() -> Option<PathBuf> {
+    std::env::var_os("BROCANTH_BUILD_TARGET")
+        .filter(|t| !t.is_empty())
+        .map(PathBuf::from)
+}
+
+/// This process's turn at the shared target directory, held until the
+/// guard drops; `None` when there is no shared target ([`build_target`]).
+/// [`build`] takes it for each project. A test that builds a project on
+/// disk by itself takes it around its cargo runs.
+///
+/// Cargo leaves a root package's path out of its hash, so two projects
+/// named alike share one test binary in a shared target directory, and
+/// cargo judges it fresh by the mtimes of the sources. A project written
+/// outside the turn needs a package name that no other test of the
+/// process builds.
+pub fn build_turn() -> Option<std::sync::MutexGuard<'static, ()>> {
+    static SHARED: Mutex<()> = Mutex::new(());
+    build_target().map(|_| SHARED.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
 /// Writes the project into a fresh directory under the system's temporary
 /// directory and runs `cargo test` in it: cargo builds the project, then
 /// runs the tests the generator wrote into it. A build alone proves the
@@ -1059,11 +1093,8 @@ pub fn build(files: &Files) -> Result<(), String> {
     // at a time, with the files written inside the turn: files written
     // while another build ran are older than its binary, and cargo would
     // run that binary for this project.
-    static SHARED: Mutex<()> = Mutex::new(());
-    let shared = std::env::var_os("BROCANTH_BUILD_TARGET").filter(|t| !t.is_empty());
-    let _turn = shared
-        .is_some()
-        .then(|| SHARED.lock().unwrap_or_else(PoisonError::into_inner));
+    let shared = build_target();
+    let _turn = build_turn();
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }

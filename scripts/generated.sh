@@ -13,6 +13,11 @@
 #                           process per test lets them run side by side.
 #   shape:<name>            one golden shape of the CLI.
 #
+# A test file is found by its text: it names `testing::build` (or
+# `build_turn`, `build_target`, `building`). So the end-to-end scenarios of
+# the CLI binary, `crates/brocanth-cli/tests/e2e.rs`, are units too:
+# `brocanth-cli` picks them.
+#
 # The arguments filter the units. An argument picks each unit that it
 # names or that starts with it and a colon: `brocanth-auth` picks every
 # test of that crate, `brocanth-storage:scaffold_index` one file, `shape`

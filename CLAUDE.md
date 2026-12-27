@@ -265,6 +265,18 @@ decisions. In short:
   `Cargo.lock`. To move the generated projects to newer versions, run
   `cargo update` in the workspace and commit `Cargo.lock`.
   docs/tooling.md "Pinned versions of the generated projects" has why.
+- `crates/brocanth-cli/tests/e2e.rs` runs the compiled `brocanth` binary
+  over real projects, command by command: a project's life (`create`,
+  `add` two modules, `remove` one, `check --deploy`), `upgrade`
+  (`--check`, `--json`, `--apply` on an old fixture) and the refusals.
+  It checks exit codes, stdout against stderr, each `help:` line, and
+  the files after each step, byte for byte, against another run of the
+  binary. Without `BROCANTH_BUILD` it runs in seconds under nextest;
+  with it (`mise run generated -- brocanth-cli`, one unit per scenario)
+  the life scenario also runs `cargo test` in the project after each
+  step, in `BROCANTH_BUILD_TARGET` under `testing::build_turn`. A
+  project a test writes outside that turn needs a package name no other
+  test of the process builds (`e2e-life`).
 - The trybuild tests share one target directory (`target/tests/trybuild`)
   and run in the nextest group `trybuild`, one at a time.
 - CLI golden files live in `crates/brocanth-cli/tests/golden/`. When the
