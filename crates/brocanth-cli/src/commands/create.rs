@@ -198,18 +198,23 @@ fn modules_offered() -> clap::builder::PossibleValuesParser {
 /// request log a machine reads, a probe that tells ready from alive, and
 /// counters. Traces wait for a collector. The image and the checks on every
 /// push come too, each a choice the wizard can untick.
+///
+/// In the registry's order, as `--with` and `add` order a list: the same
+/// modules make the same project whichever door they came through. In
+/// another order, `create` then `add x` then `remove x` rewrote
+/// `brocanth.toml` and `AGENTS.md` in the registry's order.
 pub const DEFAULT: [&str; 11] = [
     "observability",
     "observability-logs",
     "observability-health",
     "observability-metrics",
     "config",
+    "middleware",
+    "middleware-security-headers",
     "commands",
     "docker",
     "ci",
     "ci-github",
-    "middleware",
-    "middleware-security-headers",
 ];
 
 /// One error per pair of picks that cannot stand together.
@@ -8424,6 +8429,19 @@ mod tests {
         orphans(&["rsx", "rsx-tailwind", "rsx-htmx"], Door::Create)
             .expect("together they are fine");
         orphans(&DEFAULT, Door::Create).expect("the default set has no children in it");
+    }
+
+    #[test]
+    fn the_default_set_is_in_the_registrys_order() {
+        let ordered: Vec<&str> = all()
+            .into_iter()
+            .filter(|key| DEFAULT.contains(key))
+            .collect();
+        assert_eq!(
+            DEFAULT.to_vec(),
+            ordered,
+            "help: write DEFAULT in this order, the one `--with` and `add` give"
+        );
     }
 
     #[test]
