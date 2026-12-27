@@ -1,11 +1,13 @@
 //! [`AttachmentsPlugin`]: the store on every request context, and the
 //! table created at the first readiness check.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
-use brocanth::plugin_hooks::{HookRegistrar, HookSource, OnRequest};
+use brocanth::plugin_hooks::{
+    Flow, HookRegistrar, HookSource, OnRequest, Request, RequestHook, RequestState,
+};
 use brocanth::plugin_order::{Order, Phase};
 use brocanth_middleware::CsrfConfig;
 use brocanth_storage::index::FileIndex;
@@ -60,7 +62,9 @@ impl Default for AttachmentsConfig {
 pub struct AttachmentsPlugin {
     config: AttachmentsConfig,
     store: Option<Attachments>,
-    lift: Option<CsrfLift>,
+    /// Filled at `after_config`, from the CSRF plugin's field and header.
+    /// The hook is installed before that, whenever `lift` names a path.
+    lift: Arc<OnceLock<CsrfLift>>,
 }
 
 impl AttachmentsPlugin {
@@ -81,7 +85,7 @@ impl Plugin for AttachmentsPlugin {
         Self {
             config,
             store: None,
-            lift: None,
+            lift: Arc::default(),
         }
     }
 
@@ -104,7 +108,7 @@ impl Plugin for AttachmentsPlugin {
                  the check\nhelp: set `header` under [csrf], such as \"x-csrf-token\"",
             ));
         };
-        self.lift = Some(CsrfLift::new(
+        let _ = self.lift.set(CsrfLift::new(
             csrf.field.clone(),
             &header,
             self.config.lift.clone(),
@@ -165,11 +169,29 @@ impl HookSource for AttachmentsPlugin {
     type Families = OnRequest;
 
     fn install_hooks(&self, registrar: &mut HookRegistrar<'_>) -> Result<(), PluginError> {
-        if let Some(lift) = &self.lift {
+        if !self.config.lift.is_empty() {
             // `Guard`: the CSRF check refuses last in that phase, so the
             // token this hook copies out of the form is there when it reads.
-            registrar.request("lift", Phase::Guard, Order::new(), lift.clone());
+            let late = Late(Arc::clone(&self.lift));
+            registrar.request("lift", Phase::Guard, Order::new(), late);
         }
         Ok(())
+    }
+}
+
+/// The lift, once `after_config` built it. Before that, and in a plugin
+/// that was never configured, it lets every request through unchanged.
+struct Late(Arc<OnceLock<CsrfLift>>);
+
+impl RequestHook for Late {
+    fn before_dispatch(
+        &self,
+        request: &mut Request,
+        _state: &mut RequestState,
+    ) -> Result<Flow, PluginError> {
+        if let Some(lift) = self.0.get() {
+            lift.lift(request);
+        }
+        Ok(Flow::Continue)
     }
 }

@@ -170,5 +170,6 @@ brocanth-audit = { workspace = true, features = ["runtime"] }
 brocanth-errors = { workspace = true, features = ["runtime"] }
 brocanth-gtag = { workspace = true, features = ["runtime"] }
 brocanth-debug = { workspace = true, features = ["runtime"] }
+brocanth-attachments = { workspace = true, features = ["runtime"] }
 brocanth-i18n = { workspace = true, features = ["plugin"] }
 brocanth-middleware = { workspace = true, features = ["compression"] }

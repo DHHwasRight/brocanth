@@ -115,6 +115,15 @@ const PLUGINS: &[Row] = &[
         registered: || names(&brocanth_middleware::Csrf::new(Default::default())),
     },
     Row {
+        key: "attachments",
+        ty: "crate::plugins::attachments::Attachments",
+        registered: || {
+            names(&brocanth_attachments::AttachmentsPlugin::new(
+                brocanth_attachments::AttachmentsConfig::default().lift_on(["/account/avatar"]),
+            ))
+        },
+    },
+    Row {
         key: "middleware-security-headers",
         ty: "brocanth_middleware::SecurityHeaders",
         registered: || {
