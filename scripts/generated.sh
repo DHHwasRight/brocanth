@@ -201,11 +201,14 @@ jobs=$(( 2 * ${CARGO_BUILD_JOBS:-$cores} / workers ))
 run="$root/target/generated-run"
 rm -rf "$run"
 mkdir -p "$run/claims" "$run/logs" "$run/failed"
-# The run directory holds the clones and each shape test's projects
-# (BROCANTH_SHAPES_DIR): it goes at the end, also after a failure or a
-# Ctrl-C, so a stopped test leaves nothing in $TMPDIR.
+# Each shape test's projects (BROCANTH_SHAPES_DIR) live outside the
+# repository: under it, cargo finds the workspace's Cargo.toml above a
+# generated project and refuses to build it. One directory per run, made
+# here and removed with the run directory at the end, also after a failure
+# or a Ctrl-C, so a stopped test leaves nothing behind.
+shapes_root=$(mktemp -d "${TMPDIR:-/tmp}/brocanth-shapes-run.XXXXXX")
 if [ -z "${BROCANTH_SHAPES_KEEP:-}" ]; then
-  trap 'rm -rf "$run"' EXIT
+  trap 'rm -rf "$run" "$shapes_root"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
 fi
@@ -217,12 +220,12 @@ unit() {
   case $item in
     shapes)
       env BROCANTH_BUILD_TARGET="$target" CARGO_BUILD_JOBS="$jobs" BROCANTH_SHAPES_JOBS=1 \
-        BROCANTH_SHAPES_DIR="$run/shapes/all" \
+        BROCANTH_SHAPES_DIR="$shapes_root/all" \
         cargo test -p brocanth-cli --bin brocanth -- --ignored "$golden" ;;
     shape:*)
       env BROCANTH_BUILD_TARGET="$target" CARGO_BUILD_JOBS="$jobs" \
         BROCANTH_SHAPES="${item#shape:}" BROCANTH_SHAPES_JOBS=1 \
-        BROCANTH_SHAPES_DIR="$run/shapes/${item#shape:}" \
+        BROCANTH_SHAPES_DIR="$shapes_root/${item#shape:}" \
         cargo test -p brocanth-cli --bin brocanth -- --ignored "$golden" ;;
     *:*:*)
       local krate=${item%%:*} rest=${item#*:}
