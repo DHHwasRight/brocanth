@@ -82,6 +82,12 @@ done
 # `scripts/generated.sh`.
 [tasks.generated]
 run = "bash scripts/generated.sh"
+# Deletes the units of target/debug and of the generated seed that no cargo
+# run read since the last call, then marks every unit again; prints the
+# size before and after. The first call only marks. `-- --dry-run` lists
+# the stale units. See `scripts/clean-stale.sh` and docs/tooling.md.
+[tasks.clean-stale]
+run = "bash scripts/clean-stale.sh"
 # The golden shapes of the CLI alone, on the same workers.
 [tasks.golden]
 run = "bash scripts/generated.sh shape"

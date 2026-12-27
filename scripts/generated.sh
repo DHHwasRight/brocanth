@@ -278,6 +278,20 @@ worker() {
 for w in $(seq 1 "$workers"); do worker "$w" & done
 wait
 
+# `mise run clean-stale` deletes the seed's units that no build read since
+# its mark. A unit that only a clone read is read in the clone, not in the
+# seed: copy those reads back, so the unit stays warm in the seed.
+if [ -f "$seed/debug/.clean-stale-mark" ]; then
+  for w in $(seq 2 "$workers"); do
+    [ -d "$run/$w/debug/.fingerprint" ] || continue
+    (cd "$run/$w/debug/.fingerprint" && find . -mindepth 2 -type f -newerat 2000-01-02) \
+      | sed -E 's#^\./([^/]+)/.*$#\1#' | sort -u \
+      | while IFS= read -r unit; do
+          [ -d "$seed/debug/.fingerprint/$unit" ] && touch -a "$seed/debug/.fingerprint/$unit"/*
+        done
+  done
+fi
+
 # This run's times, and the older ones of the units it did not run.
 touch "$times"
 awk 'NR == FNR { seen[$2] = 1; print; next } !($2 in seen)' "$run/times" "$times" > "$times.new"

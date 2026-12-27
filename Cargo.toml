@@ -146,6 +146,18 @@ zod = { path = "../zod", version = "0.1.0" }
 # for the installed CLI: no debug info, no symbols, thin LTO, one codegen
 # unit. About 2.6 MB against 3.7 MB for plain `release`.
 #
+# Debug info of the dev and test builds (docs/tooling.md "Build cache and
+# disk"). The workspace crates keep line tables: a panic and a backtrace
+# name file:line. The dependencies keep none: a backtrace still names
+# their functions, and cargo no longer keeps their `.o` files beside the
+# rlib on macOS (target/debug 11.0 -> 9.0 GB on 2026-12-27). To step through
+# a dependency, add `--config 'profile.dev.package.<name>.debug=true'`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 # A named profile and not `[profile.release]`: a profile in the workspace
 # root applies to every member, and an application built here in release
 # keeps its symbols, so a panic in production names the function. Cargo has

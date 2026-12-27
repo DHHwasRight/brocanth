@@ -177,6 +177,21 @@ the seed. A cargo that a test starts goes through
 and `CARGO_MANIFEST_*` variables, so a build script such as `ring`'s does
 not rerun at each crate.
 
+## Build and disk
+
+`docs/tooling.md` "Build cache and disk" has the measurements and the
+decisions. In short:
+
+- `mise run clean-stale` deletes the units of `target/debug` and of the
+  generated seed that no cargo run read since its last call, and marks
+  again. Run it after `mise run ci` or once a day. On 2026-12-27 it took a
+  clone of main's target from 25.0 to 11.4 GB, and the next build and
+  test build rebuilt nothing.
+- Dependencies build with no debug info (`[profile.dev.package."*"]`);
+  the workspace crates keep line tables. To step through a dependency in
+  lldb, add `--config 'profile.dev.package.<name>.debug=true'` to that
+  cargo run.
+
 ## Tests
 
 - Postgres tests are skipped when no database is set.

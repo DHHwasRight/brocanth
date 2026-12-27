@@ -297,49 +297,151 @@ stderr.
 
 ## Build cache and disk
 
-`target/` grows past 70 GB on this workspace. Three things fill it:
+### Where the bytes go (measured 2026-12-27)
 
-- **Test binaries with full debug info.** Each crate's tests, examples and
-  integration tests link to their own binary. With 38 crates that is
-  hundreds of binaries, and debug info is most of each one.
-- **Incremental caches.** `target/debug/incremental` is often a third of
-  the directory.
-- **Stale copies.** A crate built with a different feature set or a
-  different toolchain gets a new hash. Cargo never deletes the old copy.
+Main's `target/` on the laptop, read-only, three days after a clean:
 
-Set three variables:
-
-| Variable | Value | Reason |
+| Directory | Size | What |
 |---|---|---|
-| `RUSTC_WRAPPER` | `sccache` | One compile cache for every repository and worktree. A dependency built once is a cache hit everywhere else. |
-| `CARGO_INCREMENTAL` | `0` | sccache cannot cache an incremental crate. Off, the workspace crates hit the cache too, and the incremental directory is gone. |
-| `CARGO_PROFILE_DEV_DEBUG` | `line-tables-only` | A panic and a backtrace still name `file:line`. Variable info is dropped, and that is most of the size. Set `CARGO_PROFILE_TEST_DEBUG` the same way. |
+| `target/debug` | 19 GB | 18 GB of it in `deps`: test binaries 6.9, `.rlib` 5.4, `.o` 4.9, `.rmeta` 1.8, proc-macro `.dylib` 0.6 |
+| `target/generated` | 33 GB | the seed: `.rlib` 11.8, `.o` 9.5, test binaries 6.8, `.rmeta` 4.9, `.dylib` 2.3 |
+| `target/tmp` | 5.4 GB | data that the embedded Postgres tests left behind |
 
-Set them in a `mise.toml` one directory above the repository, under
-`[env]`. mise merges that file with each repository's own `mise.toml`, so
-every Cargo project below it gets the same cache. A key that a repository
-sets wins.
+- **Stale units.** `cargo test --workspace --no-run` read 5.0 of the
+  19.5 GB in `deps`. 339 crates had more than one `.rlib`; the copies
+  after the first were 7.0 GB. In the seed, 314 test binaries of
+  `my_blog` were 7.0 GB.
+- **Debug info, even at `line-tables-only`.** In the 60 largest `.rlib`
+  files, DWARF was 45 % of the bytes (`__debug_str` alone 33 %), code and
+  data 18 %, metadata 37 %. On macOS cargo also keeps each crate's `.o`
+  files beside the `.rlib` (`split-debuginfo = "unpacked"`, the default):
+  the debug map of a binary points into them.
+- **Duplicate versions.** 62 crates in two or more versions (`syn` 1/2/3,
+  `hashbrown` ×5, the RustCrypto 0.10/0.11 split). Only three are split
+  inside the workspace (`sha2`, `getrandom`, `syn`), and each old version
+  is also pulled by a dependency, so moving our crates frees nothing.
 
-```toml
-# ~/Documents/Dev/rust/mise.toml
-[tools]
-sccache = "latest"
+### The profile: no debug info for dependencies
 
-[env]
-RUSTC_WRAPPER = "sccache"
-SCCACHE_CACHE_SIZE = "30G"
-CARGO_INCREMENTAL = "0"
-CARGO_PROFILE_DEV_DEBUG = "line-tables-only"
-CARGO_PROFILE_TEST_DEBUG = "line-tables-only"
-```
+`Cargo.toml` sets `[profile.dev] debug = "line-tables-only"` and
+`[profile.dev.package."*"] debug = false`; `test` inherits both. The
+workspace crates keep line tables, so a panic and a backtrace name
+`file:line` in our code. A dependency's frame keeps its function name and
+loses its line. A generated project is its own workspace and does not
+see this profile: `scripts/generated.sh` builds those with no debug info
+at all (`BROCANTH_BUILD_DEBUG=0`, see `mise run generated`).
 
-**Why a parent file and not this repository's `mise.toml`:** the cache
-helps most when several repositories share it, and the choice is about one
-machine, not about brocanth. To step through a test with lldb, set
-`debug = true` in a profile for that session.
+Measured on `cargo test -p brocanth-admin --no-run` (199 packages), a
+clean target without sccache, `CARGO_BUILD_JOBS=4`:
 
-To get the space back once, run `cargo clean`. `sccache --show-stats`
-shows the hit rate.
+| | Target | `.o` | `.rlib` | Clean build | One-line change |
+|---|---|---|---|---|---|
+| line tables everywhere (before) | 576 MB | 145 MB | 202 MB | 2160 s (load 115) | 282 s (load 80) |
+| no debug info for dependencies | 505 MB | 97 MB | 179 MB | 1071 s (load 80) | 294 s (load 70) |
+| the same, `CARGO_INCREMENTAL=1` | 937 MB | 118 MB | 188 MB | 1084 s (load 80) | 185 s (load 80) |
+
+The load is the 1-minute load average of a 12-core machine that other
+builds shared; the times show the order of size, not a benchmark. That
+crate has few heavy dependencies; on the whole workspace the cut is
+larger. A dependency leaves no `.o` file at all once it has no debug
+info.
+
+The whole workspace, `cargo build --workspace` and `cargo test --workspace
+--no-run` in one worktree, each time after `mise run clean-stale` removed
+every other unit:
+
+| | `target/debug` | dependency `.o` | DWARF in dependency `.rlib` |
+|---|---|---|---|
+| before | 11.0 GB | 1.7 GB (main's target) | 0.8 GB (main's target) |
+| after | 9.0 GB | 0 | 0 |
+
+After: test binaries 3.4 GB, `.rlib` 2.5, `.o` of the workspace crates
+1.7, `.rmeta` 1.0. The first build after the change rebuilds every unit
+(the profile is part of a unit's hash): 49 minutes for the build and 77
+for the test binaries at a load of 70 with `CARGO_BUILD_JOBS=4`. Run
+`mise run clean-stale` twice after it (mark, then sweep), or the old
+copies stay.
+
+Why it was taken: the bytes go, and an edit of our own code rebuilds the
+same units as before, so a one-line change is not slower.
+
+### The variables of the parent `mise.toml`
+
+The laptop sets these in `~/Documents/Dev/rust/mise.toml` `[env]`, for
+every Cargo project below it:
+
+| Variable | Value | Why it was set |
+|---|---|---|
+| `RUSTC_WRAPPER` | `sccache` | one compile cache for every repository and worktree |
+| `SCCACHE_CACHE_SIZE` | `30G` | |
+| `CARGO_INCREMENTAL` | `0` | sccache cannot cache an incremental crate |
+| `CARGO_PROFILE_DEV_DEBUG`, `CARGO_PROFILE_TEST_DEBUG` | `line-tables-only` | now also in `Cargo.toml`, so CI and other machines get it |
+
+What the 2026-12-27 measurement says about sccache here:
+
+- The cache was full: 30 GB in `~/Library/Caches/Mozilla.sccache`.
+- In a worktree seeded with `cp -c` from main's target, 2 of 148
+  compilations were cache hits (1.4 %). The dependencies are already in
+  the clone, and a workspace crate misses because its path differs in
+  each worktree.
+- One `cargo build --workspace` under sccache hung for 58 minutes with
+  four jobs waiting on rustc output and no rustc process left; without
+  sccache the same build took 588 s.
+- With sccache off, `CARGO_INCREMENTAL=1` would make a one-line change
+  about a third faster (185 s against 294 s above), at the price of an
+  incremental directory about as large as the rest of the target.
+
+This is a choice for the machine, not for the repository, so it stays in
+the parent file. The measurement favours removing `RUSTC_WRAPPER` and
+`SCCACHE_CACHE_SIZE` (30 GB back), and turning incremental on only where
+the disk allows it.
+
+### Not taken
+
+| Candidate | Why not |
+|---|---|
+| `split-debuginfo = "packed"` | runs `dsymutil` on every test binary at each link: slower, and the `.dSYM` holds the same bytes |
+| `split-debuginfo = "off"` on macOS | the linker does not copy DWARF into a Mach-O binary, so backtraces lose `file:line` in our own code too |
+| `debug = 0` for the workspace crates | loses `file:line` in backtraces of our code; the dependencies were most of the bytes |
+| `opt-level` for heavy dependencies (`argon2`, `image`, `zstd`) | the tests already hash with `PasswordCost::insecure_for_tests()`; an `opt-level` change rebuilds those crates and their dependents with no measured test that waits on them |
+| `codegen-units` | 256 is the dev default without incremental; fewer units make a crate build slower, more give nothing |
+| `lld` instead of the default `ld` | not measured: the machine was too loaded to time a link. The Xcode linker (ld-prime) is already multi-threaded, and `RUSTFLAGS` for `rust-lld` would rebuild every unit and split the target from CI. Worth a timing on a quiet machine |
+| a workspace-hack crate (`cargo-hakari`) | it unifies the features of every member, so `mise run scaffold` would no longer build a module crate with its scaffold side alone, which is the point of that gate; it also adds a crate to every manifest and to generated projects |
+| `resolver.feature-unification = "workspace"` | still behind `-Zfeature-unification` in cargo 1.98 |
+| removing duplicate versions | each old version is also pulled by a dependency (`sha2` 0.10 by `sqlx`, `jsonwebtoken`, `age`; `getrandom` 0.3 by `ahash`, `rand_core`), so nothing would leave the build |
+| one target directory for the workspace and the generated projects | the generated runs need their own warm seed and its clones; one directory would make every workspace build wait on the generated builds' lock |
+
+### Stale units: `mise run clean-stale`
+
+Cargo never deletes a unit. A new feature set, a new `Cargo.lock` or a new
+toolchain gives a unit a new hash, and the old copy stays. `mise run
+clean-stale` deletes each unit of `target/debug` and of the generated seed
+(`target/generated/debug`) that no cargo run read since the last call. It
+then marks every unit again, and prints the size before and after. The
+first call only marks. `-- --dry-run` lists the stale units and deletes
+nothing.
+
+How it knows what was read: cargo reads the fingerprint files of each unit
+it considers, fresh or not. On APFS, a read sets the access time only when
+it is older than the modification time (checked 2026-12-27; there is no
+24-hour refresh, as Linux `relatime` has). So the mark sets the access
+time of every fingerprint file to 2000-01-01, and a unit that keeps that
+date was not read. A unit built after the mark is new and stays.
+`scripts/generated.sh` copies the reads of its worker clones back to the
+seed, so a unit that only a clone read stays too. `cargo-sweep` was not
+taken: its age test reads the access time too, and that time does not
+move on a second read on APFS.
+
+Run it after `mise run ci`, or once a day: the window is the time between
+two calls. Do not run it while cargo builds in the same target.
+
+It also deletes the entries of `target/tmp` that did not change since the
+mark: the test data that tests leave there.
+
+Measured 2026-12-27 on a clone of main's target: after a `cargo build
+--workspace` and a `cargo test --workspace --no-run`, it took
+`target/debug` from 25.0 to 11.4 GB (2845 of 5018 units). The same two
+commands then rebuilt nothing (874 and 1263 units fresh).
 
 ### Worktrees
 
@@ -352,4 +454,9 @@ ln -s ../../../zod .claude/worktrees/zod
 ```
 
 Every worktree in that directory then finds `zod`. Each worktree still has
-its own `target/`, so the shared sccache matters more there.
+its own `target/`. Seed it with a copy-on-write clone of main's:
+`cp -c -R <main>/target/debug target/debug`. The dependencies are then
+fresh, and only the workspace crates build: on 2026-12-27, 418 of 1263
+units (20 minutes at a load of 80). Run `mise run clean-stale`
+in the worktree after the first build, or delete its `target/` when the
+work is done.
