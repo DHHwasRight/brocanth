@@ -119,14 +119,17 @@ fn clamp(n: u64) -> i64 {
 
 /// Adds the backup series to `metrics`, and sets them from `handle` before
 /// each scrape. While the backups are not running, the series keep their
-/// last values.
+/// last values. A standby sets none until its promotion: the backup age of
+/// a chain it does not write would raise the alert of §8.5 (E82).
 pub fn register(metrics: &Metrics, handle: BackupsHandle) {
     let series = series(metrics);
     metrics.on_scrape(move || {
         let (series, handle) = (series.clone(), handle.clone());
         async move {
             if let BackupsState::Running(monitor) = handle.state() {
-                series.set(&BackupSample::of(&monitor, SystemTime::now()));
+                if !monitor.is_standby() {
+                    series.set(&BackupSample::of(&monitor, SystemTime::now()));
+                }
             }
         }
     });

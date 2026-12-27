@@ -342,6 +342,9 @@ pub(crate) struct Control {
     pub(crate) timeline: u32,
     /// `Latest checkpoint location`.
     pub(crate) checkpoint: String,
+    /// `Latest checkpoint's REDO WAL file`: the oldest WAL file a restart
+    /// replays from. A standby needs no file before it (E81).
+    pub(crate) redo_wal: Option<String>,
 }
 
 /// Runs `bin/pg_controldata` on `data`, with English labels.
@@ -378,6 +381,7 @@ fn parse_control(text: &str) -> Option<Control> {
         state: field("Database cluster state")?,
         timeline: field("Latest checkpoint's TimeLineID")?.parse().ok()?,
         checkpoint: field("Latest checkpoint location")?,
+        redo_wal: field("Latest checkpoint's REDO WAL file"),
     })
 }
 
@@ -398,6 +402,7 @@ mod tests {
                 state: "in production".to_string(),
                 timeline: 2,
                 checkpoint: "0/5000080".to_string(),
+                redo_wal: None,
             })
         );
         assert_eq!(parse_control("Database cluster state: shut down\n"), None);

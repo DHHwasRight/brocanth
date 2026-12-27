@@ -42,6 +42,15 @@
 //! 9. [`verify_backup`] proves a chain by a restore into a temporary
 //!    directory, `pg_verifybackup`, and checks on the started server (E17).
 //!
+//! Phase 7, an archive-fed standby:
+//!
+//! 10. [`clone_standby`] makes a standby on an empty `dir` from the newest
+//!     base backup, with `standby.signal`; [`Standby`] downloads each new
+//!     WAL file into `restore-wal/`, where the server replays it from.
+//! 11. [`promote`] (`db-promote`) watches the store for the old primary,
+//!     catches up, and promotes; the old primary's fence then stops its
+//!     database too (E23).
+//!
 //! Map:
 //!
 //! - [`BackupSettings`]: the `[db_embedded_backup]` values, parsed and
@@ -62,7 +71,11 @@
 //!   [`resume_swap`], its swap and the swap's recovery after a crash.
 //! - [`verify_backup`]: `db-backup-verify`, a restore that proves a chain.
 //! - [`Backups`]: the archiver and the scheduler of a serving process, as
-//!   the generated plugin starts them, with the fence wired.
+//!   the generated plugin starts them, with the fence wired; on a standby
+//!   they wait for the promotion.
+//! - [`clone_standby`], [`Standby`], [`prefetch_plan`]: a standby's first
+//!   start, its prefetch task, and what one pass downloads.
+//! - [`promote`], [`promote_step`]: `db-promote`, and its steps.
 //!
 //! Unix only (E32): the spool needs `basic_archive`, and the start refuses
 //! WAL archiving elsewhere.
@@ -88,6 +101,8 @@ pub mod metrics;
 #[cfg(feature = "runtime")]
 mod monitor;
 #[cfg(feature = "runtime")]
+mod promote;
+#[cfg(feature = "runtime")]
 mod recover;
 #[cfg(feature = "runtime")]
 mod retention;
@@ -99,6 +114,8 @@ mod server;
 mod serving;
 #[cfg(feature = "runtime")]
 mod settings;
+#[cfg(feature = "runtime")]
+mod standby;
 #[cfg(feature = "runtime")]
 mod swap;
 #[cfg(feature = "runtime")]
@@ -127,9 +144,15 @@ pub use codec::{decode, sha256_hex, Encryption};
 #[cfg(feature = "runtime")]
 pub use error::BackupError;
 #[cfg(feature = "runtime")]
-pub use listing::{db_backups, read_chains, render, ChainListing, RecoveryWindow, StoredWal};
+pub use listing::{
+    db_backups, list_wal, read_chains, render, ChainListing, RecoveryWindow, StoredWal,
+};
 #[cfg(feature = "runtime")]
 pub use monitor::{BackupFacts, BackupsHandle, BackupsMonitor, BackupsState};
+#[cfg(feature = "runtime")]
+pub use promote::{
+    promote, promote_step, Archiving, PromoteConfig, PromoteStep, PromoteView, Promoted, Refusal,
+};
 #[cfg(feature = "runtime")]
 pub use recover::{
     parse_identities, recover, recover_resume, verify_backup, DatabaseCheck, RecoverConfig,
@@ -143,6 +166,11 @@ pub use scheduler::{due, BaseBackupStatus, BaseBackups};
 pub use serving::Backups;
 #[cfg(feature = "runtime")]
 pub use settings::{parse_count, parse_duration, parse_size, BackupSettings, SettingsText};
+#[cfg(feature = "runtime")]
+pub use standby::{
+    below_floor, clone_standby, prefetch_plan, CloneConfig, Cloned, OnPromote, Standby,
+    StandbyConfig, StandbyState, StandbyStatus, PREFETCH_AHEAD,
+};
 #[cfg(feature = "runtime")]
 pub use swap::{next_step, resume_swap, swap_in, SwapMarker, SwapState, SwapStep};
 #[cfg(feature = "runtime")]

@@ -145,7 +145,11 @@ pub fn backup_id(time: SystemTime) -> String {
 /// `backup_manifest` member. [`BaseSource::pg_basebackup`] in production; a
 /// test gives any command.
 #[derive(Clone)]
-pub struct BaseSource(Arc<dyn Fn(&str) -> Command + Send + Sync>);
+pub struct BaseSource {
+    make: Arc<dyn Fn(&str) -> Command + Send + Sync>,
+    /// The embedded server's `dir`, for `pg_basebackup` of that server.
+    server: Option<std::path::PathBuf>,
+}
 
 impl std::fmt::Debug for BaseSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -157,17 +161,30 @@ impl BaseSource {
     /// `pg_basebackup` of the installed server, as the superuser, with
     /// [`pg_basebackup_args`].
     pub fn pg_basebackup(client: SuperuserClient) -> Self {
-        Self(Arc::new(move |label| {
-            let mut command = client.command("pg_basebackup");
-            command.args(pg_basebackup_args(label));
-            command
-        }))
+        let server = Some(client.dir().to_path_buf());
+        Self {
+            make: Arc::new(move |label| {
+                let mut command = client.command("pg_basebackup");
+                command.args(pg_basebackup_args(label));
+                command
+            }),
+            server,
+        }
     }
 
     /// Any command `make` builds for a label. It must write a tar stream to
     /// stdout whose last member is a `pg_basebackup` manifest, and exit 0.
     pub fn command(make: impl Fn(&str) -> Command + Send + Sync + 'static) -> Self {
-        Self(Arc::new(make))
+        Self {
+            make: Arc::new(make),
+            server: None,
+        }
+    }
+
+    /// The embedded server's `dir` for [`Self::pg_basebackup`]; `None` for
+    /// [`Self::command`].
+    pub fn server_dir(&self) -> Option<&std::path::Path> {
+        self.server.as_deref()
     }
 }
 
@@ -380,7 +397,7 @@ pub(crate) async fn take(
     let label = format!("brocanth-{id}");
     let object = config.chain.base_object(&id, &config.encryption);
 
-    let mut command = (config.source.0)(&label);
+    let mut command = (config.source.make)(&label);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

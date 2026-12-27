@@ -679,3 +679,201 @@ fn a_recovery_to_a_time_keeps_the_rows_before_it_and_refuses_what_it_cannot_reac
         "the temporary restore is deleted"
     );
 }
+
+/// `count(*)` of `kept` on `db`.
+async fn kept(db: &Db) -> i64 {
+    let (n,): (i64,) = brocanth_db::sqlx::query_as("SELECT count(*) FROM kept")
+        .fetch_one(db.pool())
+        .await
+        .expect("a count");
+    n
+}
+
+/// The nightly test of phase 7 (§10): a standby cloned from the store
+/// catches up from it, `db-promote` promotes it, and the old primary is
+/// fenced: its archiver stops, its database stops, and the flag its
+/// `/readyz` reads is set.
+#[test]
+fn a_standby_follows_the_store_is_promoted_and_the_old_primary_is_fenced() {
+    if !can_run("a_standby_follows_the_store_is_promoted_and_the_old_primary_is_fenced") {
+        return;
+    }
+    use brocanth_db::embedded::{cluster_role, ClusterRole, STANDBY_SIGNAL};
+    use brocanth_db_backup::{
+        clone_standby, promote, BackupSettings, Backups, CloneConfig, PromoteConfig, SettingsText,
+        Standby, StandbyConfig,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = fresh("standby");
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let store: Arc<dyn Bucket> = Arc::new(FsBucket::open(dir.join("store")).expect("a store"));
+    let key = age::x25519::Identity::generate();
+    let quiet: brocanth_db_backup::Log = Arc::new(|_: &str| {});
+    let recipients = vec![key.to_public().to_string()];
+    let settings = BackupSettings::parse(&SettingsText {
+        prefix: "app",
+        recipients: &recipients,
+        ..SettingsText::default()
+    })
+    .expect("the settings");
+    // A standby holds the primary's passwords: both are given.
+    let mut primary_pg = production(&dir);
+    primary_pg.superuser_password = Some("su-password".to_string());
+    primary_pg.app_password = Some("app-password".to_string());
+    let primary = EmbeddedPostgres::start(&primary_pg).expect("the primary starts");
+    let db = runtime.block_on(superuser_with(&primary, "su-password"));
+    runtime.block_on(async {
+        write_and_switch(&db, 100).await;
+        brocanth_db::sqlx::query("CHECKPOINT")
+            .execute(db.pool())
+            .await
+            .expect("a checkpoint");
+    });
+    let fenced = Arc::new(AtomicBool::new(false));
+    let (mut archiving, mut base) = Backups::configs(
+        &settings,
+        primary.superuser_client(&primary_pg).unwrap(),
+        quiet.clone(),
+    )
+    .expect("the configs");
+    archiving.poll = Duration::from_millis(50);
+    archiving.fence_every = Duration::from_secs(1);
+    archiving.on_fence = Some(Arc::new({
+        let fenced = fenced.clone();
+        move |_| fenced.store(true, Ordering::Release)
+    }));
+    base.poll = Duration::from_millis(50);
+    base.wal_wait = Duration::from_secs(120);
+    let primary_backups =
+        Backups::start(store.clone(), archiving, base).expect("the primary's backups");
+    // The chain has no base backup: the scheduler takes one at once.
+    wait_long("the first base backup", || {
+        primary_backups
+            .base_status()
+            .is_some_and(|s| s.completed_total > 0)
+    });
+
+    // The clone: an empty dir becomes a standby, once.
+    let mut standby_pg = primary_pg.clone();
+    standby_pg.dir = dir.join("standby");
+    let mut cloning = CloneConfig::new(standby_pg.clone(), "app", vec![key.clone()]);
+    cloning.log = quiet.clone();
+    let mut no_passwords = cloning.clone();
+    no_passwords.embedded.superuser_password = None;
+    let error = clone_standby(store.clone(), &no_passwords)
+        .expect_err("the passwords are needed")
+        .to_string();
+    assert!(error.contains("superuser_password"), "{error}");
+    let cloned = clone_standby(store.clone(), &cloning)
+        .expect("the clone")
+        .expect("an empty dir is cloned");
+    assert!(cloned.render().contains("starts as a standby"));
+    assert!(standby_pg.dir.join("data").join(STANDBY_SIGNAL).is_file());
+    assert_eq!(cluster_role(&standby_pg.dir), ClusterRole::Standby);
+    assert!(clone_standby(store.clone(), &cloning).unwrap().is_none());
+
+    // The standby starts read-only, with the primary's rows.
+    let standby = EmbeddedPostgres::start(&standby_pg).expect("the standby starts");
+    let standby_db = runtime.block_on(superuser_with(&standby, "su-password"));
+    assert_eq!(runtime.block_on(kept(&standby_db)), 100);
+    let refused = runtime.block_on(
+        brocanth_db::sqlx::query("INSERT INTO kept VALUES (0)").execute(standby_db.pool()),
+    );
+    assert!(refused.is_err(), "a standby takes no write");
+    // The application role connects with the primary's password.
+    let app = runtime
+        .block_on(Db::connect(&DbConfig::new(standby.url().to_string())))
+        .expect("the application's pool on the standby");
+    // Its backups wait for the promotion.
+    let (mut archiving, mut base) = Backups::configs(
+        &settings,
+        standby.superuser_client(&standby_pg).unwrap(),
+        quiet.clone(),
+    )
+    .expect("the standby's configs");
+    archiving.poll = Duration::from_millis(50);
+    base.poll = Duration::from_millis(50);
+    base.wal_wait = Duration::from_secs(120);
+    let standby_backups =
+        Backups::start(store.clone(), archiving, base).expect("the standby's backups");
+    assert!(standby_backups.is_waiting());
+    assert!(standby_backups.archiver_status().is_none());
+    // The tab says why: the handle the plugin sets answers with the reason.
+    let handle = brocanth_db_backup::BackupsHandle::new();
+    handle.set_running(standby_backups.monitor());
+    let why = handle.monitor().expect_err("off on a standby");
+    assert!(why.contains("this server is a standby"), "{why}");
+    assert!(why.contains("help: "), "{why}");
+    let mut following = StandbyConfig::new(&standby_pg.dir, "app", vec![key.clone()]).unwrap();
+    following.poll = Duration::from_millis(200);
+    following.log = quiet.clone();
+    let follower = Standby::start(store.clone(), following).expect("the prefetch");
+
+    // The primary writes; the standby catches up from the store.
+    runtime.block_on(write_and_switch(&db, 500));
+    wait_long("the standby's catch-up", || {
+        runtime.block_on(kept(&standby_db)) == 600
+    });
+    assert!(follower.status().fetched > 0, "{:?}", follower.status());
+
+    // db-promote refuses what is no standby.
+    let mut promoting =
+        PromoteConfig::new(primary_pg.clone(), "app", vec![key.clone()], Duration::ZERO);
+    promoting.log = quiet.clone();
+    let error = promote(store.clone(), &promoting)
+        .expect_err("the primary is no standby")
+        .to_string();
+    assert!(error.contains("it is no standby"), "{error}");
+    // --force: the old primary still runs, for the fence.
+    promoting.embedded = standby_pg.clone();
+    promoting.force = true;
+    let promoted = promote(store.clone(), &promoting).expect("the promotion");
+    let report = promoted.render();
+    assert_eq!(promoted.timeline_before, 1, "{report}");
+    assert_eq!(promoted.timeline, 2, "{report}");
+    assert!(report.contains("--force"), "{report}");
+    assert_eq!(cluster_role(&standby_pg.dir), ClusterRole::Primary);
+    wait_for("the prefetch's end", || follower.is_promoted());
+
+    // The promoted server takes writes, archives its new timeline, and
+    // starts its backups on it.
+    runtime.block_on(async {
+        brocanth_db::sqlx::query("INSERT INTO kept VALUES (0)")
+            .execute(standby_db.pool())
+            .await
+            .expect("a write on the promoted server");
+    });
+    let history = ObjectPath::parse(&format!(
+        "app/pg18-{}/wal/00000002.history.zst.age",
+        primary.cluster().unwrap().system_identifier
+    ))
+    .unwrap();
+    wait_long("the new timeline's history in the store", || {
+        runtime.block_on(store.head(&history)).is_ok()
+    });
+    assert!(standby_backups.archiver_status().is_some());
+    assert!(
+        handle.monitor().is_ok(),
+        "the tab reads the promoted server"
+    );
+
+    // The old primary reads timeline 2 and fences itself.
+    wait_long("the fence", || primary_backups.is_fenced());
+    assert!(fenced.load(Ordering::Acquire), "the readiness flag is set");
+    assert!(primary_backups.base_status().is_none(), "no base backups");
+    wait_long("the old primary's stop", || {
+        !primary_pg.dir.join("data/postmaster.pid").exists()
+    });
+
+    follower.stop();
+    standby_backups.stop();
+    runtime.block_on(app.close());
+    runtime.block_on(standby_db.close());
+    standby.stop().expect("the promoted server stops");
+    primary_backups.stop();
+    runtime.block_on(db.close());
+    primary
+        .stop()
+        .expect("the fenced primary's handle is released");
+}

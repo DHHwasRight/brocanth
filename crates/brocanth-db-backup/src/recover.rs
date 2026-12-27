@@ -23,6 +23,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+pub use brocanth_db::embedded::RESTORE_WAL;
 use brocanth_db::embedded::{
     cluster_identity, install_binaries, lock_stopped, set_superuser_password_single_user,
     superuser_password_value, EmbeddedConfig, DATA_RESTORE, POSTGRES_VERSION, RECOVER_SWAP,
@@ -42,15 +43,11 @@ use crate::swap::{resume_swap, swap_in};
 use crate::target::{choose_chain, plan_restore, RecoveryTarget, RestorePlan};
 use crate::{PLAIN_SHA256, SHA256};
 
-/// The directory under `dir` that holds the decoded WAL during a recovery
-/// (E15). `restore_command` copies from it.
-pub const RESTORE_WAL: &str = "restore-wal";
-
 /// The server log of the last recovery, under `dir`.
 pub const RECOVER_LOG: &str = "recover.log";
 
 /// The downloaded base backup, under `dir`, until it is unpacked.
-const BASE_PART: &str = "restore-base.partial";
+pub(crate) const BASE_PART: &str = "restore-base.partial";
 
 /// How much of a base backup's object the identity check reads: the `age`
 /// header, a few hundred bytes per recipient.
@@ -562,18 +559,18 @@ fn run_verify(
 }
 
 /// One restore into `root`: `data.restore/` and `restore-wal/` under it.
-struct Restore<'a> {
-    bucket: &'a dyn Bucket,
-    root: &'a Path,
-    bin: &'a Path,
-    identities: &'a [age::x25519::Identity],
-    log: &'a Log,
+pub(crate) struct Restore<'a> {
+    pub(crate) bucket: &'a dyn Bucket,
+    pub(crate) root: &'a Path,
+    pub(crate) bin: &'a Path,
+    pub(crate) identities: &'a [age::x25519::Identity],
+    pub(crate) log: &'a Log,
 }
 
 impl Restore<'_> {
     /// Steps 3 and 4 of §3.5: the base backup unpacked and checked, then
     /// every WAL file of the plan.
-    fn fetch(
+    pub(crate) fn fetch(
         &self,
         runtime: &tokio::runtime::Runtime,
         chain: &Chain,
@@ -754,52 +751,7 @@ impl Restore<'_> {
         let dir = self.root.join(RESTORE_WAL);
         make_private_dir(&dir)?;
         for (index, file) in wal.iter().enumerate() {
-            let got = self
-                .bucket
-                .get(&file.path, None)
-                .await
-                .map_err(|e| store_failed(&file.path, &e))?;
-            let metadata = got.head.metadata.clone();
-            let stored = got
-                .bytes()
-                .await
-                .map_err(|e| store_failed(&file.path, &e))?;
-            let damaged = |what: &str| BackupError::Io {
-                message: format!(
-                    "the WAL file {} does not match its {what} SHA-256",
-                    file.path
-                ),
-                help: format!(
-                    "the object is damaged: recover to a target before {} (--lsn or --to), or \
-                     from another chain; data/ is as it was",
-                    file.name.as_str()
-                ),
-            };
-            if metadata
-                .get(SHA256)
-                .is_some_and(|expected| *expected != sha256_hex(&stored))
-            {
-                return Err(damaged("stored"));
-            }
-            let encrypted = file.path.as_str().ends_with(".age");
-            if encrypted && self.identities.is_empty() {
-                return Err(BackupError::config(
-                    format!(
-                        "the WAL file {} is encrypted, and no identity is given",
-                        file.path
-                    ),
-                    "pass --identity-file <file> with the key of one of the backup's recipients",
-                ));
-            }
-            let plain = decode(&stored, encrypted, self.identities)?;
-            if metadata
-                .get(PLAIN_SHA256)
-                .is_some_and(|expected| *expected != sha256_hex(&plain))
-            {
-                return Err(damaged("plaintext"));
-            }
-            let path = dir.join(file.name.as_str());
-            std::fs::write(&path, &plain).map_err(|e| io(&path, &e))?;
+            fetch_wal_file(self.bucket, file, self.identities, &dir).await?;
             if (index + 1) % 100 == 0 {
                 (self.log)(&format!(
                     "db-recover: {} of {} WAL files downloaded",
@@ -844,6 +796,71 @@ impl Restore<'_> {
         }
         control(self.bin, &data)
     }
+}
+
+/// One WAL object into `dir`, checked against its stored and plaintext
+/// SHA-256 (E10, E35) and decoded. It is written beside its name and
+/// renamed: a reader of `dir` (Postgres's `cp`) never sees half a file.
+pub(crate) async fn fetch_wal_file(
+    bucket: &dyn Bucket,
+    file: &StoredWal,
+    identities: &[age::x25519::Identity],
+    dir: &Path,
+) -> Result<(), BackupError> {
+    let got = bucket
+        .get(&file.path, None)
+        .await
+        .map_err(|e| store_failed(&file.path, &e))?;
+    let metadata = got.head.metadata.clone();
+    let stored = got
+        .bytes()
+        .await
+        .map_err(|e| store_failed(&file.path, &e))?;
+    let damaged = |what: &str| BackupError::Io {
+        message: format!(
+            "the WAL file {} does not match its {what} SHA-256",
+            file.path
+        ),
+        help: format!(
+            "the object is damaged: recover to a target before {} (--lsn or --to), or from \
+             another chain; data/ is as it was",
+            file.name.as_str()
+        ),
+    };
+    if metadata
+        .get(SHA256)
+        .is_some_and(|expected| *expected != sha256_hex(&stored))
+    {
+        return Err(damaged("stored"));
+    }
+    let encrypted = file.path.as_str().ends_with(".age");
+    if encrypted && identities.is_empty() {
+        return Err(BackupError::config(
+            format!(
+                "the WAL file {} is encrypted, and no identity is given",
+                file.path
+            ),
+            "pass --identity-file <file> with the key of one of the backup's recipients",
+        ));
+    }
+    let plain = decode(&stored, encrypted, identities)?;
+    if metadata
+        .get(PLAIN_SHA256)
+        .is_some_and(|expected| *expected != sha256_hex(&plain))
+    {
+        return Err(damaged("plaintext"));
+    }
+    let path = dir.join(file.name.as_str());
+    let part = dir.join(format!(
+        ".{}.{}.part",
+        file.name.as_str(),
+        std::process::id()
+    ));
+    std::fs::write(&part, &plain).map_err(|e| io(&part, &e))?;
+    std::fs::rename(&part, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        io(&path, &e)
+    })
 }
 
 /// The settings of the replaying server (§3.5 step 5).
@@ -893,7 +910,7 @@ fn replay_failed(target: &RecoveryTarget, tail: String) -> BackupError {
     }
 }
 
-fn no_identity(base: &BackupJson) -> BackupError {
+pub(crate) fn no_identity(base: &BackupJson) -> BackupError {
     BackupError::config(
         format!(
             "the base backup {} is encrypted with age, and no identity is given",
@@ -906,7 +923,7 @@ fn no_identity(base: &BackupJson) -> BackupError {
     )
 }
 
-fn wrong_identity(base: &BackupJson) -> BackupError {
+pub(crate) fn wrong_identity(base: &BackupJson) -> BackupError {
     BackupError::Codec {
         message: format!(
             "no identity given opens the base backup {}: it is encrypted to the recipients {}",
@@ -919,26 +936,26 @@ fn wrong_identity(base: &BackupJson) -> BackupError {
     }
 }
 
-fn store_failed(object: &ObjectPath, e: &brocanth_storage::StorageError) -> BackupError {
+pub(crate) fn store_failed(object: &ObjectPath, e: &brocanth_storage::StorageError) -> BackupError {
     BackupError::Io {
         message: format!("could not read {object} from the store: {e}"),
         help: "check the store and its credentials; data/ is as it was".to_string(),
     }
 }
 
-fn io(path: &Path, e: &std::io::Error) -> BackupError {
+pub(crate) fn io(path: &Path, e: &std::io::Error) -> BackupError {
     BackupError::Io {
         message: format!("{}: {e}", path.display()),
         help: "check the directory's permissions and free space; data/ is as it was".to_string(),
     }
 }
 
-fn absolute(dir: &Path) -> Result<PathBuf, BackupError> {
+pub(crate) fn absolute(dir: &Path) -> Result<PathBuf, BackupError> {
     std::path::absolute(dir).map_err(|e| io(dir, &e))
 }
 
 /// The major version of the pinned Postgres: 18.
-fn major() -> u32 {
+pub(crate) fn major() -> u32 {
     POSTGRES_VERSION
         .split('.')
         .next()
@@ -947,12 +964,12 @@ fn major() -> u32 {
 }
 
 /// Creates `dir`, mode `0700`.
-fn make_private_dir(dir: &Path) -> Result<(), BackupError> {
+pub(crate) fn make_private_dir(dir: &Path) -> Result<(), BackupError> {
     std::fs::create_dir_all(dir).map_err(|e| io(dir, &e))?;
     set_private(dir)
 }
 
-fn set_private(dir: &Path) -> Result<(), BackupError> {
+pub(crate) fn set_private(dir: &Path) -> Result<(), BackupError> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -976,7 +993,7 @@ fn random_password() -> Result<String, BackupError> {
 }
 
 /// The bytes of the files under `path`.
-fn size_of(path: &Path) -> u64 {
+pub(crate) fn size_of(path: &Path) -> u64 {
     let Ok(meta) = std::fs::symlink_metadata(path) else {
         return 0;
     };

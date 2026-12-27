@@ -50,7 +50,16 @@ pub struct BackupsMonitor {
     pub(crate) facts: BackupFacts,
     /// When the backups started in this process.
     pub(crate) started: SystemTime,
+    /// Set while the server is a standby: the tasks wait for its promotion
+    /// (E82).
+    pub(crate) standby: Arc<AtomicBool>,
 }
+
+/// Why a standby's backups are off, for the tab and a refused base backup.
+pub(crate) const STANDBY_OFF: &str = "this server is a standby: it replays the primary's WAL \
+     from the store, and archives nothing and takes no base backup until it is promoted\nhelp: \
+     the primary's backups are the chain's; `db-promote` makes this server the primary, and its \
+     backups start on the new timeline";
 
 impl std::fmt::Debug for BackupsMonitor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -95,6 +104,12 @@ impl BackupsMonitor {
             .map(BaseBackups::status)
     }
 
+    /// Whether the server is a standby, and the tasks wait for its
+    /// promotion (E82).
+    pub fn is_standby(&self) -> bool {
+        self.standby.load(Ordering::Acquire)
+    }
+
     /// Whether the fence tripped (E23).
     pub fn is_fenced(&self) -> bool {
         self.fenced.load(Ordering::Acquire)
@@ -107,6 +122,9 @@ impl BackupsMonitor {
     /// The refusal, with a `help:` line: the fence tripped, the scheduler
     /// stopped, a base backup runs now, or one was asked for already.
     pub fn request_base_backup(&self) -> Result<(), String> {
+        if self.is_standby() {
+            return Err(STANDBY_OFF.to_string());
+        }
         if self.is_fenced() {
             return Err(
                 "this server is fenced: another server took this backup chain over, \
@@ -209,6 +227,8 @@ impl BackupsHandle {
     /// Why there is none, with a `help:` line.
     pub fn monitor(&self) -> Result<BackupsMonitor, String> {
         match self.state() {
+            // A standby's tasks wait: the tab says why until the promotion.
+            BackupsState::Running(monitor) if monitor.is_standby() => Err(STANDBY_OFF.to_string()),
             BackupsState::Running(monitor) => Ok(monitor),
             BackupsState::Waiting => Err("the backups have not started in this process\nhelp: \
                                          they start with the application; wait for /readyz"

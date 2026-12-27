@@ -398,6 +398,35 @@ pub(crate) fn bytes(n: u64) -> String {
     }
 }
 
+/// The WAL objects of `chain`, in archive order, from one listing of its
+/// `wal/` folder: what a standby's prefetch reads each pass, without the
+/// base backups.
+///
+/// # Errors
+///
+/// [`BackupError::Io`] when the store cannot be listed.
+pub async fn list_wal(bucket: &dyn Bucket, chain: &Chain) -> Result<Vec<StoredWal>, BackupError> {
+    let prefix = chain.wal_prefix();
+    let listed = bucket
+        .list(&prefix)
+        .await
+        .map_err(|e| listing_failed(&prefix, &e))?;
+    let mut wal: Vec<StoredWal> = listed
+        .into_iter()
+        .filter_map(|item| {
+            let file = item.path.as_str().strip_prefix(&prefix)?;
+            let name = WalName::from_object(file)?;
+            Some(StoredWal {
+                name,
+                path: item.path,
+                size: item.size,
+            })
+        })
+        .collect();
+    wal.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+    Ok(wal)
+}
+
 fn listing_failed(prefix: &str, e: &brocanth_storage::StorageError) -> BackupError {
     BackupError::Io {
         message: format!("could not list {prefix:?} in the store: {e}"),

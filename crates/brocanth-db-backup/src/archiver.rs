@@ -172,7 +172,7 @@ pub struct ArchiverStatus {
 }
 
 impl ArchiverStatus {
-    fn new(timeline: u32) -> Self {
+    pub(crate) fn new(timeline: u32) -> Self {
         Self {
             state: ArchiverState::Running,
             timeline,
@@ -606,12 +606,25 @@ impl Archiver {
     /// [`BackupError::Io`] when the spool cannot be made or the thread
     /// cannot start.
     pub fn start(bucket: Arc<dyn Bucket>, config: ArchiverConfig) -> Result<Self, BackupError> {
+        let status = Arc::new(Mutex::new(ArchiverStatus::new(config.timeline)));
+        Self::start_sharing(bucket, config, status)
+    }
+
+    /// [`Self::start`], writing its status into `status`: a monitor made
+    /// before the start (a standby's, which waits for its promotion) reads
+    /// the archiver from its first pass.
+    pub(crate) fn start_sharing(
+        bucket: Arc<dyn Bucket>,
+        config: ArchiverConfig,
+        status: Arc<Mutex<ArchiverStatus>>,
+    ) -> Result<Self, BackupError> {
         std::fs::create_dir_all(&config.spool).map_err(|e| BackupError::Io {
             message: format!("could not make {}: {e}", config.spool.display()),
             help: "set `dir` under [db_embedded] to a directory this process can write".to_string(),
         })?;
-        let uploader = Uploader::new(bucket, config);
-        let status = uploader.status.clone();
+        let mut uploader = Uploader::new(bucket, config);
+        *status.lock().unwrap_or_else(PoisonError::into_inner) = uploader.status();
+        uploader.status = Arc::clone(&status);
         let (stop, stopped) = watch::channel(false);
         let thread = std::thread::Builder::new()
             .name("wal-archiver".to_string())
@@ -643,12 +656,6 @@ impl Archiver {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
-    }
-
-    /// The status the uploader writes, for a monitor that outlives this
-    /// value.
-    pub(crate) fn shared_status(&self) -> Arc<Mutex<ArchiverStatus>> {
-        Arc::clone(&self.status)
     }
 
     /// Stops the uploader and waits for its thread. A put in flight is
