@@ -1099,7 +1099,8 @@ pub(crate) fn merge_config(
     let want: DocumentMut = generated.parse().map_err(|e| toml_error(path, &e))?;
     // Each section to append, as a document of one.
     let mut new: Vec<DocumentMut> = Vec::new();
-    let keys_added = merge_table(doc.as_table_mut(), want.as_table(), &[], &mut new);
+    let headers = Headers::of(&want);
+    let keys_added = merge_table(doc.as_table_mut(), want.as_table(), &[], &headers, &mut new);
     let mut out = if keys_added {
         doc.to_string()
     } else {
@@ -1131,6 +1132,7 @@ fn merge_table(
     have: &mut toml_edit::Table,
     want: &toml_edit::Table,
     at: &[&str],
+    headers: &Headers,
     new: &mut Vec<DocumentMut>,
 ) -> bool {
     let mut missing: Vec<&str> = Vec::new();
@@ -1140,6 +1142,8 @@ fn merge_table(
             (None, Item::Value(_)) => missing.push(key),
             (None, _) => {
                 let (mut name, mut section) = (key, item.clone());
+                own_comments(&mut section);
+                let after = headers.after(item);
                 for parent in at.iter().rev() {
                     let mut table = toml_edit::Table::new();
                     table.set_implicit(true);
@@ -1148,12 +1152,13 @@ fn merge_table(
                 }
                 let mut one = DocumentMut::new();
                 one.insert(name, section);
+                one.set_trailing(after);
                 new.push(one);
             }
             (Some(Item::Table(sub)), Item::Table(want_sub)) => {
                 let mut path = at.to_vec();
                 path.push(key);
-                added |= merge_table(sub, want_sub, &path, new);
+                added |= merge_table(sub, want_sub, &path, headers, new);
             }
             (Some(_), _) => {}
         }
@@ -1205,6 +1210,145 @@ fn merge_table(
         have.insert_formatted(&k, item);
     }
     true
+}
+
+/// The comments around the section headers of a config file.
+///
+/// toml_edit puts every comment between the last value of one section and
+/// the header of the next into the header's prefix. The paragraph right
+/// above the header is the next section's own; the lines up to the last
+/// blank line before it belong to the section above: its commented-out
+/// keys (`# report_uri = ...` at the end of `[security_headers.csp]`).
+/// After the last section they are the document's trailing text. `add`
+/// and `remove` move a section with its own comments on both sides, and
+/// leave its neighbours' where they are.
+pub(crate) struct Headers {
+    /// Each table header, in the file's order: its position and its prefix.
+    list: Vec<(isize, String)>,
+    trailing: String,
+}
+
+impl Headers {
+    pub(crate) fn of(doc: &DocumentMut) -> Self {
+        let mut list = Vec::new();
+        headers_of(doc.as_table(), &mut list);
+        list.sort_by_key(|(position, _)| *position);
+        Self {
+            list,
+            trailing: doc.trailing().as_str().unwrap_or_default().to_string(),
+        }
+    }
+
+    /// The comments at the end of the section `item`, after its last
+    /// subsection: above the next header, or the document's trailing text.
+    pub(crate) fn after(&self, item: &Item) -> String {
+        let Some(last) = header_positions(item).into_iter().max() else {
+            return String::new();
+        };
+        match self.list.iter().find(|(position, _)| *position > last) {
+            Some((_, prefix)) => without_last_blank(split_prefix(prefix).0),
+            None => self.trailing.clone(),
+        }
+    }
+
+    /// Each header, in the file's order: its position and its prefix.
+    pub(crate) fn list(&self) -> &[(isize, String)] {
+        &self.list
+    }
+}
+
+/// The position of each header in the section `item`: its own and its
+/// subsections'.
+pub(crate) fn header_positions(item: &Item) -> Vec<isize> {
+    let mut wrapper = toml_edit::Table::new();
+    wrapper.insert("item", item.clone());
+    let mut out = Vec::new();
+    headers_of(&wrapper, &mut out);
+    out.into_iter().map(|(position, _)| position).collect()
+}
+
+/// Each header under `table`, with its position and prefix. An implicit
+/// table has no header of its own.
+fn headers_of(table: &toml_edit::Table, out: &mut Vec<(isize, String)>) {
+    for (_, item) in table.iter() {
+        let subs: Vec<&toml_edit::Table> = match item {
+            Item::Table(sub) => vec![sub],
+            Item::ArrayOfTables(array) => array.iter().collect(),
+            _ => continue,
+        };
+        for sub in subs {
+            if let (false, Some(position)) = (sub.is_implicit(), sub.position()) {
+                let prefix = sub.decor().prefix().and_then(|p| p.as_str());
+                out.push((position, prefix.unwrap_or_default().to_string()));
+            }
+            headers_of(sub, out);
+        }
+    }
+}
+
+/// The decor of the header at `position` under `table`.
+pub(crate) fn header_decor(
+    table: &mut toml_edit::Table,
+    position: isize,
+) -> Option<&mut toml_edit::Decor> {
+    for (_, item) in table.iter_mut() {
+        let subs: Vec<&mut toml_edit::Table> = match item {
+            Item::Table(sub) => vec![sub],
+            Item::ArrayOfTables(array) => array.iter_mut().collect(),
+            _ => continue,
+        };
+        for sub in subs {
+            if !sub.is_implicit() && sub.position() == Some(position) {
+                return Some(sub.decor_mut());
+            }
+            if let Some(decor) = header_decor(sub, position) {
+                return Some(decor);
+            }
+        }
+    }
+    None
+}
+
+/// A header's prefix cut in two: the lines up to and with the last blank
+/// line (the section above's), and the paragraph after it (its own).
+pub(crate) fn split_prefix(prefix: &str) -> (&str, &str) {
+    let mut cut = 0;
+    let mut at = 0;
+    for line in prefix.split_inclusive('\n') {
+        at += line.len();
+        if line.trim().is_empty() {
+            cut = at;
+        }
+    }
+    prefix.split_at(cut)
+}
+
+/// `text` without its last line when that line is blank: the comments at
+/// the end of a section, without the blank line before the next header.
+pub(crate) fn without_last_blank(text: &str) -> String {
+    match text.strip_suffix('\n') {
+        Some(rest) if rest.is_empty() || rest.ends_with('\n') => rest.to_string(),
+        _ => text.to_string(),
+    }
+}
+
+/// Keep, above a section's header, only its own comments (see
+/// [`Headers`]). Those of the section above are in the file already:
+/// copied with the new section, they were written twice.
+fn own_comments(section: &mut Item) {
+    let decor = match section {
+        Item::Table(table) => table.decor_mut(),
+        Item::ArrayOfTables(array) => match array.get_mut(0) {
+            Some(table) => table.decor_mut(),
+            None => return,
+        },
+        _ => return,
+    };
+    let Some(prefix) = decor.prefix().and_then(|p| p.as_str()) else {
+        return;
+    };
+    let own = split_prefix(prefix).1.to_string();
+    decor.set_prefix(own);
 }
 
 // -- the refusals -----------------------------------------------------------
@@ -1294,6 +1438,38 @@ mod tests {
         );
         // Again: nothing to add, so not a byte changes.
         assert_eq!(merge_config("c.toml", &merged, generated).unwrap(), merged);
+    }
+
+    /// A section comes with the comments at its end and its own paragraph
+    /// above its header, and without the comments of the section above,
+    /// which the file holds already: `add` wrote those twice, and `remove`
+    /// took them out with the section below them. Both ways, the file is
+    /// what `create` writes, byte for byte.
+    #[test]
+    fn a_section_comes_and_goes_with_its_own_comments_only() {
+        let a = "[a]\nx = 1\n# A key of a.\n# y = 2\n";
+        let b = "\n# The section b.\n[b]\nz = 3\n# A key of b.\n# w = 4\n";
+        let c = "\n[c]\nv = 5\n";
+        for (before, after) in [
+            // The new section last.
+            (a.to_string(), format!("{a}{b}")),
+            // The new section between two.
+            (format!("{a}{c}"), format!("{a}{b}{c}")),
+        ] {
+            let added = merge_config("c.toml", &before, &after).expect("merges");
+            if before.ends_with(c) {
+                // `add` appends: the new section goes last.
+                assert_eq!(added, format!("{a}{c}{b}"));
+            } else {
+                assert_eq!(added, after);
+            }
+            for have in [added, after.clone()] {
+                let removed =
+                    crate::commands::remove::strip_config("c.toml", &have, &after, &before)
+                        .expect("strips");
+                assert_eq!(removed, before, "from:\n{have}");
+            }
+        }
     }
 
     fn ui() -> Ui {

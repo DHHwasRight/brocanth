@@ -1076,6 +1076,8 @@ pub(crate) fn strip_config(
     let was: DocumentMut = was.parse().map_err(|e| toml_error(path, &e))?;
     let now: DocumentMut = now.parse().map_err(|e| toml_error(path, &e))?;
     let mut bad = Vec::new();
+    let headers = add::Headers::of(&doc);
+    let mut gone = Vec::new();
     strip(
         doc.as_table_mut(),
         was.as_table(),
@@ -1083,7 +1085,35 @@ pub(crate) fn strip_config(
         "",
         path,
         &mut bad,
+        &mut gone,
     );
+    // The comments around a section that left (`add::Headers`): those
+    // above its header stay, as the section above's, and those at its end
+    // go with it. They take the place of the ones at the end of the run
+    // of sections that left: above the next header, or after the last.
+    let list = headers.list();
+    let mut i = 0;
+    while i < list.len() {
+        if !gone.contains(&list[i].0) {
+            i += 1;
+            continue;
+        }
+        let above = add::split_prefix(&list[i].1).0.to_string();
+        let mut next = i;
+        while next < list.len() && gone.contains(&list[next].0) {
+            next += 1;
+        }
+        match list.get(next) {
+            Some((position, prefix)) => {
+                let own = add::split_prefix(prefix).1;
+                if let Some(decor) = add::header_decor(doc.as_table_mut(), *position) {
+                    decor.set_prefix(format!("{above}{own}"));
+                }
+            }
+            None => doc.set_trailing(add::without_last_blank(&above)),
+        }
+        i = next;
+    }
     if bad.is_empty() {
         Ok(doc.to_string())
     } else {
@@ -1093,7 +1123,8 @@ pub(crate) fn strip_config(
 
 /// Take out of `have` every key `was` holds and `now` does not, while it
 /// holds what the generator wrote. A table both hold is walked the same
-/// way: a child module's keys sit in its parent's section.
+/// way: a child module's keys sit in its parent's section. The position
+/// of each header taken out goes into `gone`.
 fn strip(
     have: &mut dyn toml_edit::TableLike,
     was: &dyn toml_edit::TableLike,
@@ -1101,6 +1132,7 @@ fn strip(
     at: &str,
     path: &str,
     bad: &mut Vec<Diagnostic>,
+    gone: &mut Vec<isize>,
 ) {
     for (key, item) in was.iter() {
         let name = if at.is_empty() {
@@ -1114,7 +1146,7 @@ fn strip(
                 stays.as_table_like(),
                 have.get_mut(key).and_then(Item::as_table_like_mut),
             ) {
-                strip(have, was, stays, &name, path, bad);
+                strip(have, was, stays, &name, path, bad, gone);
             }
             // A key both write, under the comment the generator wrote
             // before: it takes the comment the generator writes now (an
@@ -1142,6 +1174,7 @@ fn strip(
             continue;
         };
         if canonical(current) == canonical(item) {
+            gone.extend(add::header_positions(current));
             have.remove(key);
             continue;
         }
