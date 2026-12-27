@@ -16,17 +16,20 @@
 //! | `brocanth_db_base_backup_age_seconds` | gauge | the time since the newest base backup stopped; with none, since the backups started in this process (E60) |
 //! | `brocanth_db_base_backup_duration_seconds` | gauge | how long the last base backup of this process ran |
 //! | `brocanth_db_fenced` | gauge | 1 once the fence tripped (E23), else 0 |
+//! | `brocanth_db_replica_lag_bytes{slot}` | gauge | per replication slot: the standby's replay lag while it streams, else the WAL its slot holds; no value for an invalidated slot (E96) |
 //!
-//! `brocanth_db_replica_lag_bytes` comes with the streaming standby
-//! (phase 8).
+//! The replica series reads the server's slots at each scrape (one `psql`
+//! on the local socket); a slot that is gone leaves the series.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use brocanth_db::embedded::replication::ReplicaSlot;
 use brocanth_observe::metrics::FloatGauge;
 use brocanth_observe::Metrics;
 use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 
 use crate::base::BackupJson;
@@ -92,6 +95,7 @@ struct Series {
     age: FloatGauge,
     duration: FloatGauge,
     fenced: Gauge,
+    replica_lag: Family<Vec<(String, String)>, Gauge>,
 }
 
 impl Series {
@@ -113,6 +117,21 @@ impl Series {
     }
 }
 
+impl Series {
+    /// One value per slot that measures a lag; a slot that is gone, or
+    /// invalidated, leaves the series.
+    fn set_replicas(&self, slots: &[ReplicaSlot]) {
+        self.replica_lag.clear();
+        for slot in slots {
+            if let Some(lag) = slot.lag_bytes() {
+                self.replica_lag
+                    .get_or_create(&vec![("slot".to_string(), slot.name.clone())])
+                    .set(clamp(lag));
+            }
+        }
+    }
+}
+
 fn clamp(n: u64) -> i64 {
     i64::try_from(n).unwrap_or(i64::MAX)
 }
@@ -129,6 +148,11 @@ pub fn register(metrics: &Metrics, handle: BackupsHandle) {
             if let BackupsState::Running(monitor) = handle.state() {
                 if !monitor.is_standby() {
                     series.set(&BackupSample::of(&monitor, SystemTime::now()));
+                }
+                // A failed read keeps the last values: the tab shows why. A
+                // standby has no slot: the query answers none.
+                if let Ok(slots) = monitor.replicas().await {
+                    series.set_replicas(&slots);
                 }
             }
         }
@@ -172,6 +196,11 @@ fn series(metrics: &Metrics) -> Series {
         "brocanth_db_fenced",
         "1 once another server took this backup chain over: archiving and base backups stopped",
         series.fenced.clone(),
+    );
+    metrics.register(
+        "brocanth_db_replica_lag_bytes",
+        "Per replication slot: the standby's replay lag while it streams, else the WAL its slot holds on the primary",
+        series.replica_lag.clone(),
     );
     series
 }
@@ -234,6 +263,48 @@ mod tests {
         series.set(&sample(5));
         let text = observer.metrics().encode();
         assert_eq!(value(&text, "brocanth_db_archive_failures_total"), "5");
+    }
+
+    #[test]
+    fn the_replica_lag_is_one_value_per_slot_that_measures_one() {
+        let observer = Observer::new(ObserveConfig::new("backups")).expect("an observer");
+        let series = series(observer.metrics());
+        let slot = |name: &str, replay: Option<u64>, retained: Option<u64>| ReplicaSlot {
+            name: name.to_string(),
+            active: replay.is_some(),
+            wal_status: if retained.is_some() {
+                "reserved"
+            } else {
+                "lost"
+            }
+            .to_string(),
+            invalidation_reason: String::new(),
+            retained_bytes: retained,
+            client: None,
+            replay_lag_bytes: replay,
+            replay_lag_ms: None,
+        };
+        series.set_replicas(&[
+            slot("brocanth_eu", Some(0), Some(16_384)),
+            slot("brocanth_us", None, Some(33_554_432)),
+            slot("brocanth_old", None, None),
+        ]);
+        let text = observer.metrics().encode();
+        assert!(
+            text.contains("brocanth_db_replica_lag_bytes{slot=\"brocanth_eu\"} 0"),
+            "{text}"
+        );
+        assert!(
+            text.contains("brocanth_db_replica_lag_bytes{slot=\"brocanth_us\"} 33554432"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("brocanth_old"),
+            "an invalidated slot measures nothing"
+        );
+        // A slot that is gone leaves the series.
+        series.set_replicas(&[]);
+        assert!(!observer.metrics().encode().contains("slot=\""));
     }
 
     #[test]

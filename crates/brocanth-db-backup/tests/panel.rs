@@ -20,10 +20,12 @@ use brocanth_admin::late::Late;
 use brocanth_admin::panel::remote::{Grants, Loopback};
 use brocanth_admin::policy::{policy_fn, Action, Level, Principal, Request};
 use brocanth_admin::{Admin, AdminConfig, Fixture, Submission};
+use brocanth_db::embedded::replication::ReplicaSlot;
 use brocanth_db_backup::admin::{
     BackupNow, BackupRow, BackupsAnswer, BackupsCall, BackupsOverview, BackupsPanel, ChainPage,
-    ChainQuery, RunState,
+    ChainQuery, ReplicaRow, ReplicasView, RunState,
 };
+use brocanth_db_backup::ReplicaSource;
 use brocanth_db_backup::{BackupJson, Backups, BackupsHandle, BaseBackupConfig, BaseSource, Chain};
 use brocanth_storage::{Bucket, FsBucket, ObjectPath, PutOptions};
 use common::*;
@@ -141,6 +143,8 @@ fn running(runtime: &tokio::runtime::Runtime) -> Running {
     // Never due: the synthetic backups are weeks old.
     base.every = Duration::from_secs(10 * 365 * 86_400);
     base.log = archiver.log.clone();
+    // Two standbys: one streams, one lost its slot to the cap (§4.2).
+    base.replicas = Some(ReplicaSource::new(|| Ok(slots())));
     let backups = Backups::start(bucket, archiver, base).expect("started");
     wait_until("the scheduler's first listing", || {
         backups.base_status().is_some_and(|s| s.last.is_some())
@@ -152,6 +156,31 @@ fn running(runtime: &tokio::runtime::Runtime) -> Running {
         handle,
         _dir: dir,
     }
+}
+
+fn slots() -> Vec<ReplicaSlot> {
+    vec![
+        ReplicaSlot {
+            name: "brocanth_eu_2".to_string(),
+            active: true,
+            wal_status: "reserved".to_string(),
+            invalidation_reason: String::new(),
+            retained_bytes: Some(16_384),
+            client: Some("10.0.0.6".to_string()),
+            replay_lag_bytes: Some(2_048),
+            replay_lag_ms: Some(3),
+        },
+        ReplicaSlot {
+            name: "brocanth_us_1".to_string(),
+            active: false,
+            wal_status: "lost".to_string(),
+            invalidation_reason: "wal_removed".to_string(),
+            retained_bytes: None,
+            client: None,
+            replay_lag_bytes: None,
+            replay_lag_ms: None,
+        },
+    ]
 }
 
 fn panel(handle: &BackupsHandle) -> BackupsPanel {
@@ -249,6 +278,7 @@ fn each_call_and_answer_survives_json() {
             limit: 20,
         }),
         BackupsCall::BackupNow,
+        BackupsCall::Replicas,
     ];
     for call in calls {
         let text = serde_json::to_string(&call).expect("it encodes");
@@ -288,6 +318,10 @@ fn each_call_and_answer_survives_json() {
         }),
         BackupsAnswer::BackupNow(BackupNow::Queued),
         BackupsAnswer::BackupNow(BackupNow::Refused("runs now".into())),
+        BackupsAnswer::Replicas(ReplicasView {
+            slots: slots().into_iter().map(ReplicaRow::from).collect(),
+            error: Some("psql failed\nhelp: read it".into()),
+        }),
     ];
     for answer in answers {
         let text = serde_json::to_string(&answer).expect("it encodes");
@@ -325,6 +359,11 @@ fn the_tab_shows_the_window_the_gap_and_the_chain_the_same_on_both_sides() {
             "WAL archiver",
             "my-app db-recover --to",
             "age, to ",
+            "Replicas",
+            "brocanth_eu_2",
+            "10.0.0.6",
+            "streaming",
+            "invalidated (wal_removed)",
         ] {
             assert!(html.contains(shown), "{shown} is not on the page:\n{html}");
         }
@@ -444,6 +483,14 @@ fn the_metrics_read_the_running_backups() {
     assert_eq!(value("brocanth_db_archive_failures_total"), 0.0);
     assert_eq!(value("brocanth_db_archive_missing_segments"), 1.0);
     assert_eq!(value("brocanth_db_fenced"), 0.0);
+    assert_eq!(
+        value("brocanth_db_replica_lag_bytes{slot=\"brocanth_eu_2\"}"),
+        2048.0
+    );
+    assert!(
+        !text.contains("brocanth_us_1"),
+        "an invalidated slot: {text}"
+    );
     // The newest stopped on 2026-12-02 at 00:01:40 UTC.
     let stopped = brocanth_db_backup::parse_time("2026-12-02T00:01:40Z").unwrap();
     let age = std::time::SystemTime::now()

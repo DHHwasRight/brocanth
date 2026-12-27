@@ -29,6 +29,7 @@ use crate::archiver::Log;
 use crate::chain::{segment_name, Chain, Lsn};
 use crate::codec::{Encryption, Sealer};
 use crate::error::BackupError;
+use crate::monitor::ReplicaSource;
 use crate::retention::Retention;
 use crate::settings::BackupSettings;
 
@@ -236,6 +237,10 @@ pub struct BaseBackupConfig {
     pub retry_after: Duration,
     /// Where log lines go.
     pub log: Log,
+    /// Reads the replication slots of the server the base backups read,
+    /// for the `replicas` call of the tab and the replica series (§4.2).
+    /// `None`: no server to ask, and no slots to show.
+    pub replicas: Option<ReplicaSource>,
 }
 
 impl std::fmt::Debug for BaseBackupConfig {
@@ -252,6 +257,7 @@ impl std::fmt::Debug for BaseBackupConfig {
             .field("check_every", &self.check_every)
             .field("poll", &self.poll)
             .field("retry_after", &self.retry_after)
+            .field("replicas", &self.replicas.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -273,6 +279,7 @@ impl BaseBackupConfig {
             poll: Duration::from_secs(1),
             retry_after: Duration::from_secs(15 * 60),
             log: Arc::new(|line: &str| eprintln!("{line}")),
+            replicas: None,
         }
     }
 

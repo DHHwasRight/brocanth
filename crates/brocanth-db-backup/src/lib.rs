@@ -148,7 +148,7 @@ pub use listing::{
     db_backups, list_wal, read_chains, render, ChainListing, RecoveryWindow, StoredWal,
 };
 #[cfg(feature = "runtime")]
-pub use monitor::{BackupFacts, BackupsHandle, BackupsMonitor, BackupsState};
+pub use monitor::{BackupFacts, BackupsHandle, BackupsMonitor, BackupsState, ReplicaSource};
 #[cfg(feature = "runtime")]
 pub use promote::{
     promote, promote_step, Archiving, PromoteConfig, PromoteStep, PromoteView, Promoted, Refusal,

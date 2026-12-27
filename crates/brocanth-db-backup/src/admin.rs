@@ -3,8 +3,9 @@
 //!
 //! One screen: the recovery window and its gaps, the newest base backup and
 //! its age, the archiver (last segment, lag, spool, last error), the
-//! scheduler, the fence, a page of base backups, and the commands that
-//! restore. One button, "Back up now", for `backups.edit`.
+//! scheduler, the fence, a page of base backups, the streaming standbys
+//! (`replicas`), and the commands that restore. One button, "Back up
+//! now", for `backups.edit`.
 //!
 //! No restore, no delete, no key and no store credential crosses (P7): a
 //! restore stops the application, so it stays the command `db-recover`,
@@ -33,6 +34,7 @@ use crate::archiver::{ArchiverState, ArchiverStatus};
 use crate::base::BackupJson;
 use crate::listing::bytes;
 use crate::monitor::{BackupsHandle, BackupsMonitor, BackupsState};
+use brocanth_db::embedded::replication::ReplicaSlot;
 
 /// The tab's key: its RBAC resource, and its name on the backoffice wire.
 pub const TAB: &str = "backups";
@@ -70,6 +72,74 @@ pub trait BackupsData: Send + Sync + 'static {
     /// The failure as text. A refusal by the scheduler (one runs now) is
     /// an answer, [`BackupNow::Refused`].
     async fn backup_now(&self, who: &Principal<'_>) -> Result<BackupNow, String>;
+
+    /// The primary's replication slots, each with its standby and its lag
+    /// (§4.2). Needs `read`.
+    ///
+    /// # Errors
+    ///
+    /// The failure as text, with a `help:` line. A slot query that fails
+    /// is an answer, [`ReplicasView::error`].
+    async fn replicas(&self, who: &Principal<'_>) -> Result<ReplicasView, String>;
+}
+
+/// The replication slots of the primary, as the tab shows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicasView {
+    /// One row per `brocanth_*` slot.
+    pub slots: Vec<ReplicaRow>,
+    /// Why the slots could not be read, with a `help:` line.
+    pub error: Option<String>,
+}
+
+/// One replication slot and its standby.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplicaRow {
+    /// `brocanth_<standby name>`.
+    pub slot: String,
+    /// A standby streams from it now.
+    pub active: bool,
+    /// `reserved`, `extended`, `unreserved` or `lost`.
+    pub wal_status: String,
+    /// Why Postgres invalidated it, or empty.
+    pub invalidation_reason: String,
+    /// The WAL the slot keeps on the primary's disk.
+    pub retained_bytes: Option<u64>,
+    /// The standby's address, while it streams.
+    pub client: Option<String>,
+    /// The standby's replay lag, in bytes, while it streams.
+    pub replay_lag_bytes: Option<u64>,
+    /// The standby's replay lag, in milliseconds, while it streams.
+    pub replay_lag_ms: Option<u64>,
+}
+
+impl From<ReplicaSlot> for ReplicaRow {
+    fn from(slot: ReplicaSlot) -> Self {
+        Self {
+            slot: slot.name,
+            active: slot.active,
+            wal_status: slot.wal_status,
+            invalidation_reason: slot.invalidation_reason,
+            retained_bytes: slot.retained_bytes,
+            client: slot.client,
+            replay_lag_bytes: slot.replay_lag_bytes,
+            replay_lag_ms: slot.replay_lag_ms,
+        }
+    }
+}
+
+/// The replicas `monitor` reads now.
+pub async fn replicas_of(monitor: &BackupsMonitor) -> ReplicasView {
+    match monitor.replicas().await {
+        Ok(slots) => ReplicasView {
+            slots: slots.into_iter().map(ReplicaRow::from).collect(),
+            error: None,
+        },
+        Err(error) => ReplicasView {
+            slots: Vec::new(),
+            error: Some(error),
+        },
+    }
 }
 
 /// Where the backups of the application stand.
@@ -283,13 +353,15 @@ pub enum BackupsCall {
     Chain(ChainQuery),
     /// [`BackupsData::backup_now`]. Needs `edit`.
     BackupNow,
+    /// [`BackupsData::replicas`]. Needs `read`.
+    Replicas,
 }
 
 impl BackupsCall {
     /// The level the call needs on the tab.
     pub fn level(&self) -> Level {
         match self {
-            BackupsCall::Overview | BackupsCall::Chain(_) => Level::Read,
+            BackupsCall::Overview | BackupsCall::Chain(_) | BackupsCall::Replicas => Level::Read,
             BackupsCall::BackupNow => Level::Edit,
         }
     }
@@ -304,6 +376,8 @@ pub enum BackupsAnswer {
     Chain(ChainPage),
     /// To `BackupNow`.
     BackupNow(BackupNow),
+    /// To `Replicas`.
+    Replicas(ReplicasView),
 }
 
 // ---------------------------------------------------------------------------
@@ -475,6 +549,13 @@ impl BackupsData for Local {
             Err(why) => BackupNow::Refused(why),
         })
     }
+
+    async fn replicas(&self, _who: &Principal<'_>) -> Result<ReplicasView, String> {
+        match self.handle()?.state() {
+            BackupsState::Running(monitor) => Ok(replicas_of(&monitor).await),
+            _ => Ok(ReplicasView::default()),
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -518,6 +599,7 @@ impl PanelServe for BackupsServe {
             BackupsCall::Overview => BackupsAnswer::Overview(Box::new(self.0.overview(who).await?)),
             BackupsCall::Chain(query) => BackupsAnswer::Chain(self.0.chain(who, query).await?),
             BackupsCall::BackupNow => BackupsAnswer::BackupNow(self.0.backup_now(who).await?),
+            BackupsCall::Replicas => BackupsAnswer::Replicas(self.0.replicas(who).await?),
         };
         serde_json::to_string(&answer).map_err(|e| format!("a backups answer did not encode: {e}"))
     }
@@ -573,6 +655,13 @@ impl BackupsData for RemoteBackups {
     async fn backup_now(&self, who: &Principal<'_>) -> Result<BackupNow, String> {
         match self.ask(who, &BackupsCall::BackupNow).await? {
             BackupsAnswer::BackupNow(done) => Ok(done),
+            _ => Err(mismatched()),
+        }
+    }
+
+    async fn replicas(&self, who: &Principal<'_>) -> Result<ReplicasView, String> {
+        match self.ask(who, &BackupsCall::Replicas).await? {
+            BackupsAnswer::Replicas(view) => Ok(view),
             _ => Err(mismatched()),
         }
     }
@@ -646,13 +735,14 @@ impl BackupsPanel {
             limit: 20,
         };
         let page = data.chain(&r.principal, query).await.map_err(failed)?;
+        let replicas = data.replicas(&r.principal).await.map_err(failed)?;
         let notice = match refused {
             Some(why) => format!("Not queued: {why}"),
             None => notice(r),
         };
         Ok(PanelPage::body(
             "Backups",
-            render_index(r, &overview, &page, &notice, &self.binary),
+            render_index(r, &overview, &page, &replicas, &notice, &self.binary),
         ))
     }
 }
@@ -764,6 +854,7 @@ fn render_index(
     r: &PanelRequest<'_>,
     o: &BackupsOverview,
     page: &ChainPage,
+    replicas: &ReplicasView,
     notice: &str,
     binary: &str,
 ) -> String {
@@ -942,6 +1033,7 @@ fn render_index(
     // The chain.
     if o.state == RunState::Running {
         html.push_str(&chain_table(r, page));
+        html.push_str(&replicas_card(replicas));
     }
 
     // How to restore.
@@ -963,6 +1055,69 @@ fn render_index(
         ),
     ));
     html
+}
+
+/// The streaming standbys: one row per slot (§4.2).
+fn replicas_card(view: &ReplicasView) -> String {
+    let mut body = String::new();
+    if let Some(error) = &view.error {
+        body.push_str(&alert(&format!("The slots could not be read: {error}")));
+    } else if view.slots.is_empty() {
+        body.push_str(&format!(
+            "<div class=\"{}\">No streaming standby: this server has no replication slot. \
+             A standby fed from the store needs none.</div>",
+            parts::empty()
+        ));
+    } else {
+        let (th, td) = (parts::th(), parts::td());
+        let mut rows = String::new();
+        for s in &view.slots {
+            let state = if !s.invalidation_reason.is_empty() || s.wal_status == "lost" {
+                format!(
+                    "invalidated ({}): the standby reads from the store, and makes its slot \
+                     again",
+                    if s.invalidation_reason.is_empty() {
+                        "lost"
+                    } else {
+                        &s.invalidation_reason
+                    }
+                )
+            } else if s.active {
+                "streaming".to_string()
+            } else {
+                "disconnected: the slot keeps its WAL".to_string()
+            };
+            let lag = match (s.replay_lag_bytes, s.replay_lag_ms) {
+                (Some(b), Some(ms)) => format!("{} ({} ms)", bytes(b), ms),
+                (Some(b), None) => bytes(b),
+                _ => "-".to_string(),
+            };
+            let _ = write!(
+                rows,
+                "<tr><td class=\"{td}\"><code>{slot}</code></td><td class=\"{td}\">{client}</td>\
+                 <td class=\"{td}\">{state}</td><td class=\"{td}\">{status}</td>\
+                 <td class=\"{td}\">{held}</td><td class=\"{td}\">{lag}</td></tr>",
+                slot = escape(&s.slot),
+                client = escape(s.client.as_deref().unwrap_or("-")),
+                state = escape(&state),
+                status = escape(&s.wal_status),
+                held = s.retained_bytes.map_or_else(|| "-".to_string(), bytes),
+                lag = escape(&lag),
+            );
+        }
+        let _ = write!(
+            body,
+            "<table class=\"{table}\"><thead><tr><th class=\"{th}\">Slot</th>\
+             <th class=\"{th}\">Standby</th><th class=\"{th}\">State</th>\
+             <th class=\"{th}\">WAL status</th><th class=\"{th}\">WAL held</th>\
+             <th class=\"{th}\">Replay lag</th></tr></thead><tbody>{rows}</tbody></table>\
+             <p class=\"{muted}\">A slot keeps at most <code>max_slot_wal_keep_size</code> of \
+             WAL for a standby that does not read it, then Postgres invalidates it.</p>",
+            table = parts::table(),
+            muted = parts::muted(),
+        );
+    }
+    card("Replicas", &body)
 }
 
 fn chain_table(r: &PanelRequest<'_>, page: &ChainPage) -> String {

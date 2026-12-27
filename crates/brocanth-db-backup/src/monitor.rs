@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use brocanth_db::embedded::replication::{replication_slots, ReplicaSlot};
+use brocanth_db::embedded::SuperuserClient;
 use brocanth_storage::Bucket;
 
 use crate::archiver::ArchiverStatus;
@@ -53,6 +55,42 @@ pub struct BackupsMonitor {
     /// Set while the server is a standby: the tasks wait for its promotion
     /// (E82).
     pub(crate) standby: Arc<AtomicBool>,
+    /// The server's replication slots.
+    pub(crate) replicas: Option<ReplicaSource>,
+}
+
+/// Reads the replication slots of a primary: `brocanth_*` slots, their
+/// standbys and their lag (§4.2). Cloning shares it.
+#[derive(Clone)]
+pub struct ReplicaSource(Arc<dyn Fn() -> Result<Vec<ReplicaSlot>, String> + Send + Sync>);
+
+impl std::fmt::Debug for ReplicaSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReplicaSource")
+    }
+}
+
+impl ReplicaSource {
+    /// The slots of the server `client` connects to, through `psql`.
+    pub fn of(client: SuperuserClient) -> Self {
+        Self::new(move || replication_slots(&client).map_err(|e| e.to_string()))
+    }
+
+    /// Any reader of slots: a test passes its own.
+    pub fn new(
+        read: impl Fn() -> Result<Vec<ReplicaSlot>, String> + Send + Sync + 'static,
+    ) -> Self {
+        Self(Arc::new(read))
+    }
+
+    /// Reads the slots once. It blocks: call it off the async runtime.
+    ///
+    /// # Errors
+    ///
+    /// The failure as text, with a `help:` line.
+    pub fn read(&self) -> Result<Vec<ReplicaSlot>, String> {
+        (self.0)()
+    }
 }
 
 /// Why a standby's backups are off, for the tab and a refused base backup.
@@ -145,6 +183,21 @@ impl BackupsMonitor {
                     .to_string(),
             ),
         }
+    }
+
+    /// The server's replication slots now, each with its standby's lag.
+    /// Empty when there is no server to ask, or no standby.
+    ///
+    /// # Errors
+    ///
+    /// The failure of `psql`, as text with a `help:` line.
+    pub async fn replicas(&self) -> Result<Vec<ReplicaSlot>, String> {
+        let Some(source) = self.replicas.clone() else {
+            return Ok(Vec::new());
+        };
+        tokio::task::spawn_blocking(move || source.read())
+            .await
+            .map_err(|e| format!("the slot reader stopped: {e}\nhelp: read the panic above"))?
     }
 
     /// The chain as the store holds it now: one listing, and each

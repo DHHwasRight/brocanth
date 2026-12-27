@@ -26,7 +26,7 @@ use brocanth_storage::Bucket;
 use crate::archiver::{Archiver, ArchiverConfig, ArchiverStatus, Log};
 use crate::base::{BaseBackupConfig, BaseSource};
 use crate::error::BackupError;
-use crate::monitor::{BackupFacts, BackupsMonitor};
+use crate::monitor::{BackupFacts, BackupsMonitor, ReplicaSource};
 use crate::retention::Retention;
 use crate::scheduler::{BaseBackupStatus, BaseBackups};
 use crate::settings::BackupSettings;
@@ -86,8 +86,9 @@ impl Backups {
             archiver.chain.clone(),
             identity.timeline,
             settings.encryption.clone(),
-            BaseSource::pg_basebackup(client),
+            BaseSource::pg_basebackup(client.clone()),
         );
+        base.replicas = Some(ReplicaSource::of(client));
         base.every = settings.base_backup_every;
         base.retention = Retention {
             days: settings.retain_days,
@@ -144,6 +145,7 @@ impl Backups {
             },
             started: std::time::SystemTime::now(),
             standby: Arc::clone(&waiting),
+            replicas: base.replicas.clone(),
         };
         let mut backups = Self {
             archiver: Arc::new(Mutex::new(None)),
