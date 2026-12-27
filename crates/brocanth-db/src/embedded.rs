@@ -69,9 +69,11 @@ pub use crate::embedded_pins::{
     PREVIOUS_ARCHIVE_SHA256, PREVIOUS_VERSION,
 };
 
+pub mod replication;
 pub mod standby;
 pub mod upgrade;
 
+pub use replication::{StreamingPrimary, StreamingStandby};
 pub use standby::{
     check_standby_passwords, cluster_role, installed_pg_ctl, running_client, stop_cluster,
     ClusterRole, RESTORE_WAL, STANDBY_SIGNAL,
@@ -514,6 +516,11 @@ pub struct EmbeddedConfig {
     /// gone from the volume: checked against [`PREVIOUS_ARCHIVE_SHA256`]
     /// before extraction (E26).
     pub upgrade_archive: Option<PathBuf>,
+    /// Streaming replication, the primary's side: one more listen address,
+    /// TLS, the `hostssl replication` lines, the replication role and the
+    /// slot caps (`docs/embedded-postgres-operations.md` §4.2). `None`:
+    /// localhost only, as before. Production mode only.
+    pub streaming: Option<StreamingPrimary>,
 }
 
 impl std::fmt::Debug for EmbeddedConfig {
@@ -547,6 +554,7 @@ impl std::fmt::Debug for EmbeddedConfig {
             .field("wal_archiving", &self.wal_archiving)
             .field("upgrade", &self.upgrade)
             .field("upgrade_archive", &self.upgrade_archive)
+            .field("streaming", &self.streaming)
             .finish()
     }
 }
@@ -572,6 +580,7 @@ impl EmbeddedConfig {
             wal_archiving: None,
             upgrade: UpgradeTrigger::Command,
             upgrade_archive: None,
+            streaming: None,
         }
     }
 }
@@ -737,6 +746,7 @@ impl EmbeddedPostgres {
         }
         config.server.options()?;
         check_wal_archiving(config)?;
+        replication::check(config)?;
         if config.mode == Mode::Production {
             check_production_dir(&config.dir)?;
         }
@@ -947,11 +957,17 @@ async fn join_or_start(
         .configuration
         .insert("lc_messages".to_string(), MESSAGES_LOCALE.to_string());
     // On the command line, so no edit of postgresql.conf opens the server
-    // to the network. Empty: no TCP port at all, the socket only.
-    let listen = if socket.is_some() { "" } else { "localhost" };
+    // to the network. Empty: no TCP port at all, the socket only. Streaming
+    // adds its one address (§4.2).
+    let listen = replication::listen_addresses(config, socket.is_some());
     settings
         .configuration
-        .insert("listen_addresses".to_string(), listen.to_string());
+        .insert("listen_addresses".to_string(), shell_value(&listen));
+    if let Some(streaming) = &config.streaming {
+        for (name, value) in replication::options(streaming) {
+            settings.configuration.insert(name, shell_value(&value));
+        }
+    }
     if let Some(archiving) = &config.wal_archiving {
         for (name, value) in archive_options(dir, archiving)? {
             settings.configuration.insert(name, shell_value(&value));
@@ -986,6 +1002,8 @@ async fn join_or_start(
             }
             let log_start = std::fs::metadata(&log).map_or(0, |m| m.len());
             let data = dir.join("data");
+            // Postgres reads it at its start: the streaming lines, or none.
+            replication::sync_hba(&data, config.streaming.as_ref())?;
             let collected = config.server.collector().then(|| {
                 let before = collector_file(&data).map(|file| {
                     let length = std::fs::metadata(&file).map_or(0, |m| m.len());
@@ -1294,6 +1312,23 @@ async fn connect_url(
         return standby_url(dir, settings, config).await;
     }
     sync_superuser(dir, settings, &superuser_password(dir, config)?).await?;
+    if config.mode == Mode::Production {
+        // The replication role, with the password of this start, or no
+        // `LOGIN` once streaming is off.
+        // Not on a standby: it is read-only, and takes the role from the
+        // primary's WAL.
+        let mut conn = superuser(settings).await?;
+        let standby: bool = sqlx::query_scalar("SELECT pg_is_in_recovery()")
+            .fetch_one(&mut conn)
+            .await
+            .map_err(|e| create_error(&e.to_string()))?;
+        if !standby {
+            for sql in replication::role_statements(config.streaming.as_ref()) {
+                execute(&mut conn, &sql, "set up the replication role").await?;
+            }
+        }
+        let _ = conn.close().await;
+    }
     let database = &config.database;
     let server = ManuallyDrop::new(PostgreSQL::new(settings.clone()));
     let exists = server

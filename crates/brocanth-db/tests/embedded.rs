@@ -1335,3 +1335,327 @@ fn a_cut_upgrade_leaves_no_server_running() {
         let _ = std::fs::remove_dir_all(socket);
     }
 }
+
+// Streaming replication, the primary's side (docs/embedded-postgres-operations.md
+// §4.2, §8.6): TLS with a test CA made here, the hba lines, the role, the
+// slot and its cap. The standby is a raw server on a second directory: the
+// module's standby lives in brocanth-db-backup.
+
+/// The address the primary streams on: 127.0.0.2 where the system has it
+/// (Linux), else this host's outbound address (macOS has 127.0.0.1 only).
+/// Not a loopback line of `pg_hba.conf`, so only the streaming line lets a
+/// standby in. `None`: no such address, and the test skips.
+fn streaming_address() -> Option<std::net::IpAddr> {
+    let second: std::net::IpAddr = "127.0.0.2".parse().expect("an address");
+    if std::net::TcpListener::bind((second, 0)).is_ok() {
+        return Some(second);
+    }
+    // A UDP connect sends nothing: it picks the interface of the route.
+    let probe = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    probe.connect("192.0.2.1:9").ok()?;
+    let ip = probe.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+/// A CA and a certificate for `localhost` and `ip`, signed by it, under
+/// `dir`: `ca.crt`, `server.crt`, `server.key` (mode 0600).
+fn test_ca(dir: &std::path::Path, ip: std::net::IpAddr) -> [std::path::PathBuf; 3] {
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, SanType};
+    std::fs::create_dir_all(dir).expect("the TLS directory");
+    let mut ca = CertificateParams::new(Vec::<String>::new()).expect("CA params");
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca.distinguished_name
+        .push(DnType::CommonName, "brocanth streaming test CA");
+    let ca_key = KeyPair::generate().expect("a CA key");
+    let ca_cert = ca.self_signed(&ca_key).expect("the CA");
+    let mut server = CertificateParams::new(vec!["localhost".to_string()]).expect("params");
+    server.subject_alt_names.push(SanType::IpAddress(ip));
+    server
+        .distinguished_name
+        .push(DnType::CommonName, "brocanth streaming test primary");
+    let key = KeyPair::generate().expect("a key");
+    let cert = server
+        .signed_by(&key, &Issuer::new(ca, ca_key))
+        .expect("signed");
+    let files = [
+        dir.join("ca.crt"),
+        dir.join("server.crt"),
+        dir.join("server.key"),
+    ];
+    std::fs::write(&files[0], ca_cert.pem()).expect("ca.crt");
+    std::fs::write(&files[1], cert.pem()).expect("server.crt");
+    std::fs::write(&files[2], key.serialize_pem()).expect("server.key");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&files[2], std::fs::Permissions::from_mode(0o600))
+            .expect("the key's mode");
+    }
+    files
+}
+
+/// A raw standby on `dir/data`, started by `pg_ctl` on a private socket.
+struct RawStandby {
+    bin: std::path::PathBuf,
+    data: std::path::PathBuf,
+    socket: std::path::PathBuf,
+    password: String,
+}
+
+impl RawStandby {
+    fn start(dir: &std::path::Path, conninfo: &str, slot: &str, password: &str) -> Self {
+        let socket =
+            std::path::PathBuf::from(format!("/tmp/brocanth-stream-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&socket);
+        std::fs::create_dir(&socket).expect("the socket directory");
+        let data = dir.join("data");
+        std::fs::write(data.join("standby.signal"), "").expect("standby.signal");
+        let standby = Self {
+            bin: dir.join("server").join(POSTGRES_VERSION).join("bin"),
+            data,
+            socket,
+            password: password.to_string(),
+        };
+        run(std::process::Command::new(standby.bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(&standby.data)
+            .arg("-l")
+            .arg(dir.join("standby.log"))
+            .arg("-o")
+            .arg(format!(
+                "-c listen_addresses= -c unix_socket_directories={} -c port=5432 \
+                 -c hot_standby=on -c primary_slot_name={slot} -c primary_conninfo='{conninfo}'",
+                standby.socket.display()
+            ))
+            .args(["-w", "start"]));
+        standby
+    }
+
+    fn psql(&self, sql: &str) -> String {
+        run(std::process::Command::new(self.bin.join("psql"))
+            .env("PGPASSWORD", &self.password)
+            .args(["-X", "-A", "-t", "-q", "-v", "ON_ERROR_STOP=1", "-h"])
+            .arg(&self.socket)
+            .args(["-p", "5432", "-U", "postgres", "-d", "app", "-c", sql]))
+        .trim()
+        .to_string()
+    }
+
+    fn stop(&self) {
+        let _ = std::process::Command::new(self.bin.join("pg_ctl"))
+            .arg("-D")
+            .arg(&self.data)
+            .args(["-m", "fast", "-w", "stop"])
+            .output();
+    }
+}
+
+impl Drop for RawStandby {
+    fn drop(&mut self) {
+        self.stop();
+        let _ = std::fs::remove_dir_all(&self.socket);
+    }
+}
+
+/// Waits up to 60 s for `check`; the failure names `what`.
+fn wait_for(what: &str, mut check: impl FnMut() -> bool) {
+    let start = std::time::Instant::now();
+    while !check() {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(60),
+            "timed out: {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+}
+
+/// A primary with streaming on: a standby clones it over TLS with its
+/// certificate checked, streams through its slot, and the primary reads its
+/// lag. Plain text, a wrong CA and other roles are refused on the streaming
+/// address. A stopped standby past `max_slot_wal_keep_size` loses its slot,
+/// and `ensure_slot` makes it again. Without streaming the lines go and the
+/// role loses `LOGIN`.
+#[test]
+fn production_streams_to_a_standby_over_tls() {
+    use brocanth_db::embedded::replication::{
+        clone_from_primary, ensure_slot, replication_slots, write_passfile, SlotRepair,
+    };
+    use brocanth_db::embedded::{install_binaries, StreamingPrimary, StreamingStandby};
+    let test = "production_streams_to_a_standby_over_tls";
+    if !can_run(test) {
+        return;
+    }
+    let Some(ip) = streaming_address() else {
+        eprintln!("{test}: skipped, no address but loopback on this host");
+        return;
+    };
+    let dir = fresh("stream-primary");
+    let standby_dir = fresh("stream-standby");
+    let [ca, cert, key] = test_ca(&dir.join("tls"), ip);
+    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+        .and_then(|l| l.local_addr())
+        .expect("a free port")
+        .port();
+    // A `:` and a `\` in the password: the passfile escapes both.
+    let secret = r"repl:pa\ss";
+    let mut config = production(&dir, Some(archive()));
+    config.port = port;
+    let mut streaming =
+        StreamingPrimary::new(ip.to_string(), vec![ip.to_string()], &cert, &key, secret);
+    streaming.max_slot_wal_keep_size = "48MB".to_string();
+    config.streaming = Some(streaming);
+    let server = EmbeddedPostgres::start(&config).unwrap_or_else(|e| panic!("{e}"));
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let db = runtime.block_on(insert_rows(server.url(), 3));
+    let hba = std::fs::read_to_string(dir.join("data/pg_hba.conf")).expect("pg_hba.conf");
+    let line = format!("hostssl replication     brocanth_replicator     {ip}/");
+    assert!(hba.contains(&line), "{hba}");
+
+    // The standby: binaries, the passfile, a clone over TLS with its slot.
+    let standby_config = production(&standby_dir, Some(archive()));
+    install_binaries(&standby_config).unwrap_or_else(|e| panic!("{e}"));
+    let host = if ip.is_ipv6() {
+        format!("[{ip}]")
+    } else {
+        ip.to_string()
+    };
+    let standby = StreamingStandby {
+        primary: format!("{host}:{port}"),
+        name: "test".to_string(),
+        tls_ca_file: ca.clone(),
+        password: secret.to_string(),
+    };
+    write_passfile(&standby_dir, secret).unwrap_or_else(|e| panic!("{e}"));
+    clone_from_primary(&standby_dir, &standby_dir.join("data"), &standby)
+        .unwrap_or_else(|e| panic!("{e}"));
+    // A second clone with the same name finds the slot taken.
+    let taken = clone_from_primary(&standby_dir, &standby_dir.join("data.second"), &standby)
+        .expect_err("the slot exists")
+        .to_string();
+    assert!(
+        taken.contains("give each standby its own `name`"),
+        "{taken}"
+    );
+    let _ = std::fs::remove_dir_all(standby_dir.join("data.second"));
+
+    // Refused on the streaming address: plain text, a wrong CA, the
+    // superuser.
+    let psql = standby_dir
+        .join("server")
+        .join(POSTGRES_VERSION)
+        .join("bin")
+        .join("psql");
+    let refused = |conninfo: String| {
+        let out = std::process::Command::new(&psql)
+            .env("PGPASSWORD", secret)
+            .args(["-X", "-A", "-t", "-d", &conninfo, "-c", "IDENTIFY_SYSTEM"])
+            .output()
+            .expect("psql runs");
+        assert!(!out.status.success(), "{conninfo} was let in");
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    let plain = refused(format!(
+        "host={ip} port={port} user=brocanth_replicator sslmode=disable replication=true"
+    ));
+    assert!(plain.contains("no pg_hba.conf entry"), "{plain}");
+    let wrong_ca = refused(format!(
+        "host={ip} port={port} user=brocanth_replicator sslmode=verify-full sslrootcert={} \
+         replication=true",
+        cert.display()
+    ));
+    assert!(wrong_ca.contains("certificate"), "{wrong_ca}");
+    let superuser = refused(format!(
+        "host={ip} port={port} user=postgres dbname=app sslmode=verify-full sslrootcert={}",
+        ca.display()
+    ));
+    assert!(superuser.contains("no pg_hba.conf entry"), "{superuser}");
+
+    // It streams: the rows reach it, over TLS, and the primary sees its lag.
+    let conninfo = standby.conninfo(&standby_dir).expect("conninfo");
+    let raw = RawStandby::start(&standby_dir, &conninfo, "brocanth_test", &password(&dir));
+    let client = server.superuser_client(&config).expect("a client");
+    runtime.block_on(async {
+        brocanth_db::sqlx::query("INSERT INTO kept SELECT generate_series(1, 4)")
+            .execute(db.pool())
+            .await
+            .expect("insert");
+    });
+    wait_for("the rows on the standby", || {
+        raw.psql("SELECT count(*) FROM kept") == "7"
+    });
+    let slots = replication_slots(&client).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(slots.len(), 1, "{slots:?}");
+    assert_eq!(slots[0].name, "brocanth_test");
+    assert!(slots[0].active, "{slots:?}");
+    assert_eq!(slots[0].client, Some(ip.to_string()));
+    wait_for("a lag of zero", || {
+        replication_slots(&client).expect("slots")[0].lag_bytes() == Some(0)
+    });
+    let sql = |database: &str, statement: &str| {
+        run(client
+            .command("psql")
+            .args(["-X", "-A", "-t", "-d", database, "-c", statement]))
+        .trim()
+        .to_string()
+    };
+    assert_eq!(
+        sql(
+            "postgres",
+            "SELECT ssl FROM pg_stat_ssl JOIN pg_stat_replication USING (pid)"
+        ),
+        "t",
+        "the walsender runs over TLS"
+    );
+    assert_eq!(
+        ensure_slot(&standby_dir, &standby).unwrap_or_else(|e| panic!("{e}")),
+        SlotRepair::Kept
+    );
+
+    // The cap: a stopped standby's slot past 48 MB is invalidated at a
+    // checkpoint, and `ensure_slot` makes it again.
+    raw.stop();
+    for _ in 0..5 {
+        sql("app", "INSERT INTO kept SELECT generate_series(1, 100000)");
+        for _ in 0..4 {
+            sql("app", "SELECT pg_switch_wal()");
+            sql("app", "INSERT INTO kept VALUES (0)");
+        }
+    }
+    sql("app", "CHECKPOINT");
+    let lost = replication_slots(&client).expect("slots");
+    assert_eq!(lost[0].wal_status, "lost", "{lost:?}");
+    assert_eq!(lost[0].invalidation_reason, "wal_removed", "{lost:?}");
+    assert_eq!(lost[0].lag_bytes(), None);
+    assert_eq!(
+        ensure_slot(&standby_dir, &standby).unwrap_or_else(|e| panic!("{e}")),
+        SlotRepair::Recreated
+    );
+    let again = replication_slots(&client).expect("slots");
+    assert_eq!(again[0].wal_status, "reserved", "{again:?}");
+    sql("app", "SELECT pg_drop_replication_slot('brocanth_test')");
+    assert_eq!(
+        ensure_slot(&standby_dir, &standby).unwrap_or_else(|e| panic!("{e}")),
+        SlotRepair::Created
+    );
+    drop(raw);
+    runtime.block_on(db.close());
+    server.stop().unwrap_or_else(|e| panic!("{e}"));
+
+    // Streaming off: the lines go, and the role loses `LOGIN`.
+    config.streaming = None;
+    let server = EmbeddedPostgres::start(&config).unwrap_or_else(|e| panic!("{e}"));
+    let hba = std::fs::read_to_string(dir.join("data/pg_hba.conf")).expect("pg_hba.conf");
+    assert!(!hba.contains("brocanth_replicator"), "{hba}");
+    let client = server.superuser_client(&config).expect("a client");
+    let login = run(client.command("psql").args([
+        "-X",
+        "-A",
+        "-t",
+        "-d",
+        "postgres",
+        "-c",
+        "SELECT rolcanlogin FROM pg_roles WHERE rolname = 'brocanth_replicator'",
+    ]));
+    assert_eq!(login.trim(), "f");
+    server.stop().unwrap_or_else(|e| panic!("{e}"));
+}

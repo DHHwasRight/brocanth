@@ -120,6 +120,10 @@ brocanth-db = { path = ".", features = ["scaffold"] }
 brocanth-scaffold = { workspace = true, features = ["testing"] }
 brocanth-cli = { path = "../brocanth-cli" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+# A test CA and a server certificate, made in the streaming test
+# (tests/embedded.rs): no key or certificate is checked in. `ring` is the
+# provider `sqlx` already links.
+rcgen = "0.14"
 
 [features]
 default = ["runtime"]
