@@ -68,10 +68,14 @@ macro_rules! pool_or_skip {
 /// short-circuits and there is nothing left to race.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn migrate_is_safe_from_several_connections_at_once() {
-    pool_or_skip!(pool);
-
-    // Eight at once, on one pool of six connections, so several really are
-    // in flight together.
+    // Eight at once, each on a connection of its own, so all eight really
+    // are in flight together. (With fewer connections than racers, a racer
+    // waited for a connection while the others waited for the migration
+    // lock, and a loaded machine ran past the pool's 30 s acquire timeout.)
+    let Some((pool, _schema)) = common::postgres_pool_of(8).await else {
+        common::skipped(common::NO_POSTGRES);
+        return;
+    };
     let mut racers = Vec::new();
     for _ in 0..8 {
         let queue = Queue::from_pool(pool.clone());
@@ -186,12 +190,7 @@ async fn migrate_moves_the_first_queues_rows_into_the_engine() {
         .register::<Echo>()
         .start()
         .expect("start");
-    wait_for(
-        "the waiting job to run",
-        Duration::from_secs(10),
-        || async { log(&t).len() == 1 },
-    )
-    .await;
+    wait_for("the waiting job to run", || async { log(&t).len() == 1 }).await;
     sqlx::query(
         "UPDATE queue_bulk SET available_at = now() \
          WHERE attempts > 0 AND lease_token IS NULL",
@@ -199,12 +198,7 @@ async fn migrate_moves_the_first_queues_rows_into_the_engine() {
     .execute(&pool)
     .await
     .expect("end the old lease");
-    wait_for(
-        "both moved jobs to run",
-        Duration::from_secs(10),
-        || async { log(&t).len() == 2 },
-    )
-    .await;
+    wait_for("both moved jobs to run", || async { log(&t).len() == 2 }).await;
     worker.shutdown(Duration::from_secs(5)).await.expect("stop");
 }
 
@@ -431,11 +425,9 @@ async fn migrate_moves_an_old_dead_letter_on_its_own() {
         .register::<Echo>()
         .start()
         .expect("start");
-    wait_for(
-        "the requeued job to run",
-        Duration::from_secs(10),
-        || async { log(&t) == vec!["ran 1"] },
-    )
+    wait_for("the requeued job to run", || async {
+        log(&t) == vec!["ran 1"]
+    })
     .await;
     worker.shutdown(Duration::from_secs(5)).await.expect("stop");
 }
@@ -473,12 +465,7 @@ async fn a_job_enqueued_in_a_committed_transaction_runs() {
         .register::<Echo>()
         .start()
         .expect("start");
-    wait_for(
-        "the relayed job to run",
-        Duration::from_secs(10),
-        || async { log(&t) == ["ran 1"] },
-    )
-    .await;
+    wait_for("the relayed job to run", || async { log(&t) == ["ran 1"] }).await;
     worker.shutdown(Duration::from_secs(5)).await.expect("stop");
 }
 
@@ -528,9 +515,10 @@ async fn queue_pool(queue: &Queue) -> sqlx::PgPool {
 
 /// The claim about `LISTEN`/`NOTIFY`, stated so it cannot pass by accident.
 ///
-/// Both polls are set to a minute. A worker that polls cannot start this job
-/// inside the assertion window, so the only way the test passes is if the
-/// enqueue woke it.
+/// Both polls are set to an hour, far past [`common::HANG`]. A worker
+/// that polls cannot start this job before `wait_for` calls the test hung,
+/// so the only way the test passes is if the enqueue woke it. (The window
+/// was 5 s with one-minute polls; a loaded machine ran past it.)
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_enqueue_wakes_a_worker_that_would_otherwise_be_asleep() {
     queue_or_skip!(queue);
@@ -538,9 +526,9 @@ async fn an_enqueue_wakes_a_worker_that_would_otherwise_be_asleep() {
 
     let worker = Worker::builder(&queue)
         .concurrency(1)
-        // A minute each. Neither is allowed to be what makes this work.
-        .poll_interval(Duration::from_secs(60))
-        .safety_poll(Duration::from_secs(60))
+        // An hour each. Neither is allowed to be what makes this work.
+        .poll_interval(Duration::from_secs(3600))
+        .safety_poll(Duration::from_secs(3600))
         .register::<Echo>()
         .start()
         .expect("the worker started");
@@ -558,15 +546,12 @@ async fn an_enqueue_wakes_a_worker_that_would_otherwise_be_asleep() {
         .await
         .expect("enqueued");
 
-    wait_for("the job to run", Duration::from_secs(5), || async {
-        !log(&token).is_empty()
-    })
-    .await;
+    wait_for("the job to run", || async { !log(&token).is_empty() }).await;
 
     let waited = started.elapsed();
     assert_eq!(log(&token), ["ran 1"]);
     assert!(
-        waited < Duration::from_secs(5),
+        waited < Duration::from_secs(3600),
         "woken by the enqueue, not by a poll: waited {waited:?}"
     );
 
@@ -601,7 +586,7 @@ async fn a_worker_told_not_to_listen_still_finds_the_work() {
         .await
         .expect("enqueued");
 
-    wait_for("the polled job to run", Duration::from_secs(10), || async {
+    wait_for("the polled job to run", || async {
         !log(&token).is_empty()
     })
     .await;

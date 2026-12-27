@@ -98,7 +98,7 @@ async fn rows(queue: &Queue) -> (String, String) {
         .register::<DiesAtOnce>()
         .start()
         .expect("started");
-    wait_for("one dead", Duration::from_secs(5), || async {
+    wait_for("one dead", || async {
         queue.stats().await.expect("stats").dead == 1
     })
     .await;

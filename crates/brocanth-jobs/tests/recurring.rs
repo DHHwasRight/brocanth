@@ -226,11 +226,9 @@ async fn a_recurring_job_runs_on_a_worker_like_any_other(queue: Queue) {
         .register::<Nightly>()
         .start()
         .expect("start");
-    wait_for(
-        "the recurring job to run",
-        Duration::from_secs(5),
-        || async { log(&t) == vec!["nightly ran"] },
-    )
+    wait_for("the recurring job to run", || async {
+        log(&t) == vec!["nightly ran"]
+    })
     .await;
     worker
         .shutdown(Duration::from_secs(2))
@@ -264,10 +262,7 @@ async fn two_running_workers_run_one_occurrence_once(queue: Queue) {
     let a = start("cron-a");
     let b = start("cron-b");
 
-    wait_for("the occurrence to run", Duration::from_secs(5), || async {
-        !log(&t).is_empty()
-    })
-    .await;
+    wait_for("the occurrence to run", || async { !log(&t).is_empty() }).await;
     // A hundred more ticks from each worker, for a duplicate to show up in.
     tokio::time::sleep(Duration::from_millis(500)).await;
     a.shutdown(Duration::from_secs(2)).await.expect("stop a");
@@ -302,11 +297,9 @@ async fn a_dropped_handle_leaves_the_schedules_ticking(queue: Queue) {
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     clock.set(noon() + chrono::Duration::seconds(3_605));
-    wait_for(
-        "the occurrence to run after the drop",
-        Duration::from_secs(5),
-        || async { log(&t) == vec!["nightly ran"] },
-    )
+    wait_for("the occurrence to run after the drop", || async {
+        log(&t) == vec!["nightly ran"]
+    })
     .await;
 }
 

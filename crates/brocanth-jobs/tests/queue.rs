@@ -39,10 +39,7 @@ async fn a_job_goes_in_comes_out_and_runs(queue: Queue) {
         .start()
         .expect("start");
 
-    wait_for("the job to run", Duration::from_secs(5), || async {
-        log(&token) == vec!["ran 1"]
-    })
-    .await;
+    wait_for("the job to run", || async { log(&token) == vec!["ran 1"] }).await;
 
     worker
         .shutdown(Duration::from_secs(2))
@@ -84,10 +81,7 @@ async fn a_failing_job_backs_off_and_then_lands_in_the_dead_letter(queue: Queue)
 
     // `AlwaysFails` allows three attempts with a 120 ms base, doubling, no
     // jitter: ~120 ms before the second and ~240 ms before the third.
-    wait_for("three attempts", Duration::from_secs(10), || async {
-        log(&token).len() >= 3
-    })
-    .await;
+    wait_for("three attempts", || async { log(&token).len() >= 3 }).await;
 
     let attempts = log(&token);
     assert_eq!(
@@ -112,7 +106,7 @@ async fn a_failing_job_backs_off_and_then_lands_in_the_dead_letter(queue: Queue)
     // not: a slow poll after the first failure stretches the first gap past
     // the second.
 
-    wait_for("the dead letter", Duration::from_secs(5), || async {
+    wait_for("the dead letter", || async {
         queue.stats().await.expect("stats").dead == 1
     })
     .await;
@@ -193,7 +187,7 @@ async fn two_workers_never_run_the_same_job(queue: Queue) {
         .start()
         .expect("start b");
 
-    wait_for("every job to run", Duration::from_secs(20), || async {
+    wait_for("every job to run", || async {
         log(&token).len() >= JOBS as usize
     })
     .await;
@@ -273,11 +267,9 @@ async fn a_crashed_workers_job_runs_again_when_its_lease_runs_out(queue: Queue) 
         .start()
         .expect("start");
 
-    wait_for(
-        "the orphaned job to finish",
-        Duration::from_secs(10),
-        || async { log(&token).contains(&"finished on attempt 2".to_string()) },
-    )
+    wait_for("the orphaned job to finish", || async {
+        log(&token).contains(&"finished on attempt 2".to_string())
+    })
     .await;
 
     rescuer
@@ -339,10 +331,7 @@ async fn a_unique_key_prevents_a_duplicate(queue: Queue) {
         .start()
         .expect("start");
 
-    wait_for("both jobs to run", Duration::from_secs(5), || async {
-        log(&token).len() >= 2
-    })
-    .await;
+    wait_for("both jobs to run", || async { log(&token).len() >= 2 }).await;
     tokio::time::sleep(Duration::from_millis(100)).await;
     worker
         .shutdown(Duration::from_secs(2))
@@ -407,7 +396,7 @@ async fn shutdown_finishes_what_it_can_and_returns_the_rest(queue: Queue) {
     // Wait on what the jobs record, not on `stats().running == 2`. That
     // count is 2 only while both run, so a poll slowed by load could miss
     // the window and then wait for a 2 that never comes back.
-    wait_for("both jobs to start", Duration::from_secs(30), || async {
+    wait_for("both jobs to start", || async {
         let seen = log(&token);
         seen.contains(&"slow started".to_string()) && seen.contains(&"hang started".to_string())
     })
@@ -482,7 +471,7 @@ async fn a_scheduled_job_does_not_run_early(queue: Queue) {
         .start()
         .expect("start");
 
-    wait_for("the ready job to run", Duration::from_secs(5), || async {
+    wait_for("the ready job to run", || async {
         queue
             .inspect(now.id().expect("an id"))
             .await
@@ -586,7 +575,7 @@ async fn the_event_hook_reports_what_happened_without_choosing_a_log_crate(queue
         .register::<Echo>()
         .start()
         .expect("start");
-    wait_for("the job to run", Duration::from_secs(5), || async {
+    wait_for("the job to run", || async {
         seen.lock()
             .expect("events")
             .iter()
@@ -654,10 +643,7 @@ async fn a_retry_and_a_scheduled_job_are_told_apart_by_attempts(queue: Queue) {
         .register::<Echo>()
         .start()
         .expect("started");
-    wait_for("the first failure", Duration::from_secs(5), || async {
-        !log(&t).is_empty()
-    })
-    .await;
+    wait_for("the first failure", || async { !log(&t).is_empty() }).await;
     worker.shutdown(Duration::from_secs(5)).await.expect("stop");
 
     let scheduled = queue.scheduled(50, 0).await.expect("scheduled");
@@ -711,7 +697,7 @@ async fn busy_names_the_worker_holding_each_job(queue: Queue) {
         .start()
         .expect("started");
 
-    wait_for("the job to be claimed", Duration::from_secs(5), || {
+    wait_for("the job to be claimed", || {
         let queue = queue.clone();
         async move { !queue.busy(50, 0).await.expect("busy").is_empty() }
     })
@@ -757,10 +743,7 @@ async fn run_now_moves_a_waiting_job_and_leaves_a_running_one_alone(queue: Queue
         .register::<Echo>()
         .start()
         .expect("started");
-    wait_for("the job to run", Duration::from_secs(5), || async {
-        !log(&t).is_empty()
-    })
-    .await;
+    wait_for("the job to run", || async { !log(&t).is_empty() }).await;
     assert_eq!(log(&t), ["ran 1"]);
     worker.shutdown(Duration::from_secs(5)).await.expect("stop");
 
@@ -818,7 +801,7 @@ async fn a_job_interrupted_by_stop_when_is_given_back_and_runs_again(queue: Queu
         Duration::from_millis(200),
     );
 
-    wait_for("the job to start", Duration::from_secs(5), || async {
+    wait_for("the job to start", || async {
         queue.stats().await.expect("stats").running == 1
     })
     .await;
@@ -848,7 +831,7 @@ async fn a_job_interrupted_by_stop_when_is_given_back_and_runs_again(queue: Queu
         .register::<Hangs>()
         .start()
         .expect("start");
-    wait_for("the job to run again", Duration::from_secs(5), || async {
+    wait_for("the job to run again", || async {
         queue.stats().await.expect("stats").running == 1
     })
     .await;
@@ -875,11 +858,8 @@ async fn a_job_that_fails_once_succeeds_on_its_retry(queue: Queue) {
         .register::<FailsFirst>()
         .start()
         .expect("start");
-    wait_for("the second attempt", Duration::from_secs(5), || async {
-        log(&token).len() >= 2
-    })
-    .await;
-    wait_for("the row to go", Duration::from_secs(5), || async {
+    wait_for("the second attempt", || async { log(&token).len() >= 2 }).await;
+    wait_for("the row to go", || async {
         queue
             .inspect(enqueued.id().expect("an id"))
             .await
@@ -920,7 +900,7 @@ async fn a_job_with_one_attempt_goes_to_the_dead_letter_on_its_first_failure(que
         .register::<DiesAtOnce>()
         .start()
         .expect("start");
-    wait_for("the dead letter", Duration::from_secs(5), || async {
+    wait_for("the dead letter", || async {
         queue.stats().await.expect("stats").dead == 1
     })
     .await;
@@ -966,7 +946,7 @@ async fn a_job_past_the_worker_timeout_fails_as_timed_out(queue: Queue) {
         .register::<TimesOut>()
         .start()
         .expect("start");
-    wait_for("the dead letter", Duration::from_secs(5), || async {
+    wait_for("the dead letter", || async {
         queue.stats().await.expect("stats").dead == 1
     })
     .await;
@@ -1006,7 +986,7 @@ async fn without_a_timeout_a_slow_job_is_left_to_finish(queue: Queue) {
         .register::<Slow>()
         .start()
         .expect("start");
-    wait_for("the slow job to finish", Duration::from_secs(5), || async {
+    wait_for("the slow job to finish", || async {
         log(&token).contains(&"slow finished".to_string())
     })
     .await;
@@ -1034,7 +1014,7 @@ async fn a_panicking_job_is_dead_lettered_as_panicked_and_the_worker_lives(queue
         .register::<Echo>()
         .start()
         .expect("start");
-    wait_for("the dead letter", Duration::from_secs(5), || async {
+    wait_for("the dead letter", || async {
         queue.stats().await.expect("stats").dead == 1
     })
     .await;
@@ -1047,7 +1027,7 @@ async fn a_panicking_job_is_dead_lettered_as_panicked_and_the_worker_lives(queue
         })
         .await
         .expect("enqueue");
-    wait_for("the next job", Duration::from_secs(5), || async {
+    wait_for("the next job", || async {
         log(&token).contains(&"ran 7".to_string())
     })
     .await;
@@ -1088,7 +1068,7 @@ async fn a_graceful_stop_claims_nothing_new(queue: Queue) {
         .register::<Echo>()
         .start()
         .expect("start");
-    wait_for("the slow job to start", Duration::from_secs(5), || async {
+    wait_for("the slow job to start", || async {
         queue.stats().await.expect("stats").running == 1
     })
     .await;
@@ -1163,11 +1143,9 @@ async fn a_job_of_a_retired_kind_goes_to_the_dead_letter_after_the_grace(queue: 
         .register::<Echo>()
         .start()
         .expect("started");
-    wait_for(
-        "the retired job is dead",
-        Duration::from_secs(5),
-        || async { queue.stats().await.expect("stats").dead == 1 },
-    )
+    wait_for("the retired job is dead", || async {
+        queue.stats().await.expect("stats").dead == 1
+    })
     .await;
     worker.shutdown(Duration::from_secs(5)).await.expect("stop");
     let dead = queue.dead_jobs(10, 0).await.expect("dead");

@@ -116,6 +116,11 @@ impl Drop for Schema {
 /// schema. `None` when no variable names a server. Keep the [`Schema`]
 /// until the test ends: dropping it drops the schema.
 pub async fn postgres_pool() -> Option<(sqlx::PgPool, Schema)> {
+    postgres_pool_of(6).await
+}
+
+/// [`postgres_pool`] with `connections` connections.
+pub async fn postgres_pool_of(connections: u32) -> Option<(sqlx::PgPool, Schema)> {
     use std::str::FromStr;
 
     let url = postgres_url()?;
@@ -132,7 +137,7 @@ pub async fn postgres_pool() -> Option<(sqlx::PgPool, Schema)> {
         .expect("a Postgres URL")
         .options([("search_path", schema.as_str())]);
     let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(6)
+        .max_connections(connections)
         .connect_with(options)
         .await
         .expect("connecting to Postgres");
@@ -231,21 +236,30 @@ pub fn token(name: &str) -> String {
     )
 }
 
-/// Waits for `condition`, polling, up to `limit`. Panics with `what` on
+/// How long [`wait_for`] waits before it calls the test hung.
+///
+/// The bound is not what a test checks. A worker's poll, claim and
+/// update each take a round trip, and on a loaded machine against a loaded
+/// database a run of three attempts took more than ten seconds. A test
+/// that needs a timing claim makes it with its own intervals: the notify
+/// test sets its polls to an hour, far past this bound.
+pub const HANG: Duration = Duration::from_secs(120);
+
+/// Waits for `condition`, polling, up to [`HANG`]. Panics with `what` on
 /// timeout, so a hung test says what it was waiting for.
-pub async fn wait_for<F, Fut>(what: &str, limit: Duration, mut condition: F)
+pub async fn wait_for<F, Fut>(what: &str, mut condition: F)
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = bool>,
 {
-    let deadline = Instant::now() + limit;
+    let deadline = Instant::now() + HANG;
     while Instant::now() < deadline {
         if condition().await {
             return;
         }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    panic!("timed out after {limit:?} waiting for {what}");
+    panic!("timed out after {HANG:?} waiting for {what}");
 }
 
 // ---------------------------------------------------------------------------

@@ -104,10 +104,7 @@ async fn retries_and_scheduled_are_two_screens_of_one_table(queue: Queue) {
         .register::<Echo>()
         .start()
         .expect("started");
-    wait_for("the first failure", Duration::from_secs(5), || async {
-        !log(&t).is_empty()
-    })
-    .await;
+    wait_for("the first failure", || async { !log(&t).is_empty() }).await;
     worker.shutdown(Duration::from_secs(5)).await.expect("stop");
 
     let a = admin(&queue, true);
@@ -146,7 +143,7 @@ async fn busy_names_the_worker_and_the_screen_shows_it(queue: Queue) {
         .register::<Slow>()
         .start()
         .expect("started");
-    wait_for("the claim", Duration::from_secs(5), || {
+    wait_for("the claim", || {
         let queue = queue.clone();
         async move { !queue.busy(10, 0).await.expect("busy").is_empty() }
     })
@@ -299,10 +296,7 @@ async fn show() {
         .register::<RetriesInAnHour>()
         .start()
         .expect("started");
-    wait_for("a failure", Duration::from_secs(5), || async {
-        !log(&t).is_empty()
-    })
-    .await;
+    wait_for("a failure", || async { !log(&t).is_empty() }).await;
     worker.shutdown(Duration::from_secs(5)).await.expect("stop");
 
     let a = admin(&queue, true);
@@ -660,7 +654,7 @@ async fn one_row_per_button(queue: &Queue) -> (String, String, String, String) {
         .register::<DiesAtOnce>()
         .start()
         .expect("started");
-    wait_for("one retry and two dead", Duration::from_secs(5), || async {
+    wait_for("one retry and two dead", || async {
         let stats = queue.stats().await.expect("stats");
         stats.dead == 2 && !queue.retries(10, 0).await.expect("retries").is_empty()
     })
