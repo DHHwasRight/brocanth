@@ -105,6 +105,9 @@ pub const ALL: &[&dyn Module] = &[
     // The same server for production too: the explicit opt-in, not
     // development-only, with backup and restore (ADR 12).
     &brocanth_db::scaffold::DbEmbeddedProd,
+    // Its backups to a named store: WAL and base backups, and the restore
+    // commands (docs/embedded-postgres-operations.md phase 4).
+    &brocanth_db_backup::scaffold::DbEmbeddedBackup,
     // The ORM, from the crate that is the ORM.
     &brocanth_model::scaffold::Model,
     // From `brocanth-cache` itself, which is the point: a module can live in

@@ -6612,7 +6612,8 @@ mod tests {
             .into_iter()
             .filter(|key| {
                 // `db-embedded-prod` conflicts with `db-embedded`; its own
-                // shapes are in brocanth-db's tests.
+                // shapes are in brocanth-db's tests. Its backups need it,
+                // and have their shapes in brocanth-db-backup's tests.
                 ![
                     "logging",
                     "static",
@@ -6620,6 +6621,7 @@ mod tests {
                     "cache-memory",
                     "sessions",
                     "db-embedded-prod",
+                    "db-embedded-backup",
                     // One object store: `storage-db`, as `storage` with
                     // `db` was before the Kind.
                     "storage-fs",
@@ -7828,10 +7830,19 @@ mod tests {
             core.contains("no sea-orm anywhere in the lock file"),
             "{core}"
         );
+        // `everything` leaves out the modules that cannot stand beside the
+        // rest. Each shares its crate with a module that is in, but
+        // `db-embedded-backup`, which needs `db-embedded-prod`: its crate
+        // is the one line.
         let everything = cargo_toml(&answers(&everything()), &built(&everything()));
+        let receipt: Vec<&str> = everything
+            .lines()
+            .filter(|line| line.starts_with("#   "))
+            .collect();
+        assert_eq!(receipt.len(), 1, "{everything}");
         assert!(
-            !everything.contains("Not here, because"),
-            "nothing is absent, so nothing is listed: {everything}"
+            receipt[0].starts_with("#   brocanth-db-backup "),
+            "{everything}"
         );
     }
 
@@ -8146,7 +8157,7 @@ mod tests {
             .1;
         assert!(
             full.contains(
-                "**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `backoffice-standalone`, `static` —"
+                "**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `db-embedded-backup`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `backoffice-standalone`, `static` —"
             ),
             "{full}"
         );

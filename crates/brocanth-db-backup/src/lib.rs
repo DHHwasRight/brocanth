@@ -61,45 +61,81 @@
 //! - [`recover`], [`recover_resume`]: `db-recover`; [`swap_in`] and
 //!   [`resume_swap`], its swap and the swap's recovery after a crash.
 //! - [`verify_backup`]: `db-backup-verify`, a restore that proves a chain.
+//! - [`Backups`]: the archiver and the scheduler of a serving process, as
+//!   the generated plugin starts them, with the fence wired.
 //!
 //! Unix only (E32): the spool needs `basic_archive`, and the start refuses
 //! WAL archiving elsewhere.
 
+#[cfg(feature = "runtime")]
 mod archiver;
+#[cfg(feature = "runtime")]
 mod base;
+#[cfg(feature = "runtime")]
 mod chain;
+#[cfg(feature = "runtime")]
 mod codec;
+#[cfg(feature = "runtime")]
 mod error;
+#[cfg(feature = "runtime")]
 mod listing;
+#[cfg(feature = "runtime")]
 mod recover;
+#[cfg(feature = "runtime")]
 mod retention;
+#[cfg(feature = "runtime")]
 mod scheduler;
+#[cfg(feature = "runtime")]
 mod server;
+#[cfg(feature = "runtime")]
+mod serving;
+#[cfg(feature = "runtime")]
 mod settings;
+#[cfg(feature = "runtime")]
 mod swap;
+#[cfg(feature = "runtime")]
 mod target;
 
+/// `db-embedded-backup`: the module `brocanth create` and `brocanth add`
+/// write into a project. Compiled only under the `scaffold` feature.
+#[cfg(feature = "scaffold")]
+pub mod scaffold;
+
+#[cfg(feature = "runtime")]
 pub use archiver::{
     Archiver, ArchiverConfig, ArchiverState, ArchiverStatus, Log, OnFence, Pass, Uploader,
 };
+#[cfg(feature = "runtime")]
 pub use base::{
     backup_id, format_time, parse_time, pg_basebackup_args, BackupJson, BaseBackup,
     BaseBackupConfig, BaseSource, Manifest, BACKUP_JSON_FORMAT,
 };
+#[cfg(feature = "runtime")]
 pub use chain::{
     segment_name, Chain, Lsn, WalKind, WalName, BACKUP_JSON, BASE_TAR, WAL_SEGMENT_SIZE,
 };
+#[cfg(feature = "runtime")]
 pub use codec::{decode, sha256_hex, Encryption};
+#[cfg(feature = "runtime")]
 pub use error::BackupError;
+#[cfg(feature = "runtime")]
 pub use listing::{db_backups, read_chains, render, ChainListing, StoredWal};
+#[cfg(feature = "runtime")]
 pub use recover::{
     parse_identities, recover, recover_resume, verify_backup, DatabaseCheck, RecoverConfig,
     Recovered, Verified, VerifyConfig, RECOVER_LOG, RESTORE_WAL,
 };
+#[cfg(feature = "runtime")]
 pub use retention::{Retention, RetentionPlan};
+#[cfg(feature = "runtime")]
 pub use scheduler::{due, BaseBackupStatus, BaseBackups};
+#[cfg(feature = "runtime")]
+pub use serving::Backups;
+#[cfg(feature = "runtime")]
 pub use settings::{parse_count, parse_duration, parse_size, BackupSettings, SettingsText};
+#[cfg(feature = "runtime")]
 pub use swap::{next_step, resume_swap, swap_in, SwapMarker, SwapState, SwapStep};
+#[cfg(feature = "runtime")]
 pub use target::{choose_chain, plan_restore, RecoveryTarget, RestorePlan};
 
 /// The object metadata key that holds the SHA-256 of the WAL file before
@@ -108,8 +144,10 @@ pub use target::{choose_chain, plan_restore, RecoveryTarget, RestorePlan};
 ///
 /// No `-`: Azure takes a metadata name only as a C# identifier, and
 /// refuses `plain-sha256` with `InvalidMetadata`.
+#[cfg(feature = "runtime")]
 pub const PLAIN_SHA256: &str = "plainsha256";
 
 /// The object metadata key that holds the SHA-256 of the stored bytes: a
 /// restore checks it before it decrypts (E10).
+#[cfg(feature = "runtime")]
 pub const SHA256: &str = "sha256";
