@@ -50,6 +50,13 @@ pub mod testing {
     /// come from the repository, as `create` writes them, so the result is
     /// the same on every machine and fits a golden file.
     ///
+    /// What follows from the registry and not from the picks is left out:
+    /// the receipt in `Cargo.toml` (the comment block that lists each
+    /// module not chosen), and the `**Absent:**` line of `AGENTS.md` with
+    /// the digest it changes. A new module elsewhere changed them in every
+    /// golden of every crate; the CLI's own goldens still hold them
+    /// (docs/tooling.md, "Two suites"). [`generate_for_build`] keeps them.
+    ///
     /// # Errors
     ///
     /// Every diagnostic `create` prints for these picks, one per line, each
@@ -59,7 +66,7 @@ pub mod testing {
         picks: &[&'static str],
         extra: &[&'static dyn Module],
     ) -> Result<Vec<(String, String)>, String> {
-        generated(name, picks, extra, None)
+        generated(name, picks, extra, None).map(crate::revisions::without_the_registry)
     }
 
     /// [`generate`], with the brocanth crates as path dependencies on the

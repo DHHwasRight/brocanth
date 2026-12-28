@@ -1,12 +1,15 @@
 //! A fingerprint of what each module writes, so a revision cannot drift
 //! from the output it names (`docs/module-versions.md`, MV3).
 //!
-//! `crates/brocanth-cli/tests/revisions.toml` holds, per module and for the
-//! core, the revision and this fingerprint. A test compares them: an output
-//! that changed at the same revision fails with `help: bump .revision() and
-//! add Upgrade::to(n, ..)`. A module crate outside this repository gets the
-//! same check through `brocanth_cli::testing::fingerprints` and
-//! `brocanth_scaffold::testing::revisions`.
+//! Each module crate's `tests/revisions.toml` holds, per module of the
+//! crate, the revision and this fingerprint, and its `tests/scaffold.rs`
+//! compares them through `brocanth_cli::testing::fingerprints` and
+//! `brocanth_scaffold::testing::revisions`, as a module crate outside this
+//! repository does. `crates/brocanth-cli/tests/revisions.toml` holds the
+//! core and the modules with no file of their own crate; the CLI's test
+//! compares every module with the file that holds it. An output that
+//! changed at the same revision fails with `help: bump .revision() and add
+//! Upgrade::to(n, ..)`.
 //!
 //! A module's fingerprint is what the project gains when the module is in
 //! it: the lines each file has with the module and not without it, and the
@@ -202,7 +205,7 @@ fn generate(picks: &[&'static str]) -> Option<Files> {
 /// changes (MV36, MV47). Each follows from the registry, so a new module
 /// changed them in every project and moved every fingerprint. An upgrade
 /// rewrites all three without a step.
-fn without_the_registry(files: Files) -> Files {
+pub(crate) fn without_the_registry(files: Files) -> Files {
     files
         .into_iter()
         .map(|(path, body)| {
@@ -303,6 +306,13 @@ mod tests {
     /// (`BROCANTH_BLESS=1 cargo test -p brocanth-cli --bin brocanth --
     /// generator_writes`) records a bumped revision with the goldens, and
     /// still fails on an output that changed without a bump.
+    ///
+    /// A module crate with its own `tests/revisions.toml` holds the rows of
+    /// its modules there, and its test writes them (docs/tooling.md, "Two
+    /// suites"): two branches that bump modules of two crates no longer
+    /// meet in one file. Here those rows are compared and never written;
+    /// this file holds the rest: the core and the modules with no crate
+    /// file of their own.
     #[test]
     fn revision_fingerprints_generator_writes_one_output_per_revision() {
         let have = all();
@@ -316,9 +326,55 @@ mod tests {
                 "`{key}` has no fingerprint: its alone shape does not generate"
             );
         }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&crates)
+            .expect("the crates directory")
+            .map(|entry| entry.expect("a crate").path())
+            .filter(|dir| !dir.ends_with("brocanth-cli"))
+            .map(|dir| dir.join("tests/revisions.toml"))
+            .filter(|file| file.is_file())
+            .collect();
+        files.sort();
+        let mut theirs: Vec<String> = Vec::new();
+        let mut wrong: Vec<String> = Vec::new();
+        for file in &files {
+            let recorded = std::fs::read_to_string(file).expect("a readable revisions.toml");
+            let keys: Vec<String> = recorded
+                .lines()
+                .filter_map(|line| line.split_once(" = { revision = "))
+                .map(|(key, _)| key.trim_matches('"').to_string())
+                .collect();
+            for key in &keys {
+                if theirs.contains(key) {
+                    wrong.push(format!(
+                        "{}: `{key}` is in two files\n  help: keep it in its crate's file only",
+                        file.display()
+                    ));
+                }
+            }
+            let mine: Vec<(&str, u32, String)> = have
+                .iter()
+                .filter(|(k, _, _)| keys.iter().any(|key| key == k))
+                .cloned()
+                .collect();
+            let (problems, _) =
+                brocanth_scaffold::testing::revision_problems(&recorded, &mine, false);
+            wrong.extend(problems.into_iter().map(|p| {
+                format!(
+                    "{}: {p}\n  help: bless it in its crate: BROCANTH_BLESS=1 cargo test -p <crate> --test scaffold",
+                    file.display()
+                )
+            }));
+            theirs.extend(keys);
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        let rest: Vec<(&str, u32, String)> = have
+            .into_iter()
+            .filter(|(k, _, _)| !theirs.iter().any(|key| key == k))
+            .collect();
         brocanth_scaffold::testing::revisions(
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/revisions.toml"),
-            &have,
+            &rest,
         );
     }
 
