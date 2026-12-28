@@ -149,6 +149,7 @@ A hyphenated key (`parent-child`) is part of the module before the dash.
 | [`pagination`](pagination.md) | offset and keyset pages, with links that keep the query; no dependency | Renderer |  |
 | [`filters`](filters.md) | typed filters and a sort from the query string, ANDed with the policy's rule in the WHERE | Renderer |  |
 | [`search`](search.md) | Postgres full-text and trigram search: a site index, its migration, a page at /search | Routes |  |
+| [`table`](table.md) | server-rendered tables: sort, filters, pages and columns in the URL, rows under the policy's rule | Routes, Renderer |  |
 | [`i18n-routing`](i18n-routing.md) | a locale segment in the path (/fr/about), a redirect from a path without one | Middleware, Renderer | i18n |
 | [`humanize`](humanize.md) | readable values for a page: "3 minutes ago", 1.5 MB, 2nd, 1,234; no dependency | Renderer |  |
 | [`meta`](meta.md) | a title, a description, a canonical URL and Open Graph tags for each page | Renderer, Enhancer |  |

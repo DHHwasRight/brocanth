@@ -300,6 +300,9 @@ pub const ALL: &[&dyn Module] = &[
     // Postgres. Both build on the paginator above.
     &brocanth_filters::scaffold::Filters,
     &brocanth_search::scaffold::Search,
+    // A list as a table: columns over a policy entity, its state in the
+    // URL, its rows loaded under the rule. Builds on the two above.
+    &brocanth_table::scaffold::Tables,
     // Translations checked at build time and a locale per request. Last
     // in the pages question: a language is a choice made after the shape.
     &brocanth_i18n::scaffold::I18n,

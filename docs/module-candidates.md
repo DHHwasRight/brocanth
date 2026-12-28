@@ -48,7 +48,8 @@ Built after these: `markdown` ([page](modules/markdown.md)), `content`
 ([page](modules/notifications.md)), `ci-security`
 ([page](modules/ci-security.md)) and `humanize`
 ([page](modules/humanize.md)). Then `auth-api-tokens`
-([page](modules/auth-api-tokens.md)).
+([page](modules/auth-api-tokens.md)). Then `table`
+([page](modules/table.md)), phase 1 of `docs/tanstack.md`.
 
 Next: ~~`image`~~ (built for stored images; `assets/` images wait),
 ~~`auth-otp` and `auth-mfa`~~ (built), ~~`debug-toolbar`~~ (built), ~~`impersonate`~~ (built),
@@ -146,6 +147,7 @@ Date: 2026-11-09. brocanth read at `25e908a` (44 modules, `docs/module-catalog.m
 | `auth-lockout` | Lock or slow an account after N failed logins; notify by mail | django-axes; Devise lockable, rack-attack throttle | partly: rate limit by address only | Middleware | S | 4 | Credential stuffing defence beside the existing rate limiter |
 | `search` | Postgres full-text (`tsvector`, ranking) and trigram on a model | contrib.postgres.search, django-watson; pg_search, searchkick | yes (`search`) | Routes | M | 4 | Done: a site index, its migration and /search |
 | `filters` | Typed list filters and sort from the query string, compiled to `WHERE` | django-filter, admin `list_filter`; ransack | yes (`filters`) | Renderer | M | 4 | Done: a `Pred` ANDed with the policy's rule |
+| `table` | A list as a table: columns over a policy entity, sort, filters, pages, search and visible columns in the URL, selection for bulk actions, plain rsx components | TanStack Table; django-tables2, admin changelist; ransack + kaminari views | yes (`table`, phase 1 of `docs/tanstack.md`) | Routes | M | 4 | Done: rows load only under the rule, in one `WHERE` with the filters |
 | `pagination` | One general paginator: offset and keyset, page links in rsx | Paginator; pagy, kaminari | yes (`pagination`) | Renderer | S | 4 | Done: admin and resource use it |
 | `flags` | Feature flags per user, group, percentage; admin panel | django-waffle, django-flags; Flipper | yes (`flags`) | Enhancer | M | 4 | Safe rollout without a deploy; cache and admin are ready |
 | `errors` | Error reporting to Sentry or a log, with context; HTML 404/500 pages; dev error page | Django technical 500, `ADMINS` mail, sentry-sdk; `Rails.error`, exceptions_app, better_errors | partly: `ErrorHook` seam only | Enhancer | M | 4 | No HTML error page and no reporter today |

@@ -78,6 +78,7 @@ brocanth-pagination = { workspace = true, default-features = false, features = [
 # Lists: typed filters in the WHERE, and site search in Postgres.
 brocanth-filters = { workspace = true, default-features = false, features = ["scaffold"] }
 brocanth-search = { workspace = true, default-features = false, features = ["scaffold"] }
+brocanth-table = { workspace = true, default-features = false, features = ["scaffold"] }
 brocanth-errors = { workspace = true, default-features = false, features = ["scaffold"] }
 brocanth-meta = { workspace = true, default-features = false, features = ["scaffold"] }
 brocanth-policy = { workspace = true, features = ["scaffold"] }

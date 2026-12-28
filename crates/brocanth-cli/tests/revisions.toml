@@ -48,7 +48,7 @@ flags = { revision = 1, fingerprint = "cbdeedfdf80876de" }
 flash = { revision = 1, fingerprint = "586485a014135c54" }
 gtag = { revision = 1, fingerprint = "f904bf1b8bbf46db" }
 humanize = { revision = 1, fingerprint = "c72115a326d88186" }
-i18n = { revision = 2, fingerprint = "cf2f2a8a86a0f527" }
+i18n = { revision = 3, fingerprint = "cd8360662fd8e86d" }
 i18n-routing = { revision = 2, fingerprint = "20e9b9f8133e7549" }
 image = { revision = 3, fingerprint = "2d96531883d47aeb" }
 image-avif = { revision = 1, fingerprint = "f1ca6f6f5b1e9d04" }
@@ -106,6 +106,7 @@ storage-routes = { revision = 3, fingerprint = "a90fb44555729284" }
 storage-s3 = { revision = 1, fingerprint = "afc8b8158d0ea09a" }
 storage-thumbnails = { revision = 1, fingerprint = "116612b480d73af8" }
 superuser = { revision = 1, fingerprint = "70b7af8e525b5382" }
+table = { revision = 1, fingerprint = "923887013f77dd90" }
 validation = { revision = 1, fingerprint = "572b46140ccad597" }
 webhooks = { revision = 1, fingerprint = "56b3981c9318b71d" }
 webhooks-in = { revision = 1, fingerprint = "a50054ec111807a3" }

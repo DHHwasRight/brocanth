@@ -1,7 +1,7 @@
 # Module catalog and roadmap
 
 Every module `brocanth create` and `brocanth add` offer, on one page, and
-what to build next. There are 95 modules. Each name links to its own page
+what to build next. There are 96 modules. Each name links to its own page
 in `docs/modules/`, which lists the files it writes and its settings.
 
 This page is a summary. When it disagrees with a module page or the code,
@@ -70,7 +70,7 @@ nothing holds this page.
 | [`pagination`](modules/pagination.md) | Offset and keyset pages, with links that keep the query; the admin and `resource` page with it too |  |  |  | static-site safe |
 | [`filters`](modules/filters.md) | Typed filters and a sort from the query string, ANDed with the policy's rule in the WHERE |  |  | needs `policy`: a filter is a `Pred` over a policy entity's columns | static-site safe |
 
-### Routes (16)
+### Routes (17)
 
 | Module | What it does | Also | Default | Needs / part of | Notes |
 |---|---|---|---|---|---|
@@ -88,6 +88,7 @@ nothing holds this page.
 | [`realtime-websocket`](modules/realtime-websocket.md) | A duplex socket per subscriber, frames both ways |  |  | part of `realtime`, off until you tick it |  |
 | [`resource`](modules/resource.md) | Typed CRUD routes over one table, with the policy in the WHERE clause |  |  |  |  |
 | [`search`](modules/search.md) | Postgres full-text and trigram search: a site index, its migration, a page at /search |  |  | needs `db` and `pagination` |  |
+| [`table`](modules/table.md) | Server-rendered tables: sort, filters, pages and columns in the URL, rows under the policy's rule; an example at /tables/posts | Renderer |  | needs `policy`, `rsx`, `db` | with `i18n`: the words come from the catalogs; no script needed |
 | [`robots`](modules/robots.md) | A robots.txt from your settings, served at /robots.txt; closed outside production |  |  |  | static-site safe |
 | [`sitemap`](modules/sitemap.md) | A sitemap.xml of every page with no parameter, served at /sitemap.xml; `robots` names it |  |  |  | static-site safe |
 

@@ -82,6 +82,12 @@ const SOURCES: &[Row] = &[
         key: "search",
         files: &["brocanth-search/src/documents.rs"],
     },
+    // The example's `posts`: the migration the scaffold writes, and the
+    // same statement in the generated tests.
+    Row {
+        key: "table",
+        files: &["brocanth-table/src/scaffold.rs"],
+    },
     Row {
         key: "storage-db",
         files: &["brocanth-storage/src/postgres/sql.rs"],

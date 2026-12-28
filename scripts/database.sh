@@ -64,7 +64,7 @@ DB_CRATES=(
   brocanth-oauth-client brocanth-orgs
   brocanth-pagination brocanth-policy brocanth-policy-macros
   brocanth-queue-postgres brocanth-resource brocanth-rls
-  brocanth-search brocanth-storage brocanth-webhooks
+  brocanth-search brocanth-storage brocanth-table brocanth-webhooks
 )
 # A crate that names a variable but must not run here: brocanth-cli's only
 # match is an ignored test that builds a generated project.

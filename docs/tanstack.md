@@ -1,8 +1,9 @@
 # TanStack's ideas, rendered on the server
 
-Status: proposed (2026-12-28). Design only; nothing here is built. The
-decisions number T1 on. §16 has the questions for the owner; the owner
-answered four of them on 2026-12-28 (T25–T28).
+Status: phase 1 built (2026-12-28): `brocanth-table` and the `table`
+module (§18). Phases 2 to 7 are design only. The decisions number T1 on.
+§16 has the questions for the owner; the owner answered four of them on
+2026-12-28 (T25–T28).
 
 Read first: `docs/middleware.md` §9 (M1–M12, dp-morph and the Chrome
 harness), `crates/brocanth-middleware/src/dp.rs` (`DpRequest`,
@@ -47,6 +48,14 @@ PLAN.md §5 and §9.
 | T26 | (Owner, 2026-12-28.) Column visibility and order live in the URL only. A saved view per user is a later phase. |
 | T27 | (Owner, 2026-12-28.) The components ship plain semantic markup with attributes and `data-` hooks, headless as the form builder's FB4. No Tailwind classes, also in a project with `rsx-tailwind`. |
 | T28 | (Owner, 2026-12-28.) The bundled dp-swap release of phase 2 (E1, E4, E5, E7, T15) is approved. |
+| T29 | (Owner, 2026-12-28.) The `table` module writes an example page, `/tables/posts`, over the policy module's `Post`, with a migration for `posts`. Supersedes §10's "no example page". |
+| T30 | (Owner, 2026-12-28.) The module needs `policy` and `rsx` (and a `PgPool`). `filters` and `pagination` are the crate's dependencies, not modules it needs. |
+| T31 | (Owner, 2026-12-28.) A model entity's rows read through a plain `FromRow` struct over its table. Phase 1 has no SeaORM source. |
+| T32 | (Owner, 2026-12-28.) `after` and `before` on a table that pages by number are a 400 until phase 5 brings keyset pages. |
+| T33 | `q` narrows the rows in the same `WHERE` (`brocanth_search::Index::matches`); the table's sort orders them, not the rank. |
+| T34 | A table's links keep the keys it does not read, after its own; `cols=` drops a name it does not know or the mask removed. |
+| T35 | A selection of keys writes in one transaction; fewer rows changed than keys sent rolls it back (403). The write checks the writable mask. |
+| T36 | The `i18n` module writes the table's words (`[table]`) into its catalogs: a catalog is one file per locale, with one writer. |
 
 ## 1. The model in one paragraph
 
@@ -859,8 +868,9 @@ and a `security-headers` revision.
 | `rsx` (revision) | unchanged | the `pages!` line is the same; the helper gains `with` where a page declares `SearchParams` |
 | `forms` | FB18 | F1 and F2 |
 
-The `table` module writes no example page: a new project has no entity
-to list, as `resource` writes none (G5). The AGENTS section shows one.
+~~The `table` module writes no example page.~~ It writes `/tables/posts`
+over the policy module's `Post` (T29), and needs `policy` and `rsx`
+(T30). §18 has what phase 1 built.
 
 ## 11. Security, collected
 
@@ -1012,3 +1022,44 @@ after its phase 3, and ship with that work.
 Phases 1 and 3 can run in parallel: phase 1 builds links with
 `Links`, and phase 3 moves them to `with`. Phase 4 needs 1. Phase 5 needs
 1 and, for the window's fetches, 2. Phase 6 needs 2.
+
+## 18. Phase 1, as built (2026-12-28)
+
+`crates/brocanth-table` and the `table` module (`docs/modules/table.md`).
+
+```rust
+let posts = Table::new("posts", "Posts")
+    .key(|row: &PostRow| row.id)
+    .column(Col::new("body", "Post").text(|r: &PostRow| r.body.clone()).sort(PostColumn::Body))
+    .column(
+        Col::new("status", "Status")
+            .text(|r: &PostRow| r.status.clone())
+            .filter_choice(PostColumn::Status, &["draft", "published"]),
+    )
+    .default_sort("id", PostColumn::Id, Direction::Descending);
+let state = ctx.table(&posts)?;                                   // 400 + help:
+let loaded = state.load(ctx.db(), PostPolicy.list(&who)).await?; // one WHERE
+html!(ctx, views::Index { table: &loaded.view() })               // <DataTable table={table} />
+```
+
+What is in it:
+
+- `Table`, `Col` (text, number, an rsx cell, a link, a sort, a filter,
+  hidden), `Labels`, `Table::mask` (T23), `Table::action`.
+- `TableState`: the filters, `sort`, `page`, `per_page`, `q`, `cols`;
+  `href`, `sort_href`, `page_href`, `cols_href`, `filter_query`, and
+  `statements` for a test.
+- `TableState::load` (feature `postgres`): the count, then the page, one
+  `WHERE`, the key last in the `ORDER BY`. `Loaded::view` is the only way to
+  a `TableView`.
+- `views` (feature `rsx`): `DataTable`, `TableFilters`, `TableColumns`,
+  `TableActions`, `TableGrid`, `TablePager`. A `<caption>`, `scope="col"`,
+  `aria-sort` on the sorted header only, a label per field, a labelled
+  checkbox per row, a `role="status"` summary.
+- `Selection` (T9, T35): `update` and `delete` under the rule.
+
+What waits: facets (§4.8), pinning and width hints (§4.7), the move-up and
+move-down buttons, the header's select-all box (it needs a script; "apply
+to all matching" covers it with none), `.estimate_count()` (§15), and the
+live filter form (phase 2).
+
