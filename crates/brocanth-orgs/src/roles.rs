@@ -3,6 +3,7 @@
 /// What a role may do in the module (docs/orgs.md, O9). Ordered: an
 /// `Owner` may do all an `Admin` may, and an `Admin` all a `Member` may.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[cfg_attr(feature = "admin", derive(serde::Serialize, serde::Deserialize))]
 pub enum Level {
     /// Sees the org and its members, and leaves.
     Member,

@@ -6,6 +6,8 @@
 //! ROLE`, the `brocanth.*` settings), so a row-level security policy on
 //! the tables checks the role one floor down.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::Arc;
 
 use brocanth_db::sqlx::postgres::{PgArguments, PgRow};
@@ -15,6 +17,7 @@ use brocanth_db::{Db, DbError, DbIdentity, Tx};
 use brocanth_policy::{Condition, Value};
 use sha2::Digest as _;
 
+use crate::journal::{Change, Event, Journal};
 use crate::roles::{level_of, Level, DEFAULT_ROLES};
 use crate::{is_slug, slugify};
 
@@ -93,6 +96,15 @@ pub enum OrgError {
     /// The signed-in account's address is not the invited one.
     #[error("this invitation is for another address\nhelp: sign in with the address the invitation was sent to")]
     WrongAddress,
+    /// The typed confirmation is not the org's slug.
+    #[error("the confirmation does not match the organization's slug\nhelp: type the slug as the page shows it, to delete the organization")]
+    Unconfirmed,
+    /// The owner gives the org to its own account.
+    #[error("you own this organization already\nhelp: pick another member to give it to")]
+    SameAccount,
+    /// The application's delete hook refused: nothing was deleted.
+    #[error("the application kept the organization: {0}\nhelp: the hook `on_delete` in src/plugins/orgs/mod.rs says why; fix its rows, then delete again")]
+    Hook(String),
     /// The role list has no owner-level role.
     #[error("{0}")]
     Misconfigured(String),
@@ -106,10 +118,11 @@ pub enum OrgError {
 
 /// An organization.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "admin", derive(serde::Serialize, serde::Deserialize))]
 pub struct Org {
     /// Its id: what an org-owned row stores in `org_id`.
     pub id: i64,
-    /// Its name in a URL. It does not change.
+    /// Its name in a URL. It does not change, even on a rename (O20).
     pub slug: String,
     /// The name people read.
     pub name: String,
@@ -139,6 +152,7 @@ impl Member {
 
 /// One line of an org's member list.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "admin", derive(serde::Serialize, serde::Deserialize))]
 pub struct MemberRow {
     /// The account, as text.
     pub account: String,
@@ -152,6 +166,7 @@ pub struct MemberRow {
 
 /// A pending invitation, as the org page lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "admin", derive(serde::Serialize, serde::Deserialize))]
 pub struct Invitation {
     /// Its id: what a revoke form sends.
     pub id: i64,
@@ -198,15 +213,102 @@ impl std::fmt::Debug for Issued {
     }
 }
 
+/// One org, as the backoffice lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "admin", derive(serde::Serialize, serde::Deserialize))]
+pub struct OrgSummary {
+    /// Its id.
+    pub id: i64,
+    /// Its slug.
+    pub slug: String,
+    /// Its name.
+    pub name: String,
+    /// How many members it has.
+    pub members: i64,
+    /// When it was made, in seconds since 1970-01-01 UTC.
+    pub created_at: i64,
+}
+
+/// What [`OrgStore::delete`] runs in its transaction before it deletes the
+/// org: the application deletes or reassigns its own org-owned rows there
+/// (docs/orgs.md, O19). An `Err` rolls the whole delete back, and the
+/// store answers [`OrgError::Hook`] with its text.
+///
+/// It runs as the store's identity: the `orgs` role under row-level
+/// security. A forced table of the application grants that role what the
+/// hook does (`.writer(orgs(), [Command::Delete])`); the hook may also
+/// assume another identity with [`Tx::assume`], and the store takes its
+/// own back after it.
+///
+/// A plain `fn` makes one, as `src/plugins/orgs/mod.rs` writes it:
+///
+/// ```
+/// use std::sync::Arc;
+/// use brocanth_orgs::db::Tx;
+/// use brocanth_orgs::{DeleteHook, HookFuture, Org};
+///
+/// fn on_delete<'t>(tx: &'t mut Tx<'static>, org: &'t Org) -> HookFuture<'t> {
+///     Box::pin(async move {
+///         brocanth_orgs::db::sqlx::query("DELETE FROM projects WHERE org_id = $1")
+///             .bind(org.id)
+///             .execute(tx.connection())
+///             .await
+///             .map(drop)
+///             .map_err(|e| e.to_string())
+///     })
+/// }
+///
+/// let hook: DeleteHook = Arc::new(on_delete);
+/// # let _ = hook;
+/// ```
+pub type DeleteHook =
+    Arc<dyn for<'t> Fn(&'t mut Tx<'static>, &'t Org) -> HookFuture<'t> + Send + Sync>;
+
+/// What a [`DeleteHook`] answers: `Err` with a sentence keeps the org.
+pub type HookFuture<'t> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 't>>;
+
 /// The orgs of every account. Cheap to clone: it holds the pool, the
 /// settings and a pointer to the role list.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct OrgStore {
     db: Db,
     config: Arc<crate::OrgsConfig>,
     roles: &'static [(&'static str, Level)],
     /// Who each statement runs as: `None` is the login role.
     identity: Option<Arc<DbIdentity>>,
+    /// Told each committed change.
+    journal: Option<Arc<dyn Journal>>,
+    /// The application's rows, in the delete's transaction.
+    on_delete: Option<DeleteHook>,
+}
+
+impl std::fmt::Debug for OrgStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrgStore")
+            .field("config", &self.config)
+            .field("roles", &self.roles)
+            .field("identity", &self.identity)
+            .field("journal", &self.journal.is_some())
+            .field("on_delete", &self.on_delete.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Who makes a change: a member through the org's pages, or a member of
+/// staff through the backoffice, whom the tab's RBAC let in (O22).
+#[derive(Clone, Copy, Debug)]
+enum Acting<'a> {
+    Member(&'a Member),
+    Staff(&'a str),
+}
+
+impl Acting<'_> {
+    fn name(&self) -> &str {
+        match self {
+            Acting::Member(member) => &member.account,
+            Acting::Staff(name) => name,
+        }
+    }
 }
 
 impl OrgStore {
@@ -223,6 +325,40 @@ impl OrgStore {
             config: Arc::new(config),
             roles: DEFAULT_ROLES,
             identity: None,
+            journal: None,
+            on_delete: None,
+        }
+    }
+
+    /// This store, telling `journal` each change it commits. With the
+    /// `audit` feature, a `brocanth_audit::Trail` records each one in the
+    /// change history.
+    #[must_use]
+    pub fn with_journal(&self, journal: Arc<dyn Journal>) -> Self {
+        Self {
+            journal: Some(journal),
+            ..self.clone()
+        }
+    }
+
+    /// This store, running `hook` in the transaction of each delete,
+    /// before the org's rows go (docs/orgs.md, O19).
+    #[must_use]
+    pub fn on_delete(&self, hook: DeleteHook) -> Self {
+        Self {
+            on_delete: Some(hook),
+            ..self.clone()
+        }
+    }
+
+    fn tell(&self, acting: Acting<'_>, org: Org, change: Change) {
+        if let Some(journal) = &self.journal {
+            journal.record(&Event {
+                actor: acting.name().to_string(),
+                staff: matches!(acting, Acting::Staff(_)),
+                org,
+                change,
+            });
         }
     }
 
@@ -318,14 +454,7 @@ impl OrgStore {
         let base = slugify(name)
             .filter(|_| name.chars().count() <= 100)
             .ok_or_else(|| OrgError::BadName(name.to_string()))?;
-        let owner = self
-            .roles
-            .iter()
-            .find(|(_, level)| *level == Level::Owner)
-            .map(|(role, _)| (*role).to_string())
-            .ok_or_else(|| {
-                OrgError::Misconfigured(crate::check_roles(self.roles).err().unwrap_or_default())
-            })?;
+        let owner = self.owner_role()?;
         let mut tx = self.begin().await?;
         let mut made = None;
         for n in 1..=50_u32 {
@@ -376,12 +505,14 @@ impl OrgStore {
             .execute(tx.connection())
             .await?;
         tx.commit().await?;
-        Ok(Member {
+        let member = Member {
             org,
             account: account.to_string(),
             role: owner,
             level: Level::Owner,
-        })
+        };
+        self.tell(Acting::Member(&member), member.org.clone(), Change::Created);
+        Ok(member)
     }
 
     /// `account` in the org at `slug`: what every page in an org starts
@@ -411,11 +542,7 @@ impl OrgStore {
     fn member(&self, row: &PgRow, account: &str) -> Result<Member, OrgError> {
         let role: String = row.try_get("role")?;
         Ok(Member {
-            org: Org {
-                id: row.try_get("id")?,
-                slug: row.try_get("slug")?,
-                name: row.try_get("name")?,
-            },
+            org: org_of(row)?,
             account: account.to_string(),
             level: self.level(&role),
             role,
@@ -453,9 +580,26 @@ impl OrgStore {
         of: &Member,
         rule: Option<&Condition>,
     ) -> Result<Vec<MemberRow>, OrgError> {
+        self.members_in(of.org.id, rule).await
+    }
+
+    /// The members of the org `org`, as [`OrgStore::members`] lists them,
+    /// for the backoffice: staff are not members (docs/orgs.md, §11).
+    ///
+    /// # Errors
+    /// What the database raised.
+    pub async fn members_of(&self, org: i64) -> Result<Vec<MemberRow>, OrgError> {
+        self.members_in(org, None).await
+    }
+
+    async fn members_in(
+        &self,
+        org_id: i64,
+        rule: Option<&Condition>,
+    ) -> Result<Vec<MemberRow>, OrgError> {
         let mut binds: Vec<Value> = rule.map(|c| c.binds().to_vec()).unwrap_or_default();
         let narrowed = rule.map_or_else(|| "TRUE".to_string(), |c| c.sql().to_string());
-        binds.push(Value::Int(of.org.id));
+        binds.push(Value::Int(org_id));
         let org = binds.len();
         let sql = format!(
             "SELECT account, role, EXTRACT(EPOCH FROM created_at)::bigint AS joined \
@@ -496,7 +640,7 @@ impl OrgStore {
         let level = self.known(role)?;
         let email = address(email)?;
         let mut tx = self.begin().await?;
-        let acting = self.lock(&mut tx, by).await?;
+        let (org, acting) = self.lock(&mut tx, by.org.id, Acting::Member(by)).await?;
         if acting < Level::Admin {
             return Err(OrgError::Forbidden("only an admin or an owner invites"));
         }
@@ -510,7 +654,7 @@ impl OrgStore {
              WHERE org_id = $1 AND email = $2 AND accepted_at IS NULL \
              AND revoked_at IS NULL AND expires_at > now())",
         )
-        .bind(by.org.id)
+        .bind(org.id)
         .bind(&email)
         .fetch_one(tx.connection())
         .await?;
@@ -524,7 +668,7 @@ impl OrgStore {
              (org_id, email, role, digest, invited_by, expires_at) \
              VALUES ($1, $2, $3, $4, $5, now() + make_interval(days => $6)) RETURNING id",
         )
-        .bind(by.org.id)
+        .bind(org.id)
         .bind(&email)
         .bind(role)
         .bind(digest(&token))
@@ -533,6 +677,14 @@ impl OrgStore {
         .fetch_one(tx.connection())
         .await?;
         tx.commit().await?;
+        self.tell(
+            Acting::Member(by),
+            org,
+            Change::Invited {
+                email: email.clone(),
+                role: role.to_string(),
+            },
+        );
         Ok(Issued { id, token, email })
     }
 
@@ -541,6 +693,14 @@ impl OrgStore {
     /// # Errors
     /// What the database raised.
     pub async fn invitations(&self, of: &Member) -> Result<Vec<Invitation>, OrgError> {
+        self.invitations_of(of.org.id).await
+    }
+
+    /// The pending invitations of the org `org`, for the backoffice.
+    ///
+    /// # Errors
+    /// What the database raised.
+    pub async fn invitations_of(&self, org: i64) -> Result<Vec<Invitation>, OrgError> {
         let mut tx = self.begin().await?;
         let rows = sqlx::query(
             "SELECT id, email, role, invited_by, EXTRACT(EPOCH FROM expires_at)::bigint AS ends \
@@ -548,7 +708,7 @@ impl OrgStore {
              WHERE org_id = $1 AND accepted_at IS NULL AND revoked_at IS NULL \
              AND expires_at > now() ORDER BY id DESC",
         )
-        .bind(of.org.id)
+        .bind(org)
         .fetch_all(tx.connection())
         .await?;
         tx.commit().await?;
@@ -573,22 +733,53 @@ impl OrgStore {
     /// [`OrgError::Forbidden`] when `by` is not an admin or an owner, and
     /// what the database raised.
     pub async fn revoke(&self, by: &Member, invitation: i64) -> Result<bool, OrgError> {
+        self.revoke_as(Acting::Member(by), by.org.id, invitation)
+            .await
+    }
+
+    /// A member of staff ends a pending invitation of the org `org`, from
+    /// the backoffice. `false` as [`OrgStore::revoke`] answers it.
+    ///
+    /// # Errors
+    /// [`OrgError::NotFound`] for no such org, and what the database
+    /// raised.
+    pub async fn revoke_by_staff(
+        &self,
+        staff: &str,
+        org: i64,
+        invitation: i64,
+    ) -> Result<bool, OrgError> {
+        self.revoke_as(Acting::Staff(staff), org, invitation).await
+    }
+
+    async fn revoke_as(
+        &self,
+        acting: Acting<'_>,
+        org_id: i64,
+        invitation: i64,
+    ) -> Result<bool, OrgError> {
         let mut tx = self.begin().await?;
-        if self.lock(&mut tx, by).await? < Level::Admin {
+        let (org, level) = self.lock(&mut tx, org_id, acting).await?;
+        if level < Level::Admin {
             return Err(OrgError::Forbidden(
                 "only an admin or an owner revokes an invitation",
             ));
         }
-        let done = sqlx::query(
+        let email: Option<String> = sqlx::query_scalar(
             "UPDATE brocanth_org_invitations SET revoked_at = now() \
-             WHERE id = $1 AND org_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL",
+             WHERE id = $1 AND org_id = $2 AND accepted_at IS NULL AND revoked_at IS NULL \
+             RETURNING email",
         )
         .bind(invitation)
-        .bind(by.org.id)
-        .execute(tx.connection())
+        .bind(org.id)
+        .fetch_optional(tx.connection())
         .await?;
         tx.commit().await?;
-        Ok(done.rows_affected() == 1)
+        let revoked = email.is_some();
+        if let Some(email) = email {
+            self.tell(acting, org, Change::Revoked { email });
+        }
+        Ok(revoked)
     }
 
     /// The pending invitation a token opens, or `None` for an unknown,
@@ -614,11 +805,7 @@ impl OrgStore {
         tx.commit().await?;
         row.map(|row| {
             Ok(InvitationView {
-                org: Org {
-                    id: row.try_get("id")?,
-                    slug: row.try_get("slug")?,
-                    name: row.try_get("name")?,
-                },
+                org: org_of(&row)?,
                 email: row.try_get("email")?,
                 role: row.try_get("role")?,
             })
@@ -681,6 +868,14 @@ impl OrgStore {
         .execute(tx.connection())
         .await?;
         tx.commit().await?;
+        self.tell(
+            Acting::Member(&member),
+            member.org.clone(),
+            Change::Joined {
+                account: account.to_string(),
+                role: member.role.clone(),
+            },
+        );
         Ok(member)
     }
 
@@ -698,30 +893,69 @@ impl OrgStore {
         account: &str,
         role: &str,
     ) -> Result<(), OrgError> {
+        self.change_role_as(Acting::Member(by), by.org.id, account, role)
+            .await
+    }
+
+    /// A member of staff gives `account` the role `role` in the org `org`,
+    /// from the backoffice. The org keeps an owner (O10).
+    ///
+    /// # Errors
+    /// [`OrgError::LastOwner`], [`OrgError::NotFound`] for no such org or
+    /// member, [`OrgError::UnknownRole`], and what the database raised.
+    pub async fn change_role_by_staff(
+        &self,
+        staff: &str,
+        org: i64,
+        account: &str,
+        role: &str,
+    ) -> Result<(), OrgError> {
+        self.change_role_as(Acting::Staff(staff), org, account, role)
+            .await
+    }
+
+    async fn change_role_as(
+        &self,
+        acting: Acting<'_>,
+        org_id: i64,
+        account: &str,
+        role: &str,
+    ) -> Result<(), OrgError> {
         let new = self.known(role)?;
         let mut tx = self.begin().await?;
-        let acting = self.lock(&mut tx, by).await?;
-        if acting < Level::Admin {
+        let (org, level) = self.lock(&mut tx, org_id, acting).await?;
+        if level < Level::Admin {
             return Err(OrgError::Forbidden(
                 "only an admin or an owner changes a role",
             ));
         }
-        let now = self.current(&mut tx, by, account).await?;
-        if now > acting || new > acting {
+        let (was, now) = self.current(&mut tx, org.id, account).await?;
+        if now > level || new > level {
             return Err(OrgError::Forbidden(
                 "only an owner makes, demotes or removes an owner",
             ));
         }
         if now == Level::Owner && new < Level::Owner {
-            self.keep_an_owner(&mut tx, by).await?;
+            self.keep_an_owner(&mut tx, org.id).await?;
         }
         sqlx::query("UPDATE brocanth_org_members SET role = $3 WHERE org_id = $1 AND account = $2")
-            .bind(by.org.id)
+            .bind(org.id)
             .bind(account)
             .bind(role)
             .execute(tx.connection())
             .await?;
         tx.commit().await?;
+        if was != role {
+            self.tell(
+                acting,
+                org,
+                Change::RoleChanged {
+                    account: account.to_string(),
+                    from: was,
+                    to: role.to_string(),
+                },
+            );
+        }
         Ok(())
     }
 
@@ -735,8 +969,8 @@ impl OrgStore {
     /// [`OrgError::NotFound`]; and what the database raised.
     pub async fn remove(&self, by: &Member, account: &str) -> Result<(), OrgError> {
         let mut tx = self.begin().await?;
-        let acting = self.lock(&mut tx, by).await?;
-        let theirs = self.current(&mut tx, by, account).await?;
+        let (org, acting) = self.lock(&mut tx, by.org.id, Acting::Member(by)).await?;
+        let (role, theirs) = self.current(&mut tx, org.id, account).await?;
         if account != by.account {
             if acting < Level::Admin {
                 return Err(OrgError::Forbidden(
@@ -750,54 +984,307 @@ impl OrgStore {
             }
         }
         if theirs == Level::Owner {
-            self.keep_an_owner(&mut tx, by).await?;
+            self.keep_an_owner(&mut tx, org.id).await?;
         }
         sqlx::query("DELETE FROM brocanth_org_members WHERE org_id = $1 AND account = $2")
-            .bind(by.org.id)
+            .bind(org.id)
             .bind(account)
             .execute(tx.connection())
             .await?;
         tx.commit().await?;
+        self.tell(
+            Acting::Member(by),
+            org,
+            Change::Removed {
+                account: account.to_string(),
+                role,
+            },
+        );
         Ok(())
     }
 
-    /// Locks the org's row, so every change to its members takes its turn,
-    /// and answers `by`'s level as it stands under the lock: a member
-    /// demoted a moment ago acts with its new role.
-    async fn lock(&self, tx: &mut Tx<'static>, by: &Member) -> Result<Level, OrgError> {
-        sqlx::query("SELECT id FROM brocanth_orgs WHERE id = $1 FOR UPDATE")
-            .bind(by.org.id)
+    /// `by`, an admin or an owner, gives its org the name `name`. The slug
+    /// stays, so every link to the org keeps working (docs/orgs.md, O20).
+    /// Answers the org as it is now.
+    ///
+    /// # Errors
+    /// [`OrgError::Forbidden`] for a member below admin,
+    /// [`OrgError::BadName`] as [`OrgStore::create`] refuses one, and what
+    /// the database raised.
+    pub async fn rename(&self, by: &Member, name: &str) -> Result<Org, OrgError> {
+        let name = name.trim();
+        if slugify(name).is_none() || name.chars().count() > 100 {
+            return Err(OrgError::BadName(name.to_string()));
+        }
+        let mut tx = self.begin().await?;
+        let (org, acting) = self.lock(&mut tx, by.org.id, Acting::Member(by)).await?;
+        if acting < Level::Admin {
+            return Err(OrgError::Forbidden(
+                "only an admin or an owner renames the organization",
+            ));
+        }
+        sqlx::query("UPDATE brocanth_orgs SET name = $2 WHERE id = $1")
+            .bind(org.id)
+            .bind(name)
+            .execute(tx.connection())
+            .await?;
+        tx.commit().await?;
+        let renamed = Org {
+            name: name.to_string(),
+            ..org.clone()
+        };
+        if org.name != name {
+            self.tell(
+                Acting::Member(by),
+                renamed.clone(),
+                Change::Renamed {
+                    from: org.name,
+                    to: name.to_string(),
+                },
+            );
+        }
+        Ok(renamed)
+    }
+
+    /// `by`, an owner, gives its org to `account`, a member of it, in one
+    /// transaction: `account` gets the first owner-level role, and `by` the
+    /// first admin-level role (docs/orgs.md, O21). Under the lock of the
+    /// org's row, so of two transfers at once, the second finds `by` an
+    /// admin and is refused.
+    ///
+    /// # Errors
+    /// [`OrgError::Forbidden`] when `by` is not an owner,
+    /// [`OrgError::SameAccount`] for `by`'s own account,
+    /// [`OrgError::NotFound`] when `account` is not a member,
+    /// [`OrgError::Misconfigured`] for a role list with no admin-level role,
+    /// and what the database raised.
+    pub async fn transfer(&self, by: &Member, account: &str) -> Result<(), OrgError> {
+        let admin = self
+            .roles
+            .iter()
+            .find(|(_, level)| *level == Level::Admin)
+            .map(|(name, _)| (*name).to_string())
+            .ok_or_else(|| {
+                OrgError::Misconfigured(
+                    "the role list has no admin-level role for the old owner\n\
+                     help: add (\"admin\", Level::Admin) to ROLES"
+                        .to_string(),
+                )
+            })?;
+        let owner = self.owner_role()?;
+        if account == by.account {
+            return Err(OrgError::SameAccount);
+        }
+        let mut tx = self.begin().await?;
+        let (org, acting) = self.lock(&mut tx, by.org.id, Acting::Member(by)).await?;
+        if acting < Level::Owner {
+            return Err(OrgError::Forbidden(
+                "only an owner gives the organization to another member",
+            ));
+        }
+        self.current(&mut tx, org.id, account).await?;
+        for (who, role) in [(account, &owner), (by.account.as_str(), &admin)] {
+            sqlx::query(
+                "UPDATE brocanth_org_members SET role = $3 WHERE org_id = $1 AND account = $2",
+            )
+            .bind(org.id)
+            .bind(who)
+            .bind(role)
+            .execute(tx.connection())
+            .await?;
+        }
+        tx.commit().await?;
+        self.tell(
+            Acting::Member(by),
+            org,
+            Change::Transferred {
+                from: by.account.clone(),
+                to: account.to_string(),
+            },
+        );
+        Ok(())
+    }
+
+    /// `by`, an owner, deletes its org. `confirm` must be the org's slug,
+    /// as the person typed it. In one transaction that first locks the
+    /// org's row: the hook of [`OrgStore::on_delete`] deletes or reassigns
+    /// the application's rows, then the invitations, the members and the
+    /// org go. A failing hook rolls everything back (docs/orgs.md, O19).
+    ///
+    /// # Errors
+    /// [`OrgError::Forbidden`] when `by` is not an owner,
+    /// [`OrgError::Unconfirmed`], [`OrgError::Hook`], and what the
+    /// database raised.
+    pub async fn delete(&self, by: &Member, confirm: &str) -> Result<(), OrgError> {
+        self.delete_as(Acting::Member(by), by.org.id, confirm).await
+    }
+
+    /// A member of staff deletes the org `org` from the backoffice, as
+    /// [`OrgStore::delete`] does: the same confirmation, hook and
+    /// transaction.
+    ///
+    /// # Errors
+    /// [`OrgError::NotFound`] for no such org, [`OrgError::Unconfirmed`],
+    /// [`OrgError::Hook`], and what the database raised.
+    pub async fn delete_by_staff(
+        &self,
+        staff: &str,
+        org: i64,
+        confirm: &str,
+    ) -> Result<(), OrgError> {
+        self.delete_as(Acting::Staff(staff), org, confirm).await
+    }
+
+    async fn delete_as(
+        &self,
+        acting: Acting<'_>,
+        org_id: i64,
+        confirm: &str,
+    ) -> Result<(), OrgError> {
+        let mut tx = self.begin().await?;
+        let (org, level) = self.lock(&mut tx, org_id, acting).await?;
+        if level < Level::Owner {
+            return Err(OrgError::Forbidden(
+                "only an owner deletes the organization",
+            ));
+        }
+        if confirm.trim() != org.slug {
+            return Err(OrgError::Unconfirmed);
+        }
+        if let Some(hook) = &self.on_delete {
+            hook(&mut tx, &org).await.map_err(OrgError::Hook)?;
+            // The hook may have taken another identity: the store's own
+            // statements run as the store's.
+            if let Some(identity) = &self.identity {
+                tx.assume(identity).await?;
+            }
+        }
+        for sql in [
+            "DELETE FROM brocanth_org_invitations WHERE org_id = $1",
+            "DELETE FROM brocanth_org_members WHERE org_id = $1",
+            "DELETE FROM brocanth_orgs WHERE id = $1",
+        ] {
+            sqlx::query(sql)
+                .bind(org.id)
+                .execute(tx.connection())
+                .await?;
+        }
+        tx.commit().await?;
+        self.tell(acting, org, Change::Deleted);
+        Ok(())
+    }
+
+    /// The org with id `id`, for the backoffice.
+    ///
+    /// # Errors
+    /// What the database raised.
+    pub async fn org(&self, id: i64) -> Result<Option<Org>, OrgError> {
+        let mut tx = self.begin().await?;
+        let row = sqlx::query("SELECT id, slug, name FROM brocanth_orgs WHERE id = $1")
+            .bind(id)
+            .fetch_optional(tx.connection())
+            .await?;
+        tx.commit().await?;
+        row.map(|row| org_of(&row)).transpose()
+    }
+
+    /// `limit` orgs from `offset`, newest first, with their member counts,
+    /// and how many orgs there are: the backoffice's list.
+    ///
+    /// # Errors
+    /// What the database raised.
+    pub async fn all(&self, limit: u32, offset: u32) -> Result<(u64, Vec<OrgSummary>), OrgError> {
+        let mut tx = self.begin().await?;
+        let total: i64 = sqlx::query_scalar("SELECT count(*) FROM brocanth_orgs")
+            .fetch_one(tx.connection())
+            .await?;
+        let rows = sqlx::query(
+            "SELECT o.id, o.slug, o.name, EXTRACT(EPOCH FROM o.created_at)::bigint AS made, \
+             (SELECT count(*) FROM brocanth_org_members m WHERE m.org_id = o.id) AS members \
+             FROM brocanth_orgs o ORDER BY o.id DESC LIMIT $1 OFFSET $2",
+        )
+        .bind(i64::from(limit))
+        .bind(i64::from(offset))
+        .fetch_all(tx.connection())
+        .await?;
+        tx.commit().await?;
+        let rows = rows
+            .iter()
+            .map(|row| {
+                Ok(OrgSummary {
+                    id: row.try_get("id")?,
+                    slug: row.try_get("slug")?,
+                    name: row.try_get("name")?,
+                    members: row.try_get("members")?,
+                    created_at: row.try_get("made")?,
+                })
+            })
+            .collect::<Result<_, OrgError>>()?;
+        Ok((u64::try_from(total).unwrap_or(0), rows))
+    }
+
+    /// The first owner-level role: what a creator and a new owner get.
+    fn owner_role(&self) -> Result<String, OrgError> {
+        self.roles
+            .iter()
+            .find(|(_, level)| *level == Level::Owner)
+            .map(|(role, _)| (*role).to_string())
+            .ok_or_else(|| {
+                OrgError::Misconfigured(crate::check_roles(self.roles).err().unwrap_or_default())
+            })
+    }
+
+    /// Locks the org's row, so every change to it and its members takes
+    /// its turn, and answers the org and the acting level as it stands
+    /// under the lock: a member demoted a moment ago acts with its new
+    /// role. A member of staff acts at every level: the tab's RBAC let it
+    /// in (O22). `NotFound` for no such org, and for a member that is not
+    /// in it.
+    async fn lock(
+        &self,
+        tx: &mut Tx<'static>,
+        org_id: i64,
+        acting: Acting<'_>,
+    ) -> Result<(Org, Level), OrgError> {
+        let row = sqlx::query("SELECT id, slug, name FROM brocanth_orgs WHERE id = $1 FOR UPDATE")
+            .bind(org_id)
             .fetch_optional(tx.connection())
             .await?
             .ok_or(OrgError::NotFound)?;
-        self.current(tx, by, &by.account).await
+        let org = org_of(&row)?;
+        let level = match acting {
+            Acting::Member(by) => self.current(tx, org.id, &by.account).await?.1,
+            Acting::Staff(_) => Level::Owner,
+        };
+        Ok((org, level))
     }
 
-    /// The level of `account` in `by`'s org.
+    /// The role and the level of `account` in the org `org_id`.
     async fn current(
         &self,
         tx: &mut Tx<'static>,
-        by: &Member,
+        org_id: i64,
         account: &str,
-    ) -> Result<Level, OrgError> {
+    ) -> Result<(String, Level), OrgError> {
         let role: String = sqlx::query_scalar(
             "SELECT role FROM brocanth_org_members WHERE org_id = $1 AND account = $2",
         )
-        .bind(by.org.id)
+        .bind(org_id)
         .bind(account)
         .fetch_optional(tx.connection())
         .await?
         .ok_or(OrgError::NotFound)?;
-        Ok(self.level(&role))
+        let level = self.level(&role);
+        Ok((role, level))
     }
 
-    /// Refuses when `by`'s org has one owner-level member or none. Under
-    /// the lock of [`OrgStore::lock`].
-    async fn keep_an_owner(&self, tx: &mut Tx<'static>, by: &Member) -> Result<(), OrgError> {
+    /// Refuses when the org has one owner-level member or none. Under the
+    /// lock of [`OrgStore::lock`].
+    async fn keep_an_owner(&self, tx: &mut Tx<'static>, org_id: i64) -> Result<(), OrgError> {
         let owners: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM brocanth_org_members WHERE org_id = $1 AND role = ANY($2)",
         )
-        .bind(by.org.id)
+        .bind(org_id)
         .bind(self.owner_roles())
         .fetch_one(tx.connection())
         .await?;
@@ -806,6 +1293,15 @@ impl OrgStore {
         }
         Ok(())
     }
+}
+
+/// The org of a row with `id`, `slug` and `name`.
+fn org_of(row: &PgRow) -> Result<Org, OrgError> {
+    Ok(Org {
+        id: row.try_get("id")?,
+        slug: row.try_get("slug")?,
+        name: row.try_get("name")?,
+    })
 }
 
 /// One row of [`OrgStore::members`]: the account, the role, the join time.

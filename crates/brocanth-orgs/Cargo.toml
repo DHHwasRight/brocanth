@@ -20,13 +20,24 @@ thiserror = { version = "2", optional = true }
 getrandom = { version = "0.4", optional = true }
 sha2 = { version = "0.11", optional = true }
 
+# `audit`: a `brocanth_audit::Trail` hears each committed change, as an
+# entry of the change history (docs/orgs.md, O24).
+brocanth-audit = { workspace = true, features = ["runtime"], optional = true }
+
+# `admin`: the orgs tab of the backoffice, and its data contract, which
+# crosses the backoffice wire as JSON (docs/backoffice.md §7.6).
+brocanth-admin = { workspace = true, optional = true }
+serde_json = { version = "1", optional = true }
+async-trait = { version = "0.1", optional = true }
+
 # `src/scaffold.rs` is the module `brocanth create` offers under the key
 # `orgs`. Optional and off: only the CLI asks for it.
 brocanth-scaffold = { workspace = true, optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
-brocanth-orgs = { path = ".", features = ["config", "scaffold"] }
+brocanth-orgs = { path = ".", features = ["config", "scaffold", "audit", "admin"] }
+brocanth-audit = { workspace = true, features = ["runtime"] }
 brocanth-scaffold = { workspace = true, features = ["testing"] }
 brocanth-cli = { path = "../brocanth-cli" }
 # tests/rls.rs: the policies the module writes with `policy` and `rls`, as
@@ -50,6 +61,16 @@ runtime = [
 ]
 # `OrgsConfig` read from `[orgs]` in a config file.
 config = ["runtime", "dep:serde"]
+# `impl Journal for brocanth_audit::Trail`.
+audit = ["runtime", "dep:brocanth-audit"]
+# `admin`: the orgs tab, `brocanth_orgs::admin`.
+admin = [
+    "runtime",
+    "dep:brocanth-admin",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:async-trait",
+]
 scaffold = ["dep:brocanth-scaffold"]
 
 [lints.rust]

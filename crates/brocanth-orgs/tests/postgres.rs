@@ -11,10 +11,12 @@
 #![allow(missing_docs)]
 
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
+use brocanth_audit::{Kind, MemoryStore, Trail};
 use brocanth_db::sqlx::{self, AssertSqlSafe};
-use brocanth_db::{Db, DbConfig};
-use brocanth_orgs::{Level, Member, OrgError, OrgStore};
+use brocanth_db::{Db, DbConfig, Tx};
+use brocanth_orgs::{HookFuture, Level, Member, Org, OrgError, OrgStore};
 use brocanth_policy::{Column, Dialect, Entity, Ident, Pred};
 
 fn url() -> Option<String> {
@@ -539,5 +541,460 @@ async fn a_project_role_reads_as_its_level() {
         store.remove(&ada, "ada").await,
         Err(OrgError::LastOwner)
     ));
+    s.drop().await;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: delete with the application's hook, rename, transfer, the
+// backoffice's staff methods, and the journal (docs/orgs.md, O19 to O24).
+// ---------------------------------------------------------------------------
+
+/// The application's own org-owned table, in the test's schema.
+async fn projects(s: &Scratch) {
+    exec(
+        &s.db,
+        "CREATE TABLE projects (id bigserial PRIMARY KEY, org_id bigint NOT NULL, name text NOT NULL)",
+    )
+    .await;
+}
+
+async fn project_names(s: &Scratch) -> Vec<String> {
+    sqlx::query_scalar("SELECT name FROM projects ORDER BY id")
+        .fetch_all(s.db.pool())
+        .await
+        .unwrap()
+}
+
+async fn count(s: &Scratch, table: &str, org: i64) -> i64 {
+    let column = if table == "brocanth_orgs" {
+        "id"
+    } else {
+        "org_id"
+    };
+    sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT count(*) FROM {table} WHERE {column} = $1"
+    )))
+    .bind(org)
+    .fetch_one(s.db.pool())
+    .await
+    .unwrap()
+}
+
+/// The hook an application writes: its rows of the org go first.
+fn drop_projects<'t>(tx: &'t mut Tx<'static>, org: &'t Org) -> HookFuture<'t> {
+    Box::pin(async move {
+        sqlx::query("DELETE FROM projects WHERE org_id = $1")
+            .bind(org.id)
+            .execute(tx.connection())
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// A hook that deletes the rows, then refuses: everything rolls back.
+fn refuse<'t>(tx: &'t mut Tx<'static>, org: &'t Org) -> HookFuture<'t> {
+    Box::pin(async move {
+        drop_projects(tx, org).await?;
+        Err("an unpaid invoice holds the organization".to_string())
+    })
+}
+
+#[tokio::test]
+async fn a_delete_takes_the_members_the_invitations_and_the_hooks_rows_in_one_transaction() {
+    let s = scratch!();
+    projects(&s).await;
+    let store = s.store.on_delete(Arc::new(drop_projects));
+    let ada = store.create("ada", "Acme").await.unwrap();
+    let eve = store.create("eve", "Evil").await.unwrap();
+    let ann = s.join(&ada, "ann", "admin").await;
+    store
+        .invite(&ada, "carl@example.com", "member")
+        .await
+        .unwrap();
+    let (a, b) = (ada.org.id, eve.org.id);
+    exec(
+        &s.db,
+        &format!(
+            "INSERT INTO projects (org_id, name) VALUES ({a}, 'acme one'), ({b}, 'evil plan')"
+        ),
+    )
+    .await;
+
+    // Only an owner deletes, and only with the slug typed.
+    assert!(matches!(
+        store.delete(&ann, "acme").await,
+        Err(OrgError::Forbidden(_))
+    ));
+    for typed in ["", "Acme", "acme-2", "evil"] {
+        assert!(
+            matches!(store.delete(&ada, typed).await, Err(OrgError::Unconfirmed)),
+            "{typed:?}"
+        );
+    }
+    // Eve's org, by a forged member: no membership, no delete.
+    let forged = Member {
+        org: eve.org.clone(),
+        ..ada.clone()
+    };
+    assert!(matches!(
+        store.delete(&forged, "evil").await,
+        Err(OrgError::NotFound)
+    ));
+    assert_eq!(project_names(&s).await, ["acme one", "evil plan"]);
+
+    store.delete(&ada, " acme ").await.expect("deleted");
+    for table in [
+        "brocanth_orgs",
+        "brocanth_org_members",
+        "brocanth_org_invitations",
+    ] {
+        assert_eq!(count(&s, table, a).await, 0, "{table}");
+    }
+    assert_eq!(count(&s, "brocanth_orgs", b).await, 1, "Evil stays");
+    assert_eq!(
+        count(&s, "brocanth_org_members", b).await,
+        1,
+        "Evil's owner"
+    );
+    assert_eq!(project_names(&s).await, ["evil plan"]);
+    assert_eq!(store.membership("acme", "ada").await.unwrap(), None);
+    assert!(store.orgs_of("ann").await.unwrap().is_empty());
+    s.drop().await;
+}
+
+#[tokio::test]
+async fn a_failing_hook_rolls_the_whole_delete_back() {
+    let s = scratch!();
+    projects(&s).await;
+    let store = s.store.on_delete(Arc::new(refuse));
+    let ada = store.create("ada", "Acme").await.unwrap();
+    s.join(&ada, "bob", "member").await;
+    store
+        .invite(&ada, "carl@example.com", "member")
+        .await
+        .unwrap();
+    let a = ada.org.id;
+    exec(
+        &s.db,
+        &format!("INSERT INTO projects (org_id, name) VALUES ({a}, 'acme one')"),
+    )
+    .await;
+    let e = store
+        .delete(&ada, "acme")
+        .await
+        .expect_err("the hook refuses");
+    assert!(
+        matches!(&e, OrgError::Hook(why) if why.contains("unpaid")),
+        "{e}"
+    );
+    assert!(e.to_string().contains("help:"), "{e}");
+    assert_eq!(
+        project_names(&s).await,
+        ["acme one"],
+        "the hook's delete rolled back"
+    );
+    assert_eq!(count(&s, "brocanth_orgs", a).await, 1);
+    assert_eq!(count(&s, "brocanth_org_members", a).await, 2);
+    assert_eq!(count(&s, "brocanth_org_invitations", a).await, 2);
+    s.drop().await;
+}
+
+#[tokio::test]
+async fn a_rename_keeps_the_slug_so_an_old_link_opens_the_org() {
+    let s = scratch!();
+    let ada = s.store.create("ada", "Acme").await.unwrap();
+    let ann = s.join(&ada, "ann", "admin").await;
+    let bob = s.join(&ada, "bob", "member").await;
+    assert!(matches!(
+        s.store.rename(&bob, "Bob's").await,
+        Err(OrgError::Forbidden(_))
+    ));
+    for bad in ["", "!", &"x".repeat(101)] {
+        assert!(
+            matches!(s.store.rename(&ada, bad).await, Err(OrgError::BadName(_))),
+            "{bad}"
+        );
+    }
+    let renamed = s.store.rename(&ann, "  Acme Corporation ").await.unwrap();
+    assert_eq!(renamed.name, "Acme Corporation");
+    assert_eq!(renamed.slug, "acme");
+    // The link made before the rename: the same org, its new name.
+    let opened = s.store.membership("acme", "bob").await.unwrap().unwrap();
+    assert_eq!(opened.org, renamed);
+    // The new name's slug is free: a new org takes it, not this one.
+    let other = s.store.create("eve", "Acme Corporation").await.unwrap();
+    assert_eq!(other.org.slug, "acme-corporation");
+    assert_eq!(
+        s.store.membership("acme-corporation", "bob").await.unwrap(),
+        None
+    );
+    s.drop().await;
+}
+
+#[tokio::test]
+async fn a_transfer_makes_the_member_owner_and_the_owner_admin_in_one_step() {
+    let s = scratch!();
+    let ada = s.store.create("ada", "Acme").await.unwrap();
+    let ann = s.join(&ada, "ann", "admin").await;
+    s.join(&ada, "bob", "member").await;
+    let eve = s.store.create("eve", "Evil").await.unwrap();
+    assert!(matches!(
+        s.store.transfer(&ann, "bob").await,
+        Err(OrgError::Forbidden(_))
+    ));
+    assert!(matches!(
+        s.store.transfer(&ada, "ada").await,
+        Err(OrgError::SameAccount)
+    ));
+    // Not a member: Eve owns another org.
+    assert!(matches!(
+        s.store.transfer(&ada, "eve").await,
+        Err(OrgError::NotFound)
+    ));
+    // Into another org, with a forged member: refused alike.
+    let forged = Member {
+        org: eve.org.clone(),
+        ..ada.clone()
+    };
+    assert!(matches!(
+        s.store.transfer(&forged, "eve").await,
+        Err(OrgError::NotFound)
+    ));
+    s.store.transfer(&ada, "bob").await.expect("given");
+    let roles: Vec<(String, String)> = s
+        .store
+        .members(&ada, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.account, m.role))
+        .collect();
+    let pair = |a: &str, r: &str| (a.to_string(), r.to_string());
+    assert_eq!(
+        roles,
+        [
+            pair("bob", "owner"),
+            pair("ada", "admin"),
+            pair("ann", "admin")
+        ]
+    );
+    // Ada's old `Member` says owner; the store reads her role again.
+    assert!(matches!(
+        s.store.transfer(&ada, "ann").await,
+        Err(OrgError::Forbidden(_))
+    ));
+    s.drop().await;
+}
+
+#[tokio::test]
+async fn two_transfers_at_once_give_the_org_to_one_member() {
+    let s = scratch!();
+    let ada = s.store.create("ada", "Acme").await.unwrap();
+    s.join(&ada, "bob", "member").await;
+    s.join(&ada, "carl", "member").await;
+    let (to_bob, to_carl) = tokio::join!(
+        s.store.transfer(&ada, "bob"),
+        s.store.transfer(&ada, "carl"),
+    );
+    assert_eq!(
+        [&to_bob, &to_carl].iter().filter(|r| r.is_ok()).count(),
+        1,
+        "{to_bob:?} {to_carl:?}"
+    );
+    let refused = if to_bob.is_ok() { &to_carl } else { &to_bob };
+    assert!(
+        matches!(refused, Err(OrgError::Forbidden(_))),
+        "{refused:?}"
+    );
+    let owners: Vec<String> = s
+        .store
+        .members_of(ada.org.id)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.level == Level::Owner)
+        .map(|m| m.account)
+        .collect();
+    let winner = if to_bob.is_ok() { "bob" } else { "carl" };
+    assert_eq!(owners, [winner]);
+    s.drop().await;
+}
+
+#[tokio::test]
+async fn staff_change_a_role_and_delete_and_the_org_keeps_an_owner() {
+    let s = scratch!();
+    projects(&s).await;
+    let store = s.store.on_delete(Arc::new(drop_projects));
+    let ada = store.create("ada", "Acme").await.unwrap();
+    s.join(&ada, "bob", "member").await;
+    let issued = store
+        .invite(&ada, "carl@example.com", "member")
+        .await
+        .unwrap();
+    let a = ada.org.id;
+    // The last owner stays an owner, whoever asks.
+    assert!(matches!(
+        store.change_role_by_staff("sam", a, "ada", "member").await,
+        Err(OrgError::LastOwner)
+    ));
+    store
+        .change_role_by_staff("sam", a, "bob", "owner")
+        .await
+        .expect("staff make an owner");
+    assert!(matches!(
+        store
+            .change_role_by_staff("sam", a, "nobody", "member")
+            .await,
+        Err(OrgError::NotFound)
+    ));
+    assert!(matches!(
+        store.change_role_by_staff("sam", 0, "ada", "member").await,
+        Err(OrgError::NotFound)
+    ));
+    assert!(store.revoke_by_staff("sam", a, issued.id).await.unwrap());
+    assert!(!store.revoke_by_staff("sam", a, issued.id).await.unwrap());
+    assert_eq!(store.invitations_of(a).await.unwrap(), []);
+    let (total, page) = store.all(10, 0).await.unwrap();
+    assert_eq!(total, 1);
+    assert_eq!((page[0].id, page[0].members), (a, 2));
+    assert_eq!(store.org(a).await.unwrap(), Some(ada.org.clone()));
+    assert!(matches!(
+        store.delete_by_staff("sam", a, "nope").await,
+        Err(OrgError::Unconfirmed)
+    ));
+    store
+        .delete_by_staff("sam", a, "acme")
+        .await
+        .expect("deleted");
+    assert_eq!(store.org(a).await.unwrap(), None);
+    s.drop().await;
+}
+
+#[tokio::test]
+async fn each_change_is_an_entry_of_the_change_history_under_the_org() {
+    let s = scratch!();
+    let trail = Trail::with_store(Arc::new(MemoryStore::new()), 0);
+    let store = s.store.with_journal(Arc::new(trail.clone()));
+    let ada = store.create("ada", "Acme").await.unwrap();
+    let issued = store
+        .invite(&ada, "bob@example.com", "member")
+        .await
+        .unwrap();
+    store
+        .accept(&issued.token, "bob", "bob@example.com")
+        .await
+        .unwrap();
+    store.change_role(&ada, "bob", "admin").await.unwrap();
+    store.rename(&ada, "Acme Corp").await.unwrap();
+    let carl = store
+        .invite(&ada, "carl@example.com", "member")
+        .await
+        .unwrap();
+    store.revoke(&ada, carl.id).await.unwrap();
+    store.transfer(&ada, "bob").await.unwrap();
+    let bob = store.membership("acme", "bob").await.unwrap().unwrap();
+    store.remove(&bob, "ada").await.unwrap();
+    // The same role again is no change, and records nothing.
+    store
+        .change_role_by_staff("sam", ada.org.id, "bob", "owner")
+        .await
+        .unwrap();
+    // A refused change records nothing.
+    assert!(store.delete(&bob, "wrong").await.is_err());
+    store.delete(&bob, "acme").await.unwrap();
+
+    trail.flush().await.expect("flushed");
+    let mut entries = trail
+        .history("brocanth_orgs", &ada.org.id.to_string())
+        .await
+        .unwrap();
+    entries.sort_by_key(|e| e.id);
+    let seen: Vec<(Option<&str>, &str, Kind, &str)> = entries
+        .iter()
+        .map(|e| {
+            (
+                e.actor.as_deref(),
+                e.source.as_str(),
+                e.kind,
+                e.label.as_str(),
+            )
+        })
+        .collect();
+    let ada_did = |kind, label| (Some("ada"), "orgs", kind, label);
+    let bob_did = |kind, label| (Some("bob"), "orgs", kind, label);
+    assert_eq!(
+        seen,
+        [
+            ada_did(Kind::Created, "Acme: created acme"),
+            ada_did(Kind::Updated, "Acme: invited bob@example.com as member"),
+            bob_did(Kind::Updated, "Acme: bob joined as member"),
+            ada_did(Kind::Updated, "Acme: role of bob from member to admin"),
+            ada_did(
+                Kind::Updated,
+                "Acme Corp: renamed \"Acme\" to \"Acme Corp\""
+            ),
+            ada_did(
+                Kind::Updated,
+                "Acme Corp: invited carl@example.com as member"
+            ),
+            ada_did(
+                Kind::Updated,
+                "Acme Corp: revoked the invitation of carl@example.com"
+            ),
+            ada_did(Kind::Updated, "Acme Corp: ownership from ada to bob"),
+            bob_did(Kind::Updated, "Acme Corp: removed ada"),
+            bob_did(Kind::Deleted, "Acme Corp: deleted acme"),
+        ]
+    );
+    let renamed = &entries[4];
+    assert_eq!(renamed.fields[0].name, "name");
+    assert_eq!(
+        (
+            renamed.fields[0].before.as_deref(),
+            renamed.fields[0].after.as_deref()
+        ),
+        (Some("Acme"), Some("Acme Corp"))
+    );
+    s.drop().await;
+}
+
+#[tokio::test]
+async fn a_staff_change_is_recorded_under_the_staff_name_from_the_backoffice() {
+    let s = scratch!();
+    let trail = Trail::with_store(Arc::new(MemoryStore::new()), 0);
+    let store = s.store.with_journal(Arc::new(trail.clone()));
+    let ada = store.create("ada", "Acme").await.unwrap();
+    s.join(&ada, "bob", "member").await;
+    store
+        .change_role_by_staff("sam", ada.org.id, "bob", "admin")
+        .await
+        .unwrap();
+    store
+        .delete_by_staff("sam", ada.org.id, "acme")
+        .await
+        .unwrap();
+    trail.flush().await.expect("flushed");
+    let mut entries = trail
+        .history("brocanth_orgs", &ada.org.id.to_string())
+        .await
+        .unwrap();
+    entries.sort_by_key(|e| e.id);
+    let staff: Vec<(&str, &str, Kind)> = entries
+        .iter()
+        .filter(|e| e.source == "backoffice")
+        .map(|e| (e.actor.as_deref().unwrap_or(""), e.label.as_str(), e.kind))
+        .collect();
+    assert_eq!(
+        staff,
+        [
+            (
+                "sam",
+                "Acme: role of bob from member to admin",
+                Kind::Updated
+            ),
+            ("sam", "Acme: deleted acme", Kind::Deleted),
+        ]
+    );
     s.drop().await;
 }

@@ -2,7 +2,7 @@
 //!
 //! # Decisions
 //!
-//! The design, with its reasons, is `docs/orgs.md` (O1 to O18). The ones
+//! The design, with its reasons, is `docs/orgs.md` (O1 to O24). The ones
 //! this crate holds:
 //!
 //! - **The acting member is a value.** [`OrgStore::invite`],
@@ -21,10 +21,21 @@
 //!   address.
 //! - **The account is text.** Whatever `brocanth-auth` uses as an id is
 //!   stored as its text, as `brocanth-notifications` does.
+//! - **A delete takes the application's rows with it.** A [`DeleteHook`]
+//!   runs in the delete's transaction; its error rolls the delete back.
+//! - **Each committed change is told.** A [`Journal`] hears it after the
+//!   commit; with `audit`, a `brocanth_audit::Trail` is one.
+//! - **Staff act through the backoffice, not as members.** The
+//!   `*_by_staff` methods skip the level check, which the tab's RBAC made,
+//!   and keep the last-owner guard.
 
 #[cfg(feature = "scaffold")]
 pub mod scaffold;
 
+#[cfg(feature = "admin")]
+pub mod admin;
+#[cfg(feature = "runtime")]
+mod journal;
 #[cfg(feature = "runtime")]
 mod plugin;
 #[cfg(feature = "runtime")]
@@ -33,13 +44,21 @@ mod roles;
 mod store;
 
 #[cfg(feature = "runtime")]
+pub use journal::{Change, Event, Journal};
+#[cfg(feature = "runtime")]
 pub use plugin::{OrgsConfig, OrgsPlugin};
 #[cfg(feature = "runtime")]
 pub use roles::{check_roles, Level, DEFAULT_ROLES};
 #[cfg(feature = "runtime")]
 pub use store::{
-    Invitation, InvitationView, Issued, Member, MemberRow, Org, OrgError, OrgStore, SCHEMA, TABLES,
+    DeleteHook, HookFuture, Invitation, InvitationView, Issued, Member, MemberRow, Org, OrgError,
+    OrgStore, OrgSummary, SCHEMA, TABLES,
 };
+
+/// The database layer a [`DeleteHook`] writes through: its transaction
+/// type, and `sqlx`.
+#[cfg(feature = "runtime")]
+pub use brocanth_db as db;
 
 /// The rule algebra a list takes a condition from, so a page writes a rule
 /// without a dependency of its own.

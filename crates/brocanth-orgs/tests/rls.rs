@@ -27,8 +27,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use brocanth_db::sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use brocanth_db::sqlx::{self, AssertSqlSafe};
-use brocanth_db::{Db, DbConfig, DbError, DbIdentity};
-use brocanth_orgs::{OrgStore, SCHEMA};
+use brocanth_db::{Db, DbConfig, DbError, DbIdentity, Tx};
+use brocanth_orgs::{HookFuture, OrgError, OrgStore, SCHEMA};
 use brocanth_policy::{Dialect, Policy as _, Value};
 use brocanth_rls::{Command, Policy, Role, RulePolicies, Schema};
 
@@ -238,7 +238,14 @@ fn rls_schema(n: &Names) -> Schema {
         .policies(orgs)
         .policies(members)
         .policies(invitations)
-        .policies(Policy::from_rules::<ProjectPolicy>(&n.app_user()).sequence("projects_id_seq"))
+        .policies(
+            Policy::from_rules::<ProjectPolicy>(&n.app_user())
+                // The delete hook runs as the `orgs` role, in the delete's
+                // transaction: the application grants it what the hook
+                // does (docs/orgs.md, O19).
+                .writer(n.orgs(), [Command::Select, Command::Delete])
+                .sequence("projects_id_seq"),
+        )
 }
 
 /// A pool as the login role, with the test's schema on its `search_path`.
@@ -552,6 +559,151 @@ async fn a_member_of_org_a_reaches_no_row_of_org_b_on_forced_tables() {
     assert!(admission.resolve(found).is_err(), "denied");
 
     owner.close().await;
+    login.close().await;
+    n.teardown(&admin).await;
+    admin.close().await;
+}
+
+/// The application's delete hook, as the generated `on_delete` writes it:
+/// its rows of the org, in the delete's transaction, as the `orgs` role.
+fn drop_projects<'t>(tx: &'t mut Tx<'static>, org: &'t brocanth_orgs::Org) -> HookFuture<'t> {
+    Box::pin(async move {
+        sqlx::query("DELETE FROM projects WHERE org_id = $1")
+            .bind(org.id)
+            .execute(tx.connection())
+            .await
+            .map(drop)
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[tokio::test]
+async fn a_member_of_org_a_cannot_delete_rename_or_transfer_org_b() {
+    let Some(url) = url() else {
+        skipped();
+        return;
+    };
+    let n = Names::unique();
+    let admin = Db::connect(&DbConfig::new(&url)).await.expect("connect");
+    n.teardown(&admin).await;
+    let schema = rls_schema(&n);
+    let sql = schema.create_sql().expect("the policies translate");
+    exec(
+        &admin,
+        &format!(
+            "CREATE ROLE {login} LOGIN PASSWORD 'pw' NOINHERIT;
+             CREATE SCHEMA {s};
+             SET search_path = {s};
+             {SCHEMA};
+             CREATE TABLE projects (id bigserial PRIMARY KEY, org_id bigint NOT NULL, name text NOT NULL);
+             {sql}
+             GRANT USAGE ON SCHEMA {s} TO {app}, {orgs};
+             RESET search_path;",
+            login = n.login,
+            app = n.app_user,
+            orgs = n.orgs,
+            s = n.schema,
+        ),
+    )
+    .await;
+    let login = login_pool(&url, &n).await;
+    let store = OrgStore::new(login.clone())
+        .as_identity(DbIdentity::new().role(n.orgs.as_str()))
+        .on_delete(std::sync::Arc::new(drop_projects));
+    let ada = store.create("ada", "Acme").await.unwrap();
+    let eve = store.create("eve", "Evil").await.unwrap();
+    let issued = store
+        .invite(&eve, "mal@example.com", "member")
+        .await
+        .unwrap();
+    store
+        .accept(&issued.token, "mal", "mal@example.com")
+        .await
+        .unwrap();
+    let (a, b) = (ada.org.id, eve.org.id);
+    exec(
+        &admin,
+        &format!(
+            "INSERT INTO {s}.projects (org_id, name) VALUES ({a}, 'acme one'), ({b}, 'evil plan');",
+            s = n.schema
+        ),
+    )
+    .await;
+
+    // ---- The database: Ada, as a request in Acme, and as a forged subject
+    // in Evil, writes no orgs row of B. A request has no grant to write
+    // the orgs tables at all.
+    let me = |account: &str, org: i64| {
+        brocanth_rls::identity(
+            &n.app_user(),
+            &Visitor {
+                account: Some(account.to_string()),
+                org: Some(org),
+            },
+        )
+    };
+    for identity in [me("ada", a), me("ada", b)] {
+        for sql in [
+            format!("UPDATE brocanth_orgs SET name = 'mine' WHERE id = {b}"),
+            format!("DELETE FROM brocanth_orgs WHERE id = {b}"),
+            format!("UPDATE brocanth_org_members SET role = 'admin' WHERE org_id = {b}"),
+            format!(
+                "INSERT INTO brocanth_org_members (org_id, account, role) VALUES ({b}, 'ada', 'owner')"
+            ),
+            format!("DELETE FROM brocanth_org_members WHERE org_id = {b}"),
+        ] {
+            let e = changed(&login, &identity, &sql)
+                .await
+                .expect_err("no grant");
+            assert_eq!(e.code(), Some("42501"), "{sql}: {e}");
+        }
+    }
+
+    // ---- The store, as the `orgs` role: a member built with B's org and
+    // Ada's account (a bug one floor up) is no member of B.
+    let forged = brocanth_orgs::Member {
+        org: eve.org.clone(),
+        ..ada.clone()
+    };
+    assert!(matches!(
+        store.rename(&forged, "Mine").await,
+        Err(OrgError::NotFound)
+    ));
+    assert!(matches!(
+        store.transfer(&forged, "mal").await,
+        Err(OrgError::NotFound)
+    ));
+    assert!(matches!(
+        store.delete(&forged, "evil").await,
+        Err(OrgError::NotFound)
+    ));
+    let still = store.membership("evil", "eve").await.unwrap().unwrap();
+    assert_eq!(
+        (still.org.name.as_str(), still.role.as_str()),
+        ("Evil", "owner")
+    );
+    assert_eq!(
+        store.membership("evil", "mal").await.unwrap().unwrap().role,
+        "member"
+    );
+
+    // ---- Eve's own delete, on forced tables: the hook deletes Evil's
+    // projects as the `orgs` role, and Acme's row stays.
+    store.rename(&eve, "Evil Inc").await.expect("renamed");
+    store.transfer(&eve, "mal").await.expect("given");
+    let mal = store.membership("evil", "mal").await.unwrap().unwrap();
+    store.delete(&mal, "evil").await.expect("deleted");
+    let left: Vec<String> = sqlx::query_scalar(AssertSqlSafe(format!(
+        "SELECT name FROM {}.projects",
+        n.schema
+    )))
+    .fetch_all(admin.pool())
+    .await
+    .unwrap();
+    assert_eq!(left, ["acme one"]);
+    assert_eq!(store.membership("evil", "eve").await.unwrap(), None);
+    assert!(store.membership("acme", "ada").await.unwrap().is_some());
+
     login.close().await;
     n.teardown(&admin).await;
     admin.close().await;
