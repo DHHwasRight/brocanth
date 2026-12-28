@@ -165,7 +165,8 @@ bisect_step() {
     git bisect start "$sha" "$good" >/dev/null || return 1
     BROCANTH_ROOT="$wt" git bisect run bash "$state/bin/integration.sh" "${args[@]}" \
       >"$state/$sha.bisect-$step.log" 2>&1
-    first=$(sed -n 's/^\([0-9a-f]\{40\}\) is the first bad commit$/\1/p' "$state/$sha.bisect-$step.log" | head -1)
+    # Git 2.4x prints "is the first bad commit", newer ones "is the first 'bad' commit".
+    first=$(sed -n "s/^\([0-9a-f]\{40\}\) is the first '\{0,1\}bad'\{0,1\} commit\$/\1/p" "$state/$sha.bisect-$step.log" | head -1)
     git bisect reset >/dev/null 2>&1
     git checkout -q --detach "$sha"
   fi
