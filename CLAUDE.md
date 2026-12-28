@@ -58,6 +58,10 @@ A change to brocanth, brocanth-scaffold, brocanth-cli, Cargo.toml,
 Cargo.lock, mise.toml, mise.lock, scripts/ or .config/ widens the set to
 every package, brocanth-cli included. The gate says which file widened
 it. Such a change also needs `mise run integration` before the merge.
+In a widened set the gate leaves the CLI's two shared-output tests
+(`the_generator_writes_what_it_wrote_yesterday`, the `docs_check` page
+test) to integration, unless the change is to brocanth-cli or
+brocanth-scaffold: those bless the shared outputs in the change.
 
 **After a merge, the integration suite runs on main:** `mise run
 integrate-watch` in a terminal of its own runs it on each new commit of

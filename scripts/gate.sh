@@ -254,7 +254,18 @@ step_clippy_all() {
 }
 step_test() {
   [ ${#packages[@]} -gt 0 ] || { echo "gate: no crate"; return 0; }
-  cargo nextest run "${packages[@]}" --locked --no-tests=pass
+  # The CLI's shared outputs (its goldens, everything.txt, docs/modules)
+  # follow from the whole registry and are blessed on main by the
+  # integration suite. A widened set holds brocanth-cli, so a module
+  # change would fail the two tests that read them. They run here only
+  # when the change is to the generator itself, which blesses them in the
+  # change (CLAUDE.md, "Tests").
+  local filter=()
+  if in_set brocanth-cli && ! grep -qE '^crates/brocanth-(cli|scaffold)/' "$changed_file"; then
+    echo "gate: the CLI's shared-output tests are left to the integration suite"
+    filter=(-E 'not (package(brocanth-cli) & (test(the_generator_writes_what_it_wrote_yesterday) | test(each_page_states_the_categories_conflicts_and_capabilities_of_its_manifest)))')
+  fi
+  cargo nextest run "${packages[@]}" --locked --no-tests=pass ${filter[@]+"${filter[@]}"}
 }
 step_doc() {
   [ ${#packages[@]} -gt 0 ] || { echo "gate: no crate"; return 0; }
