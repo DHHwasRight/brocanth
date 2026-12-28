@@ -78,6 +78,18 @@ pub const MORPH: &str = include_str!("../assets/dpmorph.js");
 /// page as [`SCRIPT`] does. The rules are in the file's header.
 pub const QUERY: &str = include_str!("../assets/dpquery.js");
 
+/// The window script: a `<table data-table-window>`, which
+/// `brocanth-table` draws for a table declared with `Window`, keeps a few
+/// windows of rows in the DOM as it scrolls, with spacer rows for the rest,
+/// so the scrollbar means the whole count (`docs/tanstack.md` §7).
+///
+/// Serve it, or inline it, on a page with such a table, after dp-swap's
+/// script. It works without dp-swap, and processes the rows it brings in
+/// when dp-swap is there. It holds no `</script>`, and it guards against a
+/// second copy on the page as [`SCRIPT`] does. The rules are in the file's
+/// header.
+pub const WINDOW: &str = include_str!("../assets/dpwindow.js");
+
 /// The request header dp-swap sends on every request it makes.
 pub const REQUEST: &str = "dp-request";
 /// How many layout layers the client already holds.

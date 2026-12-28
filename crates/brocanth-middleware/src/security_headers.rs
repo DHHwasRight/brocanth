@@ -58,7 +58,7 @@
 //!   a cached page stays valid.
 //!
 //! The render path is constants inlined by templates with no request, so
-//! this hook uses hashes. [`Csp::default`] carries the hashes of the four dp
+//! this hook uses hashes. [`Csp::default`] carries the hashes of the five dp
 //! scripts. An application that inlines its own script adds it with
 //! [`Csp::inline_script`], which hashes the text it is given.
 //!
@@ -440,7 +440,7 @@ impl Frames {
 /// | Directive | Sources |
 /// |---|---|
 /// | `default-src` | `'self'` |
-/// | `script-src` | `'self'` and the hashes of dp-swap's four inline scripts |
+/// | `script-src` | `'self'` and the hashes of dp-swap's five inline scripts |
 /// | `style-src` | `'self' 'unsafe-inline'` |
 /// | `img-src` | `'self' data:` |
 /// | `font-src`, `connect-src` | `'self'` |
@@ -460,7 +460,7 @@ pub struct Csp {
     /// reports what it would block and blocks nothing. The way to roll
     /// a policy out on a live site.
     pub report_only: bool,
-    /// Allow dp-swap's four inline scripts by their hashes.
+    /// Allow dp-swap's five inline scripts by their hashes.
     pub dp_scripts: bool,
     /// Allow `style=` attributes and `<style>` blocks.
     pub inline_styles: bool,
@@ -584,6 +584,7 @@ impl Csp {
             script.push(script_hash(crate::dp::PREFETCH));
             script.push(script_hash(crate::dp::MORPH));
             script.push(script_hash(crate::dp::QUERY));
+            script.push(script_hash(crate::dp::WINDOW));
         }
         script.extend(self.script_hashes.iter().cloned());
         let mut style = vec!["'self'".to_string()];
@@ -933,6 +934,7 @@ mod tests {
         );
         assert!(script.contains(&script_hash(crate::dp::MORPH)), "{script}");
         assert!(script.contains(&script_hash(crate::dp::QUERY)), "{script}");
+        assert!(script.contains(&script_hash(crate::dp::WINDOW)), "{script}");
     }
 
     #[test]

@@ -9,4 +9,4 @@ middleware-compression = { revision = 1, fingerprint = "ada62032b80aa4ac" }
 middleware-conditional-get = { revision = 1, fingerprint = "794e2e9886aede49" }
 middleware-csrf = { revision = 1, fingerprint = "3e6fde71685175a0" }
 middleware-rate-limit = { revision = 2, fingerprint = "b193d082da9ace62" }
-middleware-security-headers = { revision = 3, fingerprint = "6bef07c70f0f06f2" }
+middleware-security-headers = { revision = 4, fingerprint = "e1779cb5bc54c5b6" }
