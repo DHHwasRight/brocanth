@@ -66,7 +66,6 @@ publish = false
 #   brocanth-pagination     no paginator; each list counts its own offset and writes its own links
 #   brocanth-filters        no typed filters; a list that filters parses its own query string
 #   brocanth-search         no search; a visitor finds a page by its link or not at all
-#   brocanth-table          no table; a list draws its own rows, sort links and pager
 #   humanize                no readable values; a page writes a raw timestamp and a byte count
 #   brocanth-meta           every page has the title `pages::TITLE`, and no description, canonical URL or share tags
 #   errors                  a missing page answers a plain `Not Found`, a failure a plain `Internal Server Error`
@@ -1900,10 +1899,13 @@ mod tests {
             "/account/invitations/{token}".to_string(),
             "/account/orgs".to_string(),
             "/account/orgs/{slug}".to_string(),
+            "/account/orgs/{slug}/delete".to_string(),
             "/account/orgs/{slug}/invite".to_string(),
             "/account/orgs/{slug}/remove".to_string(),
+            "/account/orgs/{slug}/rename".to_string(),
             "/account/orgs/{slug}/revoke".to_string(),
             "/account/orgs/{slug}/role".to_string(),
+            "/account/orgs/{slug}/transfer".to_string(),
             "/account/reset/{token}".to_string(),
             "/account/signin".to_string(),
             "/account/signout".to_string(),
@@ -3925,6 +3927,19 @@ pub mod orgs {
         }
     }
 
+    /// The code `orgs` writes into another module. A field exists whether
+    /// that module is in the project or not, and does nothing without it.
+    pub struct Integrate {
+        /// With `admin`: a tab at /admin/orgs: every org with its members and
+        /// invitations; `edit` changes a role or revokes, `owner` deletes.
+        pub admin: bool,
+    }
+
+    impl Integrate {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self { admin: true };
+    }
+
     /// What src/modules/orgs.rs holds.
     pub struct Module {
         /// Whether the settings of this module have flags.
@@ -3934,6 +3949,8 @@ pub mod orgs {
         /// Values in code, as a flag spells them: over the default, under the
         /// config file, the environment and the flags.
         pub set: &'static [(Key, &'static str)],
+        /// The code written into another module.
+        pub integrate: Integrate,
     }
 
     impl Module {
@@ -3942,6 +3959,7 @@ pub mod orgs {
             flags: Flags::Project,
             rename: &[],
             set: &[],
+            integrate: Integrate::DEFAULT,
         };
     }
 }
@@ -4058,7 +4076,7 @@ pub mod i18n_routing {
     }
 }
 
-// brocanth-digest: b3f3ef9bf19024fa
+// brocanth-digest: 09921db2d4a6e6ff
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -4451,7 +4469,7 @@ pub const MODULE: Module = Module {
 
 // `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
 #[allow(unused_imports)]
-use crate::plugins::shape::orgs::{Flag, Flags, Key, Module};
+use crate::plugins::shape::orgs::{Flag, Flags, Integrate, Key, Module};
 
 // Every field is written out so you can read the choices. The last line
 // gives a default to a field that a later version of the module adds.
@@ -4471,6 +4489,14 @@ pub const MODULE: Module = Module {
     // under the config file, the environment and the flags. Example:
     //   (Key::Migrate, "value"),
     set: &[],
+
+    integrate: Integrate {
+        // A tab at /admin/orgs: every org with its members and invitations;
+        // `edit` changes a role or revokes, `owner` deletes. Without the `admin`
+        // module this does nothing.
+        admin: true,
+        ..Integrate::DEFAULT
+    },
 
     ..Module::DEFAULT
 };
@@ -5647,9 +5673,56 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
         }
     }
 }
+===== src/pages/account/orgs/[slug]/delete.rs =====
+//! `/account/orgs/{slug}/delete` -- an owner deletes the org, with its
+//! slug typed as the confirmation. Its members, its invitations and the
+//! rows `on_delete` takes go in one transaction (docs/orgs.md, O19).
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
+use brocanth_auth::AccountHolder;
+use brocanth_middleware::Level;
+
+use crate::pages::{Ctx, Error, Response};
+use crate::plugins::auth_screens::{self as screens, see_other};
+use crate::plugins::orgs;
+
+#[derive(zod::Entry)]
+pub struct Delete {
+    #[check(zod::Text::new().max(100))]
+    confirm: String,
+}
+
+pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
+    let auth = screens::services(ctx)?;
+    let slug = ctx.require("slug")?.to_string();
+    let Some(session) = screens::signed_in(ctx, &auth).await else {
+        return Ok(orgs::sign_in_first(ctx, &orgs::path(&slug)));
+    };
+    if AccountHolder::of(&session).is_err() {
+        return Err(orgs::impersonated());
+    }
+    let member = orgs::current(ctx, session.account.as_str(), &slug).await?;
+    let confirm = screens::form::<Delete>(ctx)?.map(|form| form.confirm);
+    match orgs::store(ctx)?
+        .delete(&member, confirm.as_deref().unwrap_or_default())
+        .await
+    {
+        // Gone: its page is a 404 now, so back to the list.
+        Ok(()) => {
+            let said = format!("{} is deleted.", member.org.name);
+            screens::flash(ctx, Level::Success, &said);
+            Ok(see_other("/account/orgs"))
+        }
+        done => orgs::back(ctx, &slug, done.map(|()| "")),
+    }
+}
 ===== src/pages/account/orgs/[slug]/index.rs =====
 //! `/account/orgs/{slug}` -- one org: its members, and for an owner or an
-//! admin the forms that invite, change a role, remove and revoke.
+//! admin the forms that invite, change a role, remove, revoke and rename;
+//! for an owner, the forms that give the org away and delete it.
 
 /// One URL for every locale: no locale segment, no redirect. The cookies
 /// of the account screens are scoped to `Path=/account`.
@@ -5661,7 +5734,7 @@ use brocanth_orgs::Level;
 
 use crate::pages::{html, views, Ctx, Error, Response};
 use crate::plugins::auth_screens::{self as screens, csrf_field};
-use crate::plugins::orgs::{self, InvitationLine, MemberLine, OrgActions};
+use crate::plugins::orgs::{self, InvitationLine, MemberLine, OrgActions, OrgControls};
 
 pub async fn handle(ctx: &mut Ctx) -> Result<Response, Error> {
     let auth = screens::services(ctx)?;
@@ -5680,6 +5753,7 @@ pub async fn handle(ctx: &mut Ctx) -> Result<Response, Error> {
         .await
         .map_err(orgs::refused)?;
     let mut members = Vec::with_capacity(rows.len());
+    let mut heirs = Vec::new();
     for row in rows {
         let me = row.account == member.account;
         // Who may change whom: docs/orgs.md, O9.
@@ -5690,6 +5764,9 @@ pub async fn handle(ctx: &mut Ctx) -> Result<Response, Error> {
             .await?
             .and_then(|account| account.email)
             .map_or_else(|| row.account.clone(), |email| email.as_str().to_string());
+        if !me {
+            heirs.push(row.account.clone());
+        }
         members.push(MemberLine {
             role_form: format!("role-{}", row.account),
             remove_form: format!("remove-{}", row.account),
@@ -5730,7 +5807,16 @@ pub async fn handle(ctx: &mut Ctx) -> Result<Response, Error> {
         role: format!("{base}/role"),
         remove: format!("{base}/remove"),
         revoke: format!("{base}/revoke"),
+        rename: format!("{base}/rename"),
+        transfer: format!("{base}/transfer"),
+        delete: format!("{base}/delete"),
         me: member.account.clone(),
+    };
+    let controls = OrgControls {
+        renames: member.manages(),
+        owns: member.level >= Level::Owner,
+        heirs,
+        slug: member.org.slug.clone(),
     };
     let csrf = csrf_field(ctx);
     html!(
@@ -5743,7 +5829,8 @@ pub async fn handle(ctx: &mut Ctx) -> Result<Response, Error> {
             members: &members,
             roles: &roles,
             invitations: &invitations,
-            manages: member.manages()
+            manages: member.manages(),
+            controls: &controls
         }
     )
 }
@@ -5855,6 +5942,47 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
         done => orgs::back(ctx, &slug, done.map(|()| "The member is removed.")),
     }
 }
+===== src/pages/account/orgs/[slug]/rename.rs =====
+//! `/account/orgs/{slug}/rename` -- an owner or an admin renames the org.
+//! The slug stays, so every link to the org keeps working (docs/orgs.md,
+//! O20).
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
+use brocanth_auth::AccountHolder;
+
+use crate::pages::{Ctx, Error, Response};
+use crate::plugins::auth_screens::{self as screens};
+use crate::plugins::orgs;
+
+#[derive(zod::Entry)]
+pub struct Rename {
+    #[check(zod::Text::new().min(1).max(100))]
+    name: String,
+}
+
+pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
+    let auth = screens::services(ctx)?;
+    let slug = ctx.require("slug")?.to_string();
+    let Some(session) = screens::signed_in(ctx, &auth).await else {
+        return Ok(orgs::sign_in_first(ctx, &orgs::path(&slug)));
+    };
+    if AccountHolder::of(&session).is_err() {
+        return Err(orgs::impersonated());
+    }
+    let member = orgs::current(ctx, session.account.as_str(), &slug).await?;
+    let Some(form) = screens::form::<Rename>(ctx)? else {
+        let unfit = Err(brocanth_orgs::OrgError::BadName(String::new()));
+        return orgs::back(ctx, &slug, unfit);
+    };
+    let done = orgs::store(ctx)?
+        .rename(&member, &form.name)
+        .await
+        .map(|_| "The organization is renamed.");
+    orgs::back(ctx, &slug, done)
+}
 ===== src/pages/account/orgs/[slug]/revoke.rs =====
 //! `/account/orgs/{slug}/revoke` -- an owner or an admin ends a pending
 //! invitation.
@@ -5935,6 +6063,46 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
         .change_role(&member, &form.account, &form.role)
         .await
         .map(|()| "The role is changed.");
+    orgs::back(ctx, &slug, done)
+}
+===== src/pages/account/orgs/[slug]/transfer.rs =====
+//! `/account/orgs/{slug}/transfer` -- an owner gives the org to another
+//! member, in one step: that member becomes owner, and the owner an admin
+//! (docs/orgs.md, O21).
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
+use brocanth_auth::AccountHolder;
+
+use crate::pages::{Ctx, Error, Response};
+use crate::plugins::auth_screens::{self as screens};
+use crate::plugins::orgs;
+
+#[derive(zod::Entry)]
+pub struct Transfer {
+    #[check(zod::Text::new().min(1).max(200))]
+    account: String,
+}
+
+pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
+    let auth = screens::services(ctx)?;
+    let slug = ctx.require("slug")?.to_string();
+    let Some(session) = screens::signed_in(ctx, &auth).await else {
+        return Ok(orgs::sign_in_first(ctx, &orgs::path(&slug)));
+    };
+    if AccountHolder::of(&session).is_err() {
+        return Err(orgs::impersonated());
+    }
+    let member = orgs::current(ctx, session.account.as_str(), &slug).await?;
+    let Some(form) = screens::form::<Transfer>(ctx)? else {
+        return Err(Error::new(400, "send account"));
+    };
+    let done = orgs::store(ctx)?
+        .transfer(&member, &form.account)
+        .await
+        .map(|()| "The organization has a new owner. You are an admin now.");
     orgs::back(ctx, &slug, done)
 }
 ===== src/pages/account/orgs/index.rs =====
@@ -6024,7 +6192,7 @@ async fn page(
 // The markup of the org screens. `csrf` is the hidden input the CSRF hook
 // minted for this request, already HTML, so it goes in with `{! }`.
 
-use crate::plugins::orgs::{InvitationLine, MemberLine, OrgActions, OrgLine};
+use crate::plugins::orgs::{InvitationLine, MemberLine, OrgActions, OrgControls, OrgLine};
 
 fn Problem(text: &str) -> Element {
     if !text.is_empty() {
@@ -6054,7 +6222,7 @@ pub fn Orgs(csrf: &str, error: &str, name: &str, orgs: &[OrgLine]) -> Element {
     </section>
 }
 
-pub fn Org(csrf: &str, name: &str, you: &str, actions: &OrgActions, members: &[MemberLine], roles: &[&str], invitations: &[InvitationLine], manages: bool) -> Element {
+pub fn Org(csrf: &str, name: &str, you: &str, actions: &OrgActions, members: &[MemberLine], roles: &[&str], invitations: &[InvitationLine], manages: bool, controls: &OrgControls) -> Element {
     <section>
         <h1>{name}</h1>
         <p>You are {you} here. <a href="/account/orgs">All your organizations</a></p>
@@ -6137,6 +6305,37 @@ pub fn Org(csrf: &str, name: &str, you: &str, actions: &OrgActions, members: &[M
             <input type="hidden" name="account" value={&actions.me}>
             <button>Leave the organization</button>
         </form>
+        if controls.renames {
+            <h2>Settings</h2>
+            <form id="rename" method="post" action={&actions.rename}>
+                {! csrf}
+                <label>Name <input name="name" value={name} maxlength="100" required></label>
+                <button>Rename the organization</button>
+            </form>
+            <p>The address of its pages stays /account/orgs/{&controls.slug}.</p>
+        }
+        if controls.owns {
+            if !controls.heirs.is_empty() {
+                <form id="transfer" method="post" action={&actions.transfer}>
+                    {! csrf}
+                    <label>New owner
+                        <select name="account">
+                            for heir in &controls.heirs {
+                                <option value={heir}>{heir}</option>
+                            }
+                        </select>
+                    </label>
+                    <button>Give the organization to this member</button>
+                </form>
+                <p>You become an admin.</p>
+            }
+            <form id="delete" method="post" action={&actions.delete}>
+                {! csrf}
+                <p>Deleting removes every member, every invitation and every row of the organization. Type {&controls.slug} to confirm.</p>
+                <label>Slug <input name="confirm" autocomplete="off" required></label>
+                <button>Delete the organization</button>
+            </form>
+        }
     </section>
 }
 
@@ -8534,8 +8733,9 @@ use brocanth::plugin_context::{ContextBuilder, ProvidesContext};
 use brocanth_mail::preview::Samples;
 use brocanth_mail::Letter;
 use brocanth_middleware::Level as Flash;
+use brocanth_orgs::db::Tx;
+use brocanth_orgs::{HookFuture, Org, OrgError, OrgStore, OrgsConfig, OrgsPlugin};
 pub use brocanth_orgs::{Level, Member};
-use brocanth_orgs::{OrgError, OrgStore, OrgsConfig, OrgsPlugin};
 
 use crate::pages::{Ctx, Error, Response};
 use crate::plugins::auth_screens::{self as screens, see_other};
@@ -8602,19 +8802,41 @@ impl Plugin for Orgs {
     }
 }
 
-/// The store, with this application's roles.
+/// The store, with this application's roles and its delete hook.
 pub fn store(ctx: &Ctx) -> Result<OrgStore, Error> {
-    let store = ctx.provided::<OrgStore, _>().ok_or_else(|| {
-        Error::new(
-            500,
-            "no org store on this context\nhelp: register the orgs plugin",
-        )
-    })?;
-    // As the `orgs` role: the only one the database lets write the orgs
-    // tables (docs/orgs.md, O5).
-    Ok(store
+    let store = ctx
+        .provided::<OrgStore, _>()
+        .ok_or_else(|| {
+            Error::new(
+                500,
+                "no org store on this context\nhelp: register the orgs plugin",
+            )
+        })?
         .with_roles(ROLES)
-        .as_identity(DbIdentity::new().role(orgs().name())))
+        .on_delete(std::sync::Arc::new(on_delete));
+    // As the `orgs` role: the only one the database lets write the orgs
+    // tables (docs/orgs.md, O5). The delete hook runs as it too (O19).
+    Ok(store.as_identity(DbIdentity::new().role(orgs().name())))
+}
+
+/// Your rows of `org`, in the transaction that deletes it: delete them
+/// here, or give them to another org. An `Err` keeps the org, its members
+/// and every row, and the page shows its sentence (docs/orgs.md, O19).
+///
+/// It runs as the store's database identity. Under row-level security
+/// that is the `orgs` role: a forced table of yours grants it what this
+/// hook does, with `.writer(orgs(), [Command::Select, Command::Delete])`
+/// beside its rules.
+fn on_delete<'t>(tx: &'t mut Tx<'static>, org: &'t Org) -> HookFuture<'t> {
+    Box::pin(async move {
+        // brocanth_orgs::db::sqlx::query("DELETE FROM projects WHERE org_id = $1")
+        //     .bind(org.id)
+        //     .execute(tx.connection())
+        //     .await
+        //     .map_err(|e| e.to_string())?;
+        let _ = (tx, org);
+        Ok(())
+    })
 }
 
 /// `account` in the org at `slug`, or a 404: the same one for an unknown
@@ -8722,6 +8944,9 @@ pub struct OrgActions {
     pub role: String,
     pub remove: String,
     pub revoke: String,
+    pub rename: String,
+    pub transfer: String,
+    pub delete: String,
     /// The signed-in account: what the leave form sends.
     pub me: String,
 }
@@ -8750,6 +8975,18 @@ pub struct InvitationLine {
     pub role: String,
     pub ends: String,
     pub form: String,
+}
+
+/// What the reader may do to the org itself: an admin renames it, an
+/// owner gives it away or deletes it.
+#[derive(Clone, Debug)]
+pub struct OrgControls {
+    pub renames: bool,
+    pub owns: bool,
+    /// The members an owner may give the org to: every other member.
+    pub heirs: Vec<String>,
+    /// The slug, typed to confirm a delete.
+    pub slug: String,
 }
 
 // ---------------------------------------------------------------------------
@@ -9314,6 +9551,145 @@ async fn a_post_without_the_csrf_token_is_refused() {
         .with_header("content-type", "application/x-www-form-urlencoded");
     request.body = b"name=Acme".to_vec().into();
     assert_eq!(ada.send(request).await.status, 403);
+}
+
+/// A new account that joins the org at `path` as a member, through the
+/// mailed invitation: its browser, signed in.
+async fn joins(
+    app: &std::sync::Arc<crate::app::App>,
+    owner: &mut Browser,
+    path: &str,
+    email: &str,
+) -> Browser {
+    owner
+        .submit(path, "invite", |form| {
+            form.fill("email", email).select("role", "member")
+        })
+        .await;
+    let link = format!("/account/invitations/{}", mailed_token(app, email));
+    let mut joined = Browser::person(app, email).await;
+    let accepted = joined
+        .submit(&link, "Accept the invitation", |form| form)
+        .await;
+    assert_eq!(accepted.header("location"), Some(path));
+    joined
+}
+
+#[tokio::test]
+async fn a_rename_keeps_the_link_and_shows_the_new_name() {
+    let Some(app) = app().await else {
+        return;
+    };
+    let mut ada = Browser::person(&app, &format!("{}@example.com", unique("ada"))).await;
+    let path = ada.new_org(&unique("Acme ")).await;
+    let name = unique("Acme Corporation ");
+    let renamed = ada
+        .submit(&path, "rename", |form| form.fill("name", &name))
+        .await;
+    assert_eq!(renamed.header("location"), Some(path.as_str()));
+    assert!(ada
+        .follow(&renamed)
+        .await
+        .contains("The organization is renamed."));
+    // The link from before the rename opens the org, under its new name.
+    let page = Html::new(text(&ada.get(&path).await));
+    page.assert_text(&name).assert_text("You are owner here.");
+}
+
+#[tokio::test]
+async fn an_owner_gives_the_org_to_a_member_and_becomes_an_admin() {
+    let Some(app) = app().await else {
+        return;
+    };
+    let mut ada = Browser::person(&app, &format!("{}@example.com", unique("ada"))).await;
+    let path = ada.new_org(&unique("Acme ")).await;
+    let email = format!("{}@example.com", unique("bob"));
+    let mut bob = joins(&app, &mut ada, &path, &email).await;
+    // A member sees no transfer and no delete.
+    let page = Html::new(text(&bob.get(&path).await));
+    page.assert_no_text("Give the organization to this member")
+        .assert_no_text("Delete the organization");
+    // Bob is the only other member: the form names him already.
+    let given = ada.submit(&path, "transfer", |form| form).await;
+    assert!(ada
+        .follow(&given)
+        .await
+        .contains("The organization has a new owner."));
+    Html::new(text(&ada.get(&path).await)).assert_text("You are admin here.");
+    Html::new(text(&bob.get(&path).await)).assert_text("You are owner here.");
+}
+
+#[tokio::test]
+async fn an_owner_deletes_the_org_after_typing_its_slug() {
+    let Some(app) = app().await else {
+        return;
+    };
+    let mut ada = Browser::person(&app, &format!("{}@example.com", unique("ada"))).await;
+    let path = ada.new_org(&unique("Acme ")).await;
+    let slug = path.rsplit('/').next().expect("a slug").to_string();
+    let email = format!("{}@example.com", unique("bob"));
+    let mut bob = joins(&app, &mut ada, &path, &email).await;
+    let refused = ada
+        .submit(&path, "delete", |form| form.fill("confirm", "not-the-slug"))
+        .await;
+    assert!(ada
+        .follow(&refused)
+        .await
+        .contains("the confirmation does not match"));
+    assert_eq!(bob.get(&path).await.status, 200, "still there");
+    let deleted = ada
+        .submit(&path, "delete", |form| form.fill("confirm", &slug))
+        .await;
+    assert_eq!(deleted.header("location"), Some("/account/orgs"));
+    assert!(ada.follow(&deleted).await.contains("is deleted."));
+    assert_eq!(ada.get(&path).await.status, 404);
+    assert_eq!(bob.get(&path).await.status, 404, "its members went with it");
+}
+
+#[tokio::test]
+async fn a_member_of_one_org_cannot_rename_give_away_or_delete_another() {
+    let Some(app) = app().await else {
+        return;
+    };
+    let mut ada = Browser::person(&app, &format!("{}@example.com", unique("ada"))).await;
+    let acme = ada.new_org(&unique("Acme ")).await;
+    let mut eve = Browser::person(&app, &format!("{}@example.com", unique("eve"))).await;
+    let evil_name = unique("Evil ");
+    let evil = eve.new_org(&evil_name).await;
+    let evil_slug = evil.rsplit('/').next().expect("a slug").to_string();
+    // Ada's own forms, aimed at Eve's org: the same 404 as no org at all.
+    let page = Html::new(text(&ada.get(&acme).await));
+    let rename = Form::from_page(&page, &acme, "rename").fill("name", "Mine");
+    let delete = Form::from_page(&page, &acme, "delete").fill("confirm", &evil_slug);
+    // The leave form sends an `account`, as the transfer form does.
+    let transfer = Form::from_page(&page, &acme, "leave");
+    for (form, action) in [
+        (&rename, "rename"),
+        (&transfer, "transfer"),
+        (&delete, "delete"),
+    ] {
+        let sent = ada.post_to(&format!("{evil}/{action}"), form).await;
+        assert_eq!(sent.status, 404, "{action} into another org");
+    }
+    let still = Html::new(text(&eve.get(&evil).await));
+    still
+        .assert_text(&evil_name)
+        .assert_text("You are owner here.");
+}
+
+#[tokio::test]
+async fn a_delete_without_the_csrf_token_is_refused() {
+    let Some(app) = app().await else {
+        return;
+    };
+    let mut ada = Browser::person(&app, &format!("{}@example.com", unique("ada"))).await;
+    let path = ada.new_org(&unique("Acme ")).await;
+    let slug = path.rsplit('/').next().expect("a slug").to_string();
+    let mut request = Request::new(Verb::Post, format!("{path}/delete"))
+        .with_header("content-type", "application/x-www-form-urlencoded");
+    request.body = format!("confirm={slug}").into_bytes().into();
+    assert_eq!(ada.send(request).await.status, 403);
+    assert_eq!(ada.get(&path).await.status, 200, "still there");
 }
 
 #[test]
@@ -9960,7 +10336,7 @@ request.
 - `i18n`  translations checked at build time; a locale per request from the query, a cookie or Accept-Language
 - `i18n-routing`  a locale segment in the path (/fr/about), a redirect from a path without one
 
-**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `sessions`, `db-embedded`, `db-embedded-prod`, `db-embedded-backup`, `db-embedded-replica`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `auth-oauth`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `auth-api-tokens`, `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `client`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `attachments`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `table`, `humanize`, `meta`, `errors`, `errors-tracking`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
+**Absent:** `logging`, `observability`, `observability-logs`, `observability-health`, `observability-metrics`, `observability-tracing`, `analytics`, `beacon`, `sessions`, `db-embedded`, `db-embedded-prod`, `db-embedded-backup`, `db-embedded-replica`, `model`, `cache`, `cache-memory`, `cache-redis`, `jobs`, `jobs-memory`, `flags`, `audit`, `auth-oauth`, `auth-lockout`, `auth-otp`, `auth-mfa`, `superuser`, `roles`, `impersonate`, `auth-api-tokens`, `storage`, `storage-fs`, `storage-db`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-routes`, `storage-thumbnails`, `image`, `image-avif`, `storage-index`, `client`, `middleware-security-headers`, `middleware-rate-limit`, `middleware-conditional-get`, `middleware-compression`, `gtag`, `openapi`, `validation`, `resource`, `admin`, `admin-model`, `admin-actions`, `backoffice`, `backoffice-standalone`, `webhooks`, `webhooks-in`, `webhooks-out`, `oauth`, `oauth-client`, `oauth-client-memory`, `realtime`, `realtime-sse`, `realtime-websocket`, `notifications`, `attachments`, `jt`, `rsx-tailwind`, `rsx-htmx`, `sanitize`, `markdown`, `static`, `robots`, `sitemap`, `content`, `feed`, `pagination`, `filters`, `search`, `humanize`, `meta`, `errors`, `errors-tracking`, `debug`, `debug-toolbar`, `debug-reload`, `docker`, `docker-kubernetes`, `ci`, `ci-github`, `ci-security` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
 
 That is the framework's central rule: a capability nobody asked for is
 not compiled and not linked. If you need one, add it to `Cargo.toml`
@@ -10385,6 +10761,11 @@ for an org that does not exist and one the account is not in.
   `member.role == "billing"`.
 - An org keeps an owner: the store refuses the change that would leave
   none. Do not delete members with SQL of your own.
+- A table of yours with an `org_id` loses its rows in `on_delete`, in
+  `src/plugins/orgs/mod.rs`: the hook runs in the transaction that
+  deletes the org, and its `Err` keeps everything. Add each new
+  org-owned table there. An org's slug never changes; a rename changes
+  its name only.
 - An impersonated session reads and does not write: check
   `AccountHolder::of(&session)` before a change, as the org pages do.
 - The policy subject of a member is `crate::plugins::orgs::visitor(&member)`:
@@ -10440,7 +10821,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: f0c31290fdabb166 -->
+<!-- brocanth-digest: 6df0e8ed53518093 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -10561,9 +10942,9 @@ adapted_to = []
 
 [modules.orgs]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["routes", "enhancer"]
-files = ["src/modules/orgs.rs", "src/pages/account/invitations/[token].rs", "src/pages/account/orgs/[slug]/index.rs", "src/pages/account/orgs/[slug]/invite.rs", "src/pages/account/orgs/[slug]/remove.rs", "src/pages/account/orgs/[slug]/revoke.rs", "src/pages/account/orgs/[slug]/role.rs", "src/pages/account/orgs/index.rs", "src/pages/account/orgs/screens.rsx", "src/plugins/orgs/"]
+files = ["src/modules/orgs.rs", "src/pages/account/invitations/[token].rs", "src/pages/account/orgs/[slug]/delete.rs", "src/pages/account/orgs/[slug]/index.rs", "src/pages/account/orgs/[slug]/invite.rs", "src/pages/account/orgs/[slug]/remove.rs", "src/pages/account/orgs/[slug]/rename.rs", "src/pages/account/orgs/[slug]/revoke.rs", "src/pages/account/orgs/[slug]/role.rs", "src/pages/account/orgs/[slug]/transfer.rs", "src/pages/account/orgs/index.rs", "src/pages/account/orgs/screens.rsx", "src/plugins/orgs/"]
 config = ["orgs"]
 crates = ["brocanth-orgs", "brocanth-test"]
 adapted_to = ["policy", "rls", "i18n-routing"]
@@ -10588,7 +10969,7 @@ adapted_to = ["policy", "orgs"]
 
 [modules.i18n]
 version = "0.1.0"
-revision = 3
+revision = 2
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
@@ -10604,7 +10985,7 @@ config = []
 crates = ["brocanth-test"]
 adapted_to = ["rsx", "middleware-csrf", "auth-screens"]
 
-# brocanth-digest: 244315a125e203ee
+# brocanth-digest: a2ad4f2251390025
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -10639,7 +11020,7 @@ generator = "0.1.0"
 "src/modules/mail.rs" = { hash = "35fdf2bedec1d8f1", by = ["mail"] }
 "src/modules/middleware.rs" = { hash = "58e13bd1fbcbbbd1", by = ["middleware"] }
 "src/modules/middleware_csrf.rs" = { hash = "e89ae437d15b5e60", by = ["middleware-csrf"] }
-"src/modules/orgs.rs" = { hash = "c171517e526b9f42", by = ["orgs"] }
+"src/modules/orgs.rs" = { hash = "ebcaa43e4802bbd0", by = ["orgs"] }
 "src/modules/policy.rs" = { hash = "9d256fb1e5777807", by = ["policy"] }
 "src/modules/rls.rs" = { hash = "49e2d13953fddeff", by = ["rls"] }
 "src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
@@ -10649,13 +11030,16 @@ generator = "0.1.0"
 "src/pages/account/elevate.rs" = { hash = "74d0647bc2477284", by = ["auth-screens", "i18n-routing"] }
 "src/pages/account/forgot.rs" = { hash = "77d53c935d9a2ba3", by = ["auth-screens", "i18n-routing"] }
 "src/pages/account/invitations/[token].rs" = { hash = "5ad90c7068350cf2", by = ["orgs", "i18n-routing"] }
-"src/pages/account/orgs/[slug]/index.rs" = { hash = "1f155c70a6088656", by = ["orgs", "policy", "i18n-routing"] }
+"src/pages/account/orgs/[slug]/delete.rs" = { hash = "e8919bd42356e458", by = ["orgs", "i18n-routing"] }
+"src/pages/account/orgs/[slug]/index.rs" = { hash = "fb385f20a217aff0", by = ["orgs", "policy", "i18n-routing"] }
 "src/pages/account/orgs/[slug]/invite.rs" = { hash = "15399960d0dca7c9", by = ["orgs", "i18n-routing"] }
 "src/pages/account/orgs/[slug]/remove.rs" = { hash = "7a476c69ee366fa6", by = ["orgs", "i18n-routing"] }
+"src/pages/account/orgs/[slug]/rename.rs" = { hash = "ff58888f07c202a2", by = ["orgs", "i18n-routing"] }
 "src/pages/account/orgs/[slug]/revoke.rs" = { hash = "ba9f8c8044d31314", by = ["orgs", "i18n-routing"] }
 "src/pages/account/orgs/[slug]/role.rs" = { hash = "c236b05b659a744e", by = ["orgs", "i18n-routing"] }
+"src/pages/account/orgs/[slug]/transfer.rs" = { hash = "8c43538545aa0bbb", by = ["orgs", "i18n-routing"] }
 "src/pages/account/orgs/index.rs" = { hash = "cf4c93bd953dcab3", by = ["orgs", "i18n-routing"] }
-"src/pages/account/orgs/screens.rsx" = { hash = "485c1560b608e517", by = ["orgs"] }
+"src/pages/account/orgs/screens.rsx" = { hash = "8eb995ed2902e175", by = ["orgs"] }
 "src/pages/account/reset/[token].rs" = { hash = "e62650fc79f78f61", by = ["auth-screens", "i18n-routing"] }
 "src/pages/account/screens.rsx" = { hash = "5b742ef1d5649124", by = ["auth-screens"] }
 "src/pages/account/signin.rs" = { hash = "7488f52903451e11", by = ["auth-screens", "i18n-routing"] }
@@ -10666,7 +11050,7 @@ generator = "0.1.0"
 "src/pages/index.rs" = { hash = "0572ddd213628e70", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/index.rsx" = { hash = "754abe2240206ed3", by = ["rsx", "i18n-routing"] }
 "src/pages/layout.rsx" = { hash = "0c98f17bdf2d129a", by = ["rsx", "flash", "i18n", "i18n-routing"] }
-"src/pages/mod.rs" = { hash = "ea1253e97fda67f1", by = ["brocanth", "config", "commands", "db", "auth-screens", "rsx", "input", "mail", "middleware-csrf", "orgs", "i18n-routing"] }
+"src/pages/mod.rs" = { hash = "5bc22ffd21789820", by = ["brocanth", "config", "commands", "db", "auth-screens", "rsx", "input", "mail", "middleware-csrf", "orgs", "i18n-routing"] }
 "src/pages/users/[id].rs" = { hash = "1a12a602da01af4c", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
 "src/pages/users/layout.rsx" = { hash = "d08f1ed321601a84", by = ["rsx", "i18n-routing"] }
@@ -10677,11 +11061,11 @@ generator = "0.1.0"
 "src/plugins/mail/layout.rs" = { hash = "96a6a05ac1b88d1e", by = ["mail"] }
 "src/plugins/mail/mod.rs" = { hash = "f5217408486b1880", by = ["config", "db", "mail"] }
 "src/plugins/mail/preview.rs" = { hash = "3642932f21b7c436", by = ["mail"] }
-"src/plugins/orgs/mod.rs" = { hash = "f45ee44a6a1af5c6", by = ["orgs", "policy", "rls"] }
-"src/plugins/orgs/tests.rs" = { hash = "67e79feb8fab8894", by = ["orgs", "policy", "rls"] }
+"src/plugins/orgs/mod.rs" = { hash = "c9491647b48cc1f4", by = ["orgs", "policy", "rls"] }
+"src/plugins/orgs/tests.rs" = { hash = "937ce12f83b64717", by = ["orgs", "policy", "rls"] }
 "src/plugins/policy/mod.rs" = { hash = "2daefdc261e782dc", by = ["orgs", "policy", "rls"] }
 "src/plugins/rls/mod.rs" = { hash = "29fa1888ad02cf10", by = ["orgs", "policy", "rls"] }
 
 [pending]
 
-# brocanth-digest: 7c7ca63f8a19bc1d
+# brocanth-digest: becffa11bd58e31a

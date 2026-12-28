@@ -78,7 +78,7 @@ observability-logs = { revision = 1, fingerprint = "df5fb4acc4d53269" }
 observability-metrics = { revision = 1, fingerprint = "701154803c7f61a8" }
 observability-tracing = { revision = 1, fingerprint = "cb687b16fcb5c5c5" }
 openapi = { revision = 1, fingerprint = "c3ddb1f18eab227a" }
-orgs = { revision = 1, fingerprint = "c2cb14f9a5d6bb70" }
+orgs = { revision = 2, fingerprint = "b3a2c7e50806ccb7" }
 pagination = { revision = 1, fingerprint = "2fcd6da5501bc9dd" }
 policy = { revision = 2, fingerprint = "2a06a78c36f2d5dd" }
 realtime = { revision = 1, fingerprint = "a877228917211590" }
