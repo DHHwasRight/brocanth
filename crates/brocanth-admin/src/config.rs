@@ -48,6 +48,7 @@ pub struct ModelAdmin {
     list_columns: Vec<String>,
     search_columns: Vec<String>,
     sort_columns: Vec<String>,
+    filter_columns: Option<Vec<String>>,
     readonly_columns: Vec<String>,
     excluded_columns: Vec<String>,
     per_page: usize,
@@ -140,6 +141,7 @@ impl ModelAdmin {
             list_columns: Vec::new(),
             search_columns: Vec::new(),
             sort_columns: Vec::new(),
+            filter_columns: None,
             readonly_columns: Vec::new(),
             excluded_columns: Vec::new(),
             per_page: DEFAULT_PER_PAGE,
@@ -220,6 +222,24 @@ impl ModelAdmin {
         S: Into<String>,
     {
         self.sort_columns = columns.into_iter().map(Into::into).collect();
+        self
+    }
+
+    /// The columns the list screen filters on, in this order: a field each
+    /// in the list's filter form, and a key each in its URL (`role=editor`,
+    /// `views__ge=10`).
+    ///
+    /// Unnamed, the list filters on each listed column with a yes-or-no or a
+    /// fixed set of values, and shows a count beside each choice. An empty
+    /// set turns the filters off. A column whose kind takes no filter (a
+    /// long text, a date, JSON) is skipped, as is one the model does not
+    /// have or that is excluded (docs/tanstack.md T52).
+    pub fn filterable<I, S>(mut self, columns: I) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        self.filter_columns = Some(columns.into_iter().map(Into::into).collect());
         self
     }
 
@@ -762,6 +782,32 @@ impl ModelAdmin {
             .filter(|c| !matches!(c.kind, ColumnKind::Binary | ColumnKind::Json))
             .map(|c| c.name.clone())
             .collect()
+    }
+
+    /// The columns the list filters on, with what each value parses into.
+    pub(crate) fn filters_for<'a>(
+        &self,
+        model: &'a ModelDescriptor,
+    ) -> Vec<crate::listing::Field<'a>> {
+        use crate::listing::{Field, FilterKind};
+        let field = |column: &'a ColumnDescriptor| {
+            FilterKind::of(column).map(|kind| Field { column, kind })
+        };
+        match &self.filter_columns {
+            Some(named) => named
+                .iter()
+                .filter(|name| !self.is_excluded(name))
+                .filter_map(|name| model.column(name))
+                .filter_map(field)
+                .collect(),
+            None => self
+                .list_for(model)
+                .into_iter()
+                .filter(|c| !self.is_excluded(&c.name) && !c.primary_key)
+                .filter_map(field)
+                .filter(|f| f.kind.faceted())
+                .collect(),
+        }
     }
 
     /// Names one record.

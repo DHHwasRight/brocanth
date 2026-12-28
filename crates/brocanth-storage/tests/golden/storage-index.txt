@@ -7200,7 +7200,7 @@ mod tests {
 
     use brocanth::routing::Verb;
     use brocanth_admin::policy::AllowAllUnsafeForDevelopment;
-    use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, ListQuery, Principal};
+    use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, Principal};
     use brocanth_backoffice::{Gate, Role};
 
     /// The application binary serves the admin while it is embedded: the
@@ -7272,7 +7272,7 @@ mod tests {
             .with_policy(AllowAllUnsafeForDevelopment);
         let admin = Admin::try_new(Arc::new(Fixture::blog()), config).expect("the admin builds");
         let page = admin
-            .list(Principal::anonymous(), "post", ListQuery::new())
+            .list(Principal::anonymous(), "post", "")
             .await
             .expect("a page");
         assert_eq!(page.status(), 200);
@@ -10614,7 +10614,7 @@ adapted_to = ["middleware-csrf", "superuser", "rls", "policy", "commands"]
 
 [modules.backoffice]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware", "external"]
 files = ["src/modules/backoffice.rs", "src/bin/backoffice.rs", "src/plugins/backoffice/"]
 config = ["backoffice"]
@@ -10630,7 +10630,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: d922e161b297aac8
+# brocanth-digest: 86a785178012694f
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -10678,7 +10678,7 @@ generator = "0.1.0"
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/admin/mod.rs" = { hash = "e481d2166a5ceb63", by = ["config", "superuser", "middleware-csrf", "admin"] }
 "src/plugins/auth/mod.rs" = { hash = "e70fa58086da8ca5", by = ["config", "db", "auth"] }
-"src/plugins/backoffice/mod.rs" = { hash = "07655c7487c8bb43", by = ["config", "superuser", "backoffice"] }
+"src/plugins/backoffice/mod.rs" = { hash = "70a22634132e2d3c", by = ["config", "superuser", "backoffice"] }
 "src/plugins/db/mod.rs" = { hash = "921900407358b453", by = ["config", "db"] }
 "src/plugins/policy/mod.rs" = { hash = "4344634bfe850289", by = ["policy", "rls", "storage-index"] }
 "src/plugins/rls/mod.rs" = { hash = "557aa54bc74c0285", by = ["policy", "rls", "storage-index"] }
@@ -10690,4 +10690,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: d290542278d869b0
+# brocanth-digest: 897ecdc178f7492e

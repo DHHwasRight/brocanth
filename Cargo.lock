@@ -950,6 +950,7 @@ dependencies = [
  "brocanth-pagination",
  "brocanth-policy",
  "brocanth-scaffold",
+ "brocanth-table",
  "brocanth-test",
  "http",
  "rsx",

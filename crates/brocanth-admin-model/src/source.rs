@@ -3,7 +3,7 @@
 //! Every function here is generic over one entity, so the macro's arms are
 //! one line each and the logic is written once rather than per model.
 
-use brocanth_admin::data::{DataError, Locked, Scope, Search};
+use brocanth_admin::data::{Compare, DataError, Filter, Locked, Scope, Search};
 use brocanth_admin::model::Row;
 use brocanth_admin::query::{Direction, Sort};
 use brocanth_admin::row_policy::Dialect;
@@ -66,9 +66,16 @@ pub fn columns_of<E: EntityTrait>(name: &str) -> Result<E::Column, DataError> {
 ///
 /// The term is matched as written: a `%` or an `_` in it is escaped, so it
 /// matches itself and not any text.
+///
+/// Each of the search's filters is `AND`ed beside it ([`filter_of`]), so
+/// the count and the page, which both take the search, describe one set.
 pub fn search_of<E: EntityTrait>(search: Search<'_>) -> Result<Condition, DataError> {
-    if search.is_empty() {
-        return Ok(Condition::all());
+    let mut all = Condition::all();
+    for filter in search.filters {
+        all = all.add(filter_of::<E>(filter)?);
+    }
+    if search.has_no_term() {
+        return Ok(all);
     }
     let pattern = format!("%{}%", like_escaped(&search.term.to_lowercase()));
     let mut any = Condition::any();
@@ -81,7 +88,45 @@ pub fn search_of<E: EntityTrait>(search: Search<'_>) -> Result<Condition, DataEr
                 .into_condition(),
         );
     }
-    Ok(any)
+    Ok(all.add(any))
+}
+
+/// `WHERE` for one filter of the list's filter form.
+///
+/// The column went through `FromStr` and each value is a bind. A text value
+/// compares with the column cast to `TEXT`, so an enum, a `uuid` and a
+/// `varchar` column take one bind type; a number or a boolean binds as
+/// itself. `Ne` keeps a `NULL` cell, as `IS DISTINCT FROM` does.
+pub fn filter_of<E: EntityTrait>(filter: &Filter) -> Result<Condition, DataError> {
+    let column = columns_of::<E>(&filter.column)?;
+    let text = matches!(
+        filter.values.first(),
+        Some(brocanth_admin::model::Value::Text(_))
+    );
+    let side = || match text {
+        true => Expr::expr(Func::cast_as(Expr::col(column), Alias::new("TEXT"))),
+        false => Expr::col(column.as_column_ref()),
+    };
+    let one = || {
+        filter
+            .values
+            .first()
+            .map(value_of)
+            .ok_or_else(|| DataError::backend("a filter with no value"))
+    };
+    let condition = match filter.compare {
+        Compare::Eq => side()
+            .is_in(filter.values.iter().map(value_of).collect::<Vec<_>>())
+            .into_condition(),
+        Compare::Ne => Condition::any()
+            .add(side().ne(one()?))
+            .add(side().is_null()),
+        Compare::Lt => side().lt(one()?).into_condition(),
+        Compare::Le => side().lte(one()?).into_condition(),
+        Compare::Gt => side().gt(one()?).into_condition(),
+        Compare::Ge => side().gte(one()?).into_condition(),
+    };
+    Ok(condition)
 }
 
 /// `term` with `\`, `%` and `_` escaped by `\`, for a `LIKE … ESCAPE '\'`.

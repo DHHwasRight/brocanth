@@ -5,9 +5,7 @@ use std::sync::Arc;
 use brocanth_admin::policy::AllowAllUnsafeForDevelopment;
 use brocanth_admin::rt::block_on;
 use brocanth_admin::view::{LayoutCtx, ListCtx};
-use brocanth_admin::{
-    Admin, AdminConfig, Discovery, Fixture, ListQuery, Principal, Submission, Views,
-};
+use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, Principal, Submission, Views};
 use rsx::Template;
 
 mod views {
@@ -44,16 +42,15 @@ fn the_list_paginates_searches_and_sorts() {
     }));
     let who = Principal::anonymous();
 
-    let first = html(block_on(admin.list(who, "post", ListQuery::new())).unwrap());
+    let first = html(block_on(admin.list(who, "post", "")).unwrap());
     assert!(first.contains("On the Analytical Engine"));
     assert!(!first.contains("Compilers"), "page one holds one row");
     assert!(first.contains("page 1 of 2"));
 
-    let second = html(block_on(admin.list(who, "post", ListQuery::new().page(2))).unwrap());
+    let second = html(block_on(admin.list(who, "post", "page=2")).unwrap());
     assert!(second.contains("Compilers"));
 
-    let searched =
-        html(block_on(admin.list(who, "post", ListQuery::new().searching("compil"))).unwrap());
+    let searched = html(block_on(admin.list(who, "post", "q=compil")).unwrap());
     assert!(searched.contains("Compilers"));
     assert!(!searched.contains("On the Analytical Engine"));
 
@@ -64,7 +61,7 @@ fn the_list_paginates_searches_and_sorts() {
 #[test]
 fn a_sort_naming_a_column_that_does_not_exist_is_dropped() {
     let admin = blog(AdminConfig::new());
-    let query = ListQuery::parse("?sort=oops%27%3B+DROP+TABLE&dir=desc");
+    let query = "?sort=oops%27%3B+DROP+TABLE&dir=desc";
     let response = block_on(admin.list(Principal::anonymous(), "post", query)).unwrap();
 
     assert_eq!(
@@ -91,7 +88,7 @@ fn a_record_that_does_not_exist_is_a_404() {
     let response = block_on(admin.detail(Principal::anonymous(), "user", "999")).unwrap();
     assert_eq!(response.status(), 404);
 
-    let response = block_on(admin.list(Principal::anonymous(), "nope", ListQuery::new())).unwrap();
+    let response = block_on(admin.list(Principal::anonymous(), "nope", "")).unwrap();
     assert_eq!(response.status(), 404);
 }
 
@@ -286,8 +283,7 @@ fn a_foreign_key_renders_a_label_rather_than_an_id() {
                 .unwrap_or_default()
         })
     }));
-    let page =
-        html(block_on(admin.list(Principal::anonymous(), "post", ListQuery::new())).unwrap());
+    let page = html(block_on(admin.list(Principal::anonymous(), "post", "")).unwrap());
 
     assert!(
         page.contains("Ada Lovelace"),
@@ -321,18 +317,15 @@ fn a_foreign_key_shows_a_label_on_the_detail_screen_too() {
 
 #[test]
 fn an_overridden_rsx_component_is_used_in_place_of_the_default() {
-    let shipped = html(
-        block_on(blog(AdminConfig::new()).list(Principal::anonymous(), "post", ListQuery::new()))
-            .unwrap(),
-    );
+    let shipped =
+        html(block_on(blog(AdminConfig::new()).list(Principal::anonymous(), "post", "")).unwrap());
     assert!(shipped.contains("<table"), "the shipped list is a table");
     assert!(!shipped.contains("my-own-list"));
 
     let admin = blog(AdminConfig::new().with_views(Views::default().with_list(
         |ctx: &ListCtx, w: &mut rsx::Writer<'_>| views::custom::PostList { ctx }.render(w),
     )));
-    let overridden =
-        html(block_on(admin.list(Principal::anonymous(), "post", ListQuery::new())).unwrap());
+    let overridden = html(block_on(admin.list(Principal::anonymous(), "post", "")).unwrap());
 
     assert!(overridden.contains("my-own-list"), "{overridden}");
     assert!(overridden.contains("<h1>Our posts</h1>"));
@@ -384,7 +377,7 @@ fn a_view_may_be_any_value_that_implements_the_trait() {
             w.raw("<p id=\"banner\">")?;
             w.text(&self.text)?;
             w.raw("</p><p>")?;
-            w.text(ctx.rows.len())?;
+            w.text(ctx.table.rows.len())?;
             w.raw(" rows</p>")
         }
     }
@@ -394,8 +387,7 @@ fn a_view_may_be_any_value_that_implements_the_trait() {
             text: "Mind the step".to_string(),
         })),
     );
-    let page =
-        html(block_on(admin.list(Principal::anonymous(), "post", ListQuery::new())).unwrap());
+    let page = html(block_on(admin.list(Principal::anonymous(), "post", "")).unwrap());
 
     assert!(page.contains("id=\"banner\""));
     assert!(page.contains("2 rows"));
@@ -424,8 +416,7 @@ fn a_value_cannot_write_markup() {
             .unscoped_rows_unsafe_for_development()
             .with_policy(AllowAllUnsafeForDevelopment),
     );
-    let page =
-        html(block_on(admin.list(Principal::anonymous(), "post", ListQuery::new())).unwrap());
+    let page = html(block_on(admin.list(Principal::anonymous(), "post", "")).unwrap());
 
     assert!(!page.contains("<script>alert(1)</script>"));
     assert!(page.contains("&lt;script&gt;"));

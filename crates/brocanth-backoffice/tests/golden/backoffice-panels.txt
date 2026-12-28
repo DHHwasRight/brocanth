@@ -5517,7 +5517,7 @@ mod tests {
 
     use brocanth::routing::Verb;
     use brocanth_admin::policy::AllowAllUnsafeForDevelopment;
-    use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, ListQuery, Principal};
+    use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, Principal};
     use brocanth_backoffice::{Gate, Role};
 
     /// The application binary serves the admin while it is embedded: the
@@ -5589,7 +5589,7 @@ mod tests {
             .with_policy(AllowAllUnsafeForDevelopment);
         let admin = Admin::try_new(Arc::new(Fixture::blog()), config).expect("the admin builds");
         let page = admin
-            .list(Principal::anonymous(), "post", ListQuery::new())
+            .list(Principal::anonymous(), "post", "")
             .await
             .expect("a page");
         assert_eq!(page.status(), 200);
@@ -7035,14 +7035,14 @@ adapted_to = []
 
 [modules.backoffice]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware", "external"]
 files = ["src/modules/backoffice.rs", "src/bin/backoffice.rs", "src/plugins/backoffice/"]
 config = ["backoffice"]
 crates = ["brocanth-backoffice"]
 adapted_to = []
 
-# brocanth-digest: 99e101f675dd61c2
+# brocanth-digest: 46de1505913cd95f
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -7077,7 +7077,7 @@ generator = "0.1.0"
 "src/pages/mod.rs" = { hash = "269b618a28667c93", by = ["brocanth", "commands", "db", "admin"] }
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/admin/mod.rs" = { hash = "b35e918266f25afc", by = ["config", "admin"] }
-"src/plugins/backoffice/mod.rs" = { hash = "8919cf28fd679560", by = ["config", "backoffice"] }
+"src/plugins/backoffice/mod.rs" = { hash = "fa443d7ce421f4a5", by = ["config", "backoffice"] }
 "src/plugins/cache/mod.rs" = { hash = "b825671d2f123cff", by = ["config", "cache"] }
 "src/plugins/db/mod.rs" = { hash = "8b1a5f86c457233a", by = ["config", "db"] }
 "src/plugins/flags/mod.rs" = { hash = "ff6c4bad42757242", by = ["flags"] }
@@ -7085,4 +7085,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 558f76df17902ab2
+# brocanth-digest: b70c990d4d770609

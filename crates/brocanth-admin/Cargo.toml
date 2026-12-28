@@ -31,6 +31,7 @@ runtime = [
     "dep:brocanth-policy",
     "dep:brocanth-middleware",
     "dep:brocanth-pagination",
+    "dep:brocanth-table",
 ]
 # The module `brocanth create` lists under the key `admin`, and `admin-model`
 # beside it. Off by default: the one program that wants it is the CLI, which
@@ -67,6 +68,11 @@ brocanth-middleware = { workspace = true, optional = true }
 # The page arithmetic and the numbered links, shared with
 # `brocanth-resource`. No dependency of its own.
 brocanth-pagination = { workspace = true, optional = true, features = ["runtime"] }
+# The list screen is a `TableView` (docs/tanstack.md T7): the headless view
+# every table draws. Its `runtime` side only: the admin builds the view
+# from its descriptor and loads rows through its own `AdminData`, so it
+# links no driver and no rsx component of that crate.
+brocanth-table = { workspace = true, optional = true, default-features = false, features = ["runtime"] }
 
 # Optional, and off. See the `scaffold` feature.
 brocanth-scaffold = { workspace = true, optional = true }

@@ -15,8 +15,8 @@
 //! pub fn PostList(ctx: &ListCtx) -> Element {
 //!     <section class="posts">
 //!         <h1>{&ctx.model.plural}</h1>
-//!         for row in &ctx.rows {
-//!             <a href={&row.href}>{&row.label}</a>
+//!         for record in &ctx.records {
+//!             <a href={&record.href}>{&record.label}</a>
 //!         }
 //!     </section>
 //! }
@@ -43,9 +43,9 @@
 
 use rsx::{Result as RsxResult, Writer};
 
+use brocanth_table::{RowView, TableView};
+
 use crate::form::Form;
-use crate::paging::Page;
-use crate::query::ListQuery;
 use crate::templates;
 
 /// One screen's renderer.
@@ -360,37 +360,10 @@ pub struct ModelHeading {
     pub href: String,
 }
 
-/// One column header on the list screen.
+/// The links of one row on the list screen, beside its cells.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ColumnHeader {
-    /// The column name.
-    pub name: String,
-    /// What the header says.
-    pub label: String,
-    /// Whether the header is a sort link.
-    pub sortable: bool,
-    /// Where the sort link goes, or `""`.
-    pub href: String,
-    /// `"asc"`, `"desc"`, or `""` when this column is not the current sort.
-    pub sorted: &'static str,
-}
-
-/// One cell on the list screen.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Cell {
-    /// The column this cell belongs to.
-    pub column: String,
-    /// What it says. **For a foreign key this is the target record's label,
-    /// not its id.**
-    pub text: String,
-    /// Where it links, for a foreign key.
-    pub href: Option<String>,
-}
-
-/// One row on the list screen.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RowView {
-    /// The record's key, in its URL form.
+pub struct RowLinks {
+    /// The record's key, in its URL form: the key of its row in the table.
     pub key: String,
     /// What the record is called.
     pub label: String,
@@ -400,8 +373,6 @@ pub struct RowView {
     pub edit_href: Option<String>,
     /// The delete confirmation, when this person may remove it.
     pub delete_href: Option<String>,
-    /// The cells, in header order.
-    pub cells: Vec<Cell>,
 }
 
 /// One page link: `brocanth-pagination`'s, so the admin and every other
@@ -409,37 +380,26 @@ pub struct RowView {
 pub use brocanth_pagination::PageLink;
 
 /// The list screen's context.
-#[derive(Clone, Debug, PartialEq)]
+///
+/// The chrome, the model and the links around the list are the admin's own.
+/// The list itself is a [`TableView`] (docs/tanstack.md T7): the headers
+/// and their sort links, the rows, the filter form with the search, the
+/// actions form and the pager, as every table has them.
+#[derive(Clone, Debug)]
 pub struct ListCtx {
     /// The chrome.
     pub chrome: Chrome,
     /// The model.
     pub model: ModelHeading,
-    /// The headers, in display order.
-    pub columns: Vec<ColumnHeader>,
-    /// The rows.
-    pub rows: Vec<RowView>,
-    /// Where the page sits in the whole.
-    pub page: Page,
-    /// What was asked for.
-    pub query: ListQuery,
-    /// The numbered page links.
-    pub pages: Vec<PageLink>,
-    /// The previous page, when there is one.
-    pub previous_href: Option<String>,
-    /// The next page, when there is one.
-    pub next_href: Option<String>,
-    /// Whether a search box is shown at all.
-    pub searchable: bool,
+    /// The list: `brocanth-table`'s headless view. Its `actions` is `None`
+    /// when this person may run no action: no checkboxes and no menu.
+    pub table: TableView,
+    /// The links of each row, by its key.
+    pub records: Vec<RowLinks>,
     /// Whether this person may create a record.
     pub can_create: bool,
     /// Where creating starts.
     pub create_href: String,
-    /// The actions over selected rows this person may run. Empty draws no
-    /// checkboxes and no menu.
-    pub actions: Vec<ActionChoice>,
-    /// Where the action form posts to.
-    pub actions_href: String,
     /// The pages under this model, from
     /// [`ModelAdmin::page`](crate::ModelAdmin::page).
     pub links: Vec<RecordLink>,
@@ -448,13 +408,12 @@ pub struct ListCtx {
     pub notice: Option<String>,
 }
 
-/// One entry in the list screen's action menu.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ActionChoice {
-    /// The key the form posts.
-    pub key: String,
-    /// What the menu says.
-    pub label: String,
+impl ListCtx {
+    /// The links of `row`: its detail screen, and its edit and delete
+    /// screens when this person may use them.
+    pub fn record(&self, row: &RowView) -> Option<&RowLinks> {
+        self.records.iter().find(|r| r.key == row.key)
+    }
 }
 
 /// One row on the detail screen.

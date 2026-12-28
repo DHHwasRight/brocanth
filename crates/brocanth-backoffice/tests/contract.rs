@@ -15,7 +15,7 @@ use brocanth_admin::model::{ModelDescriptor, PrimaryKey, Row, Value};
 use brocanth_admin::policy::{AllowAllUnsafeForDevelopment, Level, Principal};
 use brocanth_admin::query::{Direction, Sort};
 use brocanth_admin::rt::block_on;
-use brocanth_admin::{discover, Admin, AdminConfig, Discovery, Fixture, ListQuery};
+use brocanth_admin::{discover, Admin, AdminConfig, Discovery, Fixture};
 use brocanth_backoffice::json::trip;
 use brocanth_backoffice::{
     Answer, Call, Caller, Claim, Contracted, ErrorKind, InProcess, Json, Op, Read, Scope, Search,
@@ -30,10 +30,7 @@ fn post(data: &dyn AdminData) -> ModelDescriptor {
 }
 
 fn everything() -> DataSearch<'static> {
-    DataSearch {
-        term: "",
-        columns: &[],
-    }
+    DataSearch::new("", &[])
 }
 
 /// The fixture behind the contract, with JSON between the two ends.
@@ -72,6 +69,7 @@ fn every_call_and_answer_survives_json() {
             search: Search {
                 term: "a\"b".into(),
                 columns: vec!["title".into()],
+                filters: Vec::new(),
             },
             sort: Some(Sort {
                 column: "views".into(),
@@ -331,9 +329,9 @@ fn the_claim_of_each_request_reaches_the_source() {
         });
     let admin = Admin::try_new(source, config).expect("the admin builds");
     let ada = Staff { id: 7 };
-    let page = block_on(admin.list(Principal::new(&ada), "post", ListQuery::new())).unwrap();
+    let page = block_on(admin.list(Principal::new(&ada), "post", "")).unwrap();
     assert_eq!(page.status(), 200);
-    block_on(admin.list(Principal::anonymous(), "post", ListQuery::new())).unwrap();
+    block_on(admin.list(Principal::anonymous(), "post", "")).unwrap();
 
     let seen = seen.lock().unwrap();
     assert!(

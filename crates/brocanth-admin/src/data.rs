@@ -22,8 +22,11 @@
 //!
 //! | method | statement |
 //! |---|---|
-//! | [`AdminData::count`] | `SELECT count(*) … WHERE <search> AND <scope>` |
-//! | [`AdminData::list`] | `SELECT … WHERE <search> AND <filter> AND <scope> ORDER BY … LIMIT … OFFSET …` |
+//! | [`AdminData::count`] | `SELECT count(*) … WHERE <search> AND <filters> AND <scope>` |
+//! | [`AdminData::list`] | `SELECT … WHERE <search> AND <filters> AND <filter> AND <scope> ORDER BY … LIMIT … OFFSET …` |
+//!
+//! `<search>` is [`Search::term`] over [`Search::columns`]; `<filters>` is
+//! each of [`Search::filters`], as [`Filter`] says.
 //! | [`AdminData::fetch`] | `SELECT … WHERE <pk> = ? AND <scope>` |
 //! | [`AdminData::fetch_many`] | `SELECT … WHERE <column> IN (…) AND <scope>` |
 //! | [`AdminData::update`] | the write, guarded by `<pk> = ? AND <scope>`; report rows changed |
@@ -130,22 +133,147 @@ impl DataError {
     }
 }
 
-/// A search term and the columns it applies to.
+/// A search term and the columns it applies to, and the list's filters.
 ///
 /// The columns are the model's configured searchable set, already checked
 /// against the schema, so a data source may use them in a query directly.
+/// [`AdminData::count`] and [`AdminData::list`] get the same search, so the
+/// total and the page describe one set.
 #[derive(Clone, Copy, Debug)]
 pub struct Search<'a> {
     /// The term. Empty means no search, and a source must then match every row.
     pub term: &'a str,
     /// The columns to match against.
     pub columns: &'a [String],
+    /// The filters of the list's filter form. `AND` each one into the
+    /// `WHERE` clause, beside the term and the scope. **Do not ignore
+    /// them:** a source that does shows the rows the person filtered out,
+    /// and a count that does not describe the page.
+    pub filters: &'a [Filter],
 }
 
-impl Search<'_> {
-    /// Whether this search matches everything.
-    pub fn is_empty(&self) -> bool {
+impl<'a> Search<'a> {
+    /// A search for `term` over `columns`, with no filter.
+    pub fn new(term: &'a str, columns: &'a [String]) -> Search<'a> {
+        Search {
+            term,
+            columns,
+            filters: &[],
+        }
+    }
+
+    /// Whether the term matches every row: no term, or no column to match
+    /// it in. The filters still apply.
+    pub fn has_no_term(&self) -> bool {
         self.term.is_empty() || self.columns.is_empty()
+    }
+
+    /// Whether this search matches everything: no term and no filter.
+    pub fn is_empty(&self) -> bool {
+        self.has_no_term() && self.filters.is_empty()
+    }
+}
+
+/// How a [`Filter`] compares a column with its values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Compare {
+    /// Equal to one of the values: `=`, or `IN` for more than one.
+    Eq,
+    /// Not equal, null-safe: `IS DISTINCT FROM`. A `NULL` cell is kept.
+    Ne,
+    /// `<`.
+    Lt,
+    /// `<=`.
+    Le,
+    /// `>`.
+    Gt,
+    /// `>=`.
+    Ge,
+}
+
+impl Compare {
+    /// Every comparison, in URL order.
+    pub const ALL: &'static [Compare] = &[
+        Compare::Eq,
+        Compare::Ne,
+        Compare::Lt,
+        Compare::Le,
+        Compare::Gt,
+        Compare::Ge,
+    ];
+
+    /// The suffix of the query key after `__`: `views__ge`. Empty for
+    /// [`Compare::Eq`], which is the bare name.
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Compare::Eq => "",
+            Compare::Ne => "ne",
+            Compare::Lt => "lt",
+            Compare::Le => "le",
+            Compare::Gt => "gt",
+            Compare::Ge => "ge",
+        }
+    }
+}
+
+/// One filter of the list screen: `AND <column> <compare> <values>`.
+///
+/// Built only by the admin, from a column whose kind takes a filter
+/// (docs/tanstack.md T52). The column is checked against the schema, and
+/// the values are typed by its kind: an integer column gets [`Value::Int`].
+/// A [`Value::Text`] value compares with the column **as text**
+/// (`CAST(<column> AS TEXT)`), so an enum, a `uuid` and a `varchar` column
+/// compare alike. `NULL` passes no comparison but [`Compare::Ne`].
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct Filter {
+    /// The column.
+    pub column: String,
+    /// The comparison.
+    pub compare: Compare,
+    /// One value; more than one only for [`Compare::Eq`]: `IN`. Never
+    /// empty.
+    pub values: Vec<Value>,
+}
+
+impl Filter {
+    /// Whether a cell holding `cell` passes this filter, for a source that
+    /// holds its rows in memory, as [`crate::Fixture`] does. A SQL source
+    /// writes the same rule into its `WHERE` clause.
+    pub fn matches(&self, cell: Option<&Value>) -> bool {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let Some(cell) = cell.filter(|v| !v.is_null()) else {
+            return self.compare == Compare::Ne;
+        };
+        let ordering = |wanted: &Value| -> Option<std::cmp::Ordering> {
+            match (cell, wanted) {
+                (_, Value::Text(text)) => Some(cell.as_input().as_str().cmp(text.as_str())),
+                (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
+                (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
+                (a, b) => number(a)?.partial_cmp(&number(b)?),
+            }
+        };
+        let all = |pass: fn(std::cmp::Ordering) -> bool| {
+            self.values.iter().all(|v| ordering(v).is_some_and(pass))
+        };
+        match self.compare {
+            Compare::Eq => self.values.iter().any(|v| ordering(v) == Some(Equal)),
+            Compare::Ne => self.values.iter().all(|v| ordering(v) != Some(Equal)),
+            Compare::Lt => all(|o| o == Less),
+            Compare::Le => all(|o| o != Greater),
+            Compare::Gt => all(|o| o == Greater),
+            Compare::Ge => all(|o| o != Less),
+        }
+    }
+}
+
+/// A number as a float, to compare an integer cell with a fractional value.
+fn number(value: &Value) -> Option<f64> {
+    match value {
+        Value::Int(n) => Some(*n as f64),
+        Value::Float(f) => Some(*f),
+        _ => None,
     }
 }
 
@@ -304,7 +432,7 @@ pub trait AdminData: Send + Sync + 'static {
     /// [`crate::discovery`]'s job to drop it, not this one's.
     fn registry(&self) -> Vec<RegistryEntry>;
 
-    /// How many rows match the search **and** the scope.
+    /// How many rows match the search, its filters **and** the scope.
     async fn count(
         &self,
         model: &ModelDescriptor,

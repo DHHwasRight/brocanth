@@ -102,6 +102,30 @@ assert_eq!(response.status(), 200);
 assert!(response.html().unwrap().contains("Ada Lovelace"));
 ```
 
+### The list: search, sort and filters
+
+The list screen draws `brocanth-table`'s `TableView`
+(`brocanth_admin::table`), so its URL holds its state:
+
+```text
+/admin/post?published=true&q=engine&sort=views&dir=desc&page=2
+/admin/post?views__ge=100&sort=-views
+```
+
+- A filter per column, from its kind: `published=true`, `role=editor`,
+  `views__ge=100` (`ne`, `lt`, `le`, `gt`, `ge` on a number). Unnamed, the
+  list filters on each listed yes-or-no column and each column with
+  variants, and shows a count beside each choice: "Yes (3)". Name the set
+  with `ModelAdmin::filterable([..])`; an empty set turns them off.
+- `q`, the search, over `ModelAdmin::searchable`.
+- The sort, `sort=views&dir=desc`, which the admin writes; `sort=-views`
+  reads the same.
+- `page` and `per_page`, under `ModelAdmin::max_per_page`.
+
+A value the list refuses (`page=banana`, a sort on a column it does not
+have) is dropped, and the list shows without it. A data source `AND`s
+`Search::filters` into its count and its page.
+
 ### It ships locked
 
 ```rust
@@ -257,7 +281,7 @@ and delete screens only. The admin's sheets come first, then the model's.
 use std::sync::Arc;
 
 use brocanth_admin::policy::AllowAllUnsafeForDevelopment;
-use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, ListQuery, Principal};
+use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, Principal};
 use brocanth_test::Html;
 
 let admin = Admin::new(
@@ -271,12 +295,7 @@ let admin = Admin::new(
         .with_policy(AllowAllUnsafeForDevelopment),
 );
 
-let posts = brocanth_admin::rt::block_on(admin.list(
-    Principal::anonymous(),
-    "post",
-    ListQuery::new(),
-))
-.unwrap();
+let posts = brocanth_admin::rt::block_on(admin.list(Principal::anonymous(), "post", "")).unwrap();
 let sheets: Vec<String> = Html::new(posts.html().unwrap())
     .tags("link")
     .iter()
@@ -306,7 +325,7 @@ not possible; a hash per model script is one more value to keep in step.
 use std::sync::Arc;
 
 use brocanth_admin::policy::AllowAllUnsafeForDevelopment;
-use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, ListQuery, Principal};
+use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, Principal};
 
 let admin = Admin::new(
     Arc::new(Fixture::blog()),
@@ -318,7 +337,7 @@ let admin = Admin::new(
         .with_policy(AllowAllUnsafeForDevelopment),
 );
 let list = |model| {
-    brocanth_admin::rt::block_on(admin.list(Principal::anonymous(), model, ListQuery::new()))
+    brocanth_admin::rt::block_on(admin.list(Principal::anonymous(), model, ""))
         .unwrap()
         .html()
         .unwrap()
@@ -404,8 +423,8 @@ pub fn PostList(ctx: &ListCtx) -> Element {
     <section data-model={&ctx.model.key}>
         <h1>Our posts</h1>
         <ol>
-            for row in &ctx.rows {
-                <li><a href={&row.href}>{&row.label}</a></li>
+            for record in &ctx.records {
+                <li><a href={&record.href}>{&record.label}</a></li>
             }
         </ol>
     </section>
@@ -417,7 +436,7 @@ use std::sync::Arc;
 
 use brocanth_admin::policy::AllowAllUnsafeForDevelopment;
 use brocanth_admin::view::ListCtx;
-use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, ListQuery, Principal};
+use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, Principal};
 use rsx::Template;
 
 // In an application: `mod views { rsx::load_dir!("src/views"); }`.
@@ -438,7 +457,7 @@ let admin = Admin::new(
 );
 
 let list = |model| {
-    brocanth_admin::rt::block_on(admin.list(Principal::anonymous(), model, ListQuery::new()))
+    brocanth_admin::rt::block_on(admin.list(Principal::anonymous(), model, ""))
         .unwrap()
         .html()
         .unwrap()
@@ -475,7 +494,7 @@ use std::sync::Arc;
 
 use brocanth_admin::policy::AllowAllUnsafeForDevelopment;
 use brocanth_admin::view::ListCtx;
-use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, ListQuery, Principal, Views};
+use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, Principal, Views};
 
 let shipped = Views::default().list;
 let admin = Admin::new(
@@ -493,12 +512,7 @@ let admin = Admin::new(
         .with_policy(AllowAllUnsafeForDevelopment),
 );
 
-let page = brocanth_admin::rt::block_on(admin.list(
-    Principal::anonymous(),
-    "post",
-    ListQuery::new(),
-))
-.unwrap();
+let page = brocanth_admin::rt::block_on(admin.list(Principal::anonymous(), "post", "")).unwrap();
 let html = page.html().unwrap();
 assert!(html.contains("Edits here reach customers."));
 assert!(html.contains("<table"), "and the shipped table is still there");

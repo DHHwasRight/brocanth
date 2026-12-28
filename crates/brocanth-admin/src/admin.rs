@@ -16,27 +16,24 @@ use thiserror::Error;
 use crate::actions::{ActionCx, BulkAction, Run, Selected, MAX_SELECTED};
 use crate::config::{AdminConfig, ModelAdmin};
 use crate::data::{
-    AdminData, AdminTransaction, DataError, Equals, FieldErrors, ListRequest, Locked, Search,
-    SharedData,
+    AdminData, AdminTransaction, Compare, DataError, Equals, FieldErrors, Filter, ListRequest,
+    Locked, Search, SharedData,
 };
 use crate::discovery::discover;
 use crate::form::{Choice, Form, Submission};
 use crate::inline::Inline;
 use crate::journal::{AdminWrite, FieldChange, Journal, RecordLinkFn, RecordRef, Written};
+use crate::listing::{self, Faceted, Line, ListState, Parts};
 use crate::model::{ColumnDescriptor, ColumnKind, ModelDescriptor, PrimaryKey, Row, Value};
-use crate::paging::Pager;
 use crate::panel::{PageCx, Panel, PanelPage, PanelRequest, RecordAccess};
 use crate::policy::{Action, Principal, Request};
-use crate::query::{Direction, ListQuery};
+use crate::query::Direction;
 use crate::rows::{Gate, Guard, RowAction, RowRules, Rules, Write};
 use crate::view::{
-    self, ActionChoice, ActionCtx, Cell, Chrome, ColumnHeader, DeleteCtx, DetailCtx, DetailRow,
-    ErrorCtx, FormCtx, IndexCtx, IndexEntry, InlineRow, InlineSet, LayoutCtx, ListCtx,
-    ModelHeading, NavItem, RecordLink, RowView, SelectedRecord, Views,
+    self, ActionCtx, Chrome, DeleteCtx, DetailCtx, DetailRow, ErrorCtx, FormCtx, IndexCtx,
+    IndexEntry, InlineRow, InlineSet, LayoutCtx, ListCtx, ModelHeading, NavItem, RecordLink,
+    RowLinks, SelectedRecord, Views,
 };
-
-/// How many numbered page links a pager shows.
-const PAGER_WINDOW: u64 = Pager::SPAN;
 
 /// What the admin can fail with.
 ///
@@ -575,12 +572,14 @@ impl Admin {
         self.page(200, principal, "", self.index_title.clone(), body)
     }
 
-    /// One model's records.
+    /// One model's records, as the query string `query` asks for them: the
+    /// filters, `q`, the sort, `page` and `per_page` (docs/tanstack.md §21).
+    /// `""` is the first page with no search, no filter and no sort.
     pub async fn list(
         &self,
         principal: Principal<'_>,
         model: &str,
-        query: ListQuery,
+        query: &str,
     ) -> Result<Response, AdminError> {
         self.list_with(principal, model, query, None).await
     }
@@ -591,7 +590,7 @@ impl Admin {
         &self,
         principal: Principal<'_>,
         model: &str,
-        query: ListQuery,
+        query: &str,
         done: Option<(String, usize)>,
     ) -> Result<Response, AdminError> {
         let Some(entry) = self.entry(model) else {
@@ -610,11 +609,14 @@ impl Admin {
         let descriptor = &entry.descriptor;
         let admin = &entry.admin;
         let sortable = admin.sort_for(descriptor);
-        let query = query.validated(descriptor, &sortable);
+        let fields = admin.filters_for(descriptor);
+        let state = ListState::read(&self.list_url(model), query, &fields, descriptor, &sortable);
         let search_columns = admin.search_for(descriptor);
+        let filters = state.filters();
         let search = Search {
-            term: &query.search,
+            term: &state.q,
             columns: &search_columns,
+            filters: &filters,
         };
         let total = self
             .source(principal)
@@ -622,7 +624,7 @@ impl Admin {
             .await?;
         let page = admin
             .page_limits()
-            .page(query.page, query.per_page, total as u64);
+            .page(state.page, state.per_page, total as u64);
         let rows = self
             .source(principal)
             .list(ListRequest {
@@ -630,21 +632,51 @@ impl Admin {
                 offset: usize::try_from(page.offset()).unwrap_or(usize::MAX),
                 limit: usize::try_from(page.limit()).unwrap_or(usize::MAX),
                 search,
-                sort: query.sort.as_ref(),
+                sort: state.sort.as_ref(),
                 filter: None,
                 scope,
             })
             .await?;
+
+        // A facet counts each choice under the rule, the term and every
+        // other filter, without its own column's: what the list would hold
+        // with that choice (docs/tanstack.md §4.8, T53). One count per
+        // choice, under the same scope as the page.
+        let mut faceted = Vec::with_capacity(fields.len());
+        for field in fields {
+            let counts = match field.kind.faceted() {
+                true => {
+                    let others = state.filters_without(&field.column.name);
+                    let mut counts = Vec::new();
+                    for (value, _) in field.kind.choices() {
+                        let mut narrowed = others.clone();
+                        narrowed.push(Filter {
+                            column: field.column.name.clone(),
+                            compare: Compare::Eq,
+                            values: vec![value],
+                        });
+                        let search = Search {
+                            filters: &narrowed,
+                            ..search
+                        };
+                        let n = self
+                            .source(principal)
+                            .count(descriptor, search, scope)
+                            .await?;
+                        counts.push(n);
+                    }
+                    Some(counts)
+                }
+                false => None,
+            };
+            faceted.push(Faceted { field, counts });
+        }
 
         let columns = admin.list_for(descriptor);
         let labels = self
             .foreign_labels(principal, admin, &columns, &rows)
             .await?;
 
-        let headers = columns
-            .iter()
-            .map(|column| self.header(&query, &sortable, model, column))
-            .collect();
         // Once per page, not per row: a rule is per subject. A row that the
         // update rule refuses still gets the link, and its edit form answers
         // 404, which is the same answer a missing row gets.
@@ -652,38 +684,67 @@ impl Admin {
             self.opens(principal, entry, RowAction::Update),
             self.opens(principal, entry, RowAction::Delete),
         );
-        let row_views = rows
-            .iter()
-            .map(|row| self.row_view(principal, entry, &columns, row, &labels, writes))
-            .collect();
+        let mut lines = Vec::with_capacity(rows.len());
+        let mut records = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let links = self.row_links(principal, entry, row, writes);
+            lines.push(Line {
+                key: links.key.clone(),
+                label: links.label.clone(),
+                cells: columns
+                    .iter()
+                    .map(|column| self.cell(admin, column, row, &labels))
+                    .collect(),
+            });
+            records.push(links);
+        }
 
-        let pager = Pager::with(page, PAGER_WINDOW, |number| {
-            format!("{}?{}", self.list_url(model), query.to_query_string(number))
-        });
+        let plural = admin.plural(descriptor);
+        let empty = match state.is_narrowed() {
+            false => format!("No {} yet.", plural.to_lowercase()),
+            true if state.q.is_empty() => {
+                format!("No {} match these filters.", plural.to_lowercase())
+            }
+            true => format!("No {} match “{}”.", plural.to_lowercase(), state.q),
+        };
+        let table = listing::view(
+            &state,
+            Parts {
+                caption: plural.clone(),
+                columns: columns
+                    .iter()
+                    .map(|column| listing::Column {
+                        column,
+                        sortable: sortable.contains(&column.name),
+                        numeric: admin.relation_for(column).is_none()
+                            && matches!(
+                                column.kind,
+                                ColumnKind::Integer | ColumnKind::Float | ColumnKind::Decimal
+                            ),
+                    })
+                    .collect(),
+                lines,
+                page,
+                fields: faceted,
+                searchable: !search_columns.is_empty(),
+                actions: self
+                    .actions_for(principal, entry)
+                    .into_iter()
+                    .map(|action| (action.key.clone(), action.label.clone()))
+                    .collect(),
+                actions_href: self.actions_url(model),
+                empty,
+            },
+        );
         let context = ListCtx {
             chrome: self.chrome(principal, model),
             model: self.heading(entry),
-            columns: headers,
-            rows: row_views,
-            previous_href: pager.previous,
-            next_href: pager.next,
-            pages: pager.pages,
-            page,
-            searchable: !search_columns.is_empty(),
+            table,
+            records,
             can_create: admin.allows_create()
                 && self.allows(principal, Request::new(Action::Create, model))
                 && self.creates(principal, entry),
             create_href: self.new_url(model),
-            query,
-            actions: self
-                .actions_for(principal, entry)
-                .into_iter()
-                .map(|action| ActionChoice {
-                    key: action.key.clone(),
-                    label: action.label.clone(),
-                })
-                .collect(),
-            actions_href: self.actions_url(model),
             links: admin
                 .pages()
                 .iter()
@@ -702,7 +763,6 @@ impl Admin {
                 Some(format!("{}: {count} {noun}.", action.label))
             }),
         };
-        let heading = admin.plural(descriptor);
         let body = view::render(
             entry
                 .admin
@@ -712,7 +772,7 @@ impl Admin {
                 .unwrap_or(self.views.list.as_ref()),
             &context,
         )?;
-        self.page(200, principal, model, heading, body)
+        self.page(200, principal, model, plural, body)
     }
 
     /// One record.
@@ -752,12 +812,12 @@ impl Admin {
         let rows = columns
             .iter()
             .map(|column| {
-                let cell = self.cell(admin, column, &row, &labels);
+                let (text, href) = self.cell(admin, column, &row, &labels);
                 DetailRow {
                     name: column.name.clone(),
                     label: column.label(),
-                    text: cell.text,
-                    href: cell.href,
+                    text,
+                    href,
                 }
             })
             .collect();
@@ -1224,8 +1284,7 @@ impl Admin {
                 // can show a count but no text of its own.
                 let done = crate::query::param(query, "done")
                     .zip(crate::query::param(query, "n").and_then(|n| n.parse::<usize>().ok()));
-                self.list_with(principal, model, ListQuery::parse(query), done)
-                    .await
+                self.list_with(principal, model, query, done).await
             }
             Route::Action(model) => self.act(principal, model, submission).await,
             Route::New(model) => self.create_form(principal, model).await,
@@ -1874,10 +1933,7 @@ impl Admin {
                         model: &child.descriptor,
                         offset: 0,
                         limit: inline.max + 1,
-                        search: Search {
-                            term: "",
-                            columns: &[],
-                        },
+                        search: Search::new("", &[]),
                         sort: sort.as_ref(),
                         filter: Some(Equals { column: fk, value }),
                         scope,
@@ -2392,10 +2448,7 @@ impl Admin {
                     model: &target.descriptor,
                     offset: 0,
                     limit,
-                    search: Search {
-                        term: "",
-                        columns: &[],
-                    },
+                    search: Search::new("", &[]),
                     sort: Some(&sort),
                     filter: None,
                     scope,
@@ -2578,59 +2631,15 @@ impl Admin {
         Ok(out)
     }
 
-    fn header(
-        &self,
-        query: &ListQuery,
-        sortable: &[String],
-        model: &str,
-        column: &ColumnDescriptor,
-    ) -> ColumnHeader {
-        let can_sort = sortable.contains(&column.name);
-        let current = query
-            .sort
-            .as_ref()
-            .filter(|s| s.column == column.name)
-            .map(|s| s.direction);
-        let next = current.map_or(Direction::Ascending, Direction::flipped);
-        let href = match can_sort {
-            true => {
-                let mut target = query.clone();
-                target.sort = Some(crate::query::Sort {
-                    column: column.name.clone(),
-                    direction: next,
-                });
-                format!("{}?{}", self.list_url(model), target.to_query_string(1))
-            }
-            false => String::new(),
-        };
-        ColumnHeader {
-            name: column.name.clone(),
-            label: column.label(),
-            sortable: can_sort,
-            href,
-            sorted: match current {
-                Some(Direction::Ascending) => "asc",
-                Some(Direction::Descending) => "desc",
-                None => "",
-            },
-        }
-    }
-
-    fn row_view(
+    fn row_links(
         &self,
         principal: Principal<'_>,
         entry: &Entry,
-        columns: &[&ColumnDescriptor],
         row: &Row,
-        labels: &BTreeMap<(String, String), String>,
         (can_update, can_delete): (bool, bool),
-    ) -> RowView {
+    ) -> RowLinks {
         let model = &entry.descriptor.key;
         let key = PrimaryKey::from_row(&entry.descriptor, row);
-        let cells = columns
-            .iter()
-            .map(|column| self.cell(&entry.admin, column, row, labels))
-            .collect();
         let href = key
             .as_ref()
             .map(|k| self.detail_url(model, k))
@@ -2645,25 +2654,24 @@ impl Admin {
                 && entry.admin.allows_delete()
                 && self.allows(principal, Request::on(Action::Delete, model, k))
         });
-        RowView {
+        RowLinks {
             key: key.as_ref().map(PrimaryKey::to_segment).unwrap_or_default(),
             label: entry.admin.label_for(&entry.descriptor, row),
             edit_href: edit_href.map(|k| self.edit_url(model, k)),
             delete_href: delete_href.map(|k| self.delete_url(model, k)),
-            cells,
             href,
         }
     }
 
-    /// One cell. **A foreign key becomes the target's label and a link, never
-    /// the integer that is actually stored.**
+    /// One cell: its text, and a link. **A foreign key becomes the target's
+    /// label and a link, never the integer that is actually stored.**
     fn cell(
         &self,
         admin: &ModelAdmin,
         column: &ColumnDescriptor,
         row: &Row,
         labels: &BTreeMap<(String, String), String>,
-    ) -> Cell {
+    ) -> (String, Option<String>) {
         let value = row.get(&column.name).cloned().unwrap_or(Value::Null);
         match admin.relation_for(column) {
             Some(relation) if !value.is_null() => {
@@ -2676,20 +2684,12 @@ impl Admin {
                         &PrimaryKey::single(&relation.target_column, &text),
                     )
                 });
-                Cell {
-                    column: column.name.clone(),
-                    // The id is the fallback, and only when the target row has
-                    // gone: an admin that shows `author: 41` has failed at the
-                    // one thing it is for.
-                    text: label.unwrap_or(text),
-                    href,
-                }
+                // The id is the fallback, and only when the target row has
+                // gone: an admin that shows `author: 41` has failed at the
+                // one thing it is for.
+                (label.unwrap_or(text), href)
             }
-            _ => Cell {
-                column: column.name.clone(),
-                text: truncate(&value.to_string(), 120),
-                href: None,
-            },
+            _ => (truncate(&value.to_string(), 120), None),
         }
     }
 

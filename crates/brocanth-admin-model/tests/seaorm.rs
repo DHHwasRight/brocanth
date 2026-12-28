@@ -125,10 +125,7 @@ async fn source() -> Option<(Models, Harness)> {
 }
 
 fn no_search() -> Search<'static> {
-    Search {
-        term: "",
-        columns: &[],
-    }
+    Search::new("", &[])
 }
 
 #[tokio::test]
@@ -277,10 +274,7 @@ async fn search_is_case_insensitive_and_a_sort_name_never_reaches_sql() {
             model: &model,
             offset: 0,
             limit: 10,
-            search: Search {
-                term: "lovelace",
-                columns: &columns,
-            },
+            search: Search::new("lovelace", &columns),
             sort: None,
             filter: None,
             scope: Scope::Unscoped,
@@ -677,14 +671,7 @@ async fn a_percent_in_the_search_term_matches_itself() {
     let columns = vec!["name".to_string()];
     for (term, expected) in [("100%", 1), ("a_b", 1), ("sure", 2)] {
         let found = models
-            .count(
-                &model,
-                Search {
-                    term,
-                    columns: &columns,
-                },
-                Scope::Unscoped,
-            )
+            .count(&model, Search::new(term, &columns), Scope::Unscoped)
             .await
             .expect("count");
         assert_eq!(found, expected, "term {term:?}");
@@ -708,6 +695,83 @@ async fn fetch_many_reads_a_batch_and_skips_a_key_the_column_cannot_hold() {
         .collect();
     names.sort();
     assert_eq!(names, ["Ada Lovelace", "Alan Turing"]);
+}
+
+#[tokio::test]
+async fn the_list_filters_go_into_the_count_and_the_page() {
+    use brocanth_admin::data::{Compare, Filter};
+    let Some((models, _h)) = source().await else {
+        return;
+    };
+    let model = user_model();
+    three_users(&models).await;
+    let filter = |column: &str, compare, values: Vec<Value>| Filter {
+        column: column.into(),
+        compare,
+        values,
+    };
+    let text = |s: &str| Value::Text(s.into());
+    let cases: Vec<(Vec<Filter>, Vec<&str>)> = vec![
+        // Text compares as text; two equal values are `IN`.
+        (
+            vec![filter(
+                "name",
+                Compare::Eq,
+                vec![text("Ada Lovelace"), text("Alan Turing")],
+            )],
+            vec!["1", "3"],
+        ),
+        (
+            vec![filter("name", Compare::Ne, vec![text("Ada Lovelace")])],
+            vec!["2", "3"],
+        ),
+        // A number binds as one, and two filters AND together.
+        (
+            vec![filter("id", Compare::Ge, vec![Value::Int(2)])],
+            vec!["2", "3"],
+        ),
+        (
+            vec![
+                filter("id", Compare::Gt, vec![Value::Int(1)]),
+                filter("id", Compare::Lt, vec![Value::Int(3)]),
+            ],
+            vec!["2"],
+        ),
+        // A text value on an integer column compares the column as text.
+        (vec![filter("id", Compare::Eq, vec![text("3")])], vec!["3"]),
+    ];
+    for (filters, ids) in cases {
+        let search = Search {
+            filters: &filters,
+            ..Search::new("", &[])
+        };
+        let total = models
+            .count(&model, search, Scope::Unscoped)
+            .await
+            .expect("count");
+        let rows = models
+            .list(ListRequest {
+                model: &model,
+                offset: 0,
+                limit: 10,
+                search,
+                sort: None,
+                filter: None,
+                scope: Scope::Unscoped,
+            })
+            .await
+            .expect("list");
+        let got: Vec<String> = rows
+            .iter()
+            .filter_map(|r| r.get("id").map(|v| v.as_input()))
+            .collect();
+        assert_eq!(got, ids, "{filters:?}");
+        assert_eq!(
+            total,
+            ids.len(),
+            "the count describes the page: {filters:?}"
+        );
+    }
 }
 
 #[tokio::test]

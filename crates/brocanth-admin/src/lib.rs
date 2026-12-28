@@ -87,6 +87,8 @@ pub mod journal;
 #[cfg(feature = "runtime")]
 pub mod late;
 #[cfg(feature = "runtime")]
+mod listing;
+#[cfg(feature = "runtime")]
 pub mod model;
 #[cfg(feature = "runtime")]
 pub mod paging;
@@ -212,8 +214,8 @@ pub mod parts {
 pub use config::{AdminConfig, ModelAdmin};
 #[cfg(feature = "runtime")]
 pub use data::{
-    AdminData, AdminTransaction, DataError, Equals, FieldErrors, ListRequest, Locked, Scope,
-    Search, SharedData,
+    AdminData, AdminTransaction, Compare, DataError, Equals, FieldErrors, Filter, ListRequest,
+    Locked, Scope, Search, SharedData,
 };
 #[cfg(feature = "runtime")]
 pub use inline::Inline;
@@ -239,7 +241,13 @@ pub use plugin::{AdminPlugin, AdminSetup};
 #[cfg(feature = "runtime")]
 pub use policy::{policy_fn, Action, DenyAll, Level, Policy, Principal};
 #[cfg(feature = "runtime")]
-pub use query::{Direction, ListQuery, Sort};
+pub use query::{Direction, Sort};
+
+/// The headless table the list screen draws: `TableView` and its parts.
+/// Re-exported so an ejected `list.rsx` names one crate (docs/tanstack.md
+/// T7).
+#[cfg(feature = "runtime")]
+pub use brocanth_table as table;
 #[cfg(feature = "runtime")]
 pub use view::{View, Views};
 

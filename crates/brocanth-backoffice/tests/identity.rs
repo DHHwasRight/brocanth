@@ -16,7 +16,7 @@ use std::sync::Arc;
 use brocanth_admin::data::{AdminData, RequestCx, Scope, Search, SharedData};
 use brocanth_admin::model::{ModelDescriptor, PrimaryKey, Value};
 use brocanth_admin::policy::{AllowAllUnsafeForDevelopment, Principal};
-use brocanth_admin::{discover, Admin, AdminConfig, Discovery, ListQuery};
+use brocanth_admin::{discover, Admin, AdminConfig, Discovery};
 use brocanth_admin_model::{admin_source, DbIdentity};
 use brocanth_backoffice::wire::{Ask, Reply, Resolved, ServiceSecret, WireClient, WireServer};
 use brocanth_backoffice::{
@@ -180,10 +180,7 @@ fn staff_claim(principal: &Principal<'_>) -> Claim {
 }
 
 fn everything() -> Search<'static> {
-    Search {
-        term: "",
-        columns: &[],
-    }
+    Search::new("", &[])
 }
 
 fn post(data: &dyn AdminData) -> ModelDescriptor {
@@ -339,7 +336,7 @@ async fn the_admin_lists_only_the_rows_of_the_staff_member_who_asks() {
     let admin = Admin::try_new(db.admin_side(), config).expect("the admin builds");
     static EIGHT: i64 = 8;
     let page = admin
-        .list(Principal::new(&EIGHT), "post", ListQuery::new())
+        .list(Principal::new(&EIGHT), "post", "")
         .await
         .expect("a page");
     let html = page.html().expect("html");

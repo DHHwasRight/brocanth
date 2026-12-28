@@ -93,10 +93,7 @@ fn all_posts(data: &Fixture, admin: &Admin) -> Vec<(i64, String)> {
         model,
         offset: 0,
         limit: 100,
-        search: Search {
-            term: "",
-            columns: &[],
-        },
+        search: Search::new("", &[]),
         sort: None,
         filter: None,
         scope: Scope::Unscoped,

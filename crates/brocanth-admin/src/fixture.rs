@@ -201,17 +201,21 @@ impl Fixture {
             .find(|(t, _)| *t == model.table)
             .map(|(_, rows)| rows.clone())
             .unwrap_or_default();
-        if search.is_empty() {
-            return rows;
-        }
         let needle = search.term.to_lowercase();
         rows.into_iter()
             .filter(|row| {
-                search.columns.iter().any(|column| {
-                    row.get(column)
-                        .map(|v| v.as_input().to_lowercase().contains(&needle))
-                        .unwrap_or(false)
-                })
+                search.has_no_term()
+                    || search.columns.iter().any(|column| {
+                        row.get(column)
+                            .map(|v| v.as_input().to_lowercase().contains(&needle))
+                            .unwrap_or(false)
+                    })
+            })
+            .filter(|row| {
+                search
+                    .filters
+                    .iter()
+                    .all(|filter| filter.matches(row.get(&filter.column)))
             })
             .collect()
     }

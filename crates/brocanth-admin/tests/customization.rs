@@ -7,7 +7,7 @@ use std::sync::Arc;
 use brocanth_admin::policy::AllowAllUnsafeForDevelopment;
 use brocanth_admin::rt::block_on;
 use brocanth_admin::view::ListCtx;
-use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, ListQuery, Principal, Views};
+use brocanth_admin::{Admin, AdminConfig, Discovery, Fixture, Principal, Views};
 use brocanth_test::Html;
 use rsx::Template;
 
@@ -38,7 +38,7 @@ fn index(admin: &Admin) -> Html {
 
 fn list(admin: &Admin, model: &str) -> Html {
     Html::new(
-        block_on(admin.list(Principal::anonymous(), model, ListQuery::new()))
+        block_on(admin.list(Principal::anonymous(), model, ""))
             .unwrap()
             .html()
             .expect("a page"),

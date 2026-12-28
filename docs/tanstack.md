@@ -1,11 +1,10 @@
 # TanStack's ideas, rendered on the server
 
-Status: phases 1, 2 and 3 built (2026-12-28): `brocanth-table` and the
-`table` module (§18), Query on dp-swap (§19), and typed search params
-(§20). The table's live filter form, left over from phase 2, is built
-on dp-swap 0.2.1 (§22). Phases 5, Virtual (§23), and 6, Push (§24), are
-built too; phases 4 and 7 are design only. The decisions
-number T1 on. §16 has the questions for the owner; the owner answered
+Status: phases 1 to 6 built (2026-12-28): `brocanth-table` and the
+`table` module (§18), Query on dp-swap (§19), typed search params (§20),
+the admin on `TableView` (§21), Virtual (§23) and Push (§24). The table's
+live filter form, left over from phase 2, is built on dp-swap 0.2.1
+(§22). Phase 7 is design only. The decisions number T1 on. §16 has the questions for the owner; the owner answered
 four of them on 2026-12-28 (T25–T28).
 
 Read first: `docs/middleware.md` §9 (M1–M12, dp-morph and the Chrome
@@ -73,6 +72,14 @@ PLAN.md §5 and §9.
 | T48 | `TableState` stays separate and does not implement `SearchParams`. Its keys come from a declaration at run time (each filter and its lookups), and `KEYS` is a const. The table's URLs do not change. A page with a table and a struct of its own declares only its own keys; the table's links keep them (T34). |
 | T49 | The core generator writes `with` and `SEARCH_KEYS` (`RouteHelper::search_params`), as it writes `path`. `pages!` reads `pub type SearchParams = ..;` in the page file (public, no generic parameters). `path` keeps its signature; `with` and `SEARCH_KEYS` are reserved names only on such a route. |
 | T50 | The example is the `input` module's `/greeting` page, with `rsx` (input revision 2; `i18n-routing` revision 3, because its shapes hold `input` and the page's links take the locale). `routes!` has no `search:` form yet, and there is no trybuild case: a struct of another page is a plain `E0308` by construction. |
+| T51 | The admin reads its list's URL with its own reader, `ListState` (`brocanth-admin/src/listing.rs`), and draws a `TableView` from it. `TableState` is typed over a policy entity; the admin's columns are known at run time. The keys (T5) and their order are the table's. `ListQuery` is gone: `Admin::list` takes the query string, as `Admin::dispatch` does. |
+| T52 | A column's `ColumnKind` gives its filter: an integer, a float or a decimal is a number (`=`, `ne`, `lt`, `le`, `gt`, `ge`); a boolean is yes or no; a column with variants is a choice; a short text, a `uuid` or an enum without variants is text (`=`, `ne`). A long text, a date, a time, JSON, binary and an unknown kind take none. Unnamed, the list filters on its yes-or-no and variant columns; `ModelAdmin::filterable` names the set. An excluded column never filters. |
+| T53 | The filters reach the data source in `Search::filters`, beside the term, so `count` and `list` take one set and `AdminData` gains no method. A `Filter` is a column, a `Compare` and typed values; a text value compares with the column as text. The backoffice's contract carries them, at wire version 3. |
+| T54 | The admin's facets keep T84's view: the option reads "Yes (3)", a choice with no row "(0)", and `FieldView::counts` holds the numbers. They are counted otherwise: the admin reads through `AdminData`, not `TableState::load`, so a facet is one `count` per choice under the rule, the term and the other filters, without its own column's (§4.8). Only a yes-or-no or a variant field has one. A `GROUP BY` method on `AdminData` waits for a model whose variants make the counts slow. |
+| T55 | §16 Q3 stays open. The admin writes `sort=x&dir=desc`, in one function (`listing::sort_pairs`), reads that form and `sort=-x`, and redirects nothing. A "yes" changes that function and adds the 308 in `Admin::dispatch`. |
+| T56 | §16 Q4 stays open for the admin. A value its list refuses is dropped, and the list shows without it: a page that is not a number, a sort it does not offer, a filter of the wrong kind or comparison. `ListState::read` is the one place an answer changes. |
+| T57 | The admin's links hold only the keys its list reads, unlike T34: `done` and `n`, the line after an action, must not follow from link to link. Page one has no `page` key (T5); `per_page` is written as asked. |
+| T58 | `ListCtx` holds a `TableView` and the links of each row (`RowLinks`: detail, edit, delete), by key. The table's id is `admin`, so the actions form stays `admin-actions` and a row is `admin-row-{key}` (T22). The admin draws no columns menu and no "all matching" button: its columns are `list_columns`, and its actions take keys. |
 | T59 | dp-swap's `delay:` is a debounce (dp-swap 0.2.1): a new event restarts the wait, and the request and `changed` are read when it ends. The fix is in dp-swap, not a second timer in dp-query. |
 | T60 | The live filter form swaps the whole table, `#<id>` with `dp-select="#<id> > *"` and `dp-swap="morph"`, not only the grid: the sort links, the columns form and the actions form's filter query carry the filters too. |
 | T61 | The form pushes its URL (`dp-push-url="true"`), one entry per pause. The URL is the plain form's (T41), so a reload or a back step shows the same rows. |
@@ -1044,10 +1051,13 @@ The `table` AGENTS section, and the additions to the `rsx-htmx` and
    view per user is a later phase (T26).
 3. **The admin's sort URL.** Move the admin from `sort=x&dir=desc` to
    `sort=-x`, with a 308 from the old form for one release (§4.9)?
+   Phase 4 left it open (T55): the admin writes the old form, reads both,
+   and redirects nothing; the answer changes `listing::sort_pairs`.
 4. **Faulty search params.** A 400 with a `help:` line (T17), or the
    default in silence, as the admin's `ListQuery` does today? Phase 3
    built the 400 (T47); the answer can still change it in one place,
-   `ctx.search_params`.
+   `ctx.search_params`. The admin keeps the silent default (T56); its one
+   place is `ListState::read`.
 5. ~~**The dp-swap release.**~~ Answered 2026-12-28: approved, for phase 2
    (T28).
 6. **Optimistic updates.** Build `dp-optimistic` (phase 7), or drop it?
@@ -1321,6 +1331,70 @@ ctx.meta().title("Posts").search_params(&params);
 
 What still waits: the table's links through `with` (T48), and the
 owner's answer to §16 question 4.
+
+## 21. Phase 4, as built (2026-12-28)
+
+The admin's list screen draws `brocanth-table`'s `TableView` (T7,
+T51–T58).
+
+```rust
+// brocanth-admin, `Admin::list_with`
+let fields = admin.filters_for(descriptor);                // from ColumnKind (T52)
+let state = ListState::read(&path, query, &fields, descriptor, &sortable);
+let filters = state.filters();
+let search = Search { term: &state.q, columns: &search_columns, filters: &filters };
+let total = source.count(descriptor, search, scope).await?;   // one set (T53)
+let rows = source.list(ListRequest { search, sort: state.sort.as_ref(), .. }).await?;
+// a facet: one count per choice, without its own column's filter (T54)
+let table = listing::view(&state, Parts { columns, lines, page, fields, .. });
+let ctx = ListCtx { table, records, .. };                  // list.rsx draws ctx.table
+```
+
+What works now:
+
+- `list.rsx` draws the `TableView` in the admin's classes: one GET form
+  with a field per filter and the search box, the headers with `aria-sort`
+  on the sorted one only, a row `id` per key, the actions form, the
+  summary (`role="status"`) and the pager. An ejected `list.rsx` imports
+  `brocanth_admin::table`.
+- Filters from `ColumnKind` (T52), `ModelAdmin::filterable`, and in the
+  URL `role=editor`, `published=true`, `views__ge=100`; equal values on
+  one column are `IN`, up to `MAX_VALUES`.
+- Facets on yes-or-no and variant fields: "Yes (1)", "No (1)", and
+  `FieldView::counts`, as `Col::facet` draws them (T84); counted through
+  `AdminData` (T54).
+- `Search::filters`, `Filter`, `Compare` in the data contract (T53):
+  `Fixture` applies `Filter::matches`; `brocanth-admin-model` compiles
+  each filter to SeaORM with binds (`filter_of`), and its Postgres test
+  checks a text `IN`, a null-safe `ne`, number orders and the count; the
+  backoffice carries them at wire version 3.
+- Every admin URL that worked works: `sort=x&dir=desc` sorts, and
+  `sort=-x` sorts too (T55). A refused value still shows a list (T56).
+- `Admin::list(principal, model, "")` replaces `ListQuery::new()`. The
+  `backoffice` module is at revision 2, for the generated test that
+  called it.
+
+The owner questions: **Q3 is open.** The admin writes today's sort URL
+from `listing::sort_pairs`, reads both forms, and adds no redirect; a
+"yes" changes that function and adds the 308 in `Admin::dispatch`. **Q4
+is open.** The admin drops a refused value in `ListState::read`, as it
+always did; a "400" changes that function.
+
+What waits: the columns menu and `cols=` in the admin (its columns are
+`list_columns`), "apply to all matching rows" (the admin's actions take
+keys), a field mask that hides a column from a reader (the admin's row
+policy masks writes only, so T23 has nothing to hide), a date filter, a
+`<caption>` (the admin's stylesheet has no visually hidden class; the
+`<h1>` names the list), and a `GROUP BY` for facets.
+
+Tests: `crates/brocanth-admin/tests/query.rs`, with `brocanth-test`: an
+old sort URL still sorts, and its header turns it round in the same form;
+`sort=-x` sorts; a filter chosen in the form narrows the list and stays
+in the header links; an order on a number; a filter on an excluded
+column is ignored; facet counts ignore their own filter and follow the
+search; a nonsense query still shows the list. A unit test in
+`listing.rs` reads both sort forms and writes the old one. The admin's
+other tests pass with `Admin::list` taking a query string.
 
 ## 22. The live filter form, as built (2026-12-28)
 

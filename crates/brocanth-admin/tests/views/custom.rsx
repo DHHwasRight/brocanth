@@ -9,8 +9,8 @@ pub fn PostList(ctx: &ListCtx) -> Element {
     <section class="my-own-list" data-model={&ctx.model.key}>
         <h1>Our posts</h1>
         <ol>
-            for row in &ctx.rows {
-                <li><a href={&row.href}>{&row.label}</a></li>
+            for record in &ctx.records {
+                <li><a href={&record.href}>{&record.label}</a></li>
             }
         </ol>
     </section>

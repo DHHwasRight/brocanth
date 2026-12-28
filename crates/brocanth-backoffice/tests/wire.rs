@@ -151,10 +151,7 @@ fn post(data: &dyn AdminData) -> ModelDescriptor {
 }
 
 fn everything() -> Search<'static> {
-    Search {
-        term: "",
-        columns: &[],
-    }
+    Search::new("", &[])
 }
 
 /// The admin's end over the wire, with every call carrying `session`.

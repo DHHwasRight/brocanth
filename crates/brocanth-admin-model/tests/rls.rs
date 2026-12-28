@@ -160,10 +160,7 @@ impl Forced {
 }
 
 fn everything() -> Search<'static> {
-    Search {
-        term: "",
-        columns: &[],
-    }
+    Search::new("", &[])
 }
 
 /// The source a request by `who` reads through.

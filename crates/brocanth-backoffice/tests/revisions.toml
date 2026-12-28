@@ -3,5 +3,5 @@
 # After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
 # then run the test with BROCANTH_BLESS=1, which records the fingerprint.
 
-backoffice = { revision = 1, fingerprint = "c81277fee01c1090" }
+backoffice = { revision = 2, fingerprint = "5845591f9ab61b99" }
 backoffice-standalone = { revision = 1, fingerprint = "47adee3f3214aebb" }

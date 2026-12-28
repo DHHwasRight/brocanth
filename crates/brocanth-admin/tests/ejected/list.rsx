@@ -6,11 +6,13 @@
 // contain have no effect: add a stylesheet of your own for those
 // (`AdminConfig::stylesheet`).
 
-use brocanth_admin::paging::Page;
+use brocanth_admin::table::{FieldKind, FieldView, HeaderView, RowView, TableView};
 use brocanth_admin::parts;
-use brocanth_admin::view::{ColumnHeader, ListCtx, RowView};
+use brocanth_admin::view::ListCtx;
 
-/// One model's records: search, sortable headers, rows and pagination.
+/// One model's records: `brocanth-table`'s `TableView`, in the admin's
+/// classes. The search and the filters, sortable headers, rows and the
+/// pager all come from the view; the chrome and the links are the admin's.
 pub fn List(ctx: &ListCtx) -> Element {
     <p class={parts::crumbs()}>
         <a class={parts::action()} href={&ctx.chrome.base_path} dp-boost>{&ctx.chrome.title}</a>
@@ -20,19 +22,24 @@ pub fn List(ctx: &ListCtx) -> Element {
     <div class={parts::bar()}>
         <h1 class={parts::heading()}>{&ctx.model.plural}</h1>
         <span class="flex-1"></span>
-        if ctx.searchable {
-            // A GET form, so dp-swap does enhance this one: searching is
-            // navigation, and the result is a URL you can send to somebody.
-            <form class="flex gap-1.5" method="get" action={&ctx.model.href}>
-                <input
-                    class="w-56 rounded-control border border-line bg-white px-2.5 py-1.5 text-sm text-ink focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
-                    type="search" name="q" value={&ctx.query.search}
-                    placeholder={search_placeholder(ctx)} aria-label="Search" />
-                if let Some(sort) = &ctx.query.sort {
-                    <input type="hidden" name="sort" value={&sort.column} />
-                    <input type="hidden" name="dir" value={sort.direction.as_str()} />
+        if !ctx.table.filters.is_empty() {
+            // A GET form, so dp-swap does enhance this one: searching and
+            // filtering are navigation, and the result is a URL you can
+            // send to somebody.
+            <form id={&ctx.table.filters.id} class="flex gap-1.5 flex-wrap" method="get" action={&ctx.table.filters.action}>
+                for field in &ctx.table.filters.fields {
+                    <FilterField field={field} table={&ctx.table} />
                 }
-                <button class={parts::button()} type="submit">Search</button>
+                if let Some(q) = &ctx.table.filters.search {
+                    <input
+                        class={control()}
+                        type="search" name={ctx.table.filters.search_name} value={q}
+                        placeholder={search_placeholder(ctx)} aria-label="Search" />
+                }
+                for (name, value) in &ctx.table.filters.hidden {
+                    <input type="hidden" name={name} value={value} />
+                }
+                <button class={parts::button()} type="submit">{submit_label(&ctx.table)}</button>
             </form>
         }
         for link in &ctx.links {
@@ -45,42 +52,40 @@ pub fn List(ctx: &ListCtx) -> Element {
     if let Some(notice) = &ctx.notice {
         <p class="mt-2 mb-5 text-sm text-ink-soft" role="status">{notice}</p>
     }
-    if !ctx.actions.is_empty() {
+    if let Some(actions) = &ctx.table.actions {
         // The checkboxes below join this form through their `form`
         // attribute, so the table needs no form around it and the page
         // works with no script. A POST: the admin answers with a
         // confirmation, and only its second POST writes.
-        <form id={ACTIONS_FORM} class="flex gap-1.5 mb-4" method="post" action={&ctx.actions_href}>
-            <select
-                class="w-56 rounded-control border border-line bg-white px-2.5 py-1.5 text-sm text-ink focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
-                name="action" aria-label="Action">
-                for action in &ctx.actions {
-                    <option value={&action.key}>{&action.label}</option>
+        <form id={&actions.id} class="flex gap-1.5 mb-4" method="post" action={&actions.action}>
+            <select class={control()} name="action" aria-label="Action">
+                for (value, label) in &actions.actions {
+                    <option value={value}>{label}</option>
                 }
             </select>
             <button class={parts::button()} type="submit">Go</button>
         </form>
     }
 
-    if ctx.rows.is_empty() {
-        <div class={parts::card()}><div class={parts::empty()}>{empty_message(ctx)}</div></div>
+    if ctx.table.empty {
+        <div class={parts::card()}><div class={parts::empty()}>{&ctx.table.labels.empty}</div></div>
     } else {
         <div class={parts::card()}>
             <table class={parts::table()}>
                 <thead>
                     <tr>
-                        if !ctx.actions.is_empty() {
+                        if ctx.table.actions.is_some() {
                             <th class={parts::th()} aria-label="Select"></th>
                         }
-                        for header in &ctx.columns {
+                        for header in &ctx.table.headers {
                             <Header header={header} />
                         }
                         <th class={parts::th()} aria-label="Actions"></th>
                     </tr>
                 </thead>
                 <tbody>
-                    for row in &ctx.rows {
-                        <Record row={row} selectable={!ctx.actions.is_empty()} />
+                    for row in &ctx.table.rows {
+                        <Record row={row} ctx={ctx} />
                     }
                 </tbody>
             </table>
@@ -88,44 +93,73 @@ pub fn List(ctx: &ListCtx) -> Element {
     }
 
     <div class="flex items-center gap-1.5 mt-4 flex-wrap text-sm">
-        <span class="mr-auto text-xs text-ink-faint">{page_summary(&ctx.page)}</span>
-        if let Some(href) = &ctx.previous_href {
+        <span class="mr-auto text-xs text-ink-faint" role="status">{&ctx.table.summary}</span>
+        if let Some(href) = &ctx.table.pager.previous {
             <a class={page_link()} href={href} rel="prev" dp-boost>Previous</a>
         }
-        for link in &ctx.pages {
+        for link in &ctx.table.pager.pages {
             if link.current {
                 <a class={page_link_current()} href={&link.href} aria-current="page" dp-boost>{link.number}</a>
             } else {
                 <a class={page_link()} href={&link.href} dp-boost>{link.number}</a>
             }
         }
-        if let Some(href) = &ctx.next_href {
+        if let Some(href) = &ctx.table.pager.next {
             <a class={page_link()} href={href} rel="next" dp-boost>Next</a>
         }
     </div>
 }
 
-/// One column header, a sort link when the column may be sorted on.
-pub fn Header(header: &ColumnHeader) -> Element {
-    <th class={parts::th()} aria-sort={aria_sort(header.sorted)}>
-        if header.sortable {
-            <a class="text-ink-faint no-underline hover:text-ink" href={&header.href} dp-boost>
-                {&header.label}{sort_mark(header.sorted)}
-            </a>
-        } else {
-            <span>{&header.label}</span>
+/// One filter field: a select with a count beside each choice, or an input.
+pub fn FilterField(field: &FieldView, table: &TableView) -> Element {
+    match &field.kind {
+        FieldKind::Choice(options) => {
+            <select class={control()} id={&field.id} name={&field.name} aria-label={&field.label}>
+                <option value="">{any_label(field, table)}</option>
+                for (value, label) in options {
+                    <option value={value} selected?={*value == field.value}>{label}</option>
+                }
+            </select>
         }
-    </th>
+        FieldKind::Number => <input class={control()} type="number" step="any" id={&field.id} name={&field.name} value={&field.value} aria-label={&field.label} placeholder={&field.label} />,
+        FieldKind::Text => <input class={control()} type="text" id={&field.id} name={&field.name} value={&field.value} aria-label={&field.label} placeholder={&field.label} />,
+    }
 }
 
-/// One row. A foreign-key cell carries the target's label and links to it.
-/// With actions, a checkbox that belongs to the action form.
-pub fn Record(row: &RowView, selectable: bool) -> Element {
-    <tr class="hover:bg-stage/60">
-        if selectable {
+/// One column header, a sort link when the column may be sorted on.
+/// `aria-sort` on the sorted one only.
+pub fn Header(header: &HeaderView) -> Element {
+    if let Some(sort) = header.aria_sort {
+        <th class={parts::th()} aria-sort={sort}>
+            <HeaderLabel header={header} />
+        </th>
+    } else {
+        <th class={parts::th()}>
+            <HeaderLabel header={header} />
+        </th>
+    }
+}
+
+/// A header's text: a sort link, or the label.
+pub fn HeaderLabel(header: &HeaderView) -> Element {
+    if let Some(href) = &header.sort_href {
+        <a class="text-ink-faint no-underline hover:text-ink" href={href} dp-boost>
+            {&header.label}{sort_mark(header)}
+        </a>
+    } else {
+        <span>{&header.label}</span>
+    }
+}
+
+/// One row, with an id from its key so a morph matches it after a sort. A
+/// foreign-key cell carries the target's label and links to it. With
+/// actions, a checkbox that belongs to the action form.
+pub fn Record(row: &RowView, ctx: &ListCtx) -> Element {
+    <tr id={&row.id} class="hover:bg-stage/60">
+        if ctx.table.actions.is_some() {
             <td class={parts::td()}>
-                <input type="checkbox" name="pk" value={&row.key} form={ACTIONS_FORM}
-                    aria-label={select_label(row)} />
+                <input type="checkbox" name="pk" value={&row.key} form={ctx.table.actions_form()}
+                    aria-label={&row.select_label} />
             </td>
         }
         for cell in &row.cells {
@@ -138,14 +172,16 @@ pub fn Record(row: &RowView, selectable: bool) -> Element {
             </td>
         }
         <td class="text-right px-3.5 py-2.5 border-b border-line align-top whitespace-nowrap">
-            <a class={parts::action()} href={&row.href} dp-boost>View</a>
-            if let Some(href) = &row.edit_href {
-                <span class="text-ink-faint"> · </span>
-                <a class={parts::action()} href={href} dp-boost>Edit</a>
-            }
-            if let Some(href) = &row.delete_href {
-                <span class="text-ink-faint"> · </span>
-                <a class={parts::action()} href={href} dp-boost>Delete</a>
+            if let Some(record) = ctx.record(row) {
+                <a class={parts::action()} href={&record.href} dp-boost>View</a>
+                if let Some(href) = &record.edit_href {
+                    <span class="text-ink-faint"> · </span>
+                    <a class={parts::action()} href={href} dp-boost>Edit</a>
+                }
+                if let Some(href) = &record.delete_href {
+                    <span class="text-ink-faint"> · </span>
+                    <a class={parts::action()} href={href} dp-boost>Delete</a>
+                }
             }
         </td>
     </tr>
@@ -154,28 +190,34 @@ pub fn Record(row: &RowView, selectable: bool) -> Element {
 // Branching that produces a value lives in plain functions: inside a template
 // body `if` opens a markup conditional, so `let x = if …` never binds.
 
-/// The id of the action form, which every row's checkbox names.
-const ACTIONS_FORM: &str = "admin-actions";
-
-fn select_label(row: &RowView) -> String {
-    format!("Select {}", row.label)
+/// A select's and an input's classes.
+fn control() -> &'static str {
+    "w-56 rounded-control border border-line bg-white px-2.5 py-1.5 text-sm text-ink focus:outline-none focus:border-accent focus:ring-2 focus:ring-accent/20"
 }
 
-/// Which way a sorted column is sorted, for a screen reader. The arrow
-/// beside the label is for everybody else.
-fn aria_sort(sorted: &str) -> &'static str {
-    match sorted {
-        "asc" => "ascending",
-        "desc" => "descending",
-        _ => "none",
+/// The arrow beside a sorted header's label, for the eye. A screen reader
+/// reads `aria-sort`.
+fn sort_mark(header: &HeaderView) -> &'static str {
+    match header.aria_sort {
+        Some("ascending") => " \u{2191}",
+        Some("descending") => " \u{2193}",
+        _ => "",
     }
 }
 
-fn sort_mark(sorted: &str) -> &'static str {
-    match sorted {
-        "asc" => " \u{2191}",
-        "desc" => " \u{2193}",
-        _ => "",
+/// The first choice of a filter: no filter. It names the column, because
+/// the select has no visible label.
+fn any_label(field: &FieldView, table: &TableView) -> String {
+    format!("{}: {}", field.label, table.labels.any.to_lowercase())
+}
+
+/// The form's button: "Search" with a search box alone, "Apply" once it
+/// has a filter.
+fn submit_label(table: &TableView) -> &'static str {
+    if table.filters.fields.is_empty() {
+        "Search"
+    } else {
+        "Apply"
     }
 }
 
@@ -193,24 +235,4 @@ fn search_placeholder(ctx: &ListCtx) -> String {
 
 fn add_label(ctx: &ListCtx) -> String {
     format!("Add {}", ctx.model.name.to_lowercase())
-}
-
-fn empty_message(ctx: &ListCtx) -> String {
-    if ctx.query.search.is_empty() {
-        format!("No {} yet.", ctx.model.plural.to_lowercase())
-    } else {
-        format!("No {} match “{}”.", ctx.model.plural.to_lowercase(), ctx.query.search)
-    }
-}
-
-fn page_summary(page: &Page) -> String {
-    match page.range() {
-        Some((first, last)) => format!(
-            "{first}–{last} of {total} · page {number} of {pages}",
-            total = page.total(),
-            number = page.number(),
-            pages = page.total_pages()
-        ),
-        None => "Nothing to show".to_string(),
-    }
 }

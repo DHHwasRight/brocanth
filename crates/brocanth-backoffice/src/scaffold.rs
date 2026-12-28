@@ -28,7 +28,7 @@
 use brocanth_scaffold::snippet::{configurable, redact_secrets, settings_derive};
 use brocanth_scaffold::{
     AgentsSection, Category, ConfigSource, Contribution, Dep, Manifest, Module, Project, Scaffold,
-    Setting, Slot,
+    Setting, Slot, Upgrade,
 };
 
 /// The backoffice as a second service, as a choice on the `brocanth
@@ -65,6 +65,14 @@ impl Module for BackofficeService {
             Contribution::new("backoffice", "how the second binary serves the admin"),
             true,
         )
+        // 2: the plugin's test lists the admin with a query string, as
+        // `Admin::list` takes one since the admin's list is a table
+        // (docs/tanstack.md §21).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "the plugin's test lists the admin with a query string: `Admin::list` takes one, and `ListQuery` is gone",
+        ))
         // The server wrap and the admin's data line; the mise task.
         .category(Category::Middleware)
         .category(Category::External)
@@ -1225,7 +1233,7 @@ mod tests {
 
     use brocanth::routing::Verb;
     use brocanth_admin::policy::AllowAllUnsafeForDevelopment;
-    use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, ListQuery, Principal};
+    use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, Principal};
     use brocanth_backoffice::{Gate, Role};
 
     /// The application binary serves the admin while it is embedded: the
@@ -1297,7 +1305,7 @@ mod tests {
             .with_policy(AllowAllUnsafeForDevelopment);
         let admin = Admin::try_new(Arc::new(Fixture::blog()), config).expect("the admin builds");
         let page = admin
-            .list(Principal::anonymous(), "post", ListQuery::new())
+            .list(Principal::anonymous(), "post", "")
             .await
             .expect("a page");
         assert_eq!(page.status(), 200);

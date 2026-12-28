@@ -1,11 +1,7 @@
-//! What a list screen was asked for: a page, a search, and a sort.
+//! A sort, as a data source gets it, and the decoder of a query string.
 //!
-//! [`ListQuery::parse`] reads it from a URL query string. There is no
-//! dependency doing that: the admin's query string is five known keys, and a
-//! percent-decoder for them is thirty lines, which is cheaper than a crate in
-//! the tree of something that claims to add none.
-
-use crate::model::ModelDescriptor;
+//! The list screen reads its URL in `listing` (docs/tanstack.md T51); a
+//! panel reads its own keys with `param`.
 
 /// Which way a column is sorted.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -55,137 +51,6 @@ pub struct Sort {
     pub direction: Direction,
 }
 
-/// Everything a list screen was asked for.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ListQuery {
-    /// Requested page, counting from one. Clamped when [`Page`] is built.
-    ///
-    /// [`Page`]: crate::paging::Page
-    pub page: u64,
-    /// Rows per page, or `None` to take the model's configured default.
-    pub per_page: Option<u64>,
-    /// The search term, already trimmed. Empty means no search.
-    pub search: String,
-    /// The sort, when one was asked for.
-    pub sort: Option<Sort>,
-}
-
-impl ListQuery {
-    /// Page one, no search, no sort.
-    pub fn new() -> Self {
-        ListQuery {
-            page: 1,
-            ..ListQuery::default()
-        }
-    }
-
-    /// Asks for a page.
-    pub fn page(mut self, page: u64) -> Self {
-        self.page = page;
-        self
-    }
-
-    /// Asks for a page size.
-    pub fn per_page(mut self, per_page: u64) -> Self {
-        self.per_page = Some(per_page);
-        self
-    }
-
-    /// Asks for a search.
-    pub fn searching(mut self, term: impl Into<String>) -> Self {
-        self.search = term.into().trim().to_string();
-        self
-    }
-
-    /// Asks for a sort.
-    pub fn sorted_by(mut self, column: impl Into<String>, direction: Direction) -> Self {
-        self.sort = Some(Sort {
-            column: column.into(),
-            direction,
-        });
-        self
-    }
-
-    /// Reads a query from a URL query string, with or without a leading `?`.
-    ///
-    /// Keys: `page`, `per_page`, `q`, `sort`, `dir`. An unparsable number is
-    /// the default rather than an error, because a hand-edited URL should show
-    /// a list rather than a stack trace.
-    pub fn parse(query: &str) -> Self {
-        let mut out = ListQuery::new();
-        let mut sort_column = String::new();
-        let mut direction = Direction::Ascending;
-        for pair in query.trim_start_matches('?').split('&') {
-            if pair.is_empty() {
-                continue;
-            }
-            let (key, raw) = match pair.split_once('=') {
-                Some((k, v)) => (k, v),
-                None => (pair, ""),
-            };
-            let value = percent_decode(raw);
-            match key {
-                "page" => out.page = value.parse().unwrap_or(1),
-                "per_page" => out.per_page = value.parse().ok(),
-                "q" => out.search = value.trim().to_string(),
-                "sort" => sort_column = value,
-                "dir" => direction = Direction::parse(&value),
-                _ => {}
-            }
-        }
-        if !sort_column.is_empty() {
-            out.sort = Some(Sort {
-                column: sort_column,
-                direction,
-            });
-        }
-        out
-    }
-
-    /// Drops a sort naming a column the model does not have.
-    ///
-    /// A sort key reaches the data source, so a query string must not be able
-    /// to name an arbitrary column. The data source is told the column name
-    /// only after this has agreed it exists.
-    pub fn validated(mut self, model: &ModelDescriptor, sortable: &[String]) -> Self {
-        let keep = self.sort.as_ref().is_some_and(|s| {
-            model.column(&s.column).is_some()
-                && (sortable.is_empty() || sortable.contains(&s.column))
-        });
-        if !keep {
-            self.sort = None;
-        }
-        if self.page == 0 {
-            self.page = 1;
-        }
-        self
-    }
-
-    /// The query string this query would be read back from, without the `?`.
-    ///
-    /// Used to build the pagination and column-header links, so a sort
-    /// survives a page change and a search survives both.
-    pub fn to_query_string(&self, page: u64) -> String {
-        let mut parts = vec![format!("page={page}")];
-        if let Some(per_page) = self.per_page {
-            parts.push(format!("per_page={per_page}"));
-        }
-        if !self.search.is_empty() {
-            parts.push(format!("q={}", percent_encode(&self.search)));
-        }
-        if let Some(sort) = &self.sort {
-            parts.push(format!("sort={}", percent_encode(&sort.column)));
-            parts.push(format!("dir={}", sort.direction.as_str()));
-        }
-        parts.join("&")
-    }
-}
-
-/// Decodes `%XX` escapes and `+`, leaving anything malformed as written.
-///
-/// Byte-level throughout. Slicing the `&str` instead would panic on `%` in
-/// front of a multi-byte character, because the two bytes after the `%` can
-/// fall inside one.
 /// Every name/value pair of a urlencoded body or query string, decoded.
 ///
 /// `+` is a space here and not in a path, which is why this is not the
@@ -209,8 +74,7 @@ pub(crate) fn pairs(body: &str) -> Vec<(String, String)> {
 
 /// One parameter out of a query string, decoded.
 ///
-/// `ListQuery::parse` knows the five keys the model screens use. A panel
-/// has its own, and the decoder it needs is already here.
+/// A panel has keys of its own, and the decoder it needs is here.
 pub(crate) fn param(query: &str, name: &str) -> Option<String> {
     for pair in query.trim_start_matches('?').split('&') {
         let (key, raw) = pair.split_once('=').unwrap_or((pair, ""));
@@ -221,6 +85,11 @@ pub(crate) fn param(query: &str, name: &str) -> Option<String> {
     None
 }
 
+/// Decodes `%XX` escapes and `+`, leaving anything malformed as written.
+///
+/// Byte-level throughout. Slicing the `&str` instead would panic on `%` in
+/// front of a multi-byte character, because the two bytes after the `%` can
+/// fall inside one.
 fn percent_decode(s: &str) -> String {
     decode(s, true)
 }

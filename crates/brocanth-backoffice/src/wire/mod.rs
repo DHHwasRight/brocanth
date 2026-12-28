@@ -55,8 +55,9 @@ pub const PATH: &str = "/_backoffice/wire";
 /// The protocol's version. `Hello` carries it; each end refuses another.
 ///
 /// 2: every call carries the session, not a claim (docs/backoffice.md §8,
-/// S5).
-pub const VERSION: u32 = 2;
+/// S5). 3: a search carries the list's filters (docs/tanstack.md T52); an
+/// application on 2 would drop them and answer an unfiltered list.
+pub const VERSION: u32 = 3;
 
 /// The header that carries the time of signing, in Unix seconds.
 pub const TIME_HEADER: &str = "x-backoffice-time";

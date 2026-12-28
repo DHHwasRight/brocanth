@@ -192,13 +192,18 @@ impl Scope {
     }
 }
 
-/// A search term and its columns, owned. See [`data::Search`].
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// A search term, its columns and the list's filters, owned. See
+/// [`data::Search`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Search {
     /// The term. Empty matches every row.
     pub term: String,
     /// The columns it applies to.
     pub columns: Vec<String>,
+    /// The filters of the list's filter form, each `AND`ed beside the term.
+    /// Wire version 3 carries them.
+    #[serde(default)]
+    pub filters: Vec<data::Filter>,
 }
 
 impl Search {
@@ -207,6 +212,7 @@ impl Search {
         Search {
             term: search.term.to_string(),
             columns: search.columns.to_vec(),
+            filters: search.filters.to_vec(),
         }
     }
 
@@ -215,6 +221,7 @@ impl Search {
         data::Search {
             term: &self.term,
             columns: &self.columns,
+            filters: &self.filters,
         }
     }
 }

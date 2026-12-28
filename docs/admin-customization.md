@@ -354,8 +354,8 @@ use brocanth_admin::view::ListCtx;
 pub fn InvoiceList(ctx: &ListCtx) -> Element {
     <h1>{&ctx.model.plural}</h1>
     <ol>
-        for row in &ctx.rows {
-            <li><a href={&row.href}>{&row.label}</a></li>
+        for record in &ctx.records {
+            <li><a href={&record.href}>{&record.label}</a></li>
         }
     </ol>
 }
