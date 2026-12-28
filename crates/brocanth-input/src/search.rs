@@ -1,5 +1,5 @@
 //! Typed search params: the query string read into a struct, and the struct
-//! written back as a query string (`docs/tanstack.md`, T16, T17, T37 on).
+//! written back as a query string (`docs/tanstack.md`, T16, T17, T43 on).
 //!
 //! ```
 //! use brocanth::routing::SearchParams as _;

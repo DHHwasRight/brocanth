@@ -247,7 +247,7 @@ impl Module for I18nRouting {
         // (docs/i18n-urls.md, phase 3).
         // 3: nothing of its own; the `input` module's `/greeting` page,
         // which its shapes hold, takes the locale in its links
-        // (docs/tanstack.md, T44).
+        // (docs/tanstack.md, T50).
         .revision(3)
         .upgrade(Upgrade::to(
             2,

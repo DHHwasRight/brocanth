@@ -39,7 +39,7 @@ impl Module for Entry {
             true,
         )
         // 2: typed search params, `ctx.search_params::<T>()`, and the
-        // `/greeting` example page (docs/tanstack.md, T37 on).
+        // `/greeting` example page (docs/tanstack.md, T43 on).
         .revision(2)
         .upgrade(Upgrade::to(
             2,

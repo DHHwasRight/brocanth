@@ -8,7 +8,7 @@ The derive writes `brocanth::routing::SearchParams` for a struct that
 also derives `zod::Entry` and implements `Default`: `KEYS`, the fields'
 names in declaration order (a zod `#[name("..")]` included), and
 `write`, the canonical query string with each default left out. Reading
-stays zod's. `docs/tanstack.md` (T16, T37 on) has the design.
+stays zod's. `docs/tanstack.md` (T16, T43 on) has the design.
 
 ```rust
 #[derive(zod::Entry, brocanth_input::SearchParams, Default)]

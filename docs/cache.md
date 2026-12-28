@@ -88,7 +88,7 @@ A response is stored only when every one of these is true:
   parameters a page reads, so a random one cannot fill the cache. A page
   with typed search params names `routes::<page>::SEARCH_KEYS` with
   `search_keys(..)`: those keys only, in declared order, compared decoded
-  (`docs/tanstack.md`, T38).
+  (`docs/tanstack.md`, T44).
 * **Tags:** the rule's tags, `route:{path}` (`route::path_tag`), and any
   the handler sets in the `brocanth-cache-tags` response header. The hook
   removes that header from every response.

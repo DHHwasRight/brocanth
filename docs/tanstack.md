@@ -1000,7 +1000,7 @@ The `table` AGENTS section, and the additions to the `rsx-htmx` and
    `sort=-x`, with a 308 from the old form for one release (§4.9)?
 4. **Faulty search params.** A 400 with a `help:` line (T17), or the
    default in silence, as the admin's `ListQuery` does today? Phase 3
-   built the 400 (T41); the answer can still change it in one place,
+   built the 400 (T47); the answer can still change it in one place,
    `ctx.search_params`.
 5. ~~**The dp-swap release.**~~ Answered 2026-12-28: approved, for phase 2
    (T28).
@@ -1226,13 +1226,13 @@ RouteRule::path("/greeting", ttl).search_keys(pages::routes::greeting::SEARCH_KE
 
 What is in it:
 
-- `brocanth::routing::SearchParams` (T43) and `RouteHelper::search_params`
+- `brocanth::routing::SearchParams` (T49) and `RouteHelper::search_params`
   (T49): the generated `with(.., search: &T)` and `SEARCH_KEYS`. Under
   `localized`, `with(locale, .., &params)`.
 - `brocanth-input-macros` (T45): `#[derive(SearchParams)]`, re-exported by
   `brocanth-input`.
 - `brocanth_input::search` (T46, T47): `read`, `write`, `Refused`.
-- `RouteRule::search_keys` in `brocanth-cache` (T44).
+- `RouteRule::search_keys` in `brocanth-cache` (T50).
 - The `input` module, revision 2: `ctx.search_params::<T>()`, the AGENTS
   section "Reading a query string", and with `rsx` the `/greeting` page
   with its own tests (good params, defaults, a bad value is a 400 with

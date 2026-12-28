@@ -205,7 +205,7 @@ let write = verified.update(dialect, &policy.writable(&user), changes)?;
 
 A page that reads `?tag=rust&page=2` declares what it reads, once, and the
 route helper writes links from the same struct (`docs/tanstack.md`, T16,
-T37 on). In a project with the `input` module:
+T43 on). In a project with the `input` module:
 
 ```rust
 // src/pages/posts/index.rs

@@ -61,7 +61,7 @@
 //! # A route with search params
 //!
 //! [`RouteHelper::search_params`] names the struct a page reads its query
-//! string into (`docs/tanstack.md`, T16 and T37). The helper then also
+//! string into (`docs/tanstack.md`, T16 and T43). The helper then also
 //! emits `with(.., search: &T)`, the path and the canonical query of a
 //! value of `T`, and `SEARCH_KEYS`, every key `T` reads, for the route
 //! cache's key:
@@ -145,7 +145,7 @@ impl<T: LocaleSegment + ?Sized> LocaleSegment for &T {
 const RESERVED_SEARCH: &[&str] = &["with", "SEARCH_KEYS"];
 
 /// A struct a page reads its query string into, and writes back as a link
-/// (`docs/tanstack.md`, T16 and T37).
+/// (`docs/tanstack.md`, T16 and T43).
 ///
 /// `#[derive(brocanth_input::SearchParams)]` writes the impl for a struct
 /// that derives `zod::Entry`: the reading is zod's, with its rules, and

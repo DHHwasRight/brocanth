@@ -1,5 +1,5 @@
 //! `#[derive(SearchParams)]`: a struct that derives `zod::Entry` written
-//! back as a query string (`docs/tanstack.md`, T16 and T37).
+//! back as a query string (`docs/tanstack.md`, T16 and T43).
 //!
 //! Do not depend on this crate: `brocanth-input` re-exports the derive, and
 //! the code it writes names `::brocanth` and `::brocanth_input`.

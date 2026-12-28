@@ -322,7 +322,7 @@ impl RouteRule {
 
     /// Keys on the search params a page declares, and on nothing else of
     /// the query: `routes::posts::SEARCH_KEYS`, which `pages!` emits for a
-    /// page with `pub type SearchParams = ..;` (`docs/tanstack.md`, T38).
+    /// page with `pub type SearchParams = ..;` (`docs/tanstack.md`, T44).
     ///
     /// As [`RouteRule::query_params`], and the pairs go into the key in the
     /// order of `keys`, so `?page=2&tag=x` and `?tag=x&page=2` share one

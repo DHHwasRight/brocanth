@@ -35,7 +35,7 @@ struct Page {
     /// names so a binary crate does not warn that it is never used.
     declares_localized: bool,
     /// The file declares `pub type SearchParams = ..;`: its helper gains
-    /// `with(.., &SearchParams)` and `SEARCH_KEYS` (T16, T37).
+    /// `with(.., &SearchParams)` and `SEARCH_KEYS` (T16, T43).
     search_params: bool,
 }
 
@@ -613,7 +613,7 @@ fn page(root: &Path, path: &Path, localized: bool) -> Result<Page, String> {
 }
 
 /// Whether a page names the struct it reads its query string into, with
-/// `pub type SearchParams = ..;` (`docs/tanstack.md`, T16 and T37).
+/// `pub type SearchParams = ..;` (`docs/tanstack.md`, T16 and T43).
 ///
 /// Read as `LOCALIZED` is: by this macro, off the parsed file. Only the
 /// name is checked here; the compiler checks that the type implements
