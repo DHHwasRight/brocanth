@@ -53,9 +53,9 @@
 #   mise run gate
 #
 # Each step but `fmt` and `generated` takes the laptop's test slot
-# (scripts/slot.sh) for itself and frees it after: `generated` builds and
-# tests one unit at a time on two workers, so another job's tests run
-# beside it. Under `bash scripts/with-slot.sh mise run gate` the whole gate
+# (scripts/slot.sh) for itself and frees it after. `generated` takes the
+# one `gen` slot instead: one generated step at a time on the laptop,
+# beside one suite. Under `bash scripts/with-slot.sh mise run gate` the whole gate
 # holds one slot, as before.
 set -uo pipefail
 
@@ -332,7 +332,11 @@ for step in $all_steps; do
   fi
   echo "==> gate: $step" >&2
   if [ "$per_step" = 1 ]; then
-    case $step in fmt | generated) ;; *) slot_take test || exit 2 ;; esac
+    case $step in
+      fmt) ;;
+      generated) slot_take gen || exit 2 ;;
+      *) slot_take test || exit 2 ;;
+    esac
   fi
   start=$(date +%s)
   if "step_${step//-/_}"; then

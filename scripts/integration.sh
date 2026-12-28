@@ -172,11 +172,11 @@ for step in $all_steps; do
   echo "==> integration: $step" >&2
   start=$(date +%s)
   # Each step but `generated` takes the test slot for itself; `generated`
-  # runs one warm unit at a time on two workers and barely loads the
-  # machine, so it runs beside an agent's gate. Inside a slot already
+  # takes the one `gen` slot, so it runs beside an agent's gate but never
+  # beside another generated step. Inside a slot already
   # (`with-slot.sh mise run integration`), with-slot.sh runs at once.
   if [ "$step" = generated ]; then
-    run=("step_$step")
+    run=(bash "$here/with-slot.sh" --gen bash -c "step_$step")
   else
     run=(bash "$here/with-slot.sh" bash -c "step_$step")
   fi

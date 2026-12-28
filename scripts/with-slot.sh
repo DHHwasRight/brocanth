@@ -10,7 +10,8 @@
 # take it themselves, one step at a time, and leave it free for their
 # `generated` step.
 #
-# `--short` takes the one short slot instead: for a job under about 5
+# `--gen` takes the one slot of a `generated` step (gate.sh and
+# integration.sh use it). `--short` takes the one short slot instead: for a job under about 5
 # minutes (a crate's tests, a bless), so it does not wait behind a gate.
 # Do not put a gate or a whole-workspace run there.
 #
@@ -35,7 +36,7 @@
 #                       taken (default 10; the short slot allows 2 more)
 set -u
 lane=test
-[ "${1:-}" = --short ] && { lane=short; shift; }
+case ${1:-} in --short) lane=short; shift ;; --gen) lane=gen; shift ;; esac
 [ $# -gt 0 ] || {
   echo "with-slot: no command" >&2
   echo "help: bash scripts/with-slot.sh [--short] <command...>" >&2

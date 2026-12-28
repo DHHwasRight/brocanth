@@ -6,6 +6,9 @@
 #   slot_take short   the one short slot: a job under about 5 minutes (a
 #                     crate's tests, a bless), so it does not wait behind
 #                     a 35-minute gate; it always gets 2 test threads
+#   slot_take gen     the one slot of a `generated` step (a gate's or an
+#                     integration round's): one at a time on the laptop,
+#                     beside one suite; three at once took the load to 20
 #   slot_release      frees the slot this shell took, and only that one
 #
 # A slot is a directory (mkdir is atomic) that holds the PID of its owner;
@@ -28,8 +31,8 @@ slot_take() {
   local lane=${1:-test} names n d p max threads
   mkdir -p "$slot_base" || return 2
   while :; do
-    if [ "$lane" = short ]; then
-      names="short-1"
+    if [ "$lane" = short ] || [ "$lane" = gen ]; then
+      names="$lane-1"
       max=$((${BROCANTH_LOAD_MAX:-10} + 2))
     else
       n=${BROCANTH_SLOTS:-$(cat "$slot_base/slots" 2>/dev/null || echo 1)}
@@ -50,7 +53,7 @@ slot_take() {
         # 4 test threads on a quiet machine, 2 when the load is already
         # over 6, and 2 always in the short lane: one suite at 4 threads
         # beside other work took the load past 14.
-        if [ "$lane" = short ]; then
+        if [ "$lane" = short ] || [ "$lane" = gen ]; then
           threads=2
         else
           threads=${BROCANTH_TEST_THREADS:-$([ "$(slot_load)" -le 6 ] && echo 4 || echo 2)}
