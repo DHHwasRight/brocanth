@@ -1,0 +1,10 @@
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+
+observability = { revision = 1, fingerprint = "74175d783f82d353" }
+observability-health = { revision = 1, fingerprint = "17b56d914ef9a1e5" }
+observability-logs = { revision = 1, fingerprint = "df5fb4acc4d53269" }
+observability-metrics = { revision = 1, fingerprint = "701154803c7f61a8" }
+observability-tracing = { revision = 1, fingerprint = "cb687b16fcb5c5c5" }

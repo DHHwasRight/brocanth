@@ -1,0 +1,7 @@
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+
+errors = { revision = 3, fingerprint = "60196fe6ee9c6712" }
+errors-tracking = { revision = 3, fingerprint = "0797214e9785862c" }

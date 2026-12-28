@@ -1,0 +1,8 @@
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+
+oauth = { revision = 1, fingerprint = "e8b40bd1452d0e55" }
+oauth-client = { revision = 1, fingerprint = "81cd8125aa6c55e3" }
+oauth-client-memory = { revision = 1, fingerprint = "0753a16ad4ddd86b" }

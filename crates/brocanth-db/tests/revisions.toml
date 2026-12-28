@@ -1,0 +1,8 @@
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+
+db = { revision = 1, fingerprint = "5bfcfb825a6a1d56" }
+db-embedded = { revision = 1, fingerprint = "d378b86970472f8a" }
+db-embedded-prod = { revision = 5, fingerprint = "ece5cc3ae4561ccc" }

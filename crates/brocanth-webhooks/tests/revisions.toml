@@ -1,0 +1,8 @@
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+
+webhooks = { revision = 1, fingerprint = "56b3981c9318b71d" }
+webhooks-in = { revision = 1, fingerprint = "a50054ec111807a3" }
+webhooks-out = { revision = 1, fingerprint = "922f3a030e426020" }

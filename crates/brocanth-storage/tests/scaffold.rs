@@ -378,3 +378,28 @@ fn a_moved_path_keeps_no_locale_segment_with_no_other_edit() {
     *module = moved;
     testing::build(&files).unwrap_or_else(|e| panic!("{e}"));
 }
+
+/// Each module of this crate holds its revision to its output
+/// (`docs/module-versions.md`, MV3). `tests/revisions.toml` records the
+/// revision and a fingerprint of what each one writes. After an output
+/// change, bump `.revision()` and add `Upgrade::to(n, ..)`, then run
+/// `BROCANTH_BLESS=1 cargo test -p brocanth-storage --test scaffold`.
+#[test]
+fn each_module_holds_its_revision_to_its_output() {
+    brocanth_scaffold::testing::revisions(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/revisions.toml"),
+        &brocanth_cli::testing::fingerprints(&[
+            &brocanth_storage::scaffold::FileStorage,
+            &brocanth_storage::scaffold::StorageFs,
+            &brocanth_storage::scaffold::StorageDb,
+            &brocanth_storage::scaffold::StorageS3,
+            &brocanth_storage::scaffold::StorageGcs,
+            &brocanth_storage::scaffold::StorageAzure,
+            &brocanth_storage::scaffold::StorageRoutes,
+            &brocanth_storage::scaffold::StorageThumbnails,
+            &brocanth_storage::scaffold::Image,
+            &brocanth_storage::scaffold::ImageAvif,
+            &brocanth_storage::scaffold::StorageIndex,
+        ]),
+    );
+}

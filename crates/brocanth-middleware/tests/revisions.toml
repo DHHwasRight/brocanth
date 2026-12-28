@@ -1,0 +1,12 @@
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+
+flash = { revision = 1, fingerprint = "586485a014135c54" }
+middleware = { revision = 1, fingerprint = "651910249512f73d" }
+middleware-compression = { revision = 1, fingerprint = "ada62032b80aa4ac" }
+middleware-conditional-get = { revision = 1, fingerprint = "794e2e9886aede49" }
+middleware-csrf = { revision = 1, fingerprint = "3e6fde71685175a0" }
+middleware-rate-limit = { revision = 2, fingerprint = "b193d082da9ace62" }
+middleware-security-headers = { revision = 2, fingerprint = "5a3132a6f51381f6" }

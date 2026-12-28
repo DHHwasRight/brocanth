@@ -95,3 +95,20 @@ fn live_reload_is_registered_with_the_environment_and_tested_in_the_project() {
     let receipt = file(&files, "brocanth.toml");
     assert!(receipt.contains("debug-reload"), "{receipt}");
 }
+
+/// Each module of this crate holds its revision to its output
+/// (`docs/module-versions.md`, MV3). `tests/revisions.toml` records the
+/// revision and a fingerprint of what each one writes. After an output
+/// change, bump `.revision()` and add `Upgrade::to(n, ..)`, then run
+/// `BROCANTH_BLESS=1 cargo test -p brocanth-debug --test scaffold`.
+#[test]
+fn each_module_holds_its_revision_to_its_output() {
+    brocanth_scaffold::testing::revisions(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/revisions.toml"),
+        &brocanth_cli::testing::fingerprints(&[
+            &brocanth_debug::scaffold::Debug,
+            &brocanth_debug::scaffold::DebugToolbar,
+            &brocanth_debug::scaffold::DebugReload,
+        ]),
+    );
+}

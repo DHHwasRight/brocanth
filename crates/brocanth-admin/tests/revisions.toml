@@ -1,0 +1,8 @@
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+
+admin = { revision = 2, fingerprint = "646fbbd00e9fb464" }
+admin-actions = { revision = 1, fingerprint = "9474573bebb78366" }
+admin-model = { revision = 1, fingerprint = "d8b6e7689e33133c" }

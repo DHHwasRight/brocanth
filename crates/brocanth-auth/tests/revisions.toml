@@ -1,0 +1,15 @@
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+
+auth = { revision = 1, fingerprint = "6cd1f4a5baeb9707" }
+auth-api-tokens = { revision = 3, fingerprint = "adf10f14955e58e0" }
+auth-lockout = { revision = 1, fingerprint = "8955123646c1b193" }
+auth-mfa = { revision = 3, fingerprint = "8504d39c47079ec9" }
+auth-oauth = { revision = 1, fingerprint = "11350e80be80b6ca" }
+auth-otp = { revision = 3, fingerprint = "c1941bc3708342d7" }
+auth-screens = { revision = 4, fingerprint = "332222988f403236" }
+impersonate = { revision = 3, fingerprint = "fb03c66f054ea715" }
+roles = { revision = 1, fingerprint = "8e8ceb16b7156f1c" }
+superuser = { revision = 1, fingerprint = "70b7af8e525b5382" }

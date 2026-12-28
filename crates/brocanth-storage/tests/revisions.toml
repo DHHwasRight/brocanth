@@ -1,0 +1,16 @@
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+
+image = { revision = 3, fingerprint = "2d96531883d47aeb" }
+image-avif = { revision = 1, fingerprint = "f1ca6f6f5b1e9d04" }
+storage = { revision = 3, fingerprint = "36ef37212f8b2a32" }
+storage-azure = { revision = 1, fingerprint = "99c8e6d021bdd4a6" }
+storage-db = { revision = 1, fingerprint = "fc820fc9b22e12d1" }
+storage-fs = { revision = 1, fingerprint = "d6644c9e58dec5ca" }
+storage-gcs = { revision = 1, fingerprint = "8b1383a99cee2420" }
+storage-index = { revision = 1, fingerprint = "e1399d5413a6f262" }
+storage-routes = { revision = 3, fingerprint = "a90fb44555729284" }
+storage-s3 = { revision = 1, fingerprint = "afc8b8158d0ea09a" }
+storage-thumbnails = { revision = 1, fingerprint = "116612b480d73af8" }

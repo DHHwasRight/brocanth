@@ -46,3 +46,19 @@ fn a_project_with_error_tracking_reports_to_an_endpoint() {
         &["config", "rsx", "errors", "errors-tracking"],
     );
 }
+
+/// Each module of this crate holds its revision to its output
+/// (`docs/module-versions.md`, MV3). `tests/revisions.toml` records the
+/// revision and a fingerprint of what each one writes. After an output
+/// change, bump `.revision()` and add `Upgrade::to(n, ..)`, then run
+/// `BROCANTH_BLESS=1 cargo test -p brocanth-errors --test scaffold`.
+#[test]
+fn each_module_holds_its_revision_to_its_output() {
+    brocanth_scaffold::testing::revisions(
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/revisions.toml"),
+        &brocanth_cli::testing::fingerprints(&[
+            &brocanth_errors::scaffold::ErrorPages,
+            &brocanth_errors::scaffold::Tracking,
+        ]),
+    );
+}

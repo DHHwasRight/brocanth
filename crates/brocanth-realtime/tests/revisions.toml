@@ -1,0 +1,8 @@
+# The revision of each module and a fingerprint of what it writes
+# (docs/module-versions.md, MV3). A test compares them; do not edit.
+# After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
+# then run the test with BROCANTH_BLESS=1, which records the fingerprint.
+
+realtime = { revision = 1, fingerprint = "a877228917211590" }
+realtime-sse = { revision = 1, fingerprint = "f19b557a38eca2f7" }
+realtime-websocket = { revision = 1, fingerprint = "8162168384aab3ea" }
