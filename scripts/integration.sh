@@ -144,7 +144,8 @@ step_scaffold() { mise run scaffold; }
 step_database() { mise run database; }
 step_generated() {
   # shellcheck disable=SC2086 # one unit per word
-  bash "$here/generated.sh" $units
+  BROCANTH_GENERATED_JOBS=${BROCANTH_GENERATED_JOBS:-${BROCANTH_TEST_WORKERS:-}} \
+    bash "$here/generated.sh" $units
 }
 step_linux() { mise run linux; }
 

@@ -283,7 +283,10 @@ step_generated() {
     in_set "$c" && pick+=("$c")
   done
   [ ${#pick[@]} -gt 0 ] || { echo "gate: no crate of the set has generated units"; return 0; }
-  bash scripts/generated.sh "${pick[@]}"
+  # In the test slot, as many workers as the slot's fan-out
+  # (BROCANTH_TEST_WORKERS), not half the cores.
+  BROCANTH_GENERATED_JOBS=${BROCANTH_GENERATED_JOBS:-${BROCANTH_TEST_WORKERS:-}} \
+    bash scripts/generated.sh "${pick[@]}"
 }
 
 wanted() {
