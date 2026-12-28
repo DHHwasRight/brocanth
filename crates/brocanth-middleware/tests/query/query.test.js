@@ -474,6 +474,23 @@
   // another tab's dp-query does. A frame cannot be that tab: on a file
   // page it has an opaque origin, and dp-swap does not start in a
   // `srcdoc` frame.
+  // A channel's message crosses the browser process, in real time. Under
+  // virtual time a timer jumps ahead, so this waits by yielding tasks with
+  // no timer, which lets real time pass.
+  const port = new MessageChannel();
+  const tick = () =>
+    new Promise((resolve) => {
+      port.port1.onmessage = () => resolve();
+      port.port2.postMessage(0);
+    });
+  async function delivered(ok, message) {
+    for (let i = 0; i < 200000; i++) {
+      if (ok()) return;
+      await tick();
+    }
+    throw new Error(`never: ${message}`);
+  }
+
   function otherTab() {
     const channel = new BroadcastChannel("dp-query");
     const heard = [];
@@ -491,7 +508,7 @@
     const other = otherTab();
     try {
       stage.querySelector("#go").click();
-      await until(() => other.heard.length === 1, "the other tab heard the write");
+      await delivered(() => other.heard.length === 1, "the other tab heard the write");
       equal(JSON.stringify(other.heard[0]), `{"keys":["posts","posts:7"]}`, "the message");
     } finally {
       other.close();
@@ -507,6 +524,7 @@
     const fired = record("dp:invalidate");
     try {
       other.write("posts", 42, "<b>");
+      await delivered(() => fired.length > 0, "the keys arrived");
       await until(() => text("#posts") === "post 7, edited", "the region with the key refetched");
       await wait(50);
       equal(asked("/users"), 0, "the other region asked");
@@ -530,7 +548,10 @@
       serve({ "/posts": "<li>new</li>" });
       setup(`<ul id="posts" dp-get="/posts" dp-trigger="dp:refetch" dp-key="posts"><li>old</li></ul>`);
       await shown();
+      const fired = record("dp:invalidate");
       other.write("posts");
+      await delivered(() => fired.length > 0, "the keys arrived");
+      fired.stop();
       await wait(60);
       equal(asked("/posts"), 0, "a request while hidden");
       hidden = false;
