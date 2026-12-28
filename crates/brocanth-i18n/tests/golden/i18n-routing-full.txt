@@ -1839,6 +1839,32 @@ impl Ctx {
     }
 }
 
+#[allow(dead_code)]
+impl Ctx {
+    /// Read the query string into `T`, a struct that derives `zod::Entry`
+    /// and `brocanth_input::SearchParams` and implements `Default`.
+    ///
+    /// A key `T` does not declare is ignored (`utm_source`, `fbclid`). A
+    /// missing key takes the default. A value that breaks its rule is a
+    /// 400 with one line per key and a `help:` line that links to the same
+    /// page without them. Do not catch it and use the default: a link with
+    /// a bad value is a broken link, and the status says so.
+    ///
+    /// The page names `T` with `pub type SearchParams = T;`, and its route
+    /// helper gains `with(.., &params)`, which writes the same struct back
+    /// as a URL: `routes::greeting::with(&params)`.
+    pub fn search_params<T>(&self) -> Result<T, Error>
+    where
+        T: zod::Entry + zod::Give + Default,
+    {
+        brocanth_input::search::read::<T>(&self.query).map_err(|faults| {
+            let page = &self.href(&self.path);
+            let refused = brocanth_input::search::Refused::new(&faults, page, &self.query);
+            Error::new(refused.status(), refused.message())
+        })
+    }
+}
+
 /// Every fault, as the answer this application sends.
 ///
 /// One line per field. An HTML application usually wants the form back with
@@ -1893,6 +1919,7 @@ mod tests {
             "/account/totp".to_string(),
             "/account/verify/{token}".to_string(),
             "/api/token".to_string(),
+            "/greeting".to_string(),
             "/robots.txt".to_string(),
             "/sitemap.xml".to_string(),
             "/users/{id}".to_string(),
@@ -7497,6 +7524,126 @@ pub async fn handle_delete(ctx: &mut Ctx) -> Result<Response, Error> {
         .await?;
     Ok(Response::empty(204))
 }
+===== src/pages/greeting.rs =====
+//! `/greeting` -- a page that reads its query string into a struct. Written
+//! by the `input` module as the example of typed search params: copy it for
+//! the next page with a query string.
+//!
+//! `?name=Ada&times=3`. The rules are on the struct, as for a body. A key
+//! the struct does not declare is ignored, a missing key takes the default,
+//! and a value that breaks its rule is a 400 with a `help:` line. The links
+//! the page writes come from `routes::greeting::with`, never from a string
+//! built by hand. The markup is `greeting.rsx`, beside this file.
+
+use crate::pages::{html, routes, views, Ctx, Error, IntoResponse};
+
+/// What `/greeting` reads from its query string, in the order its links
+/// write it. A field equal to its default is left out of a link.
+#[derive(zod::Entry, brocanth_input::SearchParams, Clone, Debug, PartialEq)]
+pub struct Greeting {
+    /// Who to greet. No `name` greets "you".
+    #[text(min = 1, max = 40)]
+    pub name: Option<String>,
+    /// How many times, 1 to 5.
+    #[int(min = 1, max = 5)]
+    pub times: u8,
+}
+
+impl Default for Greeting {
+    fn default() -> Self {
+        Self {
+            name: None,
+            times: 1,
+        }
+    }
+}
+
+/// `pages!` reads this line: the route helper gains
+/// `routes::greeting::with(.., &Greeting)` and `routes::greeting::SEARCH_KEYS`.
+pub type SearchParams = Greeting;
+
+/// GET.
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let asked: Greeting = ctx.search_params()?;
+    // The same params, one more time: every other field is kept.
+    let again = Greeting {
+        times: (asked.times + 1).min(5),
+        ..asked.clone()
+    };
+    let again = routes::greeting::with(ctx.locale(), &again);
+    let name = asked.name.as_deref().unwrap_or("you");
+    html!(
+        ctx,
+        views::greeting::Greeting {
+            name,
+            times: asked.times,
+            again: &again,
+        }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use brocanth::routing::Verb;
+    use brocanth_server::Request;
+
+    const PATH: &str = "/en/greeting";
+
+    /// The status and the text of a GET with `query`, through the whole
+    /// application.
+    async fn get(query: &str) -> (u16, String) {
+        let app = crate::app::build().expect("the application builds");
+        let mut request = Request::new(Verb::Get, PATH);
+        request.query = query.to_string();
+        let response = crate::app::handle(&app, request).await;
+        let body = response.body.bytes().expect("a whole body");
+        (response.status, String::from_utf8_lossy(body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn good_params_greet_and_link_once_more() {
+        let (status, page) = get("times=2&name=Ada%20L&utm_source=x").await;
+        assert_eq!(status, 200, "{page}");
+        assert!(page.contains("Hello, Ada L"), "{page}");
+        // The keys in the struct's order, the unknown key gone.
+        assert!(
+            page.contains(&format!("href=\"{PATH}?name=Ada%20L&amp;times=3\"")),
+            "{page}"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_params_take_the_defaults() {
+        let (status, page) = get("").await;
+        assert_eq!(status, 200, "{page}");
+        assert!(page.contains("Hello, you"), "{page}");
+        assert!(page.contains(&format!("href=\"{PATH}?times=2\"")), "{page}");
+    }
+
+    #[tokio::test]
+    async fn a_bad_value_is_a_400_with_help() {
+        for query in ["times=9", "times=two", "name="] {
+            let (status, body) = get(query).await;
+            if query == "name=" {
+                // An empty field is no value: the default, not a fault.
+                assert_eq!(status, 200, "{query}: {body}");
+                continue;
+            }
+            assert_eq!(status, 400, "{query}: {body}");
+            assert!(body.contains("`times`"), "{body}");
+            assert!(body.contains(&format!("help: open {PATH},")), "{body}");
+        }
+    }
+}
+===== src/pages/greeting.rsx =====
+// The greeting. `again` is the link the handler built with
+// `routes::greeting::with`: the same params, one more time.
+
+pub fn Greeting(name: &str, times: u8, again: &str) -> Element {
+    <h1>Hello, {name}</h1>
+    <p>Said {times} of 5 times. The count and the name are in the URL, so a link shares them.</p>
+    <p><a href={again}>Once more</a></p>
+}
 ===== src/pages/index.rsx =====
 use crate::pages::views::link::Link;
 use crate::pages::routes;
@@ -12281,6 +12428,27 @@ Do not write `?` on a `zod::Faults`. The blanket `From` on `Error`
 turns any `std::error::Error` into a 500, and a bad body is a 422.
 `body_as` is the call that gets the status right.
 
+## Reading a query string
+
+A page that reads its query string declares a struct with
+`#[derive(zod::Entry, brocanth_input::SearchParams)]` and a `Default`,
+names it in the page with `pub type SearchParams = TheStruct;`, and
+reads it with `ctx.search_params()?`. A missing key takes the default;
+a key the struct does not declare is ignored. Give every field a bound
+(`#[text(max = ..)]`, `#[int(min = .., max = ..)]`).
+
+Build every link to the page with `routes::<page>::with(.., &params)`,
+which writes the keys in the struct's order and leaves a default out.
+Never format a query string by hand. To change one value, copy the rest:
+`Params { page: 2, ..params.clone() }`.
+
+A value that breaks its rule is a 400 with a `help:` line. Do not catch
+it and use the default instead. Do not use `#[entry(strict)]` on a
+search params struct: campaign keys arrive on any URL. A route cache
+rule for the page names `routes::<page>::SEARCH_KEYS` with
+`.search_keys(..)`. `src/pages/greeting.rs` is the example, when the
+project has `rsx`.
+
 ## Mail
 
 `src/plugins/mail/mod.rs` registers the mail plugin. A page reads the
@@ -12481,7 +12649,7 @@ adapted_to = []
 version = "0.1.0"
 revision = 2
 kind = ["renderer"]
-files = ["src/modules/rsx.rs", "src/assets.rs", "src/pages/about.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx", "src/plugins/static_files/"]
+files = ["src/modules/rsx.rs", "src/assets.rs", "src/pages/about.rsx", "src/pages/greeting.rs", "src/pages/greeting.rsx", "src/pages/index.rsx", "src/pages/layout.rsx", "src/pages/users/[id].rsx", "src/pages/users/layout.rsx", "src/plugins/static_files/"]
 config = []
 crates = ["rsx"]
 adapted_to = ["i18n", "i18n-routing", "rsx-htmx", "meta", "flash"]
@@ -12506,7 +12674,7 @@ adapted_to = ["rsx", "i18n-routing"]
 
 [modules.i18n-routing]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["middleware", "renderer"]
 files = ["src/modules/i18n_routing.rs"]
 config = []
@@ -12578,12 +12746,12 @@ adapted_to = ["i18n-routing"]
 
 [modules.input]
 version = "0.1.0"
-revision = 1
-kind = ["enhancer", "renderer"]
-files = ["src/modules/input.rs"]
+revision = 2
+kind = ["enhancer", "renderer", "routes"]
+files = ["src/modules/input.rs", "src/pages/greeting.rs", "src/pages/greeting.rsx"]
 config = []
 crates = ["brocanth-input", "zod"]
-adapted_to = ["rsx"]
+adapted_to = ["rsx", "i18n-routing"]
 
 [modules.mail]
 version = "0.1.0"
@@ -12639,7 +12807,7 @@ config = ["cache"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: 5d33e9ceda336bbd
+# brocanth-digest: 4db424ee04daeaea
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -12697,11 +12865,13 @@ generator = "0.1.0"
 "src/pages/account/totp.rs" = { hash = "167128d6abe16747", by = ["i18n-routing", "auth-screens", "auth-mfa"] }
 "src/pages/account/verify/[token].rs" = { hash = "f5cf52d91534b2fe", by = ["i18n-routing", "auth-screens"] }
 "src/pages/api/token.rs" = { hash = "1a8c7a3d89344813", by = ["i18n-routing", "auth-api-tokens"] }
+"src/pages/greeting.rs" = { hash = "d6b316d7f815896e", by = ["rsx", "i18n-routing", "input"] }
+"src/pages/greeting.rsx" = { hash = "d998e7da6cf18b72", by = ["rsx", "input"] }
 "src/pages/index.rs" = { hash = "0572ddd213628e70", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/index.rsx" = { hash = "84363cc1c84b8262", by = ["rsx", "rsx-htmx", "i18n-routing"] }
 "src/pages/layout.rsx" = { hash = "cd37a667cfbe8d58", by = ["rsx", "rsx-htmx", "i18n-routing", "meta", "flash"] }
 "src/pages/link.rsx" = { hash = "7d2802384bbc8744", by = ["rsx-htmx", "i18n-routing"] }
-"src/pages/mod.rs" = { hash = "1663863a6fbdc894", by = ["brocanth", "rsx", "rsx-htmx", "i18n", "i18n-routing", "meta", "robots", "sitemap", "auth-screens", "auth-mfa", "auth-api-tokens", "input", "mail", "middleware", "middleware-csrf"] }
+"src/pages/mod.rs" = { hash = "6228c01de4381e74", by = ["brocanth", "rsx", "rsx-htmx", "i18n", "i18n-routing", "meta", "robots", "sitemap", "auth-screens", "auth-mfa", "auth-api-tokens", "input", "mail", "middleware", "middleware-csrf"] }
 "src/pages/robots.txt.rs" = { hash = "a40b6150b25cdb6c", by = ["config", "robots"] }
 "src/pages/sitemap.xml.rs" = { hash = "959894d6b776f2e4", by = ["i18n-routing", "sitemap"] }
 "src/pages/users/[id].rs" = { hash = "1a12a602da01af4c", by = ["brocanth", "rsx", "i18n-routing"] }
@@ -12724,4 +12894,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 4384d909ff9dc5d7
+# brocanth-digest: d659c37facf71aa6
