@@ -3740,7 +3740,7 @@ adapted_to = ["rsx", "i18n-routing"]
 
 [modules.i18n-routing]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["middleware", "renderer"]
 files = ["src/modules/i18n_routing.rs"]
 config = []
@@ -3756,7 +3756,7 @@ config = ["meta"]
 crates = ["brocanth-meta"]
 adapted_to = ["i18n", "i18n-routing", "rsx"]
 
-# brocanth-digest: 4923e559f945c6cb
+# brocanth-digest: 81b7556f22a401b6
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

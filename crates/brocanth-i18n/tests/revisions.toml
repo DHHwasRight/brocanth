@@ -4,4 +4,4 @@
 # then run the test with BROCANTH_BLESS=1, which records the fingerprint.
 
 i18n = { revision = 3, fingerprint = "cd8360662fd8e86d" }
-i18n-routing = { revision = 2, fingerprint = "20e9b9f8133e7549" }
+i18n-routing = { revision = 3, fingerprint = "20a6a000a6b972db" }

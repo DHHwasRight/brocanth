@@ -245,10 +245,17 @@ impl Module for I18nRouting {
         // 2: the route helpers take the locale (`pages!(.., localized)`),
         // `ctx.locale()` and `ctx.switch()`, the link check
         // (docs/i18n-urls.md, phase 3).
-        .revision(2)
+        // 3: nothing of its own; the `input` module's `/greeting` page,
+        // which its shapes hold, takes the locale in its links
+        // (docs/tanstack.md, T44).
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "the route helpers take the locale (`pages!(.., localized)`), `ctx.locale()` and `ctx.switch()` beside `ctx.href`, the link-check tests, and `brocanth-test` as a dev-dependency: pass `ctx.locale()` to each localized page's `path()`",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "with `input` and `rsx`, the `/greeting` example page builds its links with `routes::greeting::with(ctx.locale(), ..)`, and a refused search param's `help:` link keeps the locale segment",
         ))
         .part_of_but_off("i18n")
         .because("the path names one of the locales the `i18n` catalogs define")
