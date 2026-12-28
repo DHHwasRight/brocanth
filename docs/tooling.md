@@ -674,6 +674,9 @@ them).
 
 `scripts/gate.sh`. Run it before each merge, in the test slot:
 `bash scripts/with-slot.sh mise run gate`.
+CI runs it again on each pull request (the `gate` job of
+`.github/workflows/ci.yml`, `--base origin/<base>`), after the fact: the
+merge does not wait for it.
 
 1. The change: `git diff --name-only <base>...HEAD`, where `<base>` is
    the merge-base with main (`--base <ref>` for another one), and the

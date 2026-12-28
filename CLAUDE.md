@@ -102,7 +102,9 @@ CI: `.github/workflows/ci.yml` checks each push to `main` and each pull
 request again, after the fact. Each job runs the mise task of its name
 (`fmt` and `lint`, `test`, `scaffold`, `database`) and has no command of
 its own, so the laptop and CI cannot drift. `mise run generated` runs on
-a push to `main`, nightly and on demand, not on a pull request. `mise run
+a push to `main`, nightly and on demand, not on a pull request. On a
+pull request, the `gate` job runs `mise run gate -- --base
+origin/<base>`; it checks the merge again and blocks nothing. `mise run
 embedded` runs nightly and on demand only: it downloads a Postgres
 archive.
 

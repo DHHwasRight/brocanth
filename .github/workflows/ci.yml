@@ -124,6 +124,39 @@ jobs:
         env:
           BROCANTH_DB_STREAM_1GIB: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
 
+  # The module gate of the pull request (CLAUDE.md "Two suites"): the
+  # crates the change touches, their dependents and golden neighbours,
+  # through every step, the generated units of those crates too. The owner
+  # merges on the laptop's gate; this job checks it again, after the fact.
+  # scripts/database.sh starts its own containers, as in `database`.
+  gate:
+    name: module gate
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      # The gate diffs against the merge-base with the base branch, so it
+      # needs the history and the base branch as origin/<base>.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      # `zod` is a workspace dependency on ../zod (a sibling repository),
+      # at the commit ZOD_REV pins.
+      - name: Check out zod beside brocanth
+        run: git init -q ../zod && git -C ../zod fetch -q --depth 1 https://github.com/DHHwasRight/zod.git "$ZOD_REV" && git -C ../zod checkout -q FETCH_HEAD
+      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: gate
+          workspaces: |
+            . -> target
+            . -> target/generated
+      - name: module gate of the change
+        run: mise run gate -- --base "origin/$BASE_REF"
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          NEXTEST_PROFILE: ci
+
   generated:
     name: generated projects
     if: github.event_name != 'pull_request'
