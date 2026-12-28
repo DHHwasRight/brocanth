@@ -30,6 +30,16 @@ fn a_refused_form_answers_html_with_rsx() {
     shape("input-rsx", &["rsx", "input"]);
 }
 
+/// With per-language URLs: `/greeting`'s links and a refused search
+/// param's `help:` link keep the locale segment.
+#[test]
+fn search_params_keep_the_locale_with_i18n_routing() {
+    shape(
+        "input-i18n-routing",
+        &["rsx", "input", "i18n", "i18n-routing"],
+    );
+}
+
 /// With no renderer: a refused body answers its faults as JSON.
 #[test]
 fn a_refused_body_answers_json_without_a_renderer() {

@@ -22,7 +22,7 @@
 //! other.
 
 use brocanth_scaffold::{
-    AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Slot,
+    AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Slot, Upgrade,
 };
 
 /// The entrance, as a choice on the `brocanth create` menu.
@@ -38,9 +38,25 @@ impl Module for Entry {
             Contribution::new("input", "how a page reads a request body"),
             true,
         )
+        // 2: typed search params, `ctx.search_params::<T>()`, and the
+        // `/greeting` example page (docs/tanstack.md, T37 on).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "`ctx.search_params::<T>()` reads the query string into a struct that derives `zod::Entry` and `brocanth_input::SearchParams`, a refused value is a 400 with a `help:` line, and with rsx the `/greeting` page shows it with `routes::greeting::with`",
+        ))
         .category(Category::Enhancer)
         .category(Category::Renderer)
-        .adapts_to("rsx", "a refused form answers HTML, not JSON")
+        // With rsx it writes `/greeting`, the example page.
+        .category(Category::Routes)
+        .adapts_to(
+            "rsx",
+            "a refused form answers HTML, not JSON, and `/greeting` shows typed search params",
+        )
+        .adapts_to(
+            "i18n-routing",
+            "a refused search param's `help:` link and `/greeting`'s links keep the locale segment",
+        )
         .asked_in("doors", "What arrives: a form or a JSON body, as a struct")
         .krate(Dep::brocanth("brocanth-input"))
         .krate(
@@ -59,14 +75,28 @@ impl Module for Entry {
         // a plugin that only held a function would be a registration a
         // reader has to follow for no gain.
         s.at(Slot::PagesItems).block(items(project));
+        if project.has("rsx") {
+            // The example of typed search params. A page and its markup,
+            // so rsx only: a project without a renderer reads the query
+            // the same way and has no page to show.
+            s.file("src/pages/greeting.rs", greeting_rs(project));
+            s.file("src/pages/greeting.rsx", GREETING_RSX);
+            s.at(Slot::PagesRoutes).line("/greeting");
+        }
         s.at(Slot::AgentsSections).block(AGENTS.to_string());
     }
 }
 
 /// The `impl Ctx` the handlers share.
 fn items(project: &Project) -> String {
+    let path = if project.has("i18n-routing") {
+        "&self.href(&self.path)"
+    } else {
+        "&self.path"
+    };
     format!(
-        "{HEAD}{}",
+        "{HEAD}{}{}",
+        SEARCH_PARAMS.replace("@PATH@", path),
         if project.has("rsx") {
             FORM_REFUSAL
         } else {
@@ -74,6 +104,171 @@ fn items(project: &Project) -> String {
         }
     )
 }
+
+/// `ctx.search_params::<T>()`, the query string as a typed struct.
+const SEARCH_PARAMS: &str = r##"
+#[allow(dead_code)]
+impl Ctx {
+    /// Read the query string into `T`, a struct that derives `zod::Entry`
+    /// and `brocanth_input::SearchParams` and implements `Default`.
+    ///
+    /// A key `T` does not declare is ignored (`utm_source`, `fbclid`). A
+    /// missing key takes the default. A value that breaks its rule is a
+    /// 400 with one line per key and a `help:` line that links to the same
+    /// page without them. Do not catch it and use the default: a link with
+    /// a bad value is a broken link, and the status says so.
+    ///
+    /// The page names `T` with `pub type SearchParams = T;`, and its route
+    /// helper gains `with(.., &params)`, which writes the same struct back
+    /// as a URL: `routes::greeting::with(&params)`.
+    pub fn search_params<T>(&self) -> Result<T, Error>
+    where
+        T: zod::Entry + zod::Give + Default,
+    {
+        brocanth_input::search::read::<T>(&self.query).map_err(|faults| {
+            let page = @PATH@;
+            let refused = brocanth_input::search::Refused::new(&faults, page, &self.query);
+            Error::new(refused.status(), refused.message())
+        })
+    }
+}
+"##;
+
+fn greeting_rs(project: &Project) -> String {
+    let routing = project.has("i18n-routing");
+    GREETING_RS
+        .replace(
+            "@WITH@",
+            if routing {
+                "routes::greeting::with(ctx.locale(), &again)"
+            } else {
+                "routes::greeting::with(&again)"
+            },
+        )
+        .replace("@PATH@", if routing { "/en/greeting" } else { "/greeting" })
+}
+
+const GREETING_RS: &str = r##"//! `/greeting` -- a page that reads its query string into a struct. Written
+//! by the `input` module as the example of typed search params: copy it for
+//! the next page with a query string.
+//!
+//! `?name=Ada&times=3`. The rules are on the struct, as for a body. A key
+//! the struct does not declare is ignored, a missing key takes the default,
+//! and a value that breaks its rule is a 400 with a `help:` line. The links
+//! the page writes come from `routes::greeting::with`, never from a string
+//! built by hand. The markup is `greeting.rsx`, beside this file.
+
+use crate::pages::{html, routes, views, Ctx, Error, IntoResponse};
+
+/// What `/greeting` reads from its query string, in the order its links
+/// write it. A field equal to its default is left out of a link.
+#[derive(zod::Entry, brocanth_input::SearchParams, Clone, Debug, PartialEq)]
+pub struct Greeting {
+    /// Who to greet. No `name` greets "you".
+    #[text(min = 1, max = 40)]
+    pub name: Option<String>,
+    /// How many times, 1 to 5.
+    #[int(min = 1, max = 5)]
+    pub times: u8,
+}
+
+impl Default for Greeting {
+    fn default() -> Self {
+        Self {
+            name: None,
+            times: 1,
+        }
+    }
+}
+
+/// `pages!` reads this line: the route helper gains
+/// `routes::greeting::with(.., &Greeting)` and `routes::greeting::SEARCH_KEYS`.
+pub type SearchParams = Greeting;
+
+/// GET.
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let asked: Greeting = ctx.search_params()?;
+    // The same params, one more time: every other field is kept.
+    let again = Greeting {
+        times: (asked.times + 1).min(5),
+        ..asked.clone()
+    };
+    let again = @WITH@;
+    let name = asked.name.as_deref().unwrap_or("you");
+    html!(
+        ctx,
+        views::greeting::Greeting {
+            name,
+            times: asked.times,
+            again: &again,
+        }
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use brocanth::routing::Verb;
+    use brocanth_server::Request;
+
+    const PATH: &str = "@PATH@";
+
+    /// The status and the text of a GET with `query`, through the whole
+    /// application.
+    async fn get(query: &str) -> (u16, String) {
+        let app = crate::app::build().expect("the application builds");
+        let mut request = Request::new(Verb::Get, PATH);
+        request.query = query.to_string();
+        let response = crate::app::handle(&app, request).await;
+        let body = response.body.bytes().expect("a whole body");
+        (response.status, String::from_utf8_lossy(body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn good_params_greet_and_link_once_more() {
+        let (status, page) = get("times=2&name=Ada%20L&utm_source=x").await;
+        assert_eq!(status, 200, "{page}");
+        assert!(page.contains("Hello, Ada L"), "{page}");
+        // The keys in the struct's order, the unknown key gone.
+        assert!(
+            page.contains(&format!("href=\"{PATH}?name=Ada%20L&amp;times=3\"")),
+            "{page}"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_params_take_the_defaults() {
+        let (status, page) = get("").await;
+        assert_eq!(status, 200, "{page}");
+        assert!(page.contains("Hello, you"), "{page}");
+        assert!(page.contains(&format!("href=\"{PATH}?times=2\"")), "{page}");
+    }
+
+    #[tokio::test]
+    async fn a_bad_value_is_a_400_with_help() {
+        for query in ["times=9", "times=two", "name="] {
+            let (status, body) = get(query).await;
+            if query == "name=" {
+                // An empty field is no value: the default, not a fault.
+                assert_eq!(status, 200, "{query}: {body}");
+                continue;
+            }
+            assert_eq!(status, 400, "{query}: {body}");
+            assert!(body.contains("`times`"), "{body}");
+            assert!(body.contains(&format!("help: open {PATH},")), "{body}");
+        }
+    }
+}
+"##;
+
+const GREETING_RSX: &str = r#"// The greeting. `again` is the link the handler built with
+// `routes::greeting::with`: the same params, one more time.
+
+pub fn Greeting(name: &str, times: u8, again: &str) -> Element {
+    <h1>Hello, {name}</h1>
+    <p>Said {times} of 5 times. The count and the name are in the URL, so a link shares them.</p>
+    <p><a href={again}>Once more</a></p>
+}
+"#;
 
 const HEAD: &str = r##"
 // -- the entrance ----------------------------------------------------------
@@ -288,4 +483,25 @@ const AGENTS: &str = "\n\
     \n\
     Do not write `?` on a `zod::Faults`. The blanket `From` on `Error`\n\
     turns any `std::error::Error` into a 500, and a bad body is a 422.\n\
-    `body_as` is the call that gets the status right.\n";
+    `body_as` is the call that gets the status right.\n\
+    \n\
+    ## Reading a query string\n\
+    \n\
+    A page that reads its query string declares a struct with\n\
+    `#[derive(zod::Entry, brocanth_input::SearchParams)]` and a `Default`,\n\
+    names it in the page with `pub type SearchParams = TheStruct;`, and\n\
+    reads it with `ctx.search_params()?`. A missing key takes the default;\n\
+    a key the struct does not declare is ignored. Give every field a bound\n\
+    (`#[text(max = ..)]`, `#[int(min = .., max = ..)]`).\n\
+    \n\
+    Build every link to the page with `routes::<page>::with(.., &params)`,\n\
+    which writes the keys in the struct's order and leaves a default out.\n\
+    Never format a query string by hand. To change one value, copy the rest:\n\
+    `Params { page: 2, ..params.clone() }`.\n\
+    \n\
+    A value that breaks its rule is a 400 with a `help:` line. Do not catch\n\
+    it and use the default instead. Do not use `#[entry(strict)]` on a\n\
+    search params struct: campaign keys arrive on any URL. A route cache\n\
+    rule for the page names `routes::<page>::SEARCH_KEYS` with\n\
+    `.search_keys(..)`. `src/pages/greeting.rs` is the example, when the\n\
+    project has `rsx`.\n";
