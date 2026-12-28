@@ -102,8 +102,9 @@ It adds one key to the `[i18n]` section of [`i18n`](i18n.md):
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done i18n-routing@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done i18n-routing@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: with `input` and `rsx`, the `/greeting` example page builds its links with `routes::greeting::with(ctx.locale(), ..)`, and a refused search param's `help:` link keeps the locale segment.
 - **Revision 2**: the route helpers take the locale (`pages!(.., localized)`), `ctx.locale()` and `ctx.switch()` beside `ctx.href`, the link-check tests, and `brocanth-test` as a dev-dependency: pass `ctx.locale()` to each localized page's `path()`.
 <!-- end generated: upgrading -->
 

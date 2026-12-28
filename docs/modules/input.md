@@ -6,7 +6,7 @@ The wizard calls it: *What arrives: a form or a JSON body, as a struct*.
 
 | | |
 |---|---|
-| Categories | **Enhancer**, Renderer |
+| Categories | **Enhancer**, Renderer, Routes |
 | Wizard question | Doors |
 | Default | off |
 | Presets | none |
@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/input.rs`. A setting is read at r
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`rsx`](rsx.md): a refused form answers HTML, not JSON |
+| Adapts to | [`rsx`](rsx.md): a refused form answers HTML, not JSON, and `/greeting` shows typed search params; [`i18n-routing`](i18n-routing.md): a refused search param's `help:` link and `/greeting`'s links keep the locale segment |
 | Contributes | `AgentsSection` `input`: how a page reads a request body |
 | Collects | none |
 | Exports | none |
@@ -48,6 +48,14 @@ Slots:
 ## Settings
 
 None.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done input@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: `ctx.search_params::<T>()` reads the query string into a struct that derives `zod::Entry` and `brocanth_input::SearchParams`, a refused value is a 400 with a `help:` line, and with rsx the `/greeting` page shows it with `routes::greeting::with`.
+<!-- end generated: upgrading -->
 
 ## Read more
 
