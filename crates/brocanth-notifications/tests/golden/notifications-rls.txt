@@ -5691,7 +5691,7 @@ adapted_to = ["rls", "notifications"]
 
 [modules.rls]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["enhancer"]
 files = ["src/modules/rls.rs", "src/commands/rls.rs", "src/plugins/rls/"]
 config = []
@@ -5707,7 +5707,7 @@ config = ["notifications"]
 crates = ["brocanth-notifications"]
 adapted_to = ["policy", "rls"]
 
-# brocanth-digest: 3e4e671bd04dd88a
+# brocanth-digest: 23f7023e20945473
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

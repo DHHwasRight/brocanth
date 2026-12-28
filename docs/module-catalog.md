@@ -96,7 +96,7 @@ nothing holds this page.
 | Module | What it does | Also | Default | Needs / part of | Notes |
 |---|---|---|---|---|---|
 | [`admin-actions`](modules/admin-actions.md) | "Delete selected" on every admin list, with a confirmation page |  |  | part of `admin`, off until you tick it |  |
-| [`attachments`](modules/attachments.md) | A file column on a model: one file or a list per record, the record's policy, purged by the sweep | Routes, Middleware |  | needs `storage-index`, `storage-routes`, `auth`, `middleware-csrf`; conflicts with `rls` | with `image`: variants by preset name; with `admin`: a file widget under a record |
+| [`attachments`](modules/attachments.md) | A file column on a model: one file or a list per record, the record's policy, purged by the sweep | Routes, Middleware |  | needs `storage-index`, `storage-routes`, `auth`, `middleware-csrf` | with `image`: variants by preset name; with `admin`: a file widget under a record; with `rls` and `policy`: the table is the `storage_index` role's alone |
 | [`cache`](modules/cache.md) | A cache on an unlogged Postgres table, not Redis; without it no cache at all |  |  |  |  |
 | [`cache-memory`](modules/cache-memory.md) | The cache in this process's memory, for tests and development; never in production |  |  | part of `cache`, off until you tick it | `check --deploy` refuses it |
 | [`cache-redis`](modules/cache-redis.md) | The cache on Redis or Valkey instead of Postgres; one more server to run |  |  | part of `cache`, off until you tick it |  |

@@ -11,7 +11,7 @@ The wizard calls it: *Files on records: attach, replace, detach, purge*.
 | Default | off |
 | Presets | none |
 | Part of | nothing |
-| Conflicts | [`rls`](rls.md): under rls only the storage_index role writes brocanth_files, and the record's check runs as the request's role: two roles in one transaction is a follow-up (docs/attachments.md A13); [`static`](static.md): this module needs a running server |
+| Conflicts | [`static`](static.md): this module needs a running server |
 | Outside the runtime | no |
 | Crates | `brocanth-attachments` (feature `config` with [`config`](config.md)), `brocanth-input`; `brocanth-admin-model` feature `attachments` for the admin widget |
 
@@ -28,10 +28,10 @@ An option is set at build time in `src/modules/attachments.rs`. A setting is rea
 | Provides | none |
 | Requires | `PgPool` (a Postgres pool): the attachments are rows in the database the `db` module opens; providers: [`db`](db.md) |
 | Uses | none |
-| Adapts to | [`image`](image.md): the avatar field shows its file in the `avatar` preset, and `picture` writes its <picture>; [`admin`](admin.md): the CSRF lift covers the admin's pages too, so a file widget (`brocanth_admin_model::attachments::file_page`) takes a plain upload form |
+| Adapts to | [`rls`](rls.md): with `policy`, brocanth_attachments is forced and only the `storage_index` role reads or writes it; the store checks the record as the request, then writes as that role (docs/attachments.md A16, A17); [`policy`](policy.md): with `rls`, `db_policies` gives brocanth_attachments to the files index's writer alone; [`i18n-routing`](i18n-routing.md): the avatar page says `pub const LOCALIZED: bool = false;`: one URL for every locale, as the account screens; [`image`](image.md): the avatar field shows its file in the `avatar` preset, and `picture` writes its <picture>; [`admin`](admin.md): the CSRF lift covers the admin's pages too, so a file widget (`brocanth_admin_model::attachments::file_page`) takes a plain upload form |
 | Contributes | `ConfigCheck` `attachments`: `deploy/migrate` for `[attachments]`; `AgentsSection` `attachments`: how a record takes a file, and who may read it |
 | Collects | none |
-| Exports | none |
+| Exports | `db_policies` (`crate::plugins::attachments::db_policies`): with `policy` and `rls`, the path of a `fn(&Role) -> RulePolicies`: brocanth_attachments for the files index's writer alone, for `schema()` |
 | Hooks | `lift` (Guard, on by default): copy a plain upload form's CSRF field into the header the CSRF check reads, on the avatar page and the admin |
 | Options (build time) | none |
 | Settings (run time) | `[attachments]`: `migrate` |
@@ -39,7 +39,7 @@ An option is set at build time in `src/modules/attachments.rs`. A setting is rea
 
 ## What it does
 
-The design is [`docs/attachments.md`](../attachments.md) (A1 to A15).
+The design is [`docs/attachments.md`](../attachments.md) (A1 to A20).
 
 - **A table.** `brocanth_attachments` in the `[db]` database: one row per
   attached file, keyed by the record's table, its key (as text), the field
@@ -78,6 +78,16 @@ The design is [`docs/attachments.md`](../attachments.md) (A1 to A15).
   remove box, an upload. The generated admin reads a multipart form with
   its files.
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done attachments@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `policy` and `rls`: brocanth_attachments is forced, and only the `storage_index` role reads or writes it; with `i18n-routing`: the avatar page keeps one URL.
+  - **Run** `brocanth rls make <name>` (only with [`rls`](rls.md)). Why: the policies of brocanth_attachments are in no migration yet; until they are, an attach fails with the database's permission error.
+  - **Run** `migrate up` (only with [`rls`](rls.md)). Why: `rls make` writes the new policies and applies nothing.
+<!-- end generated: upgrading -->
+
 ## Decisions
 
 - **A page under the record, not a field of the admin's edit form.** A
@@ -86,10 +96,14 @@ The design is [`docs/attachments.md`](../attachments.md) (A1 to A15).
 - **No new `check --deploy` rule.** A disk store in production already
   warns with `deploy/storage-local`, per store. `sweep_after = 0` only
   keeps detached files; it loses nothing.
-- **Conflicts with `rls`, for now** (A13). Under `rls`, only the
-  `storage_index` role writes `brocanth_files`, and the record's check
-  must run as the request's role. Two roles in one transaction is a
-  follow-up.
+- **Two roles in one transaction under `rls`** (A16, A17). The record
+  is checked as the request, or as the login role for a table with no
+  row-level security, such as the accounts. Then a `SET LOCAL ROLE`
+  switch, and every statement on `brocanth_attachments` and
+  `brocanth_files` runs as the files index's `storage_index` role. That
+  role writes both tables; a request reads and writes neither in SQL of
+  its own. Rejected: a `SECURITY DEFINER` claim, a role of its own, the
+  check as the writer, and two transactions.
 - **The whole body is read on the avatar page**, under `[server]
   max_body_bytes`. A large file goes through `POST /files`
   ([`storage-routes`](storage-routes.md)), and the record attaches it by
@@ -104,7 +118,11 @@ Files:
   `store(ctx)`, `may_change`, `may_read`, `link` and, with `image`,
   `picture`. Its tests: a visitor with no session gets 401; a picture
   uploaded through the page's own form (`brocanth_test::Form`) downloads
-  as sent, against `[db] url` (`!! SKIPPED` without a database).
+  as sent, against `[db] url` (`!! SKIPPED` without a database). With
+  `policy` and `rls`: `db_policies`, which `schema()` takes
+  (`Policy::writers_only`, the `storage_index` writer), and the avatar
+  test also skips until that role exists (`brocanth rls make <name>`,
+  then `migrate up`).
 - `src/pages/account/avatar.rs`: the page and its post.
 
 Slots:

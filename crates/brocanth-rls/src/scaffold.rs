@@ -43,8 +43,10 @@ impl Module for Rls {
             "Postgres row-level security declared in Rust; `rls make` writes the migration",
         )
         // 2: with `orgs` and `policy`, `schema()` takes the orgs tables'
-        // policies, and the identity test expects `org`.
-        .revision(2)
+        // policies, and the identity test expects `org`. 3: with
+        // `attachments` and `policy`, `schema()` takes the policies of
+        // brocanth_attachments.
+        .revision(3)
         .upgrade(
             Upgrade::to(
                 2,
@@ -58,6 +60,20 @@ impl Module for Rls {
             .only_with("orgs")
             .run("migrate up", "`rls make` writes the new policies and applies nothing")
             .only_with("orgs"),
+        )
+        .upgrade(
+            Upgrade::to(
+                3,
+                "with `attachments` and `policy`, `schema()` takes the policies of brocanth_attachments",
+            )
+            .run(
+                "brocanth rls make <name>",
+                "brocanth_attachments is in no migration yet; an attach fails with the database's \
+                 permission error until it is",
+            )
+            .only_with("attachments")
+            .run("migrate up", "`rls make` writes the new policies and applies nothing")
+            .only_with("attachments"),
         )
         .contributes::<AgentsSection>(Contribution::new("rls", "how row-level security is declared in Rust and migrated"), true)
         .category(Category::Enhancer)
@@ -93,6 +109,10 @@ impl Module for Rls {
         .adapts_to(
             "orgs",
             "with `policy`, `schema()` takes the policies of the three orgs tables that `orgs` exports as `db_policies`, with its `orgs` role, and the identity test expects the `account` and `org` keys",
+        )
+        .adapts_to(
+            "attachments",
+            "with `policy`, `schema()` takes the policies of `brocanth_attachments` that `attachments` exports as `db_policies`, for the `storage_index` role alone",
         )
         .adapts_to(
             "storage-index",
@@ -183,7 +203,7 @@ fn schema_rs(project: &Project) -> String {
     // A module with a `#[db]` policy of its own writes a function
     // `fn(&Role) -> RulePolicies` beside it and exports its path: the
     // policy, its table and its sequence have one home, in that module.
-    let theirs: Vec<&str> = ["notifications", "storage-index", "orgs"]
+    let theirs: Vec<&str> = ["notifications", "storage-index", "orgs", "attachments"]
         .iter()
         .flat_map(|key| project.export(key, "db_policies").unwrap_or_default())
         .copied()

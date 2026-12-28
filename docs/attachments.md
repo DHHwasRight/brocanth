@@ -128,7 +128,9 @@ let files = attachments.list(&PHOTOS, &post_id, &read_rule).await?;
 4. Row-level security (A16 to A20): the two roles in one transaction,
    `Attachments::as_request`, `FileIndex::writer`, `Policy::writers_only`;
    with `rls` and `policy`, the module's `db_policies`, and `everything`
-   holds `storage-index` and `attachments`.
+   holds `storage-index` and `attachments`. With `i18n-routing`, the
+   avatar page is an account screen with one URL
+   (`pub const LOCALIZED: bool = false;`, `docs/i18n-urls.md` U25).
 
 ## 7. Tests
 

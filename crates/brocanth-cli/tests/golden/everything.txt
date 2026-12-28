@@ -16,8 +16,7 @@ publish = false
 # field on the context, no bytes in the binary.
 #
 # Not here, because nothing asked for it:
-#   brocanth-db-backup    no backups of the embedded database; a lost volume loses everything since the last dump
-#   brocanth-attachments  no file column; a record keeps a file address in a column of its own and claims it by hand
+#   brocanth-db-backup  no backups of the embedded database; a lost volume loses everything since the last dump
 [dependencies]
 brocanth = { git = "https://github.com/DHHwasRight/brocanth.git" }
 brocanth-observe = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["runtime", "logs", "metrics", "otel", "jobs"], default-features = false }
@@ -37,8 +36,8 @@ qrcode = { version = "0.14", features = ["svg"], default-features = false }  # t
 http = { version = "1" }  # the 401 and the 429 the bearer hook answers
 brocanth-policy = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["macro"] }
 brocanth-rls = { git = "https://github.com/DHHwasRight/brocanth.git" }  # roles, grants and policies in Rust, diffed into migrations
-brocanth-storage = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["postgres", "routes", "variants", "avif"] }
-brocanth-input = { git = "https://github.com/DHHwasRight/brocanth.git" }
+brocanth-storage = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["postgres", "routes", "variants", "avif", "index", "admin"] }  # the files index, and the Files tab with the admin
+brocanth-input = { git = "https://github.com/DHHwasRight/brocanth.git" }  # the avatar page reads its multipart form
 zod = { git = "https://github.com/DHHwasRight/zod.git", branch = "main" }  # the rules a field carries, and `#[derive(Entry)]`
 brocanth-client = { git = "https://github.com/DHHwasRight/brocanth.git" }
 brocanth-middleware = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["compression", "config"] }
@@ -55,6 +54,7 @@ brocanth-oauth-client = { git = "https://github.com/DHHwasRight/brocanth.git", f
 brocanth-realtime = { git = "https://github.com/DHHwasRight/brocanth.git" }
 brocanth-events = { git = "https://github.com/DHHwasRight/brocanth.git" }
 brocanth-notifications = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["config", "realtime"] }  # the notifications table, one inbox per account
+brocanth-attachments = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["config"] }  # the attachments table, a file column on a model
 brocanth-orgs = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["config"] }  # the orgs tables, members, roles and invitations
 brocanth-command = { git = "https://github.com/DHHwasRight/brocanth.git" }
 rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main" }  # templates, compiled
@@ -2109,6 +2109,7 @@ mod tests {
         let mut expected = vec![
             "/".to_string(),
             "/about".to_string(),
+            "/account/avatar".to_string(),
             "/account/code".to_string(),
             "/account/elevate".to_string(),
             "/account/forgot".to_string(),
@@ -2278,6 +2279,7 @@ pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
 
 pub mod admin;
 pub mod api_tokens;
+pub mod attachments;
 pub mod audit;
 pub mod auth;
 pub mod auth_lockout;
@@ -2321,6 +2323,7 @@ pub mod shape;
 pub mod sitemap;
 pub mod static_files;
 pub mod storage;
+pub mod storage_index;
 pub mod storage_routes;
 pub mod superuser;
 pub mod validation;
@@ -2873,6 +2876,11 @@ macro_rules! register {
             ),
         );
         let builder = builder.plugin(
+            <crate::plugins::storage_index::StorageIndex as brocanth::plugin_api::Plugin>::new(
+                crate::plugins::storage_index_settings(&layers)?,
+            ),
+        );
+        let builder = builder.plugin(
             <crate::plugins::orgs::Orgs as brocanth::plugin_api::Plugin>::new(
                 crate::plugins::orgs_settings(&layers)?,
             ),
@@ -2881,6 +2889,23 @@ macro_rules! register {
             <crate::plugins::image::Images as brocanth::plugin_api::Plugin>::new(
                 crate::plugins::image_settings(&layers)?,
             ),
+        );
+
+        // -- brocanth-attachments ------------------------------------------
+        //
+        // A file column on a model: rows over the files index, the record's
+        // policy, and the sweep purges a detached file. The `lift` hook lets
+        // the plain upload forms of the pages below reach the CSRF check.
+        let builder = builder.plugin_hooking(
+            <crate::plugins::attachments::Attachments as brocanth::plugin_api::Plugin>::new(
+                crate::plugins::attachments_settings(&layers)?
+                    .lift_on(["/account/avatar", crate::modules::admin::MODULE.mount_at]),
+            ),
+        );
+        let builder = builder.hooks_off_from(
+            "attachments",
+            "src/modules/attachments.rs",
+            crate::modules::attachments::MODULE.hooks.off(),
         );
         builder
     }};
@@ -2948,9 +2973,11 @@ type WithAuthOtp = After<crate::plugins::auth_otp::AuthOtp, WithStorageRoutes>;
 type WithAuthMfa = After<crate::plugins::auth_mfa::AuthMfa, WithAuthOtp>;
 type WithImpersonate = After<crate::plugins::impersonate::Impersonate, WithAuthMfa>;
 type WithAuthApiTokens = After<crate::plugins::api_tokens::BearerTokens, WithImpersonate>;
-type WithOrgs = After<crate::plugins::orgs::Orgs, WithAuthApiTokens>;
+type WithStorageIndex = After<crate::plugins::storage_index::StorageIndex, WithAuthApiTokens>;
+type WithOrgs = After<crate::plugins::orgs::Orgs, WithStorageIndex>;
 type WithImage = After<crate::plugins::image::Images, WithOrgs>;
-pub type Installed = WithImage;
+type WithAttachments = After<crate::plugins::attachments::Attachments, WithImage>;
+pub type Installed = WithAttachments;
 
 type HookedCsrf = Both<<brocanth_middleware::Csrf as HookSource>::Families, NoHooks>;
 type HookedSecurityHeaders =
@@ -2984,6 +3011,8 @@ type HookedImpersonate =
     Both<<crate::plugins::impersonate::Impersonate as HookSource>::Families, HookedAuthMfa>;
 type HookedBearerTokens =
     Both<<crate::plugins::api_tokens::BearerTokens as HookSource>::Families, HookedImpersonate>;
+type HookedAttachments =
+    Both<<crate::plugins::attachments::Attachments as HookSource>::Families, HookedBearerTokens>;
 
 /// Which hook families this binary installed, as a type.
 ///
@@ -2991,7 +3020,7 @@ type HookedBearerTokens =
 /// which is exactly the record `register!` builds. A hook family nobody
 /// installed costs nothing, and this type is how the compiler knows: every
 /// hook entry point opens with a constant `if` on this record.
-pub type Hooks = HookedBearerTokens;
+pub type Hooks = HookedAttachments;
 /// What this binary puts on the context, said once at startup.
 ///
 /// The lines are a demonstration and they are load-bearing: the installed
@@ -3065,6 +3094,13 @@ pub fn warn_hookless(pipeline: &brocanth::plugin_hooks::Pipeline) {
         crate::plugins::say!(
             warn,
             "warning: audit installs no hook; help: brocanth remove audit"
+        );
+    }
+    // Every hook of `attachments` is off in src/modules/attachments.rs.
+    if all_off("attachments", &["lift"]) {
+        crate::plugins::say!(
+            warn,
+            "warning: attachments installs no hook; help: brocanth remove attachments"
         );
     }
     // Every hook of `errors` is off in src/modules/errors.rs.
@@ -3238,6 +3274,12 @@ pub fn admin_panels(
             Some(std::sync::Arc::clone(auth.store()))
         });
         config = config.panel(brocanth_auth::admin::ImpersonatePanel::late(store));
+    }
+    // The files of the store `default`, as a tab: `files` in the roles.
+    if crate::modules::storage_index::MODULE.integrate.admin {
+        let store = "default";
+        let files = late.cell(move |ctx| crate::plugins::storage_index::tab(ctx, store));
+        config = config.panel(brocanth_storage::admin::FilesPanel::late(store, files));
     }
     config
 }
@@ -5550,6 +5592,26 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "storage_index.migrate",
+        help: "Create the brocanth_files table on the first readiness check.",
+        flag: true,
+        file: "src/modules/storage_index.rs",
+        flags: crate::modules::storage_index::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
+        path: "storage_index.sweep_after",
+        help: "Seconds an upload waits for a record to claim it before a sweep may delete it.",
+        flag: true,
+        file: "src/modules/storage_index.rs",
+        flags: crate::modules::storage_index::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
         path: "orgs.migrate",
         help: "Create the brocanth_orgs tables on the first readiness check.",
         flag: true,
@@ -5605,6 +5667,16 @@ pub const SETTINGS: &[Setting] = &[
         flag: true,
         file: "src/modules/image.rs",
         flags: crate::modules::image::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
+        path: "attachments.migrate",
+        help: "Create the brocanth_attachments table on the first readiness check.",
+        flag: true,
+        file: "src/modules/attachments.rs",
+        flags: crate::modules::attachments::MODULE.flags,
         none_as: None,
         text: false,
         list: false,
@@ -5799,6 +5871,9 @@ fn renames() -> Vec<(&'static str, Flag)> {
     for (key, flag) in crate::modules::image::MODULE.rename {
         renames.push((key.path(), *flag));
     }
+    for (key, flag) in crate::modules::storage_index::MODULE.rename {
+        renames.push((key.path(), *flag));
+    }
     for (key, flag) in crate::modules::middleware_csrf::MODULE.rename {
         renames.push((key.path(), *flag));
     }
@@ -5845,6 +5920,9 @@ fn renames() -> Vec<(&'static str, Flag)> {
         renames.push((key.path(), *flag));
     }
     for (key, flag) in crate::modules::notifications::MODULE.rename {
+        renames.push((key.path(), *flag));
+    }
+    for (key, flag) in crate::modules::attachments::MODULE.rename {
         renames.push((key.path(), *flag));
     }
     for (key, flag) in crate::modules::orgs::MODULE.rename {
@@ -5944,6 +6022,9 @@ fn code() -> Vec<(&'static str, &'static str, &'static str)> {
     for (key, value) in crate::modules::image::MODULE.set {
         code.push((key.path(), *value, "src/modules/image.rs"));
     }
+    for (key, value) in crate::modules::storage_index::MODULE.set {
+        code.push((key.path(), *value, "src/modules/storage_index.rs"));
+    }
     for (key, value) in crate::modules::middleware_csrf::MODULE.set {
         code.push((key.path(), *value, "src/modules/middleware_csrf.rs"));
     }
@@ -5999,6 +6080,9 @@ fn code() -> Vec<(&'static str, &'static str, &'static str)> {
     }
     for (key, value) in crate::modules::notifications::MODULE.set {
         code.push((key.path(), *value, "src/modules/notifications.rs"));
+    }
+    for (key, value) in crate::modules::attachments::MODULE.set {
+        code.push((key.path(), *value, "src/modules/attachments.rs"));
     }
     for (key, value) in crate::modules::orgs::MODULE.set {
         code.push((key.path(), *value, "src/modules/orgs.rs"));
@@ -6305,8 +6389,10 @@ fn defaults() -> Vec<(&'static str, String)> {
     let auth_otp = crate::plugins::auth_otp::Settings::default();
     let auth_mfa = crate::plugins::auth_mfa::Settings::default();
     let api_tokens = crate::plugins::api_tokens::Settings::default();
+    let storage_index = crate::plugins::storage_index::Settings::default();
     let orgs = brocanth_orgs::OrgsConfig::default();
     let image = crate::plugins::image::Settings::default();
+    let attachments = brocanth_attachments::AttachmentsConfig::default();
     let server = crate::plugins::ServerSettings::default();
     vec![
         (
@@ -6843,6 +6929,14 @@ fn defaults() -> Vec<(&'static str, String)> {
             "api_tokens.window_secs",
             format!("{:?}", api_tokens.window_secs),
         ),
+        (
+            "storage_index.migrate",
+            format!("{:?}", storage_index.migrate),
+        ),
+        (
+            "storage_index.sweep_after",
+            format!("{:?}", storage_index.sweep_after),
+        ),
         ("orgs.migrate", format!("{:?}", orgs.migrate)),
         (
             "orgs.invitation_days",
@@ -6852,6 +6946,7 @@ fn defaults() -> Vec<(&'static str, String)> {
         ("image.render_wait", format!("{:?}", image.render_wait)),
         ("image.deadline", format!("{:?}", image.deadline)),
         ("image.avif_speed", format!("{:?}", image.avif_speed)),
+        ("attachments.migrate", format!("{:?}", attachments.migrate)),
         (
             "server.shutdown_grace_secs",
             format!("{:?}", server.shutdown_grace_secs),
@@ -7119,6 +7214,13 @@ pub fn api_tokens_settings(
     layers.section("api_tokens").map_err(|e| e.to_string())
 }
 
+/// `[storage_index]`, from every settings layer.
+pub fn storage_index_settings(
+    layers: &Layers,
+) -> Result<crate::plugins::storage_index::Settings, String> {
+    layers.section("storage_index").map_err(|e| e.to_string())
+}
+
 /// `[orgs]`, from every settings layer.
 pub fn orgs_settings(layers: &Layers) -> Result<brocanth_orgs::OrgsConfig, String> {
     layers.section("orgs").map_err(|e| e.to_string())
@@ -7127,6 +7229,13 @@ pub fn orgs_settings(layers: &Layers) -> Result<brocanth_orgs::OrgsConfig, Strin
 /// `[image]`, from every settings layer.
 pub fn image_settings(layers: &Layers) -> Result<crate::plugins::image::Settings, String> {
     layers.section("image").map_err(|e| e.to_string())
+}
+
+/// `[attachments]`, from every settings layer.
+pub fn attachments_settings(
+    layers: &Layers,
+) -> Result<brocanth_attachments::AttachmentsConfig, String> {
+    layers.section("attachments").map_err(|e| e.to_string())
 }
 
 /// Every settings layer on its own, lowest first, then the merged values.
@@ -7170,6 +7279,12 @@ fn hooks_off_notes() -> Vec<(&'static str, String)> {
         notes.push((
             "rate_limit.ip_header",
             format!("hook rate_limit.{name} is off in src/modules/middleware_rate_limit.rs"),
+        ));
+    }
+    for name in crate::modules::attachments::MODULE.hooks.off() {
+        notes.push((
+            "attachments.migrate",
+            format!("hook attachments.{name} is off in src/modules/attachments.rs"),
         ));
     }
     for name in crate::modules::i18n::MODULE.hooks.off() {
@@ -7350,7 +7465,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 1f117e49f21dae3d
+// brocanth-digest: 79101af8eb6cb7c2
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -8786,6 +8901,65 @@ pub mod image_avif {
     }
 }
 
+/// The shape of src/modules/storage_index.rs.
+pub mod storage_index {
+    pub use super::{Flag, Flags};
+
+    /// A setting of `[storage_index]` that has a flag. A secret has two pointer
+    /// flags and no variant here: it cannot be renamed or set in code.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Key {
+        Migrate,
+        SweepAfter,
+    }
+
+    impl Key {
+        /// The setting, as `config/<env>.toml` and the flag spell it.
+        pub const fn path(self) -> &'static str {
+            match self {
+                Key::Migrate => "storage_index.migrate",
+                Key::SweepAfter => "storage_index.sweep_after",
+            }
+        }
+    }
+
+    /// The code `storage-index` writes into another module. A field exists whether
+    /// that module is in the project or not, and does nothing without it.
+    pub struct Integrate {
+        /// With `admin`: a Files tab per store: list, filter, preview and delete
+        /// one file.
+        pub admin: bool,
+    }
+
+    impl Integrate {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self { admin: true };
+    }
+
+    /// What src/modules/storage_index.rs holds.
+    pub struct Module {
+        /// Whether the settings of this module have flags.
+        pub flags: Flags,
+        /// Flags under another name, or no flag.
+        pub rename: &'static [(Key, Flag)],
+        /// Values in code, as a flag spells them: over the default, under the
+        /// config file, the environment and the flags.
+        pub set: &'static [(Key, &'static str)],
+        /// The code written into another module.
+        pub integrate: Integrate,
+    }
+
+    impl Module {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self {
+            flags: Flags::Project,
+            rename: &[],
+            set: &[],
+            integrate: Integrate::DEFAULT,
+        };
+    }
+}
+
 /// The shape of src/modules/input.rs.
 pub mod input {
     /// What src/modules/input.rs holds.
@@ -9810,6 +9984,72 @@ pub mod notifications {
     }
 }
 
+/// The shape of src/modules/attachments.rs.
+pub mod attachments {
+    pub use super::{Flag, Flags};
+
+    /// A setting of `[attachments]` that has a flag. A secret has two pointer
+    /// flags and no variant here: it cannot be renamed or set in code.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Key {
+        Migrate,
+    }
+
+    impl Key {
+        /// The setting, as `config/<env>.toml` and the flag spell it.
+        pub const fn path(self) -> &'static str {
+            match self {
+                Key::Migrate => "attachments.migrate",
+            }
+        }
+    }
+
+    /// The hooks of `attachments` that a file may turn off. A hook the module
+    /// cannot work without has no field.
+    pub struct Hooks {
+        /// `attachments.lift`: copy a plain upload form's CSRF field into the
+        /// header the CSRF check reads, on the avatar page and the admin.
+        pub lift: bool,
+    }
+
+    impl Hooks {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self { lift: true };
+
+        /// The hook names this file turns off, for `AppBuilder::hooks_off`.
+        pub fn off(&self) -> Vec<&'static str> {
+            let mut off = Vec::new();
+            if !self.lift {
+                off.push("lift");
+            }
+            off
+        }
+    }
+
+    /// What src/modules/attachments.rs holds.
+    pub struct Module {
+        /// Whether the settings of this module have flags.
+        pub flags: Flags,
+        /// Flags under another name, or no flag.
+        pub rename: &'static [(Key, Flag)],
+        /// Values in code, as a flag spells them: over the default, under the
+        /// config file, the environment and the flags.
+        pub set: &'static [(Key, &'static str)],
+        /// The hooks that run.
+        pub hooks: Hooks,
+    }
+
+    impl Module {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self {
+            flags: Flags::Project,
+            rename: &[],
+            set: &[],
+            hooks: Hooks::DEFAULT,
+        };
+    }
+}
+
 /// The shape of src/modules/orgs.rs.
 pub mod orgs {
     pub use super::{Flag, Flags};
@@ -10641,7 +10881,7 @@ pub mod ci_security {
     }
 }
 
-// brocanth-digest: 4147f47394f2e9a1
+// brocanth-digest: 000e67d8aed269d0
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -10663,6 +10903,7 @@ pub mod admin;
 pub mod admin_actions;
 pub mod admin_model;
 pub mod analytics;
+pub mod attachments;
 pub mod audit;
 pub mod auth;
 pub mod auth_api_tokens;
@@ -10743,6 +10984,7 @@ pub mod search;
 pub mod sitemap;
 pub mod storage;
 pub mod storage_db;
+pub mod storage_index;
 pub mod storage_routes;
 pub mod storage_thumbnails;
 pub mod superuser;
@@ -10789,6 +11031,7 @@ pub const ALL: &[&str] = &[
     "storage-thumbnails",
     "image",
     "image-avif",
+    "storage-index",
     "input",
     "client",
     "middleware",
@@ -10816,6 +11059,7 @@ pub const ALL: &[&str] = &[
     "realtime-sse",
     "realtime-websocket",
     "notifications",
+    "attachments",
     "orgs",
     "commands",
     "rsx",
@@ -10847,7 +11091,7 @@ pub const ALL: &[&str] = &[
     "ci-security",
 ];
 
-// brocanth-digest: 78371392f0ba7328
+// brocanth-digest: 829388a1bceb0436
 ===== src/modules/brocanth.rs =====
 //! The framework itself: `[server]`.
 //!
@@ -11878,6 +12122,48 @@ use crate::plugins::shape::image_avif::Module;
 
 #[allow(clippy::needless_update)]
 pub const MODULE: Module = Module { ..Module::DEFAULT };
+===== src/modules/storage_index.rs =====
+//! `storage-index`: a row per stored file in Postgres: a Files tab per store,
+//! and a reconcile command.
+//!
+//! Written once by `brocanth`. This file is yours: no command rewrites it.
+//! A change here takes effect on the next `cargo build`.
+//!
+//! A value that differs per deployment is a setting, not a choice:
+//! [storage_index] in the config file, an environment variable, or a flag.
+
+// `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
+#[allow(unused_imports)]
+use crate::plugins::shape::storage_index::{Flag, Flags, Integrate, Key, Module};
+
+// Every field is written out so you can read the choices. The last line
+// gives a default to a field that a later version of the module adds.
+#[allow(clippy::needless_update)]
+pub const MODULE: Module = Module {
+    // The command-line flags of [storage_index]: on, beside a config file too.
+    // `Flags::Off` turns them off; the variables still work.
+    flags: Flags::Project,
+
+    // Another name for a flag, or no flag. The variable and the config key
+    // keep the declared name. Examples:
+    //   (Key::Migrate, Flag::As("migrate")),
+    //   (Key::Migrate, Flag::Hidden),
+    rename: &[],
+
+    // A value in code, spelled as a flag spells it: over the default,
+    // under the config file, the environment and the flags. Example:
+    //   (Key::Migrate, "value"),
+    set: &[],
+
+    integrate: Integrate {
+        // A Files tab per store: list, filter, preview and delete one file.
+        // Without the `admin` module this does nothing.
+        admin: true,
+        ..Integrate::DEFAULT
+    },
+
+    ..Module::DEFAULT
+};
 ===== src/modules/input.rs =====
 //! `input`: a form or a JSON body, read into a struct, with every fault at
 //! once.
@@ -12669,6 +12955,48 @@ pub const MODULE: Module = Module {
     // under the config file, the environment and the flags. Example:
     //   (Key::Migrate, "value"),
     set: &[],
+
+    ..Module::DEFAULT
+};
+===== src/modules/attachments.rs =====
+//! `attachments`: a file column on a model: attach, replace, detach, purge by
+//! the sweep, variants by name.
+//!
+//! Written once by `brocanth`. This file is yours: no command rewrites it.
+//! A change here takes effect on the next `cargo build`.
+//!
+//! A value that differs per deployment is a setting, not a choice:
+//! [attachments] in the config file, an environment variable, or a flag.
+
+// `Flag` and `Key` are for `rename` and `set`: unused until they name a setting.
+#[allow(unused_imports)]
+use crate::plugins::shape::attachments::{Flag, Flags, Hooks, Key, Module};
+
+// Every field is written out so you can read the choices. The last line
+// gives a default to a field that a later version of the module adds.
+#[allow(clippy::needless_update)]
+pub const MODULE: Module = Module {
+    // The command-line flags of [attachments]: on, beside a config file too.
+    // `Flags::Off` turns them off; the variables still work.
+    flags: Flags::Project,
+
+    // Another name for a flag, or no flag. The variable and the config key
+    // keep the declared name. Examples:
+    //   (Key::Migrate, Flag::As("migrate")),
+    //   (Key::Migrate, Flag::Hidden),
+    rename: &[],
+
+    // A value in code, spelled as a flag spells it: over the default,
+    // under the config file, the environment and the flags. Example:
+    //   (Key::Migrate, "value"),
+    set: &[],
+
+    hooks: Hooks {
+        // `attachments.lift`: copy a plain upload form's CSRF field into the
+        // header the CSRF check reads, on the avatar page and the admin.
+        lift: true,
+        ..Hooks::DEFAULT
+    },
 
     ..Module::DEFAULT
 };
@@ -14121,6 +14449,15 @@ max_failures = 20
 # The window those bad tokens count in, in seconds, 1 to 86400.
 window_secs = 60
 
+[storage_index]
+# Create the brocanth_files table on the first readiness check.
+# Off, for a project that keeps brocanth_storage::index::SCHEMA in a migration.
+migrate = true
+# Seconds an upload waits for a record to claim it before a sweep may delete it.
+# 0: no sweep. Set it (3600 or more) only once every record that takes a file
+# calls `FileIndex::claim`: a sweep deletes each file no record claimed.
+sweep_after = 0
+
 [orgs]
 # Create the brocanth_orgs tables on the first readiness check.
 # Off, for a project that keeps brocanth_orgs::SCHEMA in a migration.
@@ -14166,6 +14503,11 @@ size = "1600x0"
 widths = [640, 1024, 1600]
 formats = ["avif", "jpeg"]
 quality = 60
+
+[attachments]
+# Create the brocanth_attachments table on the first readiness check.
+# Off, for a project that keeps brocanth_attachments::SCHEMA in a migration.
+migrate = true
 ===== src/commands/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A command of your own: a file beside this one, and its `pub mod` line at the end.
@@ -14191,6 +14533,8 @@ pub mod rls;
 pub mod routes;
 pub mod serve;
 pub mod settings;
+pub mod storage_reconcile;
+pub mod storage_sweep;
 
 /// The checks this project's modules add to `check --deploy`, one per
 /// module that contributes `ConfigCheck`. `brocanth add` and `brocanth
@@ -14210,12 +14554,16 @@ pub fn config_checks() -> Vec<brocanth_config::check::Entry> {
         Entry::migrates("audit", "`brocanth_audit::PgStore::SCHEMA`"),
         // notifications
         Entry::migrates("notifications", "`brocanth_notifications::SCHEMA`"),
+        // storage-index
+        Entry::migrates("storage_index", "`brocanth_storage::index::SCHEMA`"),
         // orgs
         Entry::migrates("orgs", "`brocanth_orgs::SCHEMA`"),
+        // attachments
+        Entry::migrates("attachments", "`brocanth_attachments::SCHEMA`"),
     ]
 }
 
-// brocanth-digest: ca07d2f587865b22
+// brocanth-digest: 52535bd78ab24099
 // Your commands: one `pub mod` line each, below this line. `brocanth add` keeps them.
 ===== src/commands/settings.rs =====
 //! `settings` -- every settings layer on its own, then the merged values.
@@ -16501,6 +16849,190 @@ impl Command for Serve {
         crate::app::serve(&self.addr).map_err(anyhow::Error::msg)
     }
 }
+===== src/commands/storage_reconcile.rs =====
+//! `storage-reconcile` -- the files index against the stores
+//! (`docs/object-storage.md` D42).
+//!
+//! The bucket is not transactional, so the rows and the objects can drift:
+//! a crash between the two writes, a write by code that does not wrap the
+//! store, a restore. Without a flag the command reports and writes
+//! nothing; a first run makes one listing per shard and no `head`.
+//!
+//! ```text
+//! cargo run -- storage-reconcile                    report every store
+//! cargo run -- storage-reconcile --store public     one store
+//! cargo run -- storage-reconcile --apply            add a row per object with none,
+//!                                                   delete staging uploads a day old
+//! cargo run -- storage-reconcile --prune            delete each row with no object
+//! ```
+//!
+//! It builds the application, as `serve` does, so it opens each store with
+//! the same settings. Ordinary project code: rename it or delete it, and
+//! delete its line in `src/commands/mod.rs`.
+
+use brocanth_command::{anyhow, clap, cmd, Command, Context};
+use brocanth_storage::index::{delete_store_statement, reconcile, Mode};
+
+/// Compare the files index with the stores, and repair it on request
+#[cmd]
+#[derive(clap::Args)]
+pub struct StorageReconcile {
+    /// Only this store: `default`, or a named store's name
+    #[arg(long, value_name = "NAME")]
+    store: Option<String>,
+    /// Add a row for each object with no row (its owner is unknown), and
+    /// delete the staging uploads older than a day
+    #[arg(long)]
+    apply: bool,
+    /// Delete each row whose object is gone
+    #[arg(long)]
+    prune: bool,
+}
+
+impl Command for StorageReconcile {
+    fn run(self, ctx: &mut Context) -> anyhow::Result<()> {
+        std::env::set_current_dir(ctx.root())?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        // The runtime first: a pool spawns its upkeep task on it.
+        let app = {
+            let _guard = runtime.enter();
+            crate::app::build().map_err(anyhow::Error::msg)?
+        };
+        runtime.block_on(async {
+            // The readiness checks open each store and create the table.
+            app.core
+                .readiness()
+                .check_all()
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let cx = app.core.context();
+            let index: &crate::plugins::storage_index::Index = cx.extract();
+            let index = &index.index;
+            let stores = index.registered();
+            if let Some(name) = &self.store {
+                if !stores.iter().any(|s| &s.name == name) {
+                    let names: Vec<&str> = stores.iter().map(|s| s.name.as_str()).collect();
+                    anyhow::bail!(
+                        "no store is named `{name}`\nhelp: name one of: {}",
+                        names.join(", ")
+                    );
+                }
+            }
+            let mode = Mode {
+                apply: self.apply,
+                prune: self.prune,
+            };
+            for store in &stores {
+                if self.store.as_ref().is_some_and(|name| name != &store.name) {
+                    continue;
+                }
+                let inventory = match &store.inventory {
+                    Some(inventory) => inventory.clone(),
+                    None => index.postgres_inventory()?,
+                };
+                let report =
+                    reconcile(index, &store.name, &inventory, store.store.as_ref(), mode).await?;
+                println!("{report}");
+            }
+            // Rows of a store the project no longer has (§10.3): said, with
+            // the statement, and never run.
+            for name in index.stores().await? {
+                if !stores.iter().any(|s| s.name == name) {
+                    println!(
+                        "{name}: rows of a store this project does not have\n\
+                         help: when the store is gone for good, run: {};",
+                        delete_store_statement(&name)
+                    );
+                }
+            }
+            if !self.apply && !self.prune {
+                println!(
+                    "help: --apply adds the missing rows and deletes old staging uploads, --prune deletes the rows with no object"
+                );
+            }
+            anyhow::Ok(())
+        })
+    }
+}
+===== src/commands/storage_sweep.rs =====
+//! `storage-sweep` -- delete the uploads no record claimed
+//! (`docs/object-storage.md` D66 to D68).
+//!
+//! An upload that no record takes (a form that was not sent) stays in the
+//! store. A record claims the file it takes with `FileIndex::claim`; this
+//! command finds the rows no record claimed within `[storage_index]
+//! sweep_after` of their last put, and the reconcile did not backfill.
+//! Without a flag it reports and deletes nothing.
+//!
+//! ```text
+//! cargo run -- storage-sweep                    report every store
+//! cargo run -- storage-sweep --store public     one store
+//! cargo run -- storage-sweep --apply            delete them
+//! ```
+//!
+//! Run it from a scheduler once a day. Ordinary project code: rename it or
+//! delete it, and delete its line in `src/commands/mod.rs`.
+
+use brocanth_command::{anyhow, clap, cmd, Command, Context};
+
+/// Delete the uploads no record claimed, on request
+#[cmd]
+#[derive(clap::Args)]
+pub struct StorageSweep {
+    /// Only this store: `default`, or a named store's name
+    #[arg(long, value_name = "NAME")]
+    store: Option<String>,
+    /// Delete each unclaimed upload, its thumbnails and its row
+    #[arg(long)]
+    apply: bool,
+}
+
+impl Command for StorageSweep {
+    fn run(self, ctx: &mut Context) -> anyhow::Result<()> {
+        std::env::set_current_dir(ctx.root())?;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        // The runtime first: a pool spawns its upkeep task on it.
+        let app = {
+            let _guard = runtime.enter();
+            crate::app::build().map_err(anyhow::Error::msg)?
+        };
+        runtime.block_on(async {
+            // The readiness checks open each store and create the table.
+            app.core
+                .readiness()
+                .check_all()
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let cx = app.core.context();
+            let index: &crate::plugins::storage_index::Index = cx.extract();
+            let index = &index.index;
+            let stores = index.registered();
+            if let Some(name) = &self.store {
+                if !stores.iter().any(|s| &s.name == name) {
+                    let names: Vec<&str> = stores.iter().map(|s| s.name.as_str()).collect();
+                    anyhow::bail!(
+                        "no store is named `{name}`\nhelp: name one of: {}",
+                        names.join(", ")
+                    );
+                }
+            }
+            for store in &stores {
+                if self.store.as_ref().is_some_and(|name| name != &store.name) {
+                    continue;
+                }
+                println!("{}", index.sweep(&store.name, self.apply).await?);
+            }
+            if !self.apply {
+                println!("help: --apply deletes the unclaimed uploads");
+            }
+            anyhow::Ok(())
+        })
+    }
+}
 ===== src/components/picture.rsx =====
 // A <picture> of a preset: one <source> per format, best first, and an
 // <img> in the last format, which every browser reads. The browser picks
@@ -16535,6 +17067,146 @@ pub fn About(title: &str, verb: &str, path: &str) -> Element {
         an <code>Allow</code> header rather than a 404.
     </p>
     <p>The shell around this is <code>src/pages/layout.rsx</code>, which {title} shares with every page.</p>
+}
+===== src/pages/account/avatar.rs =====
+//! `/account/avatar` -- the signed-in account's picture.
+//!
+//! `GET` shows it and an upload form. `POST` with a file attaches it in
+//! place of the old one; `POST` with `remove=<id>` detaches it. The old
+//! file is released, and the sweep deletes it later. A visitor with no
+//! session gets a 401.
+//!
+//! The form posts `multipart/form-data` with no script: the CSRF field
+//! comes first, and the attachments' `lift` hook copies it to the header
+//! the CSRF check reads. The whole body is read, under `[server]
+//! max_body_bytes`; for large files, upload through `POST /files` and
+//! attach with `Source::stored`.
+
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+
+use brocanth_attachments::{escape, AttachError, Source};
+
+use crate::pages::{Ctx, Error, Response};
+use crate::plugins::attachments::{
+    account, link, may_change, may_read, picture, store, Account, AVATAR,
+};
+
+/// GET: the picture, and the form.
+pub async fn handle(ctx: &mut Ctx) -> Result<Response, Error> {
+    let Some(me) = account(ctx).await else {
+        return Err(Error::new(401, "sign in to change your picture"));
+    };
+    let current = store(ctx)?
+        .one(&AVATAR, me.clone(), &may_read(&me)?)
+        .await
+        .map_err(refused)?;
+    let csrf = ctx
+        .hooked::<brocanth_middleware::CsrfToken>()
+        .map(|token| token.hidden_field())
+        .unwrap_or_default();
+    let mut body = String::from("<!doctype html><title>Your picture</title><h1>Your picture</h1>");
+    match current {
+        Some(file) => {
+            let picture = picture(ctx, &file, "avatar")?.unwrap_or_default();
+            let href = link(ctx, &file)?;
+            body.push_str(&format!(
+                "{picture}<p><a href=\"{}\">{}</a></p>\
+                 <form method=\"post\" action=\"/account/avatar\">{csrf}\
+                 <input type=\"hidden\" name=\"remove\" value=\"{}\">\
+                 <button>Remove</button></form>",
+                escape(&href),
+                escape(&file.label()),
+                file.id
+            ));
+        }
+        None => body.push_str("<p>No picture yet.</p>"),
+    }
+    // The CSRF field before the file: the lift reads up to the first file.
+    body.push_str(&format!(
+        "<form method=\"post\" action=\"/account/avatar\" enctype=\"multipart/form-data\">\
+         {csrf}<input type=\"file\" name=\"file\" accept=\"image/*\">\
+         <button>Upload</button></form>"
+    ));
+    Ok(Response::ok(body))
+}
+
+/// POST: attach the uploaded file, or detach the picture, then back to
+/// the page.
+pub async fn handle_post(ctx: &mut Ctx) -> Result<Response, Error> {
+    let Some(me) = account(ctx).await else {
+        return Err(Error::new(401, "sign in to change your picture"));
+    };
+    let store = store(ctx)?;
+    // The account's own rule, asked now and again inside the write.
+    let verified = store
+        .admit::<Account>(&may_change(&me), me.clone())
+        .await
+        .map_err(refused)?;
+    match boundary(ctx.content_type().unwrap_or_default()) {
+        Some(boundary) => {
+            let form = brocanth_input::Multipart::parse(&ctx.body, &boundary)
+                .map_err(|e| Error::new(400, format!("{e}\nhelp: send the page's own form")))?;
+            let Some(file) = form.file("file").filter(|f| !f.is_empty()) else {
+                let _ = verified.release();
+                return Err(Error::new(
+                    422,
+                    "choose a file\nhelp: pick a picture, then upload",
+                ));
+            };
+            let source = Source::upload(
+                file.bytes().to_vec(),
+                file.filename().unwrap_or_default(),
+                file.declared_type().unwrap_or_default(),
+            )
+            .owned_by(me);
+            store
+                .attach(&AVATAR, verified, source)
+                .await
+                .map_err(refused)?;
+        }
+        None => {
+            let id = std::str::from_utf8(&ctx.body)
+                .unwrap_or_default()
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("remove="))
+                .and_then(|v| v.parse::<i64>().ok());
+            let Some(id) = id else {
+                let _ = verified.release();
+                return Err(Error::new(
+                    400,
+                    "send remove=<id>\nhelp: send the page's own form",
+                ));
+            };
+            store.detach(&AVATAR, verified, id).await.map_err(refused)?;
+        }
+    }
+    Ok(Response::empty(303).with_header("location", "/account/avatar"))
+}
+
+/// The boundary of a `multipart/form-data` body, or `None` for another.
+fn boundary(content_type: &str) -> Option<String> {
+    let mut parts = content_type.split(';');
+    let kind = parts.next()?.trim();
+    if !kind.eq_ignore_ascii_case("multipart/form-data") {
+        return None;
+    }
+    parts.find_map(|p| {
+        let (key, value) = p.trim().split_once('=')?;
+        (key.trim() == "boundary").then(|| value.trim().trim_matches('"').to_string())
+    })
+}
+
+/// A refusal as the answer it is: 404 for a record the rule refuses (the
+/// same answer as a missing one), 422 for a file that is gone or a full
+/// field, 500 for the rest.
+fn refused(e: AttachError) -> Error {
+    match e {
+        AttachError::Denied => Error::new(404, "no such record"),
+        AttachError::Gone | AttachError::Full { .. } => Error::new(422, e.to_string()),
+        e => Error::internal(e.to_string()),
+    }
 }
 ===== src/pages/account/code.rs =====
 //! `/account/code` -- the second factor, after the password passed.
@@ -20488,16 +21160,37 @@ fn principal(staff: Option<&brocanth_auth::Staff>) -> Principal<'_> {
     }
 }
 
-/// The form a POST sent. Anything that is not urlencoded is an empty form,
-/// so the screen shows its errors and writes nothing.
+/// The form a POST sent: urlencoded, or multipart with its files for a
+/// file widget (`brocanth_admin_model::attachments`). Anything else is an
+/// empty form, so the screen shows its errors and writes nothing.
 fn submission(ctx: &Ctx) -> Submission {
-    let urlencoded = ctx
-        .content_type()
-        .is_some_and(|t| t.starts_with("application/x-www-form-urlencoded"));
-    match ctx.body_text() {
-        Some(body) if urlencoded => Submission::from_urlencoded(body),
-        _ => Submission::new(),
+    let kind = ctx.content_type().unwrap_or_default();
+    if kind.starts_with("application/x-www-form-urlencoded") {
+        return ctx
+            .body_text()
+            .map(Submission::from_urlencoded)
+            .unwrap_or_default();
     }
+    let boundary = kind
+        .strip_prefix("multipart/form-data")
+        .and_then(|rest| {
+            rest.split(';')
+                .find_map(|p| p.trim().strip_prefix("boundary="))
+        })
+        .map(|b| b.trim_matches('"'));
+    let Some(Ok(form)) = boundary.map(|b| brocanth_input::Multipart::parse(&ctx.body, b)) else {
+        return Submission::new();
+    };
+    let mut submission = Submission::from_pairs(form.fields().iter().cloned());
+    for file in form.files() {
+        submission = submission.with_file(brocanth_admin::SubmittedFile {
+            name: file.name().to_string(),
+            filename: file.filename().unwrap_or_default().to_string(),
+            declared_type: file.declared_type().unwrap_or_default().to_string(),
+            bytes: file.bytes().to_vec(),
+        });
+    }
+    submission
 }
 
 #[cfg(test)]
@@ -20930,6 +21623,382 @@ fn plain(status: u16, text: &str, (name, value): (&str, String)) -> Response {
         .header(name, value)
         .body(Body::from(text.as_bytes().to_vec()))
         .expect("a known status, and header values in ASCII")
+}
+===== src/plugins/attachments/mod.rs =====
+//! Files on records: the plugin, the account's picture, its rules, and
+//! the link of a file.
+//!
+//! Written once by `brocanth create`. This file is yours.
+//!
+//! A field is a constant beside the record it belongs to, as `AVATAR` is
+//! below. Write one for a model of yours the same way:
+//!
+//! ```ignore
+//! pub const PHOTOS: Many<Post> = Many::new("photos").max(10);
+//!
+//! let verified = store(ctx)?.admit::<Post>(&rule, post_id).await?;
+//! store(ctx)?.attach(&PHOTOS, verified, Source::upload(bytes, name, kind)).await?;
+//! ```
+//!
+//! A write consumes the record's witness and checks its rule again inside
+//! the write. A read takes the record's read rule. A detached file is
+//! released, and `storage-sweep --apply` deletes it once `[storage_index]
+//! sweep_after` has passed.
+
+use brocanth_attachments::policy::{Column, Condition, Dialect, Entity, Ident, Pred};
+use brocanth_attachments::{escape, Attachment, Attachments as Store, Field, One};
+use brocanth_auth::session::Privilege;
+use brocanth_rls::{Command, Policy, Role, RulePolicies};
+
+use crate::pages::{Ctx, Error};
+use crate::plugins::auth::Services;
+use crate::plugins::storage::FileStore;
+
+/// The plugin, from the library. `[attachments]` configures it.
+pub use brocanth_attachments::AttachmentsPlugin as Attachments;
+
+/// Where the file routes answer.
+const PATH: &str = crate::modules::storage_routes::MODULE.path;
+
+/// The columns of `brocanth_auth_accounts` a rule reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AccountColumn {
+    Id,
+}
+
+impl Column for AccountColumn {
+    const ALL: &'static [Self] = &[AccountColumn::Id];
+
+    fn name(&self) -> &'static str {
+        "id"
+    }
+}
+
+/// An account, as a record files belong to.
+pub struct Account;
+
+impl Entity for Account {
+    type Column = AccountColumn;
+    const TABLE: Ident = Ident::must("brocanth_auth_accounts");
+    const PRIMARY_KEY: AccountColumn = AccountColumn::Id;
+}
+
+/// The account's picture: one file, replaced by the next upload.
+pub const AVATAR: One<Account> = One::new("avatar").variants(&["avatar"]);
+
+/// The signed-in account, or `None` for a visitor with no live session.
+pub async fn account(ctx: &Ctx) -> Option<String> {
+    // No cookie, no session: no read of the session store.
+    let cookie = ctx.header("cookie")?;
+    let auth = ctx.provided::<Services, _>()?;
+    match auth.sessions().from_cookie_header(cookie).await {
+        Ok(session) if session.privilege != Privilege::Anonymous => {
+            Some(session.account.to_string())
+        }
+        _ => None,
+    }
+}
+
+/// The attachments, on every dispatched request.
+pub fn store(ctx: &Ctx) -> Result<&Store, Error> {
+    ctx.provided::<Store, _>().ok_or_else(|| {
+        Error::new(
+            500,
+            "no attachments on this context\nhelp: register the attachments plugin",
+        )
+    })
+}
+
+/// Who may change the files of `account`: the account itself.
+pub fn may_change(who: &str) -> Pred<AccountColumn> {
+    Pred::eq(AccountColumn::Id, who.to_string())
+}
+
+/// Who may read the files of an account: here, the same rule. Widen it
+/// for a picture that other people see.
+pub fn may_read(who: &str) -> Result<Condition, Error> {
+    may_change(who)
+        .condition::<Account>(Dialect::Postgres)
+        .map_err(|e| Error::internal(e.to_string()))
+}
+
+/// The download link of a file, with a token minted now. Call it only
+/// after the read check: the token is the read grant.
+pub fn link(ctx: &Ctx, file: &Attachment) -> Result<String, Error> {
+    let files = ctx.provided::<FileStore, _>().ok_or_else(|| {
+        Error::new(
+            500,
+            "no file store on this context\nhelp: register the storage plugin",
+        )
+    })?;
+    let token = files.tokens.issue(&file.key);
+    Ok(format!(
+        "{PATH}/{}?token={}",
+        file.key.to_hex(),
+        token.as_str()
+    ))
+}
+
+/// The `<picture>` of an image file in one of its field's presets, or
+/// `None` for a file that is not an image or a preset the field does not
+/// list. Call it after the read check, as [`link`].
+pub fn picture(ctx: &Ctx, file: &Attachment, preset: &str) -> Result<Option<String>, Error> {
+    if !file.is_image() || !AVATAR.has_variant(preset) {
+        return Ok(None);
+    }
+    let picture = crate::plugins::image::picture(ctx, &file.key, preset)
+        .map_err(|e| Error::internal(e.to_string()))?;
+    let mut html = String::from("<picture>");
+    for source in &picture.sources {
+        html.push_str(&format!(
+            "<source type=\"{}\" srcset=\"{}\">",
+            source.media_type,
+            escape(&source.srcset)
+        ));
+    }
+    html.push_str(&format!(
+        "<img src=\"{}\" srcset=\"{}\" alt=\"{}\"",
+        escape(&picture.img.src),
+        escape(&picture.img.srcset),
+        escape(&file.label())
+    ));
+    for (name, value) in picture.img.dimensions() {
+        html.push_str(&format!(" {name}=\"{value}\""));
+    }
+    html.push_str("></picture>");
+    Ok(Some(html))
+}
+
+/// The database policies of `brocanth_attachments`: `role`, the request's,
+/// gets no grant and no policy, because a request reads and writes the
+/// table only through the store, which checks the record's rule first.
+/// The files index's writer runs every statement of the store, in the
+/// transaction of the check (`docs/attachments.md` A16, A17).
+/// `schema()` in `src/plugins/rls/mod.rs` calls it.
+pub fn db_policies(role: &Role) -> RulePolicies {
+    Policy::writers_only("brocanth_attachments", role)
+        .writer(
+            crate::plugins::storage_index::writer(),
+            [
+                Command::Select,
+                Command::Insert,
+                Command::Update,
+                Command::Delete,
+            ],
+        )
+        // `id` is a `bigserial`: the writer draws it.
+        .sequence("brocanth_attachments_id_seq")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr as _;
+
+    use brocanth::routing::Verb;
+    use brocanth_auth::{Admission, FactorPolicy};
+    use brocanth_server::{Body, Request, Response};
+    use brocanth_test::{Form, Html};
+
+    use crate::plugins::auth::Services;
+
+    /// A 1×1 PNG.
+    const PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 0,
+        3, 1, 1, 0, 201, 254, 146, 239, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
+    /// Whether something answers at `[db] url`. A test that needs the
+    /// database says `!! SKIPPED` and passes without one.
+    fn database() -> bool {
+        use std::net::{TcpStream, ToSocketAddrs as _};
+        let layers = crate::plugins::layers().unwrap_or_else(|e| panic!("{e}"));
+        let url = crate::plugins::db_settings(&layers)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .url;
+        let Ok(options) = brocanth_db::sqlx::postgres::PgConnectOptions::from_str(&url) else {
+            return false;
+        };
+        let (host, port) = (options.get_host().to_string(), options.get_port());
+        let answers = (host.as_str(), port)
+            .to_socket_addrs()
+            .into_iter()
+            .flatten()
+            .any(|addr| {
+                TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(1)).is_ok()
+            });
+        if !answers {
+            eprintln!("!! SKIPPED: nothing answers at {host}:{port}, the host of [db] url");
+        }
+        answers
+    }
+
+    /// Whether the files index's writer role is at `[db] url`. The index
+    /// and the attachments write as it, and `migrate up` creates it from
+    /// the migration `rls make` writes. Without it, `!! SKIPPED`.
+    async fn writer_ready() -> bool {
+        let layers = crate::plugins::layers().unwrap_or_else(|e| panic!("{e}"));
+        let url = crate::plugins::db_settings(&layers)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .url;
+        let db = brocanth_db::Db::connect(&brocanth_db::DbConfig::new(&url))
+            .await
+            .expect("connect to [db] url");
+        let role = crate::plugins::storage_index::writer();
+        let exists: bool = brocanth_db::sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = $1)",
+        )
+        .bind(role.name())
+        .fetch_one(db.pool())
+        .await
+        .expect("read pg_roles");
+        db.close().await;
+        if !exists {
+            eprintln!(
+                "!! SKIPPED: no `{}` role at [db] url: run `brocanth rls make <name>`, then `migrate up`",
+                role.name()
+            );
+        }
+        exists
+    }
+
+    /// One application and its cookies, as a browser keeps them.
+    struct Browser {
+        app: crate::app::App,
+        jar: Vec<(String, String)>,
+    }
+
+    impl Browser {
+        async fn send(&mut self, mut request: Request) -> Response {
+            if !self.jar.is_empty() {
+                let line: Vec<String> = self.jar.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                request = request.with_header("cookie", &line.join("; "));
+            }
+            let response = crate::app::handle(&self.app, request).await;
+            for (name, line) in response.headers() {
+                if !name.eq_ignore_ascii_case("set-cookie") {
+                    continue;
+                }
+                let pair = line.split(';').next().unwrap_or_default();
+                if let Some((key, value)) = pair.split_once('=') {
+                    self.jar.retain(|(k, _)| k != key);
+                    self.jar.push((key.to_string(), value.to_string()));
+                }
+            }
+            response
+        }
+
+        async fn get(&mut self, path: &str) -> Response {
+            let (path, query) = path.split_once('?').unwrap_or((path, ""));
+            let mut request = Request::new(Verb::Get, path);
+            request.query = query.to_string();
+            self.send(request).await
+        }
+    }
+
+    async fn bytes(response: Response) -> Vec<u8> {
+        match response.body {
+            Body::Bytes(bytes) => bytes.to_vec(),
+            Body::Stream(mut stream) => {
+                let mut out = Vec::new();
+                while let Some(chunk) = std::future::poll_fn(|cx| stream.poll_chunk(cx)).await {
+                    out.extend(chunk.expect("a chunk"));
+                }
+                out
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_visitor_with_no_session_has_no_picture_page() {
+        let app = crate::app::build().expect("the application builds");
+        let response = crate::app::handle(&app, Request::new(Verb::Get, "/account/avatar")).await;
+        assert_eq!(response.status, 401);
+    }
+
+    #[tokio::test]
+    async fn a_picture_uploaded_through_the_form_downloads_as_sent() {
+        if !database() {
+            return;
+        }
+        if !writer_ready().await {
+            return;
+        }
+        let app = crate::app::build().expect("the application builds");
+        app.core
+            .readiness()
+            .check_all()
+            .await
+            .unwrap_or_else(|e| panic!("{e}"));
+        // An account, signed in as the sign-in page would.
+        let auth = app.core.context().get::<Services, _>().clone();
+        let email = format!(
+            "avatar-{}@example.com",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let password = "correct horse battery";
+        auth.accounts().register(&email, password).await.unwrap();
+        let proof = auth
+            .accounts()
+            .login(&email, password)
+            .await
+            .unwrap()
+            .into_proof();
+        let enrolled = auth.mfa().unwrap().second_factors(&proof).await.unwrap();
+        let Admission::Admit(admitted) = FactorPolicy::recommended().admit(&enrolled, proof) else {
+            panic!("the policy admits a password sign-in");
+        };
+        let started = auth
+            .sessions()
+            .begin_with_factors(admitted, None)
+            .await
+            .unwrap();
+        let session = started.cookie.to_string();
+        let (name, value) = session
+            .split(';')
+            .next()
+            .and_then(|pair| pair.split_once('='))
+            .expect("a cookie");
+        let mut browser = Browser {
+            app,
+            jar: vec![(name.to_string(), value.to_string())],
+        };
+
+        let page = browser.get("/account/avatar").await;
+        assert_eq!(page.status, 200);
+        let html = Html::new(String::from_utf8(bytes(page).await).unwrap());
+        assert!(html.text().contains("No picture yet."), "{}", html.source());
+        let sent = Form::from_page(&html, "/account/avatar", "Upload")
+            .attach("file", "dot.png", PNG, "image/png")
+            .submit_with("Upload");
+        let mut request = Request::new(sent.verb(), sent.target());
+        for (name, value) in sent.headers() {
+            request = request.with_header(name, value);
+        }
+        request.body = sent.body_bytes().to_vec().into();
+        let saved = browser.send(request).await;
+        let status = saved.status;
+        let body = String::from_utf8(bytes(saved).await);
+        assert_eq!(status, 303, "{body:?}");
+
+        let page = browser.get("/account/avatar").await;
+        let html = Html::new(String::from_utf8(bytes(page).await).unwrap());
+        let link = html
+            .links()
+            .into_iter()
+            .find_map(|a| {
+                a.href()
+                    .filter(|h| h.contains("?token="))
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| panic!("a download link: {}", html.source()));
+        let download = browser.get(&link).await;
+        assert_eq!(download.status, 200);
+        assert_eq!(bytes(download).await, PNG);
+    }
 }
 ===== src/plugins/audit/mod.rs =====
 //! The change history: who is asking, and the sink a page writes through.
@@ -30497,9 +31566,11 @@ pub fn schema() -> Schema {
                 .sequence("posts_id_seq"),
         )
         .policies(crate::plugins::notifications::db_policies(&app_user()))
+        .policies(crate::plugins::storage_index::db_policies(&app_user()))
         .policies(crate::plugins::orgs::organization_policies(&app_user()))
         .policies(crate::plugins::orgs::membership_policies(&app_user()))
         .policies(crate::plugins::orgs::invitation_policies(&app_user()))
+        .policies(crate::plugins::attachments::db_policies(&app_user()))
 }
 
 // ---------------------------------------------------------------------------
@@ -31579,6 +32650,10 @@ impl Plugin for Files {
         // `before_start` below puts the Postgres store behind it.
         let deferred = Deferred::new();
         let store: Arc<dyn Storage> = Arc::new(deferred.clone());
+        // The files index (`storage-index`): each put and delete of this store
+        // writes its row in `brocanth_files` too, as the store `default`.
+        let index = crate::plugins::storage_index::index(lc);
+        let store = index.wrap("default", store, None);
         let tokens = FileTokens::new(FileTokenKey::from_secret(self.settings.secret.as_bytes()))
             .with_ttl(self.settings.token_ttl);
         // On the services too, where a plugin registered after this one
@@ -31668,6 +32743,410 @@ mod tests {
         let printed = format!("{settings:?}");
         assert!(!printed.contains("not-for-the-log"), "{printed}");
         assert!(printed.contains("<redacted>"), "{printed}");
+    }
+}
+===== src/plugins/storage_index/mod.rs =====
+//! The files index: a row per stored file in `brocanth_files`, written
+//! beside each put and delete of every store (`docs/object-storage.md`
+//! §10).
+//!
+//! Written once by `brocanth create`. This file is yours.
+//!
+//! `src/plugins/storage/mod.rs` wraps each store with the index, so the
+//! routes, the tokens and your handlers keep `Arc<dyn Storage>` and every
+//! write passes one place. The index is the record of what this
+//! application stored: the download route never reads it. A failed row
+//! write fails the upload, and the object stays; `storage-reconcile
+//! --apply` adds its row once the database answers.
+//!
+//! A write records an owner when it carries one:
+//!
+//! ```ignore
+//! let about = ObjectInfo::new().with_filename(name).with_owner(account);
+//! let key = files.store.put(&bytes, &about).await?;
+//! ```
+//!
+//! A record that takes a file claims it, so `storage-sweep` never deletes
+//! it once `sweep_after` is set. `false`: the file is gone, upload again.
+//!
+//! ```ignore
+//! let index: &Index = ctx.extract();
+//! if !index.index.claim("default", &key).await? { /* ask for the file again */ }
+//! ```
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
+
+use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
+use brocanth::plugin_context::{ContextBuilder, ContextItem, ProvidesContext};
+use brocanth::plugin_hooks::{Request, RequestState};
+use brocanth_auth::session::Privilege;
+use brocanth_rls::{Command, DbIdentity, Policy, Role, RulePolicies, SqlExpr};
+use brocanth_storage::admin::FilesSource;
+use brocanth_storage::index::FileIndex;
+use brocanth_storage::routes::{GuardFuture, UploadGuard, UploaderFuture};
+
+use crate::plugins::auth::Services;
+
+/// What this plugin is built from.
+///
+/// It derives `Deserialize` because this application reads it from
+/// `[storage_index]` in a TOML file. Drop the config plugin and the derive goes
+/// with it: `Plugin::Config` carries no bounds the core imposes.
+#[derive(Debug, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// Create the brocanth_files table on the first readiness check.
+    pub migrate: bool,
+    /// Seconds an upload waits for a record to claim it before
+    /// `storage-sweep` may delete it. 0: no sweep.
+    pub sweep_after: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            migrate: true,
+            sweep_after: 0,
+        }
+    }
+}
+
+/// The index every store writes, on the context.
+///
+/// A wrapper and not the index loose, because `ContextItem` is brocanth's
+/// trait and `FileIndex` is `brocanth-storage`'s type.
+#[derive(Clone)]
+pub struct Index {
+    /// The index, and each store it wraps (`FileIndex::registered`).
+    pub index: FileIndex,
+    /// `[storage_routes] dedupe`: a delete removes bytes other records hold.
+    pub dedupe: bool,
+}
+
+impl ContextItem for Index {}
+
+/// The one index of this application: the storage plugin wraps its stores
+/// with it at `configure`, and this plugin hands it the pool at
+/// `before_start`. Whichever plugin asks first makes it.
+pub fn index(lc: &mut Lifecycle<'_>) -> FileIndex {
+    if let Some(index) = lc.services().get::<FileIndex>() {
+        return index.clone();
+    }
+    let index = FileIndex::late()
+        // As the `storage_index` role: the one role that writes a row.
+        .as_writer(DbIdentity::new().role(writer().name()));
+    lc.services_mut().insert(index.clone());
+    index
+}
+
+pub struct StorageIndex {
+    settings: Settings,
+    index: Option<FileIndex>,
+    dedupe: bool,
+}
+
+impl Plugin for StorageIndex {
+    type Config = Settings;
+    type Provides = ProvidesContext<Index>;
+    const NAME: &'static str = "storage_index";
+
+    fn new(config: Settings) -> Self {
+        Self {
+            settings: config,
+            index: None,
+            dedupe: false,
+        }
+    }
+
+    fn configure(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        let index = index(lc);
+        index.set_sweep_after(std::time::Duration::from_secs(self.settings.sweep_after));
+        self.index = Some(index);
+        Ok(())
+    }
+
+    fn before_start(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
+        // The pool the `db` plugin opened in its own `before_start`, which
+        // runs first because that plugin is registered first.
+        let Some(db) = lc.services().get::<brocanth_db::Db>().cloned() else {
+            return Err(PluginError::new(
+                "[storage_index] found no database pool\n\
+                 help: register the `db` plugin before storage_index in src/plugins/mod.rs",
+            ));
+        };
+        let index = index(lc);
+        index.set(db);
+        self.dedupe = lc.services().get::<Dedupe>().is_some_and(|d| d.0);
+        // The uploader reads the session with the auth services, which the
+        // auth plugin published at its own `before_start`.
+        let auth = lc.services().get::<Services>().cloned();
+        if let Some(auth) = auth {
+            let _ = uploader(lc).0.set(auth);
+        }
+        // Ready when one read of the table answers. With `migrate`, the
+        // first check creates it; a project with reviewers turns it off and
+        // keeps `brocanth_storage::index::SCHEMA` in a migration.
+        let migrated = Arc::new(AtomicBool::new(!self.settings.migrate));
+        let check = index.clone();
+        lc.ready_when(move || {
+            let index = check.clone();
+            let migrated = Arc::clone(&migrated);
+            async move {
+                if !migrated.load(Ordering::Acquire) {
+                    index.migrate().await.map_err(|e| e.to_string())?;
+                    migrated.store(true, Ordering::Release);
+                }
+                index.probe().await.map_err(|e| e.to_string())
+            }
+        });
+        self.index = Some(index);
+        Ok(())
+    }
+
+    fn provide(&self, cx: &mut ContextBuilder) {
+        if let Some(index) = &self.index {
+            cx.insert(Index {
+                index: index.clone(),
+                dedupe: self.dedupe,
+            });
+        }
+    }
+}
+
+/// `[storage_routes] dedupe`, which the routes plugin publishes for the
+/// Files tab's warning.
+pub struct Dedupe(pub bool);
+
+// ---------------------------------------------------------------------------
+// Who uploads
+// ---------------------------------------------------------------------------
+
+/// Who uploads, as the files index records it (D40): the guards of
+/// `src/plugins/storage_routes/mod.rs` ask it after they said yes. The
+/// signed-in account, or `None` for an upload with no live session.
+#[derive(Clone, Default)]
+pub struct Uploader(Arc<OnceLock<Services>>);
+
+impl Uploader {
+    /// The account the request's session opens, unless it is anonymous.
+    async fn of(&self, request: &Request) -> Option<String> {
+        let cookie = request.headers().get("cookie")?.to_str().ok()?;
+        let session = self.0.get()?.sessions().from_cookie_header(cookie).await;
+        let session = session.ok()?;
+        (session.privilege != Privilege::Anonymous).then(|| session.account.to_string())
+    }
+}
+
+impl Uploader {
+    /// `guard`, with this uploader.
+    pub fn guard<G>(&self, guard: G) -> Signed<G> {
+        Signed(guard, self.clone())
+    }
+}
+
+/// The one uploader of this application. Whichever plugin asks first
+/// makes it.
+pub fn uploader(lc: &mut Lifecycle<'_>) -> Uploader {
+    if let Some(uploader) = lc.services().get::<Uploader>() {
+        return uploader.clone();
+    }
+    let uploader = Uploader::default();
+    lc.services_mut().insert(uploader.clone());
+    uploader
+}
+
+/// A guard of the upload routes, with the uploader the index records.
+pub struct Signed<G>(G, Uploader);
+
+impl<G: UploadGuard> UploadGuard for Signed<G> {
+    fn may_upload<'a>(&'a self, request: &'a Request, state: &'a RequestState) -> GuardFuture<'a> {
+        self.0.may_upload(request, state)
+    }
+
+    fn uploader<'a>(&'a self, request: &'a Request, _: &'a RequestState) -> UploaderFuture<'a> {
+        Box::pin(self.1.of(request))
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Who sees a file
+// ---------------------------------------------------------------------------
+
+use crate::plugins::policy::Visitor;
+
+brocanth_policy::policy! {
+    /// `brocanth_files`, the columns the rules read. The table has more
+    /// (`address`, `size`, `filename`, `created_at`); a rule names none.
+    pub entity FileRecord in "brocanth_files" {
+        #[key] id: i64,
+        /// `default`, or a named store's name.
+        store: String,
+        /// The account that stored it, as text. NULL for a system write or
+        /// a backfilled row: staff only.
+        owner: String,
+        content_type: String,
+        backfilled: bool,
+    }
+
+    /// Who sees and deletes a file of the index (D44), and who changes its
+    /// owner (D69).
+    ///
+    /// Staff see and delete every file, and change its owner; an account
+    /// sees and deletes its own. A NULL owner fails closed. No request
+    /// writes a row (`create: never`): the index writes as its own role. A
+    /// `public` store is the same: public means "download without a
+    /// token", not "listable".
+    #[db]
+    pub policy FilePolicy(who: &Visitor) for FileRecord {
+        list {
+            who.admin => always,
+            owner == who.account else deny,
+        }
+        create: never,
+        // Checked by the Files tab before it deletes.
+        #[app_only("only the storage_index role deletes a row, after the tab checked this rule")]
+        delete {
+            who.admin => always,
+            owner == who.account.clone() else deny,
+        }
+        // Checked by the Files tab before it gives a file to another
+        // account: staff only.
+        #[app_only("only the storage_index role changes a row, after the tab checked this rule")]
+        update {
+            who.admin => always,
+        }
+        // The agreement test, run by `cargo test`: on a real Postgres, the
+        // database policies admit the rows `condition()` admits. It reads
+        // `[db] url`; with no database there, it prints `!! SKIPPED`.
+        db {
+            subjects: [
+                Visitor::anonymous(),
+                Visitor { account: Some("1".to_string()), ..Visitor::anonymous() },
+                Visitor { admin: true, ..Visitor::anonymous() },
+            ],
+            url: crate::plugins::rls::agreement_url(),
+        }
+    }
+}
+
+/// The row scope of a call of the Files tab: the policy, for the member
+/// of staff the backoffice says is calling (D47).
+pub fn scope(
+    principal: &brocanth_admin::Principal<'_>,
+    rule: brocanth_storage::admin::FileRule,
+) -> Result<Option<brocanth_policy::Condition>, String> {
+    use brocanth_policy::Policy as _;
+    use brocanth_storage::admin::FileRule;
+    let who = staff(principal);
+    let pred = match rule {
+        FileRule::List => FilePolicy.list(&who),
+        FileRule::View => FilePolicy.view(&who),
+        FileRule::Delete => FilePolicy.delete(&who),
+        FileRule::Update => FilePolicy.update(&who),
+    };
+    pred.condition::<FileRecord>(brocanth_policy::Dialect::Postgres)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
+/// The member of staff, as the policy's subject: staff are `admin`, as in
+/// `src/plugins/rls/mod.rs`.
+pub fn staff(principal: &brocanth_admin::Principal<'_>) -> Visitor {
+    Visitor {
+        admin: !principal.is_anonymous(),
+        ..Visitor::anonymous()
+    }
+}
+
+/// The database policies of `brocanth_files` for `role`, and the
+/// [`writer`]'s: `schema()` in `src/plugins/rls/mod.rs` calls it, and adds
+/// the writer role with them. Run `brocanth rls make <name>` after a
+/// change to the rules.
+pub fn db_policies(role: &Role) -> RulePolicies {
+    Policy::from_rules::<FilePolicy>(role)
+        // A request deletes and changes no row: the index does, as its own
+        // role.
+        .manual(Command::Delete, SqlExpr::never())
+        .manual(Command::Update, SqlExpr::never())
+        // Reads, inserts, changes and deletes any row: the index records
+        // and forgets a file for any account, claims it, sweeps it, gives
+        // it to another owner, and the reconcile reads every row.
+        .writer(
+            writer(),
+            [
+                Command::Select,
+                Command::Insert,
+                Command::Update,
+                Command::Delete,
+            ],
+        )
+        // `id` is a `bigserial`: the writer draws it.
+        .sequence("brocanth_files_id_seq")
+}
+
+/// The role the index writes as: the only one that inserts, changes or
+/// deletes a row. A request runs as `app_user`, so a request cannot forge
+/// a file's owner.
+///
+/// The login the application connects with must be a member, or `SET
+/// ROLE` fails: add `.member("<your login role>")` here, as on `app_user`,
+/// when the application does not connect as a superuser.
+pub fn writer() -> Role {
+    Role::new("storage_index")
+}
+
+// ---------------------------------------------------------------------------
+// The Files tab
+// ---------------------------------------------------------------------------
+
+/// The Files tab of the store `store`, from a request's context: the
+/// store as the index wraps it, its tokens, its routes and the policy.
+/// `plugins::admin_panels` calls it once per store.
+pub fn tab(ctx: &crate::pages::Ctx, store: &str) -> Option<FilesSource> {
+    let index = ctx.provided::<Index, _>()?;
+    let (tokens, path) = match store {
+        "default" => {
+            let files = ctx.provided::<crate::plugins::storage::FileStore, _>()?;
+            (
+                files.tokens.clone(),
+                Some(crate::modules::storage_routes::MODULE.path.to_string()),
+            )
+        }
+        _ => return None,
+    };
+    let wrapped = index.index.store(store)?;
+    let source = FilesSource::new(store, wrapped, index.index.clone(), tokens).dedupe(index.dedupe);
+    // A preview links to the download route. The first default size:
+    // keep it in `[storage_routes] thumb_sizes`.
+    let source = match path {
+        Some(path) => source
+            .routes(path)
+            .thumbnails(brocanth_storage::spec::DEFAULT_THUMB_SIZES[0]),
+        None => source,
+    };
+    // The policy in each page's `WHERE`, and the member of staff's
+    // identity one floor down.
+    let source = source
+        .policy(scope)
+        .identity(|principal: &brocanth_admin::Principal<'_>| {
+            brocanth_rls::identity(&crate::plugins::rls::app_user(), &staff(principal))
+        });
+    Some(source)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Index;
+
+    // Async: with `db`, the application builds inside a runtime.
+    #[tokio::test]
+    async fn every_store_is_wrapped_by_the_index() {
+        let app = crate::app::build().expect("the application builds");
+        let cx = app.core.context();
+        let index: &Index = cx.extract();
+        let registered = index.index.registered();
+        assert_eq!(registered[0].name, "default", "{registered:?}");
     }
 }
 ===== src/plugins/storage_routes/mod.rs =====
@@ -31809,6 +33288,12 @@ impl Plugin for StorageRoutes {
     fn after_config(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
         // After every plugin registered: the store and the tokens are the
         // storage plugin's, the field and the header the CSRF plugin's.
+        // The Files tab says when a delete removes shared bytes, and each
+        // guard names the uploader the files index records.
+        lc.services_mut()
+            .insert(crate::plugins::storage_index::Dedupe(self.settings.dedupe));
+        let uploader = crate::plugins::storage_index::uploader(lc);
+        let guard = uploader.guard(Guard);
         let store = lc.services().get::<Arc<dyn Storage>>().cloned();
         let tokens = lc.services().get::<FileTokens>().cloned();
         let (Some(store), Some(tokens)) = (store, tokens) else {
@@ -31880,7 +33365,7 @@ impl Plugin for StorageRoutes {
         };
         // Each variant these routes serve: what `image-sweep` keeps.
         lc.services_mut().insert(config.served());
-        self.routes = Some(FileRoutes::new(store, tokens, config, Guard)?);
+        self.routes = Some(FileRoutes::new(store, tokens, config, guard)?);
         // The upload's body streams to the store as it arrives, under
         // `max_bytes` and `upload_timeout`: the server does not collect it.
         if let Some(routes) = &self.routes {
@@ -32636,6 +34121,7 @@ request.
 - `storage-thumbnails`  ?thumb=WxH on the file routes, in listed sizes, rendered once each; links four image decoders
 - `image`  named presets, a <picture> helper with stable links, render limits, thumbnails converted on request (&fmt=webp), a pixel cap
 - `image-avif`  AVIF variants for the presets and &fmt=avif; links the rav1e encoder (pure Rust, large, slow)
+- `storage-index`  a row per stored file in Postgres: a Files tab per store, and a reconcile command
 - `input`  a form or a JSON body, read into a struct, with every fault at once
 - `client`  a subcommand that calls this application's own API, built from its routes
 - `middleware`  proxy headers, method override, canonical host, content types, CORS
@@ -32663,6 +34149,7 @@ request.
 - `realtime-sse`  one long response per subscriber, frames written as they are made
 - `realtime-websocket`  a duplex socket per subscriber, frames both ways
 - `notifications`  in-app notifications: an inbox per account at /notifications, unread count, mark read
+- `attachments`  a file column on a model: attach, replace, detach, purge by the sweep, variants by name
 - `orgs`  organizations: members with a role, invitations by mail, an org page under /account/orgs
 - `commands`  this project's own command line, `serve` plus whatever you add
 - `rsx`  `.rsx` templates compiled into the binary; without it a page builds a String
@@ -32693,7 +34180,7 @@ request.
 - `ci-github`  .github/workflows/ci.yml: fmt, clippy, tests, a Postgres service when there is a database, the image
 - `ci-security`  .github/workflows/security.yml: cargo audit and cargo deny on each push and each day; deny.toml
 
-**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `db-embedded-backup`, `db-embedded-replica`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `storage-index`, `backoffice-standalone`, `attachments`, `static` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
+**Absent:** `logging`, `beacon`, `sessions`, `db-embedded-prod`, `db-embedded-backup`, `db-embedded-replica`, `cache-memory`, `storage-fs`, `storage-s3`, `storage-gcs`, `storage-azure`, `backoffice-standalone`, `static` — not compiled, not linked, absent from `Cargo.lock`. Do not write code that uses them; add the dependency and name the plugin in `main` first.
 
 That is the framework's central rule: a capability nobody asked for is
 not compiled and not linked. If you need one, add it to `Cargo.toml`
@@ -33899,6 +35386,23 @@ Rules when you write a route for tokens:
 - Show a new token once. Never put it in a link, a log, a flash or a
   mail. New scopes go in `SCOPES`; never change `PREFIX`.
 
+## Files index
+
+Each store is wrapped by the files index (`brocanth_files`): a put records
+a row, a delete removes it. Pass the account to `ObjectInfo::with_owner`
+when a write has one, so staff and the owner find the file in the Files
+tab. Never read the index to serve a file: the download route does not.
+A put fails when its row cannot be written, and the object stays;
+`cargo run -- storage-reconcile --apply` adds the row later.
+When a record takes a file, call `FileIndex::claim` in the same request
+and refuse the record when it answers `false`. With `[storage_index]
+sweep_after` set, `storage-sweep --apply` deletes each upload no record
+claimed.
+
+The database enforces `FilePolicy` too: a request reads only the rows the
+rule admits, and only the `storage_index` role writes. Run `brocanth rls
+make <name>` after a change to the rule.
+
 ## Organizations
 
 An org page lives under `/orgs/{slug}/…` (the module's own under
@@ -33945,6 +35449,36 @@ variant for a user photo, never the original: a variant carries no EXIF.
 After a preset is removed or a render change, run `cargo run -- image-sweep`:
 it reports the cached variants no route serves, and `--apply` drops them.
 
+## Attachments
+
+A file on a record is a field constant beside the record's policy
+entity: `One::new("avatar")` or `Many::new("photos").max(10)`, as
+`AVATAR` in `src/plugins/attachments/mod.rs`. `/account/avatar` is the
+example page.
+
+- Write through `store(ctx)?.attach`, `replace` or `detach`, with the
+  record's `Verified` (from `admit` or your own admission). Never
+  insert into `brocanth_attachments` or set `claimed_at` by hand.
+- Read through `list` or `one` with the record's read rule, then link
+  each file with `link(ctx, &file)`. A link is a read grant: mint it
+  only after the rule admitted the record.
+- Before you delete a record, call `detach_all` with its witness.
+- A detached file stays until `storage-sweep --apply` runs with
+  `[storage_index] sweep_after` set. Never delete its object in the
+  request: another record may hold the same file.
+- A plain upload form puts the CSRF field before the file input, and
+  its path is in `.lift_on([...])` in `src/plugins/mod.rs`.
+- The admin edits a file field on a page under the record:
+  `m.record_page_async("photos", "Photos",
+  brocanth_admin_model::attachments::file_page(PHOTOS, cell, links))`.
+  Not on the edit form: a browser cannot refill a file input.
+- Under row-level security the store checks the record as the login
+  role, then writes as the files index's `storage_index` role, in one
+  transaction. For a record whose table is in `schema()`, check it as
+  the request: `store(ctx)?.as_request(identity.clone())`, with
+  `crate::plugins::rls::identity(ctx)`. No request reads
+  `brocanth_attachments` in SQL of its own.
+
 ## Decisions that belong to the person
 
 The modules in this project are the person's choice. Do not add or
@@ -33982,7 +35516,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: ed46b93342ef5636 -->
+<!-- brocanth-digest: 37ca5b83562ef8c1 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -33995,7 +35529,7 @@ title = "My Blog"
 revision = 3
 
 [modules]
-enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "analytics", "config", "db", "db-embedded", "model", "cache", "cache-redis", "jobs", "jobs-memory", "flags", "audit", "mail", "auth", "auth-oauth", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa", "superuser", "roles", "impersonate", "auth-api-tokens", "policy", "rls", "storage", "storage-db", "storage-routes", "storage-thumbnails", "image", "image-avif", "input", "client", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash", "gtag", "openapi", "validation", "resource", "admin", "admin-model", "admin-actions", "backoffice", "webhooks", "webhooks-in", "webhooks-out", "oauth", "oauth-client", "oauth-client-memory", "realtime", "realtime-sse", "realtime-websocket", "notifications", "orgs", "commands", "rsx", "jt", "rsx-tailwind", "rsx-htmx", "sanitize", "markdown", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "humanize", "meta", "errors", "errors-tracking", "debug", "debug-toolbar", "debug-reload", "docker", "docker-kubernetes", "ci", "ci-github", "ci-security"]
+enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "analytics", "config", "db", "db-embedded", "model", "cache", "cache-redis", "jobs", "jobs-memory", "flags", "audit", "mail", "auth", "auth-oauth", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa", "superuser", "roles", "impersonate", "auth-api-tokens", "policy", "rls", "storage", "storage-db", "storage-routes", "storage-thumbnails", "image", "image-avif", "storage-index", "input", "client", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash", "gtag", "openapi", "validation", "resource", "admin", "admin-model", "admin-actions", "backoffice", "webhooks", "webhooks-in", "webhooks-out", "oauth", "oauth-client", "oauth-client-memory", "realtime", "realtime-sse", "realtime-websocket", "notifications", "attachments", "orgs", "commands", "rsx", "jt", "rsx-tailwind", "rsx-htmx", "sanitize", "markdown", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "humanize", "meta", "errors", "errors-tracking", "debug", "debug-toolbar", "debug-reload", "docker", "docker-kubernetes", "ci", "ci-github", "ci-security"]
 
 [bindings]
 ConfigSource = { provider = "config", why = "chosen" }
@@ -34255,16 +35789,16 @@ kind = ["middleware"]
 files = ["src/modules/policy.rs", "src/plugins/policy/"]
 config = []
 crates = ["brocanth-policy"]
-adapted_to = ["realtime", "rls", "notifications", "orgs"]
+adapted_to = ["realtime", "rls", "notifications", "storage-index", "orgs"]
 
 [modules.rls]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["enhancer"]
 files = ["src/modules/rls.rs", "src/commands/rls.rs", "src/plugins/rls/"]
 config = []
 crates = ["brocanth-rls"]
-adapted_to = ["model", "admin-model", "policy", "resource", "notifications", "orgs"]
+adapted_to = ["model", "admin-model", "policy", "resource", "notifications", "orgs", "attachments", "storage-index"]
 
 [modules.storage]
 version = "0.1.0"
@@ -34273,7 +35807,7 @@ kind = ["enhancer", "middleware"]
 files = ["src/modules/storage.rs", "src/plugins/storage/"]
 config = ["storage"]
 crates = ["brocanth-storage"]
-adapted_to = []
+adapted_to = ["storage-index"]
 
 [modules.storage-db]
 version = "0.1.0"
@@ -34291,7 +35825,7 @@ kind = ["middleware"]
 files = ["src/modules/storage_routes.rs", "src/plugins/storage_routes/"]
 config = ["storage_routes"]
 crates = ["brocanth-storage"]
-adapted_to = ["storage-thumbnails", "image"]
+adapted_to = ["storage-thumbnails", "image", "storage-index"]
 
 [modules.storage-thumbnails]
 version = "0.1.0"
@@ -34309,7 +35843,7 @@ kind = ["renderer", "enhancer"]
 files = ["src/modules/image.rs", "src/commands/image_sweep.rs", "src/components/picture.rsx", "src/plugins/image/"]
 config = ["image"]
 crates = []
-adapted_to = ["rsx", "image-avif", "commands", "storage-db"]
+adapted_to = ["rsx", "image-avif", "commands", "storage-index", "storage-db"]
 
 [modules.image-avif]
 version = "0.1.0"
@@ -34319,6 +35853,15 @@ files = ["src/modules/image_avif.rs"]
 config = []
 crates = ["brocanth-storage"]
 adapted_to = []
+
+[modules.storage-index]
+version = "0.1.0"
+revision = 1
+kind = ["enhancer"]
+files = ["src/modules/storage_index.rs", "src/commands/storage_reconcile.rs", "src/commands/storage_sweep.rs", "src/plugins/storage_index/"]
+config = ["storage_index"]
+crates = ["brocanth-storage"]
+adapted_to = ["policy", "rls", "commands", "storage-routes", "storage-thumbnails", "auth"]
 
 [modules.input]
 version = "0.1.0"
@@ -34444,7 +35987,7 @@ kind = ["routes", "enhancer"]
 files = ["src/modules/admin.rs", "src/commands/admin.rs", "src/plugins/admin/"]
 config = ["admin"]
 crates = ["brocanth-admin"]
-adapted_to = ["middleware-csrf", "superuser", "admin-model", "rls", "policy", "commands"]
+adapted_to = ["middleware-csrf", "superuser", "admin-model", "rls", "policy", "commands", "attachments"]
 
 [modules.admin-model]
 version = "0.1.0"
@@ -34562,6 +36105,15 @@ files = ["src/modules/notifications.rs", "src/pages/notifications.rs", "src/plug
 config = ["notifications"]
 crates = ["brocanth-notifications"]
 adapted_to = ["mail", "realtime", "policy", "rls"]
+
+[modules.attachments]
+version = "0.1.0"
+revision = 2
+kind = ["enhancer", "routes", "middleware"]
+files = ["src/modules/attachments.rs", "src/pages/account/avatar.rs", "src/plugins/attachments/"]
+config = ["attachments"]
+crates = ["brocanth-attachments", "brocanth-input", "brocanth-test"]
+adapted_to = ["rls", "policy", "i18n-routing", "image", "admin"]
 
 [modules.orgs]
 version = "0.1.0"
@@ -34824,7 +36376,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 87f48c1ffa097ca5
+# brocanth-digest: f31176f5f1c87e10
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -34866,11 +36418,14 @@ generator = "0.1.0"
 "src/commands/routes.rs" = { hash = "8247a0c421b64fab", by = ["input", "commands"] }
 "src/commands/serve.rs" = { hash = "95f4e3e0731f2362", by = ["commands"] }
 "src/commands/settings.rs" = { hash = "b533d31cb7cc3dd2", by = ["commands"] }
+"src/commands/storage_reconcile.rs" = { hash = "cb9b46ccaff6d2b0", by = ["storage-index", "commands"] }
+"src/commands/storage_sweep.rs" = { hash = "092edaba895433f3", by = ["storage-index", "commands"] }
 "src/components/picture.rsx" = { hash = "71b60af6eac76246", by = ["image", "rsx"] }
 "src/modules/admin.rs" = { hash = "1135a65c06c5d2b0", by = ["admin"] }
 "src/modules/admin_actions.rs" = { hash = "4ab2200327803c83", by = ["admin-actions"] }
 "src/modules/admin_model.rs" = { hash = "86121dad11028238", by = ["admin-model"] }
 "src/modules/analytics.rs" = { hash = "7ceddcdea7f66b77", by = ["analytics"] }
+"src/modules/attachments.rs" = { hash = "eb73bbc038beb952", by = ["attachments"] }
 "src/modules/audit.rs" = { hash = "77d2ff7cd11f4702", by = ["audit"] }
 "src/modules/auth.rs" = { hash = "bbfa0349e673c40f", by = ["auth"] }
 "src/modules/auth_api_tokens.rs" = { hash = "20c37e6384c8da8c", by = ["auth-api-tokens"] }
@@ -34952,6 +36507,7 @@ generator = "0.1.0"
 "src/modules/sitemap.rs" = { hash = "2ab49ce072e5672e", by = ["sitemap"] }
 "src/modules/storage.rs" = { hash = "4a96a0ba2892fbb7", by = ["storage", "storage-db"] }
 "src/modules/storage_db.rs" = { hash = "1004e9c9b24f9972", by = ["storage-db"] }
+"src/modules/storage_index.rs" = { hash = "738e1362bcfa1afa", by = ["storage-index"] }
 "src/modules/storage_routes.rs" = { hash = "bfc39fe3d10865d2", by = ["storage-routes"] }
 "src/modules/storage_thumbnails.rs" = { hash = "b6841869d38ef591", by = ["storage-thumbnails"] }
 "src/modules/superuser.rs" = { hash = "639f14178c9e5a6e", by = ["superuser"] }
@@ -34961,6 +36517,7 @@ generator = "0.1.0"
 "src/modules/webhooks_out.rs" = { hash = "aef8e795ca74fc99", by = ["webhooks-out"] }
 "src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
 "src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
+"src/pages/account/avatar.rs" = { hash = "0440bb253b023c20", by = ["image", "attachments", "i18n-routing"] }
 "src/pages/account/code.rs" = { hash = "1773d7df9a21fad2", by = ["auth-screens", "i18n-routing"] }
 "src/pages/account/elevate.rs" = { hash = "74d0647bc2477284", by = ["auth-screens", "i18n-routing"] }
 "src/pages/account/forgot.rs" = { hash = "77d53c935d9a2ba3", by = ["auth-screens", "i18n-routing"] }
@@ -35000,7 +36557,7 @@ generator = "0.1.0"
 "src/pages/index.rsx" = { hash = "84363cc1c84b8262", by = ["rsx", "rsx-htmx", "i18n-routing"] }
 "src/pages/layout.rsx" = { hash = "50704cedfa560199", by = ["flash", "rsx", "rsx-tailwind", "rsx-htmx", "feed", "i18n-routing", "meta"] }
 "src/pages/link.rsx" = { hash = "7d2802384bbc8744", by = ["rsx-htmx", "i18n-routing"] }
-"src/pages/mod.rs" = { hash = "ba2b20386db6c23f", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "middleware-csrf", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "orgs", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "meta", "errors"] }
+"src/pages/mod.rs" = { hash = "0030497b9244f193", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "middleware-csrf", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "attachments", "orgs", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "meta", "errors"] }
 "src/pages/not-found.rsx" = { hash = "c3208bf737b9d486", by = ["rsx", "i18n-routing", "errors"] }
 "src/pages/notifications.rs" = { hash = "f9134412756c34c0", by = ["policy", "rls", "notifications"] }
 "src/pages/openapi.json.rs" = { hash = "bc7c96783bc39672", by = ["openapi"] }
@@ -35026,9 +36583,10 @@ generator = "0.1.0"
 "src/pages/users/[id].rs" = { hash = "1a12a602da01af4c", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
 "src/pages/users/layout.rsx" = { hash = "7c569bda31f7b4cd", by = ["rsx", "rsx-htmx", "i18n-routing"] }
-"src/plugins/admin/mod.rs" = { hash = "a226d0d5878f9934", by = ["config", "superuser", "policy", "rls", "middleware-csrf", "admin", "admin-model"] }
+"src/plugins/admin/mod.rs" = { hash = "804f80d9d4b923eb", by = ["config", "superuser", "policy", "rls", "middleware-csrf", "admin", "admin-model", "attachments"] }
 "src/plugins/admin/models.rs" = { hash = "8d00964861ab176d", by = ["admin-model"] }
 "src/plugins/api_tokens/mod.rs" = { hash = "2801a11f6913ade1", by = ["config", "db", "auth-api-tokens"] }
+"src/plugins/attachments/mod.rs" = { hash = "3f2c6e08bfb4e7de", by = ["policy", "rls", "image", "attachments"] }
 "src/plugins/audit/mod.rs" = { hash = "855c27539d5c333f", by = ["audit"] }
 "src/plugins/auth/mod.rs" = { hash = "51a48663a68e15b0", by = ["config", "db", "auth", "auth-oauth"] }
 "src/plugins/auth_lockout.rs" = { hash = "3a47b51e8c6c0d74", by = ["auth-lockout"] }
@@ -35071,13 +36629,14 @@ generator = "0.1.0"
 "src/plugins/realtime_sse/mod.rs" = { hash = "7c6f7365125845bc", by = ["realtime-sse"] }
 "src/plugins/realtime_websocket/mod.rs" = { hash = "bb1c327fad430606", by = ["realtime-websocket"] }
 "src/plugins/resource/mod.rs" = { hash = "81c6d4c384bd0803", by = ["resource"] }
-"src/plugins/rls/mod.rs" = { hash = "e238a77eb12b9c80", by = ["policy", "rls", "admin-model", "notifications", "orgs"] }
+"src/plugins/rls/mod.rs" = { hash = "ea4461d7ec94c516", by = ["policy", "rls", "storage-index", "admin-model", "notifications", "attachments", "orgs"] }
 "src/plugins/robots/mod.rs" = { hash = "4d982785a9c27f78", by = ["config", "admin", "robots", "sitemap", "i18n-routing"] }
 "src/plugins/roles/mod.rs" = { hash = "9e891b3a20ab3e0c", by = ["roles"] }
 "src/plugins/sitemap/mod.rs" = { hash = "12d2321692ee56ca", by = ["config", "admin", "realtime-sse", "jt", "sitemap", "content", "i18n-routing"] }
 "src/plugins/static_files/mod.rs" = { hash = "fa9d5abb9b460df3", by = ["rsx"] }
-"src/plugins/storage/mod.rs" = { hash = "883513dee7712c52", by = ["config", "storage", "storage-db"] }
-"src/plugins/storage_routes/mod.rs" = { hash = "fa36e723d2cf5765", by = ["config", "storage-routes", "storage-thumbnails", "image"] }
+"src/plugins/storage/mod.rs" = { hash = "92103d6d41c187d9", by = ["config", "storage", "storage-db", "storage-index"] }
+"src/plugins/storage_index/mod.rs" = { hash = "c56c6db83815a45e", by = ["config", "auth", "policy", "rls", "storage-routes", "storage-thumbnails", "storage-index", "admin"] }
+"src/plugins/storage_routes/mod.rs" = { hash = "ce352c91b668e8c5", by = ["config", "storage-routes", "storage-thumbnails", "image", "storage-index"] }
 "src/plugins/superuser/mod.rs" = { hash = "a6b6eadd5e4e41d9", by = ["config", "superuser"] }
 "src/plugins/validation/mod.rs" = { hash = "ada7887148d2606e", by = ["config", "validation"] }
 "src/plugins/webhooks_in/mod.rs" = { hash = "68886c9615537ca1", by = ["config", "db", "webhooks-in"] }
@@ -35085,4 +36644,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 902bc1122c82580c
+# brocanth-digest: f1e41f80b2eb3786

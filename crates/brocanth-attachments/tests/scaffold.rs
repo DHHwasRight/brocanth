@@ -72,6 +72,43 @@ fn the_avatar_page_attaches_through_a_plain_form() {
     assert!(config.contains("[attachments]"), "{config}");
 }
 
+/// With `policy` and `rls`: the attachments table is the files index's
+/// writer's alone, `schema()` takes it, and the avatar test waits for the
+/// writer role (`docs/attachments.md` A16, A17).
+#[test]
+fn with_rls_the_table_is_the_writer_s_and_schema_takes_it() {
+    let mut picks = BASE.to_vec();
+    picks.extend(["policy", "rls"]);
+    let files = shape("attachments-rls", &picks);
+    let plugin = file(&files, "src/plugins/attachments/mod.rs");
+    assert!(
+        plugin.contains("Policy::writers_only(\"brocanth_attachments\", role)"),
+        "{plugin}"
+    );
+    assert!(
+        plugin.contains("crate::plugins::storage_index::writer()"),
+        "{plugin}"
+    );
+    assert!(plugin.contains("if !writer_ready().await"), "{plugin}");
+    let rls = file(&files, "src/plugins/rls/mod.rs");
+    assert!(
+        rls.contains(".policies(crate::plugins::attachments::db_policies(&app_user()))"),
+        "{rls}"
+    );
+    assert!(
+        rls.contains(".policies(crate::plugins::storage_index::db_policies(&app_user()))"),
+        "{rls}"
+    );
+    let agents = file(&files, "AGENTS.md");
+    assert!(agents.contains(".as_request("), "{agents}");
+
+    // Without `rls`, none of it.
+    let plain = shape("attachments", BASE);
+    let plugin = file(&plain, "src/plugins/attachments/mod.rs");
+    assert!(!plugin.contains("db_policies"), "{plugin}");
+    assert!(!plugin.contains("writer_ready"), "{plugin}");
+}
+
 /// With `image` and `admin`: the field lists the `avatar` preset, the page
 /// writes a `<picture>`, and the lift covers the admin.
 #[test]

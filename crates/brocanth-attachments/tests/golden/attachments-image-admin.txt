@@ -8347,7 +8347,7 @@ adapted_to = ["commands", "storage-routes", "storage-thumbnails", "auth"]
 
 [modules.attachments]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer", "routes", "middleware"]
 files = ["src/modules/attachments.rs", "src/pages/account/avatar.rs", "src/plugins/attachments/"]
 config = ["attachments"]
@@ -8381,7 +8381,7 @@ config = ["admin"]
 crates = ["brocanth-admin"]
 adapted_to = ["middleware-csrf", "commands", "attachments"]
 
-# brocanth-digest: 92082ce7b09acc23
+# brocanth-digest: fa16c6a903854fec
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

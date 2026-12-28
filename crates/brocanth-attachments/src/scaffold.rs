@@ -9,12 +9,15 @@
 //! - `src/pages/account/avatar.rs`: `GET /account/avatar`, the signed-in
 //!   account's picture and an upload form, and `POST`, which attaches the
 //!   uploaded file or detaches the picture;
-//! - `[attachments]` in the config file, or flags without one.
+//! - `[attachments]` in the config file, or flags without one;
+//! - with `policy` and `rls`: `db_policies`, which gives
+//!   `brocanth_attachments` to the files index's `storage_index` role
+//!   alone (`docs/attachments.md` A17).
 
 use brocanth_scaffold::snippet::{configurable_hooking, Hooking};
 use brocanth_scaffold::{
     AgentsSection, Category, ConfigCheck, Contribution, Dep, Hook, Manifest, Module, PgPool,
-    Project, Scaffold, Setting, Slot,
+    Project, Scaffold, Setting, Slot, Upgrade,
 };
 
 /// A file column on a model, as a choice on the menu.
@@ -30,6 +33,23 @@ impl Module for Attachments {
             "a file column on a model: attach, replace, detach, purge by the sweep, variants by name",
         )
         .tables(&["brocanth_attachments"])
+        // 2: with `policy` and `rls`, `db_policies` gives the table to the
+        // `storage_index` role, and the avatar test waits for that role;
+        // with `i18n-routing`, the avatar page keeps one URL.
+        .revision(2)
+        .upgrade(
+            Upgrade::to(
+                2,
+                "with `policy` and `rls`: brocanth_attachments is forced, and only the `storage_index` role reads or writes it; with `i18n-routing`: the avatar page keeps one URL",
+            )
+            .run(
+                "brocanth rls make <name>",
+                "the policies of brocanth_attachments are in no migration yet; until they are, an attach fails with the database's permission error",
+            )
+            .only_with("rls")
+            .run("migrate up", "`rls make` writes the new policies and applies nothing")
+            .only_with("rls"),
+        )
         .category(Category::Enhancer)
         .category(Category::Routes)
         .category(Category::Middleware)
@@ -50,9 +70,22 @@ impl Module for Attachments {
             "middleware-csrf",
             "the avatar page takes a file with a form post: without the CSRF check any site posts files for a visitor",
         )
-        .conflicts(
+        .adapts_to(
             "rls",
-            "under rls only the storage_index role writes brocanth_files, and the record's check runs as the request's role: two roles in one transaction is a follow-up (docs/attachments.md A13)",
+            "with `policy`, brocanth_attachments is forced and only the `storage_index` role reads or writes it; the store checks the record as the request, then writes as that role (docs/attachments.md A16, A17)",
+        )
+        .adapts_to(
+            "policy",
+            "with `rls`, `db_policies` gives brocanth_attachments to the files index's writer alone",
+        )
+        .exports(
+            "db_policies",
+            &["crate::plugins::attachments::db_policies"],
+            "with `policy` and `rls`, the path of a `fn(&Role) -> RulePolicies`: brocanth_attachments for the files index's writer alone, for `schema()`",
+        )
+        .adapts_to(
+            "i18n-routing",
+            "the avatar page says `pub const LOCALIZED: bool = false;`: one URL for every locale, as the account screens",
         )
         .adapts_to(
             "image",
@@ -100,7 +133,8 @@ impl Module for Attachments {
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
         let image = project.has("image");
         let admin = project.has("admin");
-        s.file("src/plugins/attachments/mod.rs", plugin_rs(image));
+        let db = project.has("policy") && project.has("rls");
+        s.file("src/plugins/attachments/mod.rs", plugin_rs(image, db));
         s.at(Slot::PluginsMod).line("pub mod attachments;");
         let mut paths = format!("\"{PAGE}\"");
         if admin {
@@ -119,13 +153,17 @@ impl Module for Attachments {
             },
             settings(),
         );
-        s.file("src/pages/account/avatar.rs", page_rs(image));
+        let one_url = project.has("i18n-routing");
+        s.file("src/pages/account/avatar.rs", page_rs(image, one_url));
         s.at(Slot::PagesRoutes).line(PAGE);
         s.at(Slot::ConfigChecks)
             .line(r#"Entry::migrates("attachments", "`brocanth_attachments::SCHEMA`"),"#);
         let mut agents = AGENTS.to_string();
         if admin {
             agents.push_str(AGENTS_ADMIN);
+        }
+        if db {
+            agents.push_str(AGENTS_RLS);
         }
         s.at(Slot::AgentsSections).block(agents);
     }
@@ -148,8 +186,19 @@ const PRELUDE: &str = r#"
         // the plain upload forms of the pages below reach the CSRF check.
 "#;
 
-fn plugin_rs(image: bool) -> String {
+fn plugin_rs(image: bool, db: bool) -> String {
     PLUGIN_RS
+        .replace(
+            "@RLS_USE@",
+            if db {
+                "use brocanth_rls::{Command, Policy, Role, RulePolicies};\n"
+            } else {
+                ""
+            },
+        )
+        .replace("@DB_POLICIES@", if db { DB_POLICIES } else { "" })
+        .replace("@WRITER_READY@", if db { WRITER_READY } else { "" })
+        .replace("@WRITER_READY_FN@", if db { WRITER_READY_FN } else { "" })
         .replace(
             "@VARIANTS@",
             if image {
@@ -162,6 +211,64 @@ fn plugin_rs(image: bool) -> String {
         .replace("@ESCAPE@", if image { "escape, " } else { "" })
         .replace("@FIELD@", if image { "Field, " } else { "" })
 }
+
+const DB_POLICIES: &str = r#"
+/// The database policies of `brocanth_attachments`: `role`, the request's,
+/// gets no grant and no policy, because a request reads and writes the
+/// table only through the store, which checks the record's rule first.
+/// The files index's writer runs every statement of the store, in the
+/// transaction of the check (`docs/attachments.md` A16, A17).
+/// `schema()` in `src/plugins/rls/mod.rs` calls it.
+pub fn db_policies(role: &Role) -> RulePolicies {
+    Policy::writers_only("brocanth_attachments", role)
+        .writer(
+            crate::plugins::storage_index::writer(),
+            [
+                Command::Select,
+                Command::Insert,
+                Command::Update,
+                Command::Delete,
+            ],
+        )
+        // `id` is a `bigserial`: the writer draws it.
+        .sequence("brocanth_attachments_id_seq")
+}
+"#;
+
+/// With `rls`: the avatar test needs the `storage_index` role, which only
+/// the migration `rls make` writes creates.
+const WRITER_READY: &str = "        if !writer_ready().await {\n            return;\n        }\n";
+
+const WRITER_READY_FN: &str = r#"
+    /// Whether the files index's writer role is at `[db] url`. The index
+    /// and the attachments write as it, and `migrate up` creates it from
+    /// the migration `rls make` writes. Without it, `!! SKIPPED`.
+    async fn writer_ready() -> bool {
+        let layers = crate::plugins::layers().unwrap_or_else(|e| panic!("{e}"));
+        let url = crate::plugins::db_settings(&layers)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .url;
+        let db = brocanth_db::Db::connect(&brocanth_db::DbConfig::new(&url))
+            .await
+            .expect("connect to [db] url");
+        let role = crate::plugins::storage_index::writer();
+        let exists: bool = brocanth_db::sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = $1)",
+        )
+        .bind(role.name())
+        .fetch_one(db.pool())
+        .await
+        .expect("read pg_roles");
+        db.close().await;
+        if !exists {
+            eprintln!(
+                "!! SKIPPED: no `{}` role at [db] url: run `brocanth rls make <name>`, then `migrate up`",
+                role.name()
+            );
+        }
+        exists
+    }
+"#;
 
 const PICTURE: &str = r#"
 /// The `<picture>` of an image file in one of its field's presets, or
@@ -218,7 +325,7 @@ const PLUGIN_RS: &str = r#"//! Files on records: the plugin, the account's pictu
 use brocanth_attachments::policy::{Column, Condition, Dialect, Entity, Ident, Pred};
 use brocanth_attachments::{@ESCAPE@Attachment, Attachments as Store, @FIELD@One};
 use brocanth_auth::session::Privilege;
-
+@RLS_USE@
 use crate::pages::{Ctx, Error};
 use crate::plugins::auth::Services;
 use crate::plugins::storage::FileStore;
@@ -307,7 +414,7 @@ pub fn link(ctx: &Ctx, file: &Attachment) -> Result<String, Error> {
         token.as_str()
     ))
 }
-@PICTURE@
+@PICTURE@@DB_POLICIES@
 #[cfg(test)]
 mod tests {
     use std::str::FromStr as _;
@@ -350,7 +457,7 @@ mod tests {
         }
         answers
     }
-
+@WRITER_READY_FN@
     /// One application and its cookies, as a browser keeps them.
     struct Browser {
         app: crate::app::App,
@@ -410,7 +517,7 @@ mod tests {
         if !database() {
             return;
         }
-        let app = crate::app::build().expect("the application builds");
+@WRITER_READY@        let app = crate::app::build().expect("the application builds");
         app.core
             .readiness()
             .check_all()
@@ -488,8 +595,9 @@ mod tests {
 }
 "#;
 
-fn page_rs(image: bool) -> String {
+fn page_rs(image: bool, one_url: bool) -> String {
     PAGE_RS
+        .replace("@ONE_URL@", if one_url { ONE_URL } else { "" })
         .replace(
             "@SHOWN@",
             if image {
@@ -508,6 +616,14 @@ fn page_rs(image: bool) -> String {
         )
 }
 
+/// With `i18n-routing`: the avatar page is an account screen, with one URL
+/// for every locale (`docs/i18n-urls.md` U25).
+const ONE_URL: &str = "
+/// One URL for every locale: no locale segment, no redirect. The cookies
+/// of the account screens are scoped to `Path=/account`.
+pub const LOCALIZED: bool = false;
+";
+
 const PAGE_RS: &str = r#"//! `/account/avatar` -- the signed-in account's picture.
 //!
 //! `GET` shows it and an upload form. `POST` with a file attaches it in
@@ -520,7 +636,7 @@ const PAGE_RS: &str = r#"//! `/account/avatar` -- the signed-in account's pictur
 //! the CSRF check reads. The whole body is read, under `[server]
 //! max_body_bytes`; for large files, upload through `POST /files` and
 //! attach with `Source::stored`.
-
+@ONE_URL@
 use brocanth_attachments::{escape, AttachError, Source};
 
 use crate::pages::{Ctx, Error, Response};
@@ -662,6 +778,14 @@ const AGENTS: &str = "\n\
     \x20 request: another record may hold the same file.\n\
     - A plain upload form puts the CSRF field before the file input, and\n\
     \x20 its path is in `.lift_on([...])` in `src/plugins/mod.rs`.\n";
+
+const AGENTS_RLS: &str = "\
+    - Under row-level security the store checks the record as the login\n\
+    \x20 role, then writes as the files index's `storage_index` role, in one\n\
+    \x20 transaction. For a record whose table is in `schema()`, check it as\n\
+    \x20 the request: `store(ctx)?.as_request(identity.clone())`, with\n\
+    \x20 `crate::plugins::rls::identity(ctx)`. No request reads\n\
+    \x20 `brocanth_attachments` in SQL of its own.\n";
 
 const AGENTS_ADMIN: &str = "\
     - The admin edits a file field on a page under the record:\n\
