@@ -354,6 +354,194 @@
     }
   });
 
+  // --- Push (E11) ------------------------------------------------------------
+
+  // A stand-in for `EventSource`. A real stream is a fetch that never ends,
+  // and Chrome's virtual time waits for every fetch: the page would never
+  // finish. The server half (who may follow which topic) is the generated
+  // route's own test.
+  const streams = [];
+  class Stream extends EventTarget {
+    constructor(url) {
+      super();
+      this.url = url;
+      this.readyState = 1;
+      streams.push(this);
+    }
+    close() {
+      this.readyState = 2;
+    }
+    send(type, data = "", id = "") {
+      this.dispatchEvent(new MessageEvent(type, { data, lastEventId: id }));
+    }
+  }
+  dpquery.config.eventSource = (url) => new Stream(url);
+  const opened = () => streams[streams.length - 1];
+  const where = (stream) => {
+    const url = new URL(stream.url);
+    return url.pathname + url.search;
+  };
+  function live(html) {
+    setup(html);
+    dpquery.live();
+  }
+  function unlive() {
+    stage.innerHTML = "";
+    dpquery.live();
+  }
+
+  test("dp-live follows the topics of the regions inside it, and an event refetches its region", async () => {
+    serve({ "/users": "<li>users, changed</li>", "/post": "<li>post 7, changed</li>" });
+    const before = streams.length;
+    live(`<div id="page" dp-live="/realtime/events">
+            <ul id="post" dp-get="/post" dp-trigger="dp:refetch" dp-key="posts:7"><li>post 7</li></ul>
+            <ul id="users" dp-get="/users" dp-trigger="dp:refetch" dp-key="users"><li>users</li></ul>
+          </div>
+          <ul id="outside" dp-get="/outside" dp-trigger="dp:refetch" dp-key="secrets"><li>no</li></ul>`);
+    try {
+      equal(streams.length, before + 1, "streams opened");
+      equal(where(opened()), "/realtime/events?topics=posts%2F7%2Cusers%2F*", "the stream's topics");
+      await shown();
+      opened().send("users/*", "action=update\ncollection=users\nid=3", "12");
+      await until(() => text("#users") === "users, changed", "the region with the key refetched");
+      await wait(30);
+      equal(asked("/post"), 0, "the other region asked");
+      opened().send("posts/7", "action=update\ncollection=posts\nid=7", "13");
+      await until(() => text("#post") === "post 7, changed", "the row's region refetched");
+      equal(asked("/outside"), 0, "a region outside dp-live");
+    } finally {
+      const stream = opened();
+      unlive();
+      equal(stream.readyState, 2, "a page with no live region closes its stream");
+    }
+  });
+
+  test("a collection's event names its row, and a followed collection is one topic", async () => {
+    serve({ "/a": "<li>a2</li>", "/b": "<li>b2</li>", "/all": "<li>all2</li>" });
+    live(`<div dp-live="/live">
+            <ul id="a" dp-get="/a" dp-trigger="dp:refetch" dp-key="posts:7"><li>a1</li></ul>
+            <ul id="b" dp-get="/b" dp-trigger="dp:refetch" dp-key="posts:8"><li>b1</li></ul>
+            <ul id="all" dp-get="/all" dp-trigger="dp:refetch" dp-key="posts"><li>all1</li></ul>
+          </div>`);
+    try {
+      equal(where(opened()), "/live?topics=posts%2F*", "one topic for the collection");
+      await shown();
+      opened().send("posts/*", "action=delete\ncollection=posts\nid=7");
+      await until(() => text("#a") === "a2" && text("#all") === "all2", "the row's and the list's regions");
+      await wait(30);
+      equal(asked("/b"), 0, "another row's region asked");
+    } finally {
+      unlive();
+    }
+  });
+
+  test("lagged refetches every live region, and a refused stream stays closed until the topics change", async () => {
+    serve({ "/a": "<li>a2</li>", "/b": "<li>b2</li>", "/c": "<li>c2</li>" });
+    live(`<div id="page" dp-live="/live">
+            <ul id="a" dp-get="/a" dp-trigger="dp:refetch" dp-key="a"><li>a1</li></ul>
+            <ul id="b" dp-get="/b" dp-trigger="dp:refetch" dp-key="b:1"><li>b1</li></ul>
+          </div>`);
+    try {
+      await shown();
+      const first = opened();
+      first.send("a/*", "id=1", "40");
+      first.send("lagged");
+      await until(() => text("#a") === "a2" && text("#b") === "b2", "both regions refetched");
+      // The server refused it: the browser closes it and fires `error`.
+      first.readyState = 2;
+      first.dispatchEvent(new Event("error"));
+      const count = streams.length;
+      dpquery.live();
+      equal(streams.length, count, "a stream opened again for the same topics");
+      const added = document.createElement("ul");
+      added.innerHTML = `<li>c1</li>`;
+      for (const [k, v] of Object.entries({ id: "c", "dp-get": "/c", "dp-trigger": "dp:refetch", "dp-key": "c" })) {
+        added.setAttribute(k, v);
+      }
+      stage.querySelector("#page").appendChild(added);
+      dpquery.live();
+      equal(streams.length, count + 1, "a stream for the new topics");
+      equal(where(opened()), "/live?topics=a%2F*%2Cb%2F1%2Cc%2F*&last=40", "the new topics and the last frame");
+    } finally {
+      unlive();
+    }
+  });
+
+  // --- Other tabs ------------------------------------------------------------
+
+  // The other tab is this channel: a second end of dp-query's
+  // `BroadcastChannel`, which gets what this tab sends and sends as
+  // another tab's dp-query does. A frame cannot be that tab: on a file
+  // page it has an opaque origin, and dp-swap does not start in a
+  // `srcdoc` frame.
+  function otherTab() {
+    const channel = new BroadcastChannel("dp-query");
+    const heard = [];
+    channel.onmessage = (event) => heard.push(event.data);
+    return {
+      heard,
+      write: (...keys) => channel.postMessage({ keys }),
+      close: () => channel.close(),
+    };
+  }
+
+  test("a write's keys go to the other tabs", async () => {
+    serve({ "/write": { status: 204, headers: { "DP-Invalidate": "posts, posts:7" } } });
+    setup(`<button id="go" dp-post="/write" dp-target="this" dp-swap="none">save</button>`);
+    const other = otherTab();
+    try {
+      stage.querySelector("#go").click();
+      await until(() => other.heard.length === 1, "the other tab heard the write");
+      equal(JSON.stringify(other.heard[0]), `{"keys":["posts","posts:7"]}`, "the message");
+    } finally {
+      other.close();
+    }
+  });
+
+  test("a tab refetches on another tab's write, and does not send it back", async () => {
+    serve({ "/posts": "<li>post 7, edited</li>", "/users": "<li>users, changed</li>" });
+    setup(`<ul id="posts" dp-get="/posts" dp-trigger="dp:refetch" dp-key="posts"><li>post 7</li></ul>
+           <ul id="users" dp-get="/users" dp-trigger="dp:refetch" dp-key="users"><li>users</li></ul>`);
+    await shown();
+    const other = otherTab();
+    const fired = record("dp:invalidate");
+    try {
+      other.write("posts", 42, "<b>");
+      await until(() => text("#posts") === "post 7, edited", "the region with the key refetched");
+      await wait(50);
+      equal(asked("/users"), 0, "the other region asked");
+      equal(fired[0]?.detail.from, "tab", "the event says where the keys came from");
+      equal(fired[0]?.detail.keys.join(), "posts,<b>", "only strings are keys");
+      equal(other.heard.length, 0, "messages sent back");
+    } finally {
+      fired.stop();
+      other.close();
+    }
+  });
+
+  test("a tab hidden at another tab's write refetches when it shows", async () => {
+    let hidden = true;
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => (hidden ? "hidden" : "visible"),
+    });
+    const other = otherTab();
+    try {
+      serve({ "/posts": "<li>new</li>" });
+      setup(`<ul id="posts" dp-get="/posts" dp-trigger="dp:refetch" dp-key="posts"><li>old</li></ul>`);
+      await shown();
+      other.write("posts");
+      await wait(60);
+      equal(asked("/posts"), 0, "a request while hidden");
+      hidden = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+      await until(() => text("#posts") === "new", "refetched once shown");
+    } finally {
+      delete document.visibilityState;
+      other.close();
+    }
+  });
+
   // --- Runner --------------------------------------------------------------
 
   (async () => {

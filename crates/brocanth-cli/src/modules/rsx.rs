@@ -216,7 +216,9 @@ impl Module for Htmx {
         // 4: dp-morph's `outOfBand`, so dp-mutate morphs an out-of-band
         // element marked `dp-swap-oob="morph"` (M9).
         // 5: dp-swap 0.2 and dp-query (docs/tanstack.md, phase 2).
-        .revision(5)
+        // 6: dp-query tells the other tabs and follows `dp-live`
+        // (docs/tanstack.md, phase 6).
+        .revision(6)
         .upgrade(Upgrade::to(
             2,
             "with `i18n-routing`, `<Link>`'s example passes the locale to the route helper",
@@ -232,6 +234,10 @@ impl Module for Htmx {
         .upgrade(Upgrade::to(
             5,
             "`public/dpswap.min.js` carries dp-swap 0.2 and dp-query: copy the file from a new project. A `dp-get` on a `<form>` now sends the form's fields, the last request to a target wins, a GET response morphs `dp-swap-oob=\"morph\"`, every request marks its target `aria-busy`, and a region with `dp-key` refetches on `DP-Invalidate`",
+        ))
+        .upgrade(Upgrade::to(
+            6,
+            "`public/dpswap.min.js` carries a dp-query that sends a write's keys to the user's other tabs, refetches a region invalidated while the tab was hidden when it shows, and follows `dp-live=\"/realtime/events\"`: copy the file from a new project. `AGENTS.md`'s section on regions says how to turn on `dp-live`",
         ))
         .adapts_to(
             "i18n-routing",
@@ -598,6 +604,13 @@ cache, `brocanth_cache::dp::invalidate`, which drops the stored pages first).
 - A region the user is typing in is not refetched until focus leaves it.
 - A `dp-get` on a `<form>` sends the form's fields as the query, as the
   same form does with no script.
+- A write's keys also reach the user's other tabs on this site, which
+  refetch the regions that hold them.
+- With the `realtime-sse` module, `dp-live="/realtime/events"` on `<html>`
+  (or on the element around the live regions) follows the topics of their
+  keys: `messages` is `messages/*`, `messages:7` is `messages/7`. Each
+  topic must pass `authorise` in `src/plugins/realtime/authorise.rs`, or
+  the server refuses the whole stream.
 "##;
 
 /// The CSS build, for a project with Tailwind.

@@ -71,6 +71,9 @@ pub const MORPH: &str = include_str!("../assets/dpmorph.js");
 /// ([`SCRIPT`]) is what turns `DP-Invalidate` into a refetch. It also
 /// marks every request's target `aria-busy`, shares one GET per URL, and
 /// keeps a background refetch away from a region the user is typing in.
+/// A write's keys reach the user's other tabs through a
+/// `BroadcastChannel`, and `dp-live="/realtime/events"` follows the
+/// regions' keys as realtime topics (`docs/tanstack.md` §24).
 /// It holds no `</script>`, and it guards against a second copy on the
 /// page as [`SCRIPT`] does. The rules are in the file's header.
 pub const QUERY: &str = include_str!("../assets/dpquery.js");

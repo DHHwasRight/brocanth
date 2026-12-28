@@ -33,6 +33,18 @@
 //   target until it ends.
 // - Two GETs of one URL in flight at once share one response. A refetch
 //   asks with `cache: "no-cache"`, so an unchanged page costs a 304.
+// - A write's keys go to the user's other tabs on this origin through a
+//   `BroadcastChannel`, and each tab invalidates them as its own. Only a
+//   write of this tab is sent on: a received key is not sent again.
+// - `dp-live="/realtime/events"` on an element (`<html>` for the whole
+//   page) opens one `EventSource` with the topics of the keys of the
+//   regions inside it: `posts` is `posts/*`, `posts:42` is `posts/42`. An
+//   event invalidates its keys; `lagged` invalidates them all. The event
+//   carries no data the page shows: the refetch goes through the page's
+//   handler and its policy. A stream the server refuses stays closed until
+//   the topics change.
+// - A region invalidated while the tab is hidden refetches when the tab
+//   shows again.
 //
 // Without dp-swap on the page this does nothing.
 (() => {
@@ -46,6 +58,8 @@
     minEvery: 5000,
     // What the shared GETs call. dp-swap's own `config.fetch` calls this.
     fetch: (...args) => g.fetch(...args),
+    // What `dp-live` opens.
+    eventSource: (url) => new g.EventSource(url),
   };
   const REGION = "[dp-key],[dp-refetch]";
 
@@ -216,7 +230,7 @@
   }
 
   function invalidate(keys) {
-    const wanted = new Set(keys);
+    const wanted = new Set(keys.filter((k) => typeof k === "string"));
     if (!wanted.size) return;
     g.dpswap?.prefetch?.clear?.();
     for (const region of Array.from(doc.querySelectorAll("[dp-key]"))) {
@@ -335,6 +349,8 @@
     if (spec && regions.has(spec.source)) loaded(spec.source);
     const root = event.target;
     if (root && "querySelectorAll" in root) track(root);
+    // A swap can bring regions with other keys, or a page with no stream.
+    g.setTimeout(live, 0);
   });
 
   function loaded(region) {
@@ -354,11 +370,137 @@
     return squeeze(box.innerHTML) === squeeze(target.innerHTML);
   }
 
-  doc.addEventListener("dp:invalidate", (event) => invalidate(event.detail?.keys ?? []));
+  doc.addEventListener("dp:invalidate", (event) => {
+    const keys = event.detail?.keys ?? [];
+    invalidate(keys);
+    // A write of this tab: tell the others. A key from another tab or from
+    // the stream is not sent again, so two tabs never echo.
+    if (!event.detail?.from) tell(keys);
+  });
   doc.addEventListener("visibilitychange", () => {
-    if (doc.visibilityState !== "hidden") wake("focus");
+    if (doc.visibilityState !== "hidden") {
+      // Invalidated while hidden: the region waited for this.
+      for (const region of tracked()) {
+        const st = regions.get(region);
+        if (st.stale && st.visible) refetch(region);
+      }
+      wake("focus");
+    }
     schedule();
   });
+
+  // Keys that came from elsewhere, as the page's own `dp:invalidate`.
+  function arrived(keys, from) {
+    if (!keys.length) return;
+    doc.dispatchEvent(new CustomEvent("dp:invalidate", { detail: { keys, from } }));
+  }
+
+  // --- Other tabs ---------------------------------------------------------
+
+  let channel = null;
+  try {
+    if (typeof g.BroadcastChannel === "function") channel = new g.BroadcastChannel("dp-query");
+  } catch {
+    // An opaque origin may refuse it; the other tabs then learn on focus.
+  }
+  if (channel) {
+    channel.onmessage = (event) => {
+      const keys = event.data?.keys;
+      if (Array.isArray(keys)) arrived(keys.filter((k) => typeof k === "string"), "tab");
+    };
+  }
+
+  function tell(keys) {
+    const names = keys.filter((k) => typeof k === "string");
+    if (channel && names.length) channel.postMessage({ keys: names });
+  }
+
+  // --- Push (dp-live) -----------------------------------------------------
+
+  // The open stream: its URL, the element that asked, and the last frame.
+  let stream = null;
+  let lastId = "";
+
+  // `posts` is the topic `posts/*`, `posts:42` is `posts/42`. A key that
+  // is no topic (a `/` in the name, a row named `*`) is not followed.
+  function topic(key) {
+    const at = key.indexOf(":");
+    const name = at < 0 ? key : key.slice(0, at);
+    const id = at < 0 ? "*" : key.slice(at + 1);
+    if (!name || !id || name.includes("/") || (at >= 0 && id === "*")) return null;
+    return `${name}/${id}`;
+  }
+
+  function liveKeys(root) {
+    const found = Array.from(root.querySelectorAll("[dp-key]"));
+    if (root.matches("[dp-key]")) found.unshift(root);
+    return found.flatMap((region) => options(region).keys);
+  }
+
+  // The topics, each once, and no row of a collection the page follows
+  // whole: the wildcard already brings it.
+  function topics(keys) {
+    const all = new Set(keys.map(topic).filter(Boolean));
+    return Array.from(all)
+      .filter((t) => t.endsWith("/*") || !all.has(`${t.slice(0, t.indexOf("/"))}/*`))
+      .sort();
+  }
+
+  // An event's keys. A collection's event names the row in its data
+  // (`id=42`, as the broker's default frame writes it).
+  function eventKeys(name, data) {
+    const slash = name.indexOf("/");
+    if (slash < 0) return [];
+    const collection = name.slice(0, slash);
+    const id = name.slice(slash + 1);
+    if (id !== "*") return [`${collection}:${id}`];
+    const row = /^id=(.+)$/m.exec(String(data ?? ""));
+    return row ? [collection, `${collection}:${row[1]}`] : [collection];
+  }
+
+  // Opens, keeps or closes the stream to match the page.
+  function live() {
+    const root = doc.querySelector("[dp-live]");
+    const base = root?.getAttribute("dp-live");
+    const wanted = root && base ? topics(liveKeys(root)) : [];
+    let url = null;
+    if (wanted.length) {
+      try {
+        const u = new URL(base, g.location.href);
+        u.searchParams.set("topics", wanted.join(","));
+        url = u.href;
+      } catch {
+        url = null;
+      }
+    }
+    if (stream?.url === url) return;
+    // A stream that replaces one says which frame it read last, so the
+    // server can say `lagged` when one was missed in between.
+    const last = stream && lastId ? `&last=${encodeURIComponent(lastId)}` : "";
+    stream?.source?.close();
+    stream = null;
+    lastId = "";
+    if (!url) return;
+    const asked = url + last;
+    let source;
+    try {
+      source = config.eventSource(asked);
+    } catch {
+      return;
+    }
+    const own = { url, source, root };
+    stream = own;
+    const heard = (event) => {
+      if (event.lastEventId) lastId = event.lastEventId;
+      arrived(eventKeys(event.type, event.data), "live");
+    };
+    for (const name of wanted) source.addEventListener(name, heard);
+    source.addEventListener("lagged", () => {
+      if (stream === own) arrived(liveKeys(own.root), "live");
+    });
+    // A refused stream (403, 400) closes for good: the browser does not
+    // retry it, and `live` opens a new one only for other topics.
+  }
   g.addEventListener("online", () => wake("reconnect"));
 
   // --- One GET per URL ----------------------------------------------------
@@ -416,11 +558,12 @@
     if (own) config.fetch = own;
     swap.config.fetch = shared;
     track(doc);
+    live();
   }
 
   // dp-swap starts on DOMContentLoaded when the page is still loading.
   if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start, { once: true });
   else start();
 
-  g.dpquery = { config, options, track, invalidate, refetch };
+  g.dpquery = { config, options, track, invalidate, refetch, live };
 })();
