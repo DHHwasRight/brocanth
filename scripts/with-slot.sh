@@ -22,12 +22,15 @@
 #                       (default /tmp/claude-<uid>/brocanth-test-slots, the
 #                       directory the agents' copies in /tmp use, so both
 #                       share one set of slots)
-#   BROCANTH_SLOTS      the number of slots (default 1)
+#   BROCANTH_SLOTS      the number of slots (default: the file `slots` in
+#                       the lock directory, else 1)
 #   BROCANTH_LOAD_MAX   the 1-minute load over which a slot is not taken
 #                       (default 10)
 set -u
 base=${BROCANTH_LOCK_DIR:-/tmp/claude-$(id -u)/brocanth-test-slots}
-slots=${BROCANTH_SLOTS:-1}
+# A file `slots` in the lock directory sets the count for every copy of
+# this script at once (the Load monitor writes it); the variable wins.
+slots=${BROCANTH_SLOTS:-$(cat "$base/slots" 2>/dev/null || echo 1)}
 load_max=${BROCANTH_LOAD_MAX:-10}
 mkdir -p "$base" || exit 2
 [ $# -gt 0 ] || {
