@@ -197,6 +197,10 @@ pub mod tag;
 #[cfg(feature = "runtime")]
 pub mod invalidate;
 
+#[cfg(feature = "dp")]
+#[cfg(feature = "runtime")]
+pub mod dp;
+
 #[cfg(feature = "postgres")]
 #[cfg(feature = "runtime")]
 pub mod postgres;

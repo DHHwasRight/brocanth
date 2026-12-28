@@ -1137,6 +1137,7 @@ dependencies = [
  "async-trait",
  "brocanth",
  "brocanth-admin",
+ "brocanth-cache",
  "brocanth-cache-conformance",
  "brocanth-cli",
  "brocanth-events",

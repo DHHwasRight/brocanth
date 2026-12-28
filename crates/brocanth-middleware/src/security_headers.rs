@@ -38,7 +38,7 @@
 //! # The script policy, and why it is hashes and not a nonce
 //!
 //! dp-swap's client scripts, [`dp::SCRIPT`](crate::dp::SCRIPT),
-//! [`dp::PREFETCH`](crate::dp::PREFETCH) and [`dp::MORPH`](crate::dp::MORPH),
+//! [`dp::PREFETCH`](crate::dp::PREFETCH), [`dp::MORPH`](crate::dp::MORPH) and [`dp::QUERY`](crate::dp::QUERY),
 //! go into a page inline:
 //! `<script>{! brocanth_middleware::dp::SCRIPT }</script>`. A default
 //! `script-src 'self'` blocks them.
@@ -58,7 +58,7 @@
 //!   a cached page stays valid.
 //!
 //! The render path is constants inlined by templates with no request, so
-//! this hook uses hashes. [`Csp::default`] carries the hashes of both dp
+//! this hook uses hashes. [`Csp::default`] carries the hashes of the four dp
 //! scripts. An application that inlines its own script adds it with
 //! [`Csp::inline_script`], which hashes the text it is given.
 //!
@@ -440,7 +440,7 @@ impl Frames {
 /// | Directive | Sources |
 /// |---|---|
 /// | `default-src` | `'self'` |
-/// | `script-src` | `'self'` and the hashes of dp-swap's three inline scripts |
+/// | `script-src` | `'self'` and the hashes of dp-swap's four inline scripts |
 /// | `style-src` | `'self' 'unsafe-inline'` |
 /// | `img-src` | `'self' data:` |
 /// | `font-src`, `connect-src` | `'self'` |
@@ -460,7 +460,7 @@ pub struct Csp {
     /// reports what it would block and blocks nothing. The way to roll
     /// a policy out on a live site.
     pub report_only: bool,
-    /// Allow dp-swap's three inline scripts by their hashes.
+    /// Allow dp-swap's four inline scripts by their hashes.
     pub dp_scripts: bool,
     /// Allow `style=` attributes and `<style>` blocks.
     pub inline_styles: bool,
@@ -583,6 +583,7 @@ impl Csp {
             script.push(script_hash(crate::dp::SCRIPT));
             script.push(script_hash(crate::dp::PREFETCH));
             script.push(script_hash(crate::dp::MORPH));
+            script.push(script_hash(crate::dp::QUERY));
         }
         script.extend(self.script_hashes.iter().cloned());
         let mut style = vec!["'self'".to_string()];
@@ -931,6 +932,7 @@ mod tests {
             "{script}"
         );
         assert!(script.contains(&script_hash(crate::dp::MORPH)), "{script}");
+        assert!(script.contains(&script_hash(crate::dp::QUERY)), "{script}");
     }
 
     #[test]

@@ -609,6 +609,17 @@ target, with `{ element, how }` (the element and the raw attribute
 value), and skips the swap when a listener cancels it. dp-morph then
 listens for `how === "morph"`, and dp-mutate no longer calls it.
 
+*Update (2026-12-28, `docs/tanstack.md` phase 2):* dp-swap 0.2 makes that
+change, bundled with three others (T15), and dp-morph listens for
+`dp:oobSwap`, so a GET response morphs `dp-swap-oob="morph"` too. One part
+of the plan changed: **dp-mutate still calls `outOfBand`.** A generated
+project serves dp-swap and dp-morph from its own `public/dpswap.min.js`
+and inlines dp-mutate from this crate, so the two can be from different
+releases. With an older file and a new crate, a dp-mutate that stopped
+calling `outOfBand` would replace out-of-band morphs in silence. The call
+takes the morph elements out before dp-swap sees the rest, so with 0.2
+nothing is morphed twice.
+
 **Decision M11: the admin loads dp-morph; its shipped screens do not
 morph.** The layout inlines `dp::MORPH` as a third script, after
 dp-mutate, as it inlines `dp::SCRIPT`. The default policy already holds
@@ -619,7 +630,7 @@ ejected screen can now post with `dp-swap="morph"`, and
 `brocanth-admin`'s `tests/morph.rs` loads a panel page in Chrome to show
 a typed value and the caret survive a 422. The shipped screens do not
 use it, because none of them swaps a form: the search form is a GET
-that navigates (dp-swap's `dp-get` sends no form fields), the record
+that navigates (dp-swap's `dp-get` sent no form fields before 0.2), the record
 and inline forms post and reload (PLAN.md §5), and a boosted link swaps
 a whole screen, where a morph would carry a typed value from one
 record's form into the next (M2).
@@ -629,8 +640,24 @@ Chrome, loads a page and reads its results. The middleware's and the
 admin's `tests/morph.rs` include it by path, so the two browser tests
 cannot drift apart.
 
+**Decision M13: dp-query is a fourth script, on M1's terms.**
+`assets/dpquery.js`, `dp::QUERY`, keeps a region of the page fresh: it
+fires `dp:refetch` on a region with `dp-key` or `dp-refetch` when the tab
+shows again, when the browser goes online, on an interval, and when a
+write answers with `DP-Invalidate`, and dp-swap does the request
+(`dp-trigger="dp:refetch"`). It also sets `aria-busy` on the target of
+every dp-swap and dp-mutate request, shares one GET per URL in flight,
+cancels a swap whose HTML equals what the region holds, and holds a
+background refetch back from a region with focus or a changed field.
+`rsx-htmx` appends it after dp-morph in `public/dpswap.min.js`; the admin
+inlines it after dp-morph; `Csp::dp_scripts` holds its hash, which is why
+`middleware-security-headers` is at revision 3 (its comment counts four
+scripts). `dp::Region` writes the attributes and `Directive::invalidate`
+the header. The design, the decisions and the tests are
+`docs/tanstack.md` §5 and phase 2; the browser cases are `tests/query.rs`
+on M12's harness.
+
 **What is open.**
 
-- dp-swap's GET swaps replace a `dp-swap-oob="morph"` element (M10).
 - A CSS-only change under `debug-reload` still reloads the page. A morph
   of the whole document could keep the page instead; not done here.

@@ -1,9 +1,9 @@
 # TanStack's ideas, rendered on the server
 
-Status: phase 1 built (2026-12-28): `brocanth-table` and the `table`
-module (§18). Phases 2 to 7 are design only. The decisions number T1 on.
-§16 has the questions for the owner; the owner answered four of them on
-2026-12-28 (T25–T28).
+Status: phases 1 and 2 built (2026-12-28): `brocanth-table` and the
+`table` module (§18), and Query on dp-swap (§19). Phases 3 to 7 are
+design only. The decisions number T1 on. §16 has the questions for the
+owner; the owner answered four of them on 2026-12-28 (T25–T28).
 
 Read first: `docs/middleware.md` §9 (M1–M12, dp-morph and the Chrome
 harness), `crates/brocanth-middleware/src/dp.rs` (`DpRequest`,
@@ -56,6 +56,12 @@ PLAN.md §5 and §9.
 | T34 | A table's links keep the keys it does not read, after its own; `cols=` drops a name it does not know or the mask removed. |
 | T35 | A selection of keys writes in one transaction; fewer rows changed than keys sent rolls it back (403). The write checks the writable mask. |
 | T36 | The `i18n` module writes the table's words (`[table]`) into its catalogs: a catalog is one file per locale, with one writer. |
+| T37 | `dp::invalidate` is `brocanth_cache::dp::invalidate`, behind the cache's `dp` feature, and a tag becomes a key with `TryFrom`, not `From`. |
+| T38 | A `Region` selects `#<id> > *` from its URL by default, not `#<id>`. |
+| T39 | dp-mutate keeps calling `dpmorph.outOfBand`, although dp-swap 0.2 fires `dp:oobSwap`. |
+| T40 | The background-refetch guard holds while focus is in the region **or** a field in it differs from its default. |
+| T41 | A `dp-get` form's fields replace its URL's query, as the same form does with no script. |
+| T42 | E5 is in dp-swap; `dpquery.js` has no interim. The `BroadcastChannel` waits for phase 6. |
 
 ## 1. The model in one paragraph
 
@@ -451,7 +457,7 @@ marked stale, not fetched. It refetches when it scrolls into view.
 use brocanth_middleware::dp::{Region, Refetch};
 
 let inbox = Region::new("inbox", routes::inbox::path(locale))
-    .select("#inbox")                       // the page itself, cut to the region
+                                            // the page itself, cut to `#inbox > *` (T38)
     .keys([Tag::table("messages"), Tag::row("users", viewer.id)])
     .stale(Duration::from_secs(30))
     .refetch(Refetch::FOCUS | Refetch::RECONNECT)
@@ -470,8 +476,8 @@ let inbox = Region::new("inbox", routes::inbox::path(locale))
 That writes:
 
 ```html
-<section id="inbox" dp-get="/en/inbox" dp-select="#inbox" dp-trigger="dp:refetch"
-         dp-swap="morph" dp-key="messages users:7" dp-stale="30s"
+<section id="inbox" dp-get="/en/inbox" dp-select="#inbox > *" dp-trigger="dp:refetch"
+         dp-target="this" dp-swap="morph" dp-key="messages users:7" dp-stale="30s"
          dp-refetch="focus reconnect every:60s" aria-labelledby="inbox-title">
 ```
 
@@ -483,7 +489,7 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
     let verified = policy::verify::<Message>(ctx.viewer(), read.id)?;
     message::mark_read(ctx.db(), verified).await?;     // consumes the witness
     // Awaits the server-side tag invalidation, then returns the directive (T12).
-    let directive = dp::invalidate(ctx.cache(), [Tag::row("messages", read.id)]).await?;
+    let directive = brocanth_cache::dp::invalidate(ctx.cache(), [Tag::row("messages", read.id)?]).await?;
     Ok(Response::empty(204).with_directive(directive))
 }
 ```
@@ -1063,3 +1069,113 @@ move-down buttons, the header's select-all box (it needs a script; "apply
 to all matching" covers it with none), `.estimate_count()` (§15), and the
 live filter form (phase 2).
 
+
+## 19. Phase 2, as built (2026-12-28)
+
+What works now:
+
+- **dp-swap 0.2** (E1, E4, E5, E7), one release of the dp-swap project,
+  vendored in the CLI, the admin and `examples/nested-cards`
+  (`crates/brocanth-cli/vendor/README.md` names the commit). A `dp-get`
+  on a `<form>` sends its fields, and `dp-push-url` then pushes the URL
+  it built; `dp:oobSwap` fires on each out-of-band target and a cancel
+  skips the swap; a newer request to a target aborts the older one, which
+  swaps nothing and reports no error; a prefetched page older than
+  `config.prefetchTtl` (30 s) is fetched again.
+- **`dpquery.js`** (`dp::QUERY`): E2, E3's client half, E6, E8, the focus
+  guard (T14, T28) and the equal-HTML skip. `rsx-htmx` (revision 5)
+  appends it to `public/dpswap.min.js` after dp-morph; the admin inlines
+  it after dp-morph (`QUERY_SCRIPT` for an ejected layout);
+  `Csp::dp_scripts` holds its hash, and `middleware-security-headers` is
+  at revision 3 for the comment that counts the scripts.
+- **dp-morph** merges `dp-swap-oob="morph"` in a GET response, through
+  `dp:oobSwap` (M10).
+- **dp-mutate** reads `DP-Invalidate` on a 2xx and fires `dp:invalidate`
+  on the document with `detail.keys`. A 422 invalidates nothing: it wrote
+  nothing.
+- **Server:** `dp::Key`, `Directive::invalidate`, `dp::Region` with
+  `Refetch` (`every` refuses under 5 s with a `help:` line), and
+  `brocanth_cache::dp::invalidate`.
+
+Not in this phase: the table's live filter form (§18 left it for phase 2;
+phase 1 landed beside this work, so the form's `dp-get` with
+`dp-trigger="input changed delay:250ms"` is the next change, now that E1
+sends the fields), E9, E10, E11 and the `BroadcastChannel`.
+
+Numbering: this phase's decisions were written as T25–T30 and renumbered
+T37–T42 when it was rebased on phase 1, whose owner answers took T25–T36.
+
+**Decision T37: the awaiting helper lives in the cache crate.**
+`dp::invalidate(&cache, tags)` awaits a cache, and the middleware depends
+on no cache (T10 already put the conversion there). So it is
+`brocanth_cache::dp::invalidate(&dyn Cache, tags) -> Result<Directive>`,
+behind a `dp` feature, off by default, as `events` and `admin` are. It
+checks every tag as a key before it drops anything, then awaits
+`invalidate_tags`, then returns `Directive::swap().invalidate(..)` per
+key. The conversion is `TryFrom<Tag> for dp::Key`, not `From`: a tag may
+hold a space or a comma, and a key may not, because a region lists its
+keys with spaces and `DP-Invalidate` with commas. `Tag::table` and
+`Tag::row` over a table name and an id never fail it.
+
+**Decision T38: a region selects its own children.** §5.3's example
+wrote `dp-select="#inbox"` with an `innerHTML` or `morph` swap into
+`#inbox`. That swap puts the selected `<section id="inbox">` inside the
+live one: a region nested in itself, and a morph cannot match an id with
+the element that holds it. `Region::new(id, url)` writes
+`dp-select="#<id> > *"`; `Region::whole()` drops it for a URL that
+renders the children alone; `Region::select` takes any other. The
+equal-HTML check ignores whitespace between tags, because `> *` drops
+the text nodes between the children.
+
+**Decision T39: dp-mutate keeps `outOfBand`.** M10 planned that dp-mutate
+stops calling `dpmorph.outOfBand` once dp-swap fires `dp:oobSwap`. A
+generated project serves dp-swap and dp-morph from its own copied file
+and inlines dp-mutate from the crate, so the two can come from different
+releases: with an older file, a dp-mutate that stopped calling it would
+replace out-of-band morphs in silence. The call takes the morph elements
+out before dp-swap sees the rest, so nothing is morphed twice.
+
+**Decision T40: a changed field holds the refetch, not only focus.** T14
+said a refetch waits until focus leaves. A field the user changed and
+left keeps its value through a morph (M5), but not through a replace,
+and a region is a replace unless it asks for `morph`. So a background
+refetch waits while focus is in the region or a field in it differs
+from its default (`defaultValue`, `defaultChecked`, `defaultSelected`),
+and it tries again when focus leaves the region, on a `reset`, and on
+the next trigger. The same check runs in `dp:beforeSwap` for a refetch
+whose answer lands after the user went in. A request the user started
+(a click, a submit) is never held.
+
+**Decision T41: the fields replace the query.** E1 builds the URL as a
+browser builds a GET form's URL: the fields, in order, replace the
+`dp-get` URL's query, and the submitter's name and value go in when a
+submit started it. A URL equal to the one the form gives with no script
+is what T3 asks for, and what a route cache and a bookmark see. An empty
+`dp-get` on a form takes its `action`.
+
+**Decision T42: no interim for E5, and no `BroadcastChannel` yet.**
+E5 shipped in the same release, so `dpquery.js` does not count requests
+per target: dp-swap aborts the older one. §5.4 lists the
+`BroadcastChannel` that tells other tabs, and the phase table puts it in
+phase 6; it waits for phase 6.
+
+**dp-swap's main.** The release branch starts from the dp-swap project's
+`main`. The build vendored before came from the merge-head branch, so this
+build also brings what `main` held beside it: partials by depth from a
+directory (`partialDir`), a base path (`base`), settings from a
+`<meta name="dp-config">`, and a core bundle without islands. None of
+them is on unless a page asks for it.
+
+Tests: `crates/brocanth-middleware/tests/query.rs` runs
+`tests/query/query.test.js` in Chrome (focus and reconnect refetch, the
+interval that pauses in a hidden tab and the 5 s clamp, `DP-Invalidate`
+from a write and only its region, a 422, an off-screen region, the
+prefetch map cleared, one request for two regions with `no-cache`,
+`aria-busy`, the focus and changed-field guards and a late answer, equal
+HTML, form fields on `dp-get`, the last request wins, a GET out-of-band
+morph that keeps focus, prefetch expiry). The morph cases pass unchanged.
+`dp.rs` unit tests cover `Key`, `Directive::invalidate` and `Region`;
+`brocanth-cache`'s `tests/route.rs` shows `dp::invalidate` drop the stored
+page before it returns, so the next GET is a miss. The dp-swap project
+has node tests for E1, E4, E5 and E7. A generated project with `rsx-htmx`
+and `middleware` holds a test that a region and a write name one key.

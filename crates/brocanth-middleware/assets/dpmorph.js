@@ -38,8 +38,10 @@
 // An out-of-band element asks for a morph with `dp-swap-oob="morph"`. It
 // must carry an id: the live element with that id takes the new one's
 // attributes and children, as `outerHTML` would replace it, and keeps its
-// state. dp-mutate morphs these; dp-swap's own GET swaps apply out-of-band
-// elements before any event, so there `morph` replaces.
+// state. dp-mutate takes these out of its response first; in a GET
+// response, dp-swap (0.2 on) fires the cancelable `dp:oobSwap` on each
+// live target, and this script morphs the ones marked `morph`. With an
+// older dp-swap a GET response replaces them.
 //
 //   <span id="cart-count" dp-swap-oob="morph">3</span>
 //
@@ -377,6 +379,24 @@
     },
     true,
   );
+
+  // --- dp-swap's out-of-band elements ------------------------------------
+  //
+  // dp-swap applies a GET response's out-of-band elements itself, and it
+  // fires `dp:oobSwap` on each live target first, with the incoming
+  // element and the raw `dp-swap-oob` value. A `morph` with the target's
+  // own id merges here, and the cancel tells dp-swap to skip its replace.
+  // dp-mutate still calls `outOfBand` before dp-swap sees its response, so
+  // a page with an older dp-swap keeps the morph there.
+
+  doc.addEventListener("dp:oobSwap", (event) => {
+    const { element, how } = event.detail ?? {};
+    const live = event.target;
+    if (event.defaultPrevented || !element || String(how ?? "").trim() !== "morph") return;
+    if (!element.id || live.id !== element.id) return;
+    event.preventDefault();
+    morphElement(live, element);
+  });
 
   g.dpmorph = { config, morph, outOfBand };
 })();

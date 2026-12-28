@@ -28,7 +28,7 @@ An option is set at build time in `src/modules/rsx_htmx.rs`. A setting is read a
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`i18n-routing`](i18n-routing.md): `<Link>`'s example passes the locale to the route helper |
+| Adapts to | [`i18n-routing`](i18n-routing.md): `<Link>`'s example passes the locale to the route helper; [`middleware`](middleware.md): a test in `src/pages/mod.rs` holds a region and a write that name one key |
 | Contributes | none |
 | Collects | none |
 | Exports | none |
@@ -52,8 +52,9 @@ None.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done rsx-htmx@<revision>`. This module writes revision 4; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done rsx-htmx@<revision>`. This module writes revision 5; revision 1 covers a project from before revisions.
 
+- **Revision 5**: `public/dpswap.min.js` carries dp-swap 0.2 and dp-query: copy the file from a new project. A `dp-get` on a `<form>` now sends the form's fields, the last request to a target wins, a GET response morphs `dp-swap-oob="morph"`, every request marks its target `aria-busy`, and a region with `dp-key` refetches on `DP-Invalidate`.
 - **Revision 4**: `public/dpswap.min.js` carries a dp-morph that also merges an out-of-band element marked `dp-swap-oob="morph"` in a dp-mutate response: copy the file from a new project.
 - **Revision 3**: `public/dpswap.min.js` carries dp-morph after dp-swap: copy the file from a new project, and `dp-swap="morph"` then merges a response into the page and keeps focus, typed values and open `<details>`.
 - **Revision 2**: with `i18n-routing`, `<Link>`'s example passes the locale to the route helper.

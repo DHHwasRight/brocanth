@@ -20,6 +20,7 @@
 //! | `crate::assets::{SCRIPT, STYLE}` | [`INLINE_SCRIPT`](crate::INLINE_SCRIPT), [`STYLESHEET`](crate::STYLESHEET) |
 //! | `brocanth_middleware::dp::SCRIPT` | [`MUTATE_SCRIPT`](crate::MUTATE_SCRIPT) |
 //! | `brocanth_middleware::dp::MORPH` | [`MORPH_SCRIPT`](crate::MORPH_SCRIPT) |
+//! | `brocanth_middleware::dp::QUERY` | [`QUERY_SCRIPT`](crate::QUERY_SCRIPT) |
 //!
 //! So an ejected screen renders byte for byte what the shipped one does
 //! until somebody edits it. `tests/eject.rs` holds the crate to that: it
@@ -154,6 +155,10 @@ const REWRITES: &[(&str, &str)] = &[
     (
         "brocanth_middleware::dp::MORPH",
         "brocanth_admin::MORPH_SCRIPT",
+    ),
+    (
+        "brocanth_middleware::dp::QUERY",
+        "brocanth_admin::QUERY_SCRIPT",
     ),
     ("use crate::", "use brocanth_admin::"),
 ];

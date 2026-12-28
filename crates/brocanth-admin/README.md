@@ -597,6 +597,7 @@ A copy names the crate through this public API:
 | `brocanth_admin::INLINE_SCRIPT` | The layout's own inline script. |
 | `brocanth_admin::MUTATE_SCRIPT` | dp-swap's mutating verbs, the layout's second script. |
 | `brocanth_admin::MORPH_SCRIPT` | dp-morph, the layout's third script: `dp-swap="morph"` keeps focus and typed values. |
+| `brocanth_admin::QUERY_SCRIPT` | dp-query, the layout's fourth script: a region with `dp-key` refetches on `DP-Invalidate`, and every request marks its target `aria-busy`. |
 | `AdminConfig::map_views` | Changes the screens already installed. `with_views` replaces the whole set. |
 
 `ejected.rs` installs a copy for every model through `map_views`, so a

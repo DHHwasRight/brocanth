@@ -66,6 +66,10 @@ use brocanth_scaffold::{
 /// the runtime: `rsx-htmx` writes it after dp-swap in `public/dpswap.min.js`.
 pub const DP_MORPH: &str = include_str!("../assets/dpmorph.js");
 
+/// dp-query's script, the file `dp::QUERY` holds in a runtime build:
+/// `rsx-htmx` writes it after dp-morph in `public/dpswap.min.js`.
+pub const DP_QUERY: &str = include_str!("../assets/dpquery.js");
+
 /// The edge hooks, as a choice on the `brocanth create` menu.
 pub struct Middleware;
 
@@ -336,10 +340,15 @@ impl Module for SecurityHeaders {
         )
         // 2: the comment above the registration counts three inline
         // scripts: dp-morph's joined dp-mutate and prefetch.
-        .revision(2)
+        // 3: four: dp-query's joined them (docs/tanstack.md, phase 2).
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "the comment above the registration says the policy allows three inline scripts (dp-mutate, prefetch and dp-morph), not two; nothing else changes",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "the comment above the registration says the policy allows four inline scripts (dp-mutate, prefetch, dp-morph and dp-query); the policy itself allows dp-query by hash with no change to the file",
         ))
         .contributes::<AgentsSection>(Contribution::new("middleware-security-headers", "how to inline a script under the Content-Security-Policy"), true)
         .category(Category::Middleware)
@@ -456,7 +465,7 @@ const SECURITY_HEADERS_PRELUDE: &str = r#"
         //
         // HSTS (over HTTPS only), nosniff, Referrer-Policy, X-Frame-Options
         // DENY, a Content-Security-Policy and a Permissions-Policy. The
-        // policy allows dp-swap's three inline scripts by their SHA-256, so
+        // policy allows dp-swap's four inline scripts by their SHA-256, so
         // there is no `'unsafe-inline'`. A script you inline yourself needs
         // `.inline_script(TEXT)` on the configuration.
         //

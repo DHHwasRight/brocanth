@@ -27,6 +27,10 @@
 // - The response may steer the swap with `DP-Redirect`, `DP-Refresh`,
 //   `DP-Retarget`, `DP-Reswap` and `DP-Trigger`, and may carry
 //   `dp-swap-oob` elements, which dp-swap applies by id.
+// - `DP-Invalidate: posts, posts:42` on a 2xx names the keys the write
+//   changed. After the swap, `dp:invalidate` fires on the document with
+//   `detail.keys`, and dp-query (dpquery.js) refetches each region that
+//   holds one of them.
 //
 // The listeners are on the document, so content swapped in later needs no
 // processing. Without dp-swap on the page, nothing is intercepted and the
@@ -235,6 +239,10 @@
       emit(settled, "dp:afterSettle", { spec });
     }
     trigger(spec.source, header("DP-Trigger"));
+    // A 422 wrote nothing, so it invalidates nothing.
+    const stale = response.status === 422 ? null : header("DP-Invalidate");
+    const keys = (stale ?? "").split(/[\s,]+/).filter(Boolean);
+    if (keys.length) doc.dispatchEvent(new CustomEvent("dp:invalidate", { detail: { keys } }));
   }
 
   function trigger(source, raw) {

@@ -2456,7 +2456,7 @@ use crate::plugins::shape::rsx_htmx::Module;
 #[allow(clippy::needless_update)]
 pub const MODULE: Module = Module { ..Module::DEFAULT };
 ===== public/dpswap.min.js =====
-"use strict";var dpswap=(()=>{var q=Object.defineProperty;var Me=Object.getOwnPropertyDescriptor;var qe=Object.getOwnPropertyNames;var Ce=Object.prototype.hasOwnProperty;var T=(e,t)=>{for(var n in t)q(e,n,{get:t[n],enumerable:!0})},Pe=(e,t,n,r)=>{if(t&&typeof t=="object"||typeof t=="function")for(let o of qe(t))!Ce.call(e,o)&&o!==n&&q(e,o,{get:()=>t[o],enumerable:!(r=Me(t,o))||r.enumerable});return e};var Re=e=>Pe(q({},"__esModule",{value:!0}),e);var ht={};T(ht,{config:()=>l,configure:()=>oe,fragmentUrl:()=>y,hydrate:()=>D,perform:()=>h,prefetch:()=>gt,process:()=>M,start:()=>ne,swapping:()=>pt});var l={fragmentSuffix:"/_fragment.html",fragmentMode:"suffix",partialHeader:"DP-Partial",layoutAttr:"dp-layout",requestClass:"dp-request",settlingClass:"dp-settling",defaultBoostTarget:"body",timeout:1e4,headOrigins:[],styleTimeout:3e3,prefetchLimit:32,fetch:(...e)=>globalThis.fetch(...e)};function oe(e){Object.assign(l,e)}function y(e,t){let n=new URL(e,t??"http://localhost");return l.fragmentMode==="header"||(n.pathname=n.pathname.replace(/\/+$/,"")+l.fragmentSuffix),n.pathname+n.search+n.hash}function L(e,t=1){let n={"DP-Request":"true"};return e&&l.fragmentMode==="header"&&(n[l.partialHeader]=t>1?String(t):"true"),n}var x=["innerHTML","outerHTML","beforebegin","afterbegin","beforeend","afterend","delete","none"];var P="dp-";function p(e,t){return e.getAttribute(P+t)}function R(e,t){return e.hasAttribute(P+t)}function d(e,t){let n=e;for(;n;){let r=n.getAttribute(P+t);if(r!==null)return r;n=n.parentElement}return null}function S(e,t){return!t||t==="this"?e:t.startsWith("closest ")?e.closest(t.slice(8).trim()):t.startsWith("find ")?e.querySelector(t.slice(5).trim()):t==="next"?e.nextElementSibling:t==="previous"?e.previousElementSibling:e.ownerDocument.querySelector(t)}var ie={style:"innerHTML",scroll:null,delay:0};function N(e){if(!e)return{...ie};let t=e.trim().split(/\s+/),n={...ie};for(let r of t)Ne(r)?n.style=r:r==="scroll:top"||r==="scroll:bottom"?n.scroll=r.slice(7):r.startsWith("swap:")&&(n.delay=C(r.slice(5)));return n}function Ne(e){return x.includes(e)}function se(e,t){let n={event:Oe(t),once:!1,delay:0,throttle:0,from:null,changed:!1};if(!e)return n;let r=e.trim().split(/\s+/),[o,...i]=r;o&&(n.event=o);for(let s of i)s==="once"?n.once=!0:s==="changed"?n.changed=!0:s.startsWith("delay:")?n.delay=C(s.slice(6)):s.startsWith("throttle:")?n.throttle=C(s.slice(9)):s.startsWith("from:")&&(n.from=s.slice(5));return n}function Oe(e){let t=e.tagName.toLowerCase();return t==="form"?"submit":t==="input"||t==="textarea"||t==="select"?"change":"click"}function C(e){let t=/^(\d+(?:\.\d+)?)(ms|s)?$/.exec(e.trim());if(!t)return 0;let n=Number(t[1]);return t[2]==="s"?n*1e3:n}function f(e,t,n={}){let o=e.ownerDocument.defaultView?.CustomEvent??globalThis.CustomEvent;return e.dispatchEvent(new o(t,{detail:n,bubbles:!0,cancelable:!0}))}var ae=new WeakSet;function D(e){for(let t of Array.from(e.querySelectorAll("[dp-island]")))le(t);Fe(e)&&e.hasAttribute("dp-island")&&le(e)}function Fe(e){return"hasAttribute"in e}function le(e){if(ae.has(e))return;ae.add(e);let t=Ue(p(e,"client")),n=()=>void Be(e);switch(t.kind){case"load":n();return;case"idle":Ie(e,n);return;case"visible":Ve(e,n);return;case"media":_e(e,t.query,n);return}}function Ue(e){if(!e)return{kind:"load"};let t=e.trim();return t.startsWith("media:")?{kind:"media",query:t.slice(6).trim()}:t==="idle"?{kind:"idle"}:t==="visible"?{kind:"visible"}:{kind:"load"}}async function Be(e){let t=p(e,"island");if(t)try{let n=await import(t),r=n.default??n.mount;if(typeof r!="function")throw new TypeError(`${t} exports no default function and no mount`);r(e,We(e)),f(e,"dp:island",{source:t})}catch(n){f(e,"dp:islandError",{source:t,error:n})}}function We(e){let t=p(e,"props");if(!t)return{};try{let n=JSON.parse(t);return n&&typeof n=="object"?n:{}}catch{return{}}}function Ie(e,t){let n=e.ownerDocument.defaultView,r=n?.requestIdleCallback;r?r.call(n,()=>t()):setTimeout(t,1)}function Ve(e,t){let n=e.ownerDocument.defaultView;if(!n||typeof n.IntersectionObserver!="function"){t();return}let r=new n.IntersectionObserver(o=>{for(let i of o)i.isIntersecting&&(r.disconnect(),t())});r.observe(e)}function _e(e,t,n){let r=e.ownerDocument.defaultView;if(!r||typeof r.matchMedia!="function"){n();return}let o=r.matchMedia(t);if(o.matches){n();return}let i=()=>{o.matches&&(o.removeEventListener("change",i),n())};o.addEventListener("change",i)}var O="dpswap";function ue(e,t,n){e.defaultView?.history?.pushState({[O]:n},"",t)}function ce(e,t,n){e.defaultView?.history?.replaceState({[O]:n},"",t)}function F(e){if(!e||typeof e!="object")return null;let t=e[O];if(!t||typeof t!="object")return null;let{target:n,select:r}=t;return typeof n!="string"?null:{target:n,select:typeof r=="string"?r:null}}var W={};T(W,{clear:()=>Ke,prefetch:()=>U,size:()=>ze,take:()=>B});var g=new Map;function Ke(){g.clear()}function ze(){return g.size}function U(e,t){let n=y(e,t);g.has(n)||(je(),g.set(n,Ye(n)))}function B(e){return g.get(e)??null}async function Ye(e){try{let t=await l.fetch(e,{headers:L(!0)});return t.ok?await t.text():(g.delete(e),null)}catch{return g.delete(e),null}}function je(){if(g.size<l.prefetchLimit)return;let e=g.keys().next();e.done||g.delete(e.value)}var z={};T(z,{mergeScripts:()=>$,mergeStyles:()=>_,responseBase:()=>I,responseHead:()=>Qe,tracksChanged:()=>V,wholeDocument:()=>b});var fe='link[rel~="stylesheet"][href]',de="script[src]",Je='[data-dp-track="reload"]',Xe=["rel","media","type","title","crossorigin","integrity","referrerpolicy","fetchpriority","blocking","data-dp-track"],Ge=["type","nomodule","crossorigin","integrity","referrerpolicy","fetchpriority","blocking","data-dp-track"],me=globalThis.document?.currentScript?.nonce||null;function b(e,t){let n=t.replace(/^(?:\s|﻿|<!--[\s\S]*?-->)*/,"");if(!/^(?:<!doctype\s|<html[\s>]|<head[\s>])/i.test(n))return null;let r=e.defaultView?.DOMParser??globalThis.DOMParser;return typeof r!="function"?null:new r().parseFromString(t,"text/html")}function Qe(e,t){return b(e,t)?.head??null}function I(e,t){let n=e.querySelector("base[href]")?.getAttribute("href");return A(n??null,t)??t}function V(e,t,n){let r=pe(e.head,K(e)),o=pe(t,n);return r.size!==o.size||[...o].some(i=>!r.has(i))}function _(e,t,n){let r=ye(e,fe,"href"),o=he(e,t,fe,"href",n),i=[];return o.forEach(({source:s,url:a},u)=>{if(r.has(a))return;let c=we(e,s,"link","href",a,Xe),m=o.slice(u+1).find(v=>r.has(v.url)),E=m?r.get(m.url):null;e.head.insertBefore(c,E?.parentNode===e.head?E:null),r.set(a,c),i.push(c)}),i.length===0?Promise.resolve():new Promise(s=>{let a=setTimeout(s,l.styleTimeout);Promise.all(i.map(u=>Ee(e,u,be(u,"href")))).then(()=>{clearTimeout(a),s()})})}function $(e,t,n){let r=ye(e,de,"src"),o=[];for(let{source:s,url:a}of he(e,t,de,"src",n)){if(r.has(a))continue;let u=we(e,s,"script","src",a,Ge);u.async=s.hasAttribute("async"),e.head.appendChild(u),r.set(a,u),o.push(u)}let i=t.querySelector("title");return i&&(e.title=i.textContent??""),Promise.all(o.map(s=>Ee(e,s,be(s,"src")))).then(()=>{})}function he(e,t,n,r,o){let i=new Set([ge(K(e)),...l.headOrigins]),s=[];for(let a of Array.from(t.querySelectorAll(n))){let u=A(a.getAttribute(r),o);u&&i.has(ge(u))&&s.push({source:a,url:u})}return s}function ye(e,t,n){let r=K(e),o=new Map;for(let i of Array.from(e.querySelectorAll(t))){let s=A(i.getAttribute(n),r);s&&!o.has(s)&&o.set(s,i)}return o}function pe(e,t){let n=new Set;for(let r of Array.from(e.querySelectorAll(Je))){let o=A(r.getAttribute("src")??r.getAttribute("href"),t);o&&n.add(o)}return n}function K(e){return e.baseURI||e.defaultView?.location?.href||"http://localhost/"}function A(e,t){if(!e)return null;try{return new URL(e,t).href}catch{return null}}function ge(e){return new URL(e).origin}function be(e,t){return e.getAttribute(t)??""}function we(e,t,n,r,o,i){let s=e.createElement(n);for(let u of i){let c=t.getAttribute(u);c!==null&&s.setAttribute(u,c)}s.setAttribute(r,o);let a=Ze(e);return a&&s.setAttribute("nonce",a),s}function Ze(e){if(me)return me;let t=e.querySelector("script[nonce], link[nonce], style[nonce]");return t&&(t.nonce||t.getAttribute("nonce"))||null}function Ee(e,t,n){return new Promise(r=>{t.addEventListener("load",()=>r(),{once:!0}),t.addEventListener("error",()=>{t.remove(),f(e.documentElement,"dp:headError",{url:n,element:t}),r()},{once:!0})})}var ee={};T(ee,{applyOutOfBand:()=>J,layerTarget:()=>Z,narrowToSharedLayout:()=>G,parseFragment:()=>Y,selectFrom:()=>j,settle:()=>X,sharedLayerDepth:()=>Q,swapInto:()=>k});function Y(e,t,n=b(e,t)){let r=e.createElement("template");return r.innerHTML=n?n.body.innerHTML:t,r.content}function j(e,t,n){if(!n)return t;let r=e.createDocumentFragment();for(let o of Array.from(t.querySelectorAll(n)))r.appendChild(o);return r}function J(e,t){let n=Array.from(t.querySelectorAll("[dp-swap-oob]"));for(let r of n){let o=p(r,"swap-oob")??"outerHTML",[i,s]=et(o),a=s??(r.id?`#${r.id}`:null);if(r.removeAttribute("dp-swap-oob"),r.remove(),!a)continue;let u=e.querySelector(a);if(!u)continue;let c=e.createDocumentFragment();i==="outerHTML"?c.appendChild(r):c.append(...Array.from(r.childNodes)),k(u,c,{style:i,scroll:null,delay:0})}}function et(e){let t=e.indexOf(":"),n=t===-1?e:e.slice(0,t),r=t===-1?null:e.slice(t+1);return[tt(n)?n:"outerHTML",r||null]}function tt(e){return x.includes(e)}function k(e,t,n){switch(n.style){case"innerHTML":e.replaceChildren(t);break;case"outerHTML":e.replaceWith(t);break;case"beforebegin":e.parentElement?.insertBefore(t,e);break;case"afterbegin":e.insertBefore(t,e.firstChild);break;case"beforeend":e.appendChild(t);break;case"afterend":e.parentElement?.insertBefore(t,e.nextSibling);break;case"delete":e.remove();break;case"none":break}}function X(e,t){t.style==="delete"||t.style==="none"||e.isConnected&&(e.classList.add(l.settlingClass),queueMicrotask(()=>e.classList.remove(l.settlingClass)),t.scroll==="top"&&(e.scrollTop=0),t.scroll==="bottom"&&(e.scrollTop=e.scrollHeight))}function G(e,t){let n=l.layoutAttr;if(!n)return{target:e,content:t};let r=`[${n}]`,o=e,i=t;for(;;){let a=o.querySelector(r),u=i.querySelector(r);if(!a||!u||a.getAttribute(n)!==u.getAttribute(n))break;o=a,i=u}if(o===e)return{target:e,content:t};let s=e.ownerDocument.createDocumentFragment();return s.append(...Array.from(i.childNodes)),{target:o,content:s}}function Q(e,t){let n=l.layoutAttr;if(!n)return 1;let r=new URL(t,e.defaultView?.location?.href??"http://localhost").pathname,o=[...e.querySelectorAll(`[${n}]`)].map(s=>s.getAttribute(n)??""),i=0;for(let s of o){if(!(s==="/"||r===s||r.startsWith(`${s}/`)))break;i++}return Math.max(1,i)}function Z(e,t){let n=l.layoutAttr;if(!n||t<1)return null;let r=e,o=null;for(let i=0;i<t;i++){let s=r.querySelector(`[${n}]`);if(!s)return null;o=s,r=s}return o}async function h(e){if(!f(e.source,"dp:beforeRequest",{spec:e}))return;let t=ot(e),n=e.indicator;n?.classList.add(l.requestClass);try{let r=e.fragment?Q(e.target.ownerDocument,e.url):1,o=await B(t)?.catch(()=>null);if(o!=null){await Se(e,o,ve(e,t),r);return}let i=await it(t,e.fragment,r);if(!i.ok){f(e.source,"dp:responseError",{spec:e,response:i}),e.boosted&&te(e.source,e.url);return}await Se(e,await i.text(),i.url||ve(e,t),r)}catch(r){f(e.source,"dp:sendError",{spec:e,error:r}),e.boosted&&te(e.source,e.url)}finally{n?.classList.remove(l.requestClass),f(e.source,"dp:afterRequest",{spec:e})}}async function Se(e,t,n,r=1){let o=e.target.ownerDocument,i=b(o,t),s=i&&nt(e)?i.head:null,a=s?I(s,n):n;if(s&&V(o,s,a)){te(e.source,e.url);return}let u=Y(o,t,i);J(o,u);let c=j(o,u,e.select),m=e.target;if(!e.select&&e.swap.style==="innerHTML"){let v=r>1?Z(o,r):null;if(v)m=v;else{let re=G(m,c);m=re.target,c=re.content}}if(!f(m,"dp:beforeSwap",{spec:e,content:c}))return;let E=rt({...e,target:m});s&&await _(o,s,a),k(m,c,e.swap),f(E,"dp:afterSwap",{spec:e}),X(m,e.swap),f(E,"dp:afterSettle",{spec:e}),s&&$(o,s,a).then(()=>f(o.documentElement,"dp:headLoaded",{spec:e}))}function nt(e){return e.boosted||e.pushUrl!==null}function ve(e,t){return new URL(t,Te(e.source)??"http://localhost/").href}function rt(e){switch(e.swap.style){case"innerHTML":case"afterbegin":case"beforeend":case"none":return e.target;default:return e.target.parentElement??e.target.ownerDocument.documentElement}}function ot(e){let t=Te(e.source);if(e.fragment)return y(e.url,t);let n=new URL(e.url,t??"http://localhost");return n.pathname+n.search+n.hash}async function it(e,t,n){let r=new AbortController,o=setTimeout(()=>r.abort(),l.timeout);try{return await l.fetch(e,{signal:r.signal,headers:L(t,n)})}finally{clearTimeout(o)}}function Te(e){return e.ownerDocument.defaultView?.location.href}function te(e,t){e.ownerDocument.defaultView?.location?.assign(t)}var H=new WeakSet;function M(e){for(let t of Array.from(e.querySelectorAll("[dp-get]")))xe(t);Le(e)&&R(e,"get")&&xe(e);for(let t of Array.from(e.querySelectorAll("[dp-boost]")))De(t);Le(e)&&R(e,"boost")&&De(e)}function Le(e){return"getAttribute"in e}function xe(e){if(H.has(e))return;H.add(e);let t=se(p(e,"trigger"),e),n=dt(t.throttle,o=>{if(ct(e)&&o.preventDefault(),t.changed&&!ft(e))return;let i=st(e);i&&(t.delay>0?setTimeout(()=>void h(i),t.delay):h(i))});if(t.event==="load"){n(new Event("load"));return}if(t.event==="revealed"){mt(e,n);return}(t.from?e.ownerDocument.querySelector(t.from)??e:e).addEventListener(t.event,n,{once:t.once})}function st(e){let t=p(e,"get");if(!t)return null;let n=S(e,d(e,"target"));if(!n)return null;let r=d(e,"push-url");return{source:e,url:t,target:n,swap:N(d(e,"swap")),select:d(e,"select"),pushUrl:r==="true"?t:r==="false"||r===null?null:r,indicator:S(e,d(e,"indicator")),boosted:!1,fragment:d(e,"fragment")!==null}}function De(e){H.has(e)||(H.add(e),at(e),e.addEventListener("click",t=>{let n=ke(t);if(!n)return;t.preventDefault();let r=d(n,"target")??l.defaultBoostTarget,o=S(n,r);if(!o)return;let i=d(n,"select"),s=n.getAttribute("href")??"";ue(n.ownerDocument,s,{target:r,select:i}),h({source:n,url:s,target:o,swap:N(d(n,"swap")??"innerHTML"),select:i,pushUrl:s,indicator:S(n,d(n,"indicator")),boosted:!0,fragment:!0})}))}function ke(e){if(e.defaultPrevented)return null;let t=e;if(typeof t.button=="number"&&t.button!==0||t.metaKey||t.ctrlKey||t.shiftKey||t.altKey)return null;let n=e.target?.closest("a");if(!n||n.tagName.toLowerCase()!=="a")return null;let r=n.getAttribute("href");if(!r||r.startsWith("#")||n.hasAttribute("download"))return null;let o=n.getAttribute("target");if(o&&o!=="_self"||p(n,"boost")==="false")return null;let i=n.ownerDocument.defaultView;return i&&new URL(r,i.location.href).origin!==i.location.origin?null:n}function at(e){let t=n=>{let r=ke(n)??lt(n);if(!r)return;let o=d(r,"prefetch");if(o===null||o==="false")return;let i=r.getAttribute("href");i&&U(i,r.ownerDocument.defaultView?.location.href)};e.addEventListener("pointerenter",t,{capture:!0}),e.addEventListener("focusin",t),e.addEventListener("touchstart",t,{passive:!0})}function lt(e){let t=e.target?.closest("a");if(!t||t.tagName.toLowerCase()!=="a")return null;let n=t.getAttribute("href");return!n||n.startsWith("#")||n.includes("://")?null:t}function ut(e){return e.querySelector("[dp-boost][dp-target]")?.getAttribute("dp-target")||l.defaultBoostTarget}function He(e){let t=e.defaultView;t&&(F(t.history?.state)||ce(e,t.location.pathname+t.location.search,{target:ut(e),select:null}),t.addEventListener("popstate",n=>{let r=F(n.state);if(!r)return;let o=e.querySelector(r.target);o&&h({source:e.documentElement,url:t.location.pathname+t.location.search,target:o,swap:{style:"innerHTML",scroll:"top",delay:0},select:r.select,pushUrl:null,indicator:null,boosted:!0,fragment:!0})}))}function ct(e){let t=e.tagName.toLowerCase();return t==="a"||t==="form"||t==="button"}var Ae=new WeakMap;function ft(e){let t=e.value??"";return Ae.get(e)===t?!1:(Ae.set(e,t),!0)}function dt(e,t){if(e<=0)return t;let n=0;return r=>{let o=Date.now();o-n<e||(n=o,t(r))}}function mt(e,t){let n=e.ownerDocument.defaultView;if(!n||typeof n.IntersectionObserver!="function"){t(new Event("revealed"));return}let r=new n.IntersectionObserver(o=>{for(let i of o)i.isIntersecting&&(r.disconnect(),t(new Event("revealed")))});r.observe(e)}function ne(e=document){M(e),D(e),He(e),e.addEventListener("dp:afterSwap",t=>{let n=t.target;!n||!("querySelectorAll"in n)||(M(n),D(n))})}var pt={...ee,...z},gt=W,w=globalThis.document;w&&w.currentScript?.getAttribute("data-dp-auto")!=="false"&&(w.readyState==="loading"?w.addEventListener("DOMContentLoaded",()=>ne(w),{once:!0}):ne(w));return Re(ht);})();
+"use strict";var dpswap=(()=>{var P=Object.defineProperty;var Oe=Object.getOwnPropertyDescriptor;var We=Object.getOwnPropertyNames;var $e=Object.prototype.hasOwnProperty;var T=(e,t)=>{for(var r in t)P(e,r,{get:t[r],enumerable:!0})},Ve=(e,t,r,n)=>{if(t&&typeof t=="object"||typeof t=="function")for(let o of We(t))!$e.call(e,o)&&o!==r&&P(e,o,{get:()=>t[o],enumerable:!(n=Oe(t,o))||n.enumerable});return e};var _e=e=>Ve(P({},"__esModule",{value:!0}),e);var St={};T(St,{config:()=>l,configure:()=>N,configureFromDocument:()=>F,fragmentUrl:()=>y,perform:()=>h,prefetch:()=>Et,process:()=>R,start:()=>C,swapping:()=>wt});var l={fragmentSuffix:"/_fragment.html",fragmentMode:"suffix",partialHeader:"DP-Partial",partialDir:null,base:"",layoutAttr:"dp-layout",requestClass:"dp-request",settlingClass:"dp-settling",defaultBoostTarget:"body",timeout:1e4,headOrigins:[],styleTimeout:3e3,prefetchLimit:32,prefetchTtl:3e4,fetch:(...e)=>globalThis.fetch(...e)};function N(e){Object.assign(l,e)}function ue(){let e=l.base.replace(/^\/+|\/+$/g,"");return e?`/${e}`:""}function U(e){let t=ue();return t?e===t?"/":e.startsWith(`${t}/`)?e.slice(t.length):e:e}function F(e){let t=e.querySelector('meta[name="dp-config"]')?.getAttribute("content");if(!t)return;let r;try{r=JSON.parse(t)}catch{return}if(!r||typeof r!="object")return;let n={};for(let[o,i]of Object.entries(r)){if(o==="fetch"||!(o in l))continue;let s=l[o],a=o==="partialDir"||o==="layoutAttr";(i===null?a:typeof i==typeof s||a&&typeof i=="string")&&(n[o]=i)}N(n)}function y(e,t,r=1){let n=new URL(e,t??"http://localhost");if(l.partialDir!==null){let o=l.partialDir.replace(/^\/+|\/+$/g,""),i=U(n.pathname);return`${ue()}/${o}/${Math.max(1,r)}${i}${n.search}${n.hash}`}return l.fragmentMode==="header"||(n.pathname=n.pathname.replace(/\/+$/,"")+l.fragmentSuffix),n.pathname+n.search+n.hash}function ce(){return l.partialDir!==null||l.fragmentMode==="header"}function x(e,t=1){let r={"DP-Request":"true"};return e&&l.fragmentMode==="header"&&l.partialDir===null&&(r[l.partialHeader]=t>1?String(t):"true"),r}var A=["innerHTML","outerHTML","beforebegin","afterbegin","beforeend","afterend","delete","none"];var O="dp-";function b(e,t){return e.getAttribute(O+t)}function W(e,t){return e.hasAttribute(O+t)}function m(e,t){let r=e;for(;r;){let n=r.getAttribute(O+t);if(n!==null)return n;r=r.parentElement}return null}function E(e,t){return!t||t==="this"?e:t.startsWith("closest ")?e.closest(t.slice(8).trim()):t.startsWith("find ")?e.querySelector(t.slice(5).trim()):t==="next"?e.nextElementSibling:t==="previous"?e.previousElementSibling:e.ownerDocument.querySelector(t)}var fe={style:"innerHTML",scroll:null,delay:0};function $(e){if(!e)return{...fe};let t=e.trim().split(/\s+/),r={...fe};for(let n of t)Ie(n)?r.style=n:n==="scroll:top"||n==="scroll:bottom"?r.scroll=n.slice(7):n.startsWith("swap:")&&(r.delay=B(n.slice(5)));return r}function Ie(e){return A.includes(e)}function me(e,t){let r={event:je(t),once:!1,delay:0,throttle:0,from:null,changed:!1};if(!e)return r;let n=e.trim().split(/\s+/),[o,...i]=n;o&&(r.event=o);for(let s of i)s==="once"?r.once=!0:s==="changed"?r.changed=!0:s.startsWith("delay:")?r.delay=B(s.slice(6)):s.startsWith("throttle:")?r.throttle=B(s.slice(9)):s.startsWith("from:")&&(r.from=s.slice(5));return r}function je(e){let t=e.tagName.toLowerCase();return t==="form"?"submit":t==="input"||t==="textarea"||t==="select"?"change":"click"}function B(e){let t=/^(\d+(?:\.\d+)?)(ms|s)?$/.exec(e.trim());if(!t)return 0;let r=Number(t[1]);return t[2]==="s"?r*1e3:r}function D(e){return e.querySelector("[dp-boost][dp-target]")?.getAttribute("dp-target")||l.defaultBoostTarget}var V="dpswap";function L(e,t,r){e.defaultView?.history?.pushState({[V]:r},"",t)}function de(e,t,r){e.defaultView?.history?.replaceState({[V]:r},"",t)}function _(e){if(!e||typeof e!="object")return null;let t=e[V];if(!t||typeof t!="object")return null;let{target:r,select:n}=t;return typeof r!="string"?null:{target:r,select:typeof n=="string"?n:null}}var K={};T(K,{clear:()=>Ke,prefetch:()=>I,size:()=>ze,take:()=>j});var d=new Map;function Ke(){d.clear()}function ze(){return d.size}function I(e,t,r=1){let n=y(e,t,r);ge(n)||(d.delete(n),Je(),d.set(n,{body:Ye(n,r),at:Date.now()}))}function j(e){return ge(e)?d.get(e).body:null}function ge(e){let t=d.get(e);return t?Date.now()-t.at<l.prefetchTtl?!0:(d.delete(e),!1):!1}async function Ye(e,t){try{let r=await l.fetch(e,{headers:x(!0,t)});return r.ok?await r.text():(d.delete(e),null)}catch{return d.delete(e),null}}function Je(){if(d.size<l.prefetchLimit)return;let e=d.keys().next();e.done||d.delete(e.value)}function f(e,t,r={}){let o=e.ownerDocument.defaultView?.CustomEvent??globalThis.CustomEvent;return e.dispatchEvent(new o(t,{detail:r,bubbles:!0,cancelable:!0}))}var G={};T(G,{mergeScripts:()=>Q,mergeStyles:()=>J,responseBase:()=>z,responseHead:()=>Ze,tracksChanged:()=>Y,wholeDocument:()=>w});var he='link[rel~="stylesheet"][href]',ye="script[src]",Qe='[data-dp-track="reload"]',Xe=["rel","media","type","title","crossorigin","integrity","referrerpolicy","fetchpriority","blocking","data-dp-track"],Ge=["type","nomodule","crossorigin","integrity","referrerpolicy","fetchpriority","blocking","data-dp-track"],be=globalThis.document?.currentScript?.nonce||null;function w(e,t){let r=t.replace(/^(?:\s|﻿|<!--[\s\S]*?-->)*/,"");if(!/^(?:<!doctype\s|<html[\s>]|<head[\s>])/i.test(r))return null;let n=e.defaultView?.DOMParser??globalThis.DOMParser;return typeof n!="function"?null:new n().parseFromString(t,"text/html")}function Ze(e,t){return w(e,t)?.head??null}function z(e,t){let r=e.querySelector("base[href]")?.getAttribute("href");return k(r??null,t)??t}function Y(e,t,r){let n=we(e.head,X(e)),o=we(t,r);return n.size!==o.size||[...o].some(i=>!n.has(i))}function J(e,t,r){let n=ve(e,he,"href"),o=Se(e,t,he,"href",r),i=[];return o.forEach(({source:s,url:a},u)=>{if(n.has(a))return;let c=xe(e,s,"link","href",a,Xe),g=o.slice(u+1).find(v=>n.has(v.url)),p=g?n.get(g.url):null;e.head.insertBefore(c,p?.parentNode===e.head?p:null),n.set(a,c),i.push(c)}),i.length===0?Promise.resolve():new Promise(s=>{let a=setTimeout(s,l.styleTimeout);Promise.all(i.map(u=>Ae(e,u,Te(u,"href")))).then(()=>{clearTimeout(a),s()})})}function Q(e,t,r){let n=ve(e,ye,"src"),o=[];for(let{source:s,url:a}of Se(e,t,ye,"src",r)){if(n.has(a))continue;let u=xe(e,s,"script","src",a,Ge);u.async=s.hasAttribute("async"),e.head.appendChild(u),n.set(a,u),o.push(u)}let i=t.querySelector("title");return i&&(e.title=i.textContent??""),Promise.all(o.map(s=>Ae(e,s,Te(s,"src")))).then(()=>{})}function Se(e,t,r,n,o){let i=new Set([Ee(X(e)),...l.headOrigins]),s=[];for(let a of Array.from(t.querySelectorAll(r))){let u=k(a.getAttribute(n),o);u&&i.has(Ee(u))&&s.push({source:a,url:u})}return s}function ve(e,t,r){let n=X(e),o=new Map;for(let i of Array.from(e.querySelectorAll(t))){let s=k(i.getAttribute(r),n);s&&!o.has(s)&&o.set(s,i)}return o}function we(e,t){let r=new Set;for(let n of Array.from(e.querySelectorAll(Qe))){let o=k(n.getAttribute("src")??n.getAttribute("href"),t);o&&r.add(o)}return r}function X(e){return e.baseURI||e.defaultView?.location?.href||"http://localhost/"}function k(e,t){if(!e)return null;try{return new URL(e,t).href}catch{return null}}function Ee(e){return new URL(e).origin}function Te(e,t){return e.getAttribute(t)??""}function xe(e,t,r,n,o,i){let s=e.createElement(r);for(let u of i){let c=t.getAttribute(u);c!==null&&s.setAttribute(u,c)}s.setAttribute(n,o);let a=et(e);return a&&s.setAttribute("nonce",a),s}function et(e){if(be)return be;let t=e.querySelector("script[nonce], link[nonce], style[nonce]");return t&&(t.nonce||t.getAttribute("nonce"))||null}function Ae(e,t,r){return new Promise(n=>{t.addEventListener("load",()=>n(),{once:!0}),t.addEventListener("error",()=>{t.remove(),f(e.documentElement,"dp:headError",{url:r,element:t}),n()},{once:!0})})}var ie={};T(ie,{applyOutOfBand:()=>te,layerTarget:()=>oe,narrowToSharedLayout:()=>ne,parseFragment:()=>Z,selectFrom:()=>ee,settle:()=>re,sharedLayerDepth:()=>S,swapInto:()=>H});function Z(e,t,r=w(e,t)){let n=e.createElement("template");return n.innerHTML=r?r.body.innerHTML:t,n.content}function ee(e,t,r){if(!r)return t;let n=e.createDocumentFragment();for(let o of Array.from(t.querySelectorAll(r)))n.appendChild(o);return n}function te(e,t){let r=Array.from(t.querySelectorAll("[dp-swap-oob]"));for(let n of r){let o=b(n,"swap-oob")??"outerHTML",[i,s]=tt(o),a=s??(n.id?`#${n.id}`:null);if(n.removeAttribute("dp-swap-oob"),n.remove(),!a)continue;let u=e.querySelector(a);if(!u||!f(u,"dp:oobSwap",{element:n,how:o}))continue;let c=e.createDocumentFragment();i==="outerHTML"?c.appendChild(n):c.append(...Array.from(n.childNodes)),H(u,c,{style:i,scroll:null,delay:0})}}function tt(e){let t=e.indexOf(":"),r=t===-1?e:e.slice(0,t),n=t===-1?null:e.slice(t+1);return[rt(r)?r:"outerHTML",n||null]}function rt(e){return A.includes(e)}function H(e,t,r){switch(r.style){case"innerHTML":e.replaceChildren(t);break;case"outerHTML":e.replaceWith(t);break;case"beforebegin":e.parentElement?.insertBefore(t,e);break;case"afterbegin":e.insertBefore(t,e.firstChild);break;case"beforeend":e.appendChild(t);break;case"afterend":e.parentElement?.insertBefore(t,e.nextSibling);break;case"delete":e.remove();break;case"none":break}}function re(e,t){t.style==="delete"||t.style==="none"||e.isConnected&&(e.classList.add(l.settlingClass),queueMicrotask(()=>e.classList.remove(l.settlingClass)),t.scroll==="top"&&(e.scrollTop=0),t.scroll==="bottom"&&(e.scrollTop=e.scrollHeight))}function ne(e,t){let r=l.layoutAttr;if(!r)return{target:e,content:t};let n=`[${r}]`,o=e,i=t;for(;;){let a=o.querySelector(n),u=i.querySelector(n);if(!a||!u||a.getAttribute(r)!==u.getAttribute(r))break;o=a,i=u}if(o===e)return{target:e,content:t};let s=e.ownerDocument.createDocumentFragment();return s.append(...Array.from(i.childNodes)),{target:o,content:s}}function S(e,t){let r=l.layoutAttr;if(!r)return 1;let n=new URL(t,e.defaultView?.location?.href??"http://localhost").pathname,o=[...e.querySelectorAll(`[${r}]`)].map(a=>a.getAttribute(r)??""),i=U(n),s=0;for(let a of o){if(!De(a,n)&&!De(a,i))break;s++}return Math.max(1,s)}function De(e,t){let r=e.replace(/\/+$/,"");return r===""||t===r||t.startsWith(`${r}/`)}function oe(e,t){let r=l.layoutAttr;if(!r||t<1)return null;let n=e,o=null;for(let i=0;i<t;i++){let s=n.querySelector(`[${r}]`);if(!s)return null;o=s,n=s}return o}async function h(e){if(!f(e.source,"dp:beforeRequest",{spec:e}))return;let t=e.fragment&&ce()?S(e.target.ownerDocument,e.url):1,r=at(e,t),n=e.indicator;n?.classList.add(l.requestClass);let o=new AbortController;q.get(e.target)?.abort(nt),q.set(e.target,o);let i=()=>q.get(e.target)===o;try{let s=await j(r)?.catch(()=>null);if(!i())return;if(s!=null){await Le(e,s,ke(e,r),t,i);return}let a=await lt(r,e.fragment,t,o);if(!i())return;if(!a.ok){f(e.source,"dp:responseError",{spec:e,response:a}),e.boosted&&se(e.source,e.url);return}let u=await a.text();if(!i())return;await Le(e,u,a.url||ke(e,r),t,i)}catch(s){if(!i())return;f(e.source,"dp:sendError",{spec:e,error:s}),e.boosted&&se(e.source,e.url)}finally{i()&&q.delete(e.target),n?.classList.remove(l.requestClass),f(e.source,"dp:afterRequest",{spec:e})}}var q=new WeakMap,nt=new Error("dp-swap: a newer request took this target");async function Le(e,t,r,n=1,o=()=>!0){let i=e.target.ownerDocument,s=w(i,t),a=s&&it(e)?s.head:null,u=a?z(a,r):r;if(a&&Y(i,a,u)){se(e.source,e.url);return}let c=Z(i,t,s);te(i,c);let g=ee(i,c,e.select),p=e.target;if(!e.select&&e.swap.style==="innerHTML"){let ae=n>1?oe(i,n):null;if(ae)p=ae;else{let le=ne(p,g);p=le.target,g=le.content}}if(!f(p,"dp:beforeSwap",{spec:e,content:g}))return;let v=st({...e,target:p});a&&await J(i,a,u),o()&&(H(p,g,e.swap),f(v,"dp:afterSwap",{spec:e}),re(p,e.swap),f(v,"dp:afterSettle",{spec:e}),!e.boosted&&e.pushUrl!==null&&ot(e),a&&Q(i,a,u).then(()=>f(i.documentElement,"dp:headLoaded",{spec:e})))}function ot(e){let t=e.target.ownerDocument,r=e.target.id?{target:`#${e.target.id}`,select:e.select}:{target:D(t),select:null};L(t,e.pushUrl,r)}function it(e){return e.boosted||e.pushUrl!==null}function ke(e,t){return new URL(t,He(e.source)??"http://localhost/").href}function st(e){switch(e.swap.style){case"innerHTML":case"afterbegin":case"beforeend":case"none":return e.target;default:return e.target.parentElement??e.target.ownerDocument.documentElement}}function at(e,t){let r=He(e.source);if(e.fragment)return y(e.url,r,t);let n=new URL(e.url,r??"http://localhost");return n.pathname+n.search+n.hash}async function lt(e,t,r,n){let o=setTimeout(()=>n.abort(new Error("dp-swap: timed out")),l.timeout);try{return await l.fetch(e,{signal:n.signal,headers:x(t,r)})}finally{clearTimeout(o)}}function He(e){return e.ownerDocument.defaultView?.location.href}function se(e,t){e.ownerDocument.defaultView?.location?.assign(t)}var M=new WeakSet;function R(e){for(let t of Array.from(e.querySelectorAll("[dp-get]")))Me(t);qe(e)&&W(e,"get")&&Me(e);for(let t of Array.from(e.querySelectorAll("[dp-boost]")))Re(t);qe(e)&&W(e,"boost")&&Re(e)}function qe(e){return"getAttribute"in e}function Me(e){if(M.has(e))return;M.add(e);let t=me(b(e,"trigger"),e),r=yt(t.throttle,o=>{if(gt(e)&&o.preventDefault(),t.changed&&!ht(e))return;let i=ut(e,o);i&&(t.delay>0?setTimeout(()=>void h(i),t.delay):h(i))});if(t.event==="load"){r(new Event("load"));return}if(t.event==="revealed"){bt(e,r);return}(t.from?e.ownerDocument.querySelector(t.from)??e:e).addEventListener(t.event,r,{once:t.once})}function ut(e,t){let r=ct(e,t);if(!r)return null;let n=E(e,m(e,"target"));if(!n)return null;let o=m(e,"push-url");return{source:e,url:r,target:n,swap:$(m(e,"swap")),select:m(e,"select"),pushUrl:o==="true"?r:o==="false"||o===null?null:o,indicator:E(e,m(e,"indicator")),boosted:!1,fragment:m(e,"fragment")!==null}}function ct(e,t){let r=b(e,"get");if(!Pe(e))return r||null;let n=e.ownerDocument.defaultView?.location?.href??"http://localhost/",o=new URL(r||e.getAttribute("action")||n,n);return o.search=Ne(e,ft(t)),o.origin===new URL(n).origin?o.pathname+o.search+o.hash:o.href}function Pe(e){return e.tagName.toLowerCase()==="form"}function ft(e){let t=e?.submitter;return t&&typeof t=="object"?t:null}var mt=new Set(["file","submit","button","reset","image"]);function Ne(e,t=null){let r=new URLSearchParams,n=e.elements,o=Array.from(n||e.querySelectorAll("input, select, textarea, button"));for(let i of o){let s=i.getAttribute("name");if(!s||i.hasAttribute("disabled")||i.closest("fieldset[disabled]"))continue;let a=i.tagName.toLowerCase(),u=(i.getAttribute("type")??(a==="button"?"submit":"text")).toLowerCase();if(a==="button"||a==="input"&&mt.has(u)){i===t&&r.append(s,i.getAttribute("value")??"");continue}if(a==="select"){for(let c of Array.from(i.querySelectorAll("option")))(c.selected??c.hasAttribute("selected"))&&r.append(s,c.value);continue}if(u==="checkbox"||u==="radio"){(i.checked??i.hasAttribute("checked"))&&r.append(s,i.getAttribute("value")??"on");continue}r.append(s,i.value??"")}return r.toString()}function Re(e){M.has(e)||(M.add(e),dt(e),e.addEventListener("click",t=>{let r=Ue(t);if(!r)return;t.preventDefault();let n=m(r,"target")??l.defaultBoostTarget,o=E(r,n);if(!o)return;let i=m(r,"select"),s=r.getAttribute("href")??"";L(r.ownerDocument,s,{target:n,select:i}),h({source:r,url:s,target:o,swap:$(m(r,"swap")??"innerHTML"),select:i,pushUrl:s,indicator:E(r,m(r,"indicator")),boosted:!0,fragment:!0})}))}function Ue(e){if(e.defaultPrevented)return null;let t=e;if(typeof t.button=="number"&&t.button!==0||t.metaKey||t.ctrlKey||t.shiftKey||t.altKey)return null;let r=e.target?.closest("a");if(!r||r.tagName.toLowerCase()!=="a")return null;let n=r.getAttribute("href");if(!n||n.startsWith("#")||r.hasAttribute("download"))return null;let o=r.getAttribute("target");if(o&&o!=="_self"||b(r,"boost")==="false")return null;let i=r.ownerDocument.defaultView;return i&&new URL(n,i.location.href).origin!==i.location.origin?null:r}function dt(e){let t=r=>{let n=Ue(r)??pt(r);if(!n)return;let o=m(n,"prefetch");if(o===null||o==="false")return;let i=n.getAttribute("href");if(!i)return;let s=n.ownerDocument;I(i,s.defaultView?.location?.href,S(s,i))};e.addEventListener("pointerenter",t,{capture:!0}),e.addEventListener("focusin",t),e.addEventListener("touchstart",t,{passive:!0})}function pt(e){let t=e.target?.closest("a");if(!t||t.tagName.toLowerCase()!=="a")return null;let r=t.getAttribute("href");return!r||r.startsWith("#")||r.includes("://")?null:t}function Fe(e){let t=e.defaultView;t&&(_(t.history?.state)||de(e,t.location.pathname+t.location.search,{target:D(e),select:null}),t.addEventListener("popstate",r=>{let n=_(r.state);if(!n)return;let o=e.querySelector(n.target);o&&h({source:e.documentElement,url:t.location.pathname+t.location.search,target:o,swap:{style:"innerHTML",scroll:"top",delay:0},select:n.select,pushUrl:null,indicator:null,boosted:!0,fragment:!0})}))}function gt(e){let t=e.tagName.toLowerCase();return t==="a"||t==="form"||t==="button"}var Ce=new WeakMap;function ht(e){let t=Pe(e)?Ne(e):e.value??"";return Ce.get(e)===t?!1:(Ce.set(e,t),!0)}function yt(e,t){if(e<=0)return t;let r=0;return n=>{let o=Date.now();o-r<e||(r=o,t(n))}}function bt(e,t){let r=e.ownerDocument.defaultView;if(!r||typeof r.IntersectionObserver!="function"){t(new Event("revealed"));return}let n=new r.IntersectionObserver(o=>{for(let i of o)i.isIntersecting&&(n.disconnect(),t(new Event("revealed")))});n.observe(e)}function C(e=document,t=[]){F(e),R(e);for(let r of t)r(e);Fe(e),e.addEventListener("dp:afterSwap",r=>{let n=r.target;if(!(!n||!("querySelectorAll"in n))){R(n);for(let o of t)o(n)}})}var wt={...ie,...G},Et=K;function Be(e){let t=globalThis.document;!t||t.currentScript?.getAttribute("data-dp-auto")==="false"||(t.readyState==="loading"?t.addEventListener("DOMContentLoaded",()=>C(t,e),{once:!0}):C(t,e))}Be([]);return _e(St);})();
 //# sourceMappingURL=dpswap.min.js.map
 dpswap.configure({fragmentMode:"header"});
 // dp-morph: a swap that merges the response into the page.
@@ -2499,8 +2499,10 @@ dpswap.configure({fragmentMode:"header"});
 // An out-of-band element asks for a morph with `dp-swap-oob="morph"`. It
 // must carry an id: the live element with that id takes the new one's
 // attributes and children, as `outerHTML` would replace it, and keeps its
-// state. dp-mutate morphs these; dp-swap's own GET swaps apply out-of-band
-// elements before any event, so there `morph` replaces.
+// state. dp-mutate takes these out of its response first; in a GET
+// response, dp-swap (0.2 on) fires the cancelable `dp:oobSwap` on each
+// live target, and this script morphs the ones marked `morph`. With an
+// older dp-swap a GET response replaces them.
 //
 //   <span id="cart-count" dp-swap-oob="morph">3</span>
 //
@@ -2839,7 +2841,451 @@ dpswap.configure({fragmentMode:"header"});
     true,
   );
 
+  // --- dp-swap's out-of-band elements ------------------------------------
+  //
+  // dp-swap applies a GET response's out-of-band elements itself, and it
+  // fires `dp:oobSwap` on each live target first, with the incoming
+  // element and the raw `dp-swap-oob` value. A `morph` with the target's
+  // own id merges here, and the cancel tells dp-swap to skip its replace.
+  // dp-mutate still calls `outOfBand` before dp-swap sees its response, so
+  // a page with an older dp-swap keeps the morph there.
+
+  doc.addEventListener("dp:oobSwap", (event) => {
+    const { element, how } = event.detail ?? {};
+    const live = event.target;
+    if (event.defaultPrevented || !element || String(how ?? "").trim() !== "morph") return;
+    if (!element.id || live.id !== element.id) return;
+    event.preventDefault();
+    morphElement(live, element);
+  });
+
   g.dpmorph = { config, morph, outOfBand };
+})();
+// dp-query: regions of the page that stay fresh.
+//
+// A region is an element with an `id`, a URL that renders it and a set of
+// keys. dp-swap fetches it; this script decides when.
+//
+//   <section id="inbox" dp-get="/inbox" dp-select="#inbox > *" dp-trigger="dp:refetch"
+//            dp-swap="morph" dp-key="messages users:7" dp-stale="30s"
+//            dp-refetch="focus reconnect every:60s">
+//
+// The rules:
+//
+// - A refetch is the event `dp:refetch` on the region, fired here, and
+//   dp-swap's own request: `dp-trigger="dp:refetch"`. The event does not
+//   bubble, so a region inside a region refetches alone.
+// - `dp-refetch` names the triggers. `focus`: the tab becomes visible.
+//   `reconnect`: the browser goes online. `every:<time>`: on an interval,
+//   only while the tab is visible, and never under 5 s. Focus and
+//   reconnect refetch a region older than its `dp-stale` (default 0).
+// - `dp-key` names the region's keys, the cache tag names of what it
+//   shows (`posts`, `posts:42`). The event `dp:invalidate` on the
+//   document, with `detail.keys`, refetches each region that holds one.
+//   dp-mutate fires it for a response with `DP-Invalidate`. It also
+//   clears dp-swap's prefetched pages.
+// - A region out of the viewport is marked stale, not fetched. It
+//   refetches when it scrolls into view.
+// - A region that holds the focused element, or a field whose value
+//   differs from its default, is not refetched and not swapped: the
+//   refetch waits until focus leaves the region and no field is changed.
+//   A request the user made (a click, a submit) is not held back.
+// - When the new HTML equals what the region holds, the swap is
+//   cancelled: no DOM work, no settle.
+// - Every dp-swap or dp-mutate request sets `aria-busy="true"` on its
+//   target until it ends.
+// - Two GETs of one URL in flight at once share one response. A refetch
+//   asks with `cache: "no-cache"`, so an unchanged page costs a 304.
+//
+// Without dp-swap on the page this does nothing.
+(() => {
+  "use strict";
+  const g = globalThis;
+  const doc = g.document;
+  if (!doc || g.dpquery) return;
+
+  const config = {
+    // The shortest interval `every:` may ask for, in milliseconds.
+    minEvery: 5000,
+    // What the shared GETs call. dp-swap's own `config.fetch` calls this.
+    fetch: (...args) => g.fetch(...args),
+  };
+  const REGION = "[dp-key],[dp-refetch]";
+
+  // Per region: when it last loaded, whether it is stale, whether a
+  // refetch waits for the user, whether it is in the viewport.
+  const regions = new WeakMap();
+  // The requests a refetch started, by their spec.
+  const background = new WeakSet();
+  // Requests in flight per target, for `aria-busy`.
+  const busy = new WeakMap();
+  // URLs whose next GET revalidates.
+  const revalidate = new Set();
+  const flights = new Map();
+  // Stale regions out of the viewport, checked again on scroll in case
+  // the observer reports late.
+  const offscreen = new Set();
+  let scrollCheck = null;
+  let firing = null;
+  let timer = null;
+  let observer = null;
+
+  function parseTime(raw) {
+    const match = /^(\d+(?:\.\d+)?)(ms|s|m|h)?$/.exec((raw ?? "").trim());
+    if (!match) return 0;
+    const unit = { ms: 1, s: 1000, m: 60000, h: 3600000 }[match[2] ?? "ms"];
+    return Number(match[1]) * unit;
+  }
+
+  // What a region asks for, read from its attributes each time: a morph
+  // can change them.
+  function options(region) {
+    const words = (region.getAttribute("dp-refetch") ?? "").trim().split(/\s+/);
+    let every = 0;
+    for (const word of words) {
+      if (!word.startsWith("every:")) continue;
+      const ms = parseTime(word.slice(6));
+      if (ms > 0) every = Math.max(config.minEvery, ms);
+    }
+    return {
+      focus: words.includes("focus"),
+      reconnect: words.includes("reconnect"),
+      every,
+      stale: parseTime(region.getAttribute("dp-stale") ?? "0"),
+      keys: (region.getAttribute("dp-key") ?? "").split(/[\s,]+/).filter(Boolean),
+    };
+  }
+
+  function track(root) {
+    const found = Array.from(root.querySelectorAll?.(REGION) ?? []);
+    if (root.matches?.(REGION)) found.unshift(root);
+    for (const region of found) {
+      if (regions.has(region)) continue;
+      const hasObserver = typeof g.IntersectionObserver === "function";
+      // Measured now: the observer reports on a later frame, and a region
+      // on screen must not wait for it to count as visible.
+      const visible = !hasObserver || onScreen(region);
+      regions.set(region, { at: Date.now(), ticked: 0, stale: false, waiting: false, visible });
+      if (hasObserver) {
+        observer ??= new g.IntersectionObserver(seen);
+        observer.observe(region);
+      }
+    }
+    schedule();
+  }
+
+  function onScreen(el) {
+    const box = el.getBoundingClientRect();
+    const height = g.innerHeight || doc.documentElement.clientHeight;
+    const width = g.innerWidth || doc.documentElement.clientWidth;
+    return box.bottom >= 0 && box.right >= 0 && box.top <= height && box.left <= width;
+  }
+
+  function seen(entries) {
+    for (const entry of entries) {
+      const st = regions.get(entry.target);
+      if (!st) continue;
+      st.visible = entry.isIntersecting;
+      if (st.visible) offscreen.delete(entry.target);
+      if (st.visible && st.stale) refetch(entry.target);
+    }
+  }
+
+  g.addEventListener(
+    "scroll",
+    () => {
+      if (!offscreen.size || scrollCheck !== null) return;
+      scrollCheck = g.setTimeout(() => {
+        scrollCheck = null;
+        for (const region of Array.from(offscreen)) {
+          const st = regions.get(region);
+          if (!st || !region.isConnected || !st.stale) offscreen.delete(region);
+          else if (onScreen(region)) {
+            offscreen.delete(region);
+            st.visible = true;
+            refetch(region);
+          }
+        }
+      }, 100);
+    },
+    { capture: true, passive: true },
+  );
+
+  function tracked() {
+    return Array.from(doc.querySelectorAll(REGION)).filter((r) => regions.has(r));
+  }
+
+  // --- When ---------------------------------------------------------------
+
+  function refetch(region) {
+    const st = regions.get(region);
+    if (!st || !region.isConnected) return;
+    if (!st.visible || doc.visibilityState === "hidden") {
+      st.stale = true;
+      if (!st.visible) offscreen.add(region);
+      return;
+    }
+    if (guarded(region)) {
+      st.stale = true;
+      st.waiting = true;
+      return;
+    }
+    st.stale = false;
+    st.waiting = false;
+    firing = region;
+    try {
+      region.dispatchEvent(new CustomEvent("dp:refetch", { bubbles: false }));
+    } finally {
+      firing = null;
+    }
+  }
+
+  function wake(word) {
+    const now = Date.now();
+    for (const region of tracked()) {
+      const o = options(region);
+      if (o[word] && now - regions.get(region).at >= o.stale) refetch(region);
+    }
+  }
+
+  // One timer for every region with `every:`, set to the first one due.
+  function schedule() {
+    if (timer !== null) g.clearTimeout(timer);
+    timer = null;
+    if (doc.visibilityState === "hidden") return;
+    let next = Infinity;
+    for (const region of tracked()) {
+      const { every } = options(region);
+      if (!every) continue;
+      const st = regions.get(region);
+      next = Math.min(next, Math.max(st.at, st.ticked) + every);
+    }
+    if (next === Infinity) return;
+    timer = g.setTimeout(tick, Math.max(0, next - Date.now()));
+  }
+
+  function tick() {
+    timer = null;
+    const now = Date.now();
+    for (const region of tracked()) {
+      const { every } = options(region);
+      const st = regions.get(region);
+      if (!every || now < Math.max(st.at, st.ticked) + every) continue;
+      // Counted even when the refetch waits, or the timer would spin.
+      st.ticked = now;
+      refetch(region);
+    }
+    schedule();
+  }
+
+  function invalidate(keys) {
+    const wanted = new Set(keys);
+    if (!wanted.size) return;
+    g.dpswap?.prefetch?.clear?.();
+    for (const region of Array.from(doc.querySelectorAll("[dp-key]"))) {
+      if (!options(region).keys.some((k) => wanted.has(k))) continue;
+      track(region);
+      refetch(region);
+    }
+  }
+
+  // --- The user's region --------------------------------------------------
+
+  function guarded(region) {
+    const active = doc.activeElement;
+    if (active && active !== doc.body && region.contains(active)) return true;
+    for (const field of region.querySelectorAll("input, textarea, select")) {
+      if (changed(field)) return true;
+    }
+    return false;
+  }
+
+  function changed(field) {
+    if (field.tagName === "SELECT") {
+      return Array.from(field.options).some((o) => o.selected !== o.defaultSelected);
+    }
+    if (field.type === "checkbox" || field.type === "radio") return field.checked !== field.defaultChecked;
+    if (field.type === "file") return Boolean(field.files?.length);
+    return field.value !== field.defaultValue;
+  }
+
+  function retry(region) {
+    const st = regions.get(region);
+    if (st?.waiting) refetch(region);
+  }
+
+  doc.addEventListener("focusout", (event) => {
+    const left = event.target;
+    const to = event.relatedTarget;
+    for (const region of tracked()) {
+      if (!region.contains(left) || (to && region.contains(to))) continue;
+      // After the focus moved, so `activeElement` is the new one.
+      g.setTimeout(() => retry(region), 0);
+    }
+  });
+  doc.addEventListener("reset", (event) => {
+    for (const region of tracked()) {
+      if (region.contains(event.target)) g.setTimeout(() => retry(region), 0);
+    }
+  });
+
+  // --- dp-swap's lifecycle -------------------------------------------------
+
+  // Capture: before dp-morph's listener and before any listener the page
+  // adds, so a cancel here is seen by all of them.
+  doc.addEventListener(
+    "dp:beforeRequest",
+    (event) => {
+      const spec = event.detail?.spec;
+      if (!spec || firing === null || spec.source !== firing) return;
+      background.add(spec);
+      try {
+        const url = new URL(spec.url, g.location.href);
+        revalidate.add(url.pathname + url.search);
+      } catch {
+        // Not a URL: dp-swap will fail it.
+      }
+    },
+    true,
+  );
+
+  doc.addEventListener("dp:beforeRequest", (event) => {
+    const target = event.detail?.spec?.target;
+    if (event.defaultPrevented || !target) return;
+    busy.set(target, (busy.get(target) ?? 0) + 1);
+    target.setAttribute("aria-busy", "true");
+  });
+
+  doc.addEventListener("dp:afterRequest", (event) => {
+    const target = event.detail?.spec?.target;
+    const count = target ? busy.get(target) : undefined;
+    if (!count) return;
+    if (count > 1) {
+      busy.set(target, count - 1);
+      return;
+    }
+    busy.delete(target);
+    target.removeAttribute("aria-busy");
+  });
+
+  doc.addEventListener(
+    "dp:beforeSwap",
+    (event) => {
+      const { spec, content } = event.detail ?? {};
+      if (event.defaultPrevented || !spec || !content) return;
+      const region = regions.has(spec.source) ? spec.source : null;
+      const target = event.target;
+      if (background.has(spec) && (guarded(target) || (region && guarded(region)))) {
+        event.preventDefault();
+        if (region) {
+          const st = regions.get(region);
+          st.stale = true;
+          st.waiting = true;
+        }
+        return;
+      }
+      if (!region || !["innerHTML", "morph"].includes(spec.swap?.style)) return;
+      if (same(target, content)) {
+        event.preventDefault();
+        loaded(region);
+      }
+    },
+    true,
+  );
+
+  doc.addEventListener("dp:afterSwap", (event) => {
+    const spec = event.detail?.spec;
+    if (spec && regions.has(spec.source)) loaded(spec.source);
+    const root = event.target;
+    if (root && "querySelectorAll" in root) track(root);
+  });
+
+  function loaded(region) {
+    const st = regions.get(region);
+    if (!st) return;
+    st.at = Date.now();
+    st.stale = false;
+    st.waiting = false;
+    schedule();
+  }
+
+  // Whitespace between tags is not content: `dp-select="#id > *"` drops it.
+  function same(target, content) {
+    const box = doc.createElement("div");
+    box.appendChild(content.cloneNode(true));
+    const squeeze = (html) => html.replace(/>\s+</g, "><").trim();
+    return squeeze(box.innerHTML) === squeeze(target.innerHTML);
+  }
+
+  doc.addEventListener("dp:invalidate", (event) => invalidate(event.detail?.keys ?? []));
+  doc.addEventListener("visibilitychange", () => {
+    if (doc.visibilityState !== "hidden") wake("focus");
+    schedule();
+  });
+  g.addEventListener("online", () => wake("reconnect"));
+
+  // --- One GET per URL ----------------------------------------------------
+
+  function shared(url, init = {}) {
+    const method = String(init.method ?? "GET").toUpperCase();
+    if (method !== "GET") return config.fetch(url, init);
+    const path = String(url);
+    const key = `${path}\n${JSON.stringify(init.headers ?? {})}`;
+    let flight = flights.get(key);
+    if (!flight) {
+      const controller = new AbortController();
+      const fresh = revalidate.delete(path);
+      const request = { ...init, signal: controller.signal };
+      if (fresh) request.cache = "no-cache";
+      flight = { promise: config.fetch(url, request), controller, users: 0 };
+      const own = flight;
+      flights.set(key, own);
+      const done = () => {
+        if (flights.get(key) === own) flights.delete(key);
+      };
+      own.promise.then(done, done);
+    }
+    const own = flight;
+    own.users += 1;
+    const signal = init.signal;
+    return new Promise((resolve, reject) => {
+      // The shared request stops only when every caller has left it.
+      const leave = () => {
+        own.users -= 1;
+        if (own.users === 0) own.controller.abort(signal.reason);
+        reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+      };
+      if (signal?.aborted) return leave();
+      signal?.addEventListener("abort", leave, { once: true });
+      own.promise.then(
+        (response) => {
+          signal?.removeEventListener("abort", leave);
+          resolve(response.clone());
+        },
+        (error) => {
+          signal?.removeEventListener("abort", leave);
+          reject(error);
+        },
+      );
+    });
+  }
+
+  function start() {
+    const swap = g.dpswap;
+    if (!swap?.config) return;
+    const own = swap.config.fetch;
+    // dp-swap's default calls the global fetch; a page that set its own
+    // keeps it, under the sharing.
+    if (own) config.fetch = own;
+    swap.config.fetch = shared;
+    track(doc);
+  }
+
+  // dp-swap starts on DOMContentLoaded when the page is still loading.
+  if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", start, { once: true });
+  else start();
+
+  g.dpquery = { config, options, track, invalidate, refetch };
 })();
 ===== src/assets.rs =====
 //! Every static file this binary serves.
@@ -3224,9 +3670,32 @@ scroll positions stay. The handler sends the same HTML either way.
 - `dp-morph-skip` on an element leaves its subtree alone (a map or an editor
   a script built).
 - A morph runs no `<script>` from the response, as a replace runs none.
-- In a `dp-post` response, an out-of-band element with an `id` and
-  `dp-swap-oob="morph"` (`Oob::morph`) merges into the element with that id.
-  In a GET response it replaces it.
+- An out-of-band element with an `id` and `dp-swap-oob="morph"`
+  (`Oob::morph`) merges into the element with that id, in a `dp-get` or a
+  `dp-post` response.
+
+### Regions that stay fresh
+
+`public/dpswap.min.js` also carries dp-query. A region is an element with an
+`id`, a URL and keys, the cache tag names of what it shows:
+
+```
+<section id="inbox" dp-get="/inbox" dp-select="#inbox > *" dp-trigger="dp:refetch"
+         dp-swap="morph" dp-key="messages" dp-refetch="focus every:60s">
+```
+
+`brocanth_middleware::dp::Region` writes these attributes. dp-query
+refetches the region when the tab shows again, when the browser goes back
+online, on the interval, and when a write answers with
+`DP-Invalidate: messages` (`Directive::swap().invalidate(key)`; with a route
+cache, `brocanth_cache::dp::invalidate`, which drops the stored pages first).
+
+- Prefer an `Oob` fragment in the write's response, then an invalidation,
+  then `Directive::Refresh`.
+- Never poll under 5 s, and add no JSON endpoint for a region.
+- A region the user is typing in is not refetched until focus leaves it.
+- A `dp-get` on a `<form>` sends the form's fields as the query, as the
+  same form does with no script.
 
 ## Decisions that belong to the person
 
@@ -3265,7 +3734,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: d89eb361c220f222 -->
+<!-- brocanth-digest: 34485b297d6c7cca -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -3293,14 +3762,14 @@ adapted_to = ["rsx-htmx"]
 
 [modules.rsx-htmx]
 version = "0.1.0"
-revision = 4
+revision = 5
 kind = ["renderer"]
 files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "src/assets.rs", "src/pages/link.rsx", "src/plugins/static_files/"]
 config = []
 crates = ["brocanth-assets"]
 adapted_to = []
 
-# brocanth-digest: 308cdc0f2e60a75b
+# brocanth-digest: 5671aab982294090
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -3311,7 +3780,7 @@ generator = "0.1.0"
 [files]
 ".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
 "mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
-"public/dpswap.min.js" = { hash = "d64eae314d027447", by = ["rsx-htmx"] }
+"public/dpswap.min.js" = { hash = "c3a1121d16d870f5", by = ["rsx-htmx"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
 "src/assets.rs" = { hash = "8f2d2771fc1976a2", by = ["rsx", "rsx-htmx"] }
@@ -3332,4 +3801,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 81f5b327309c645c
+# brocanth-digest: 3000d22522c769bc

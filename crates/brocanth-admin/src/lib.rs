@@ -166,6 +166,16 @@ pub const MUTATE_SCRIPT: &str = brocanth_middleware::dp::SCRIPT;
 #[cfg(feature = "runtime")]
 pub const MORPH_SCRIPT: &str = brocanth_middleware::dp::MORPH;
 
+/// dp-query, the layout's fourth script: a region with `dp-key` refetches
+/// when a write answers with `DP-Invalidate`, and every request marks its
+/// target `aria-busy`.
+///
+/// Re-exported from `brocanth_middleware::dp::QUERY` for an ejected
+/// layout, as [`MORPH_SCRIPT`] is. The default Content-Security-Policy
+/// allows it by hash.
+#[cfg(feature = "runtime")]
+pub const QUERY_SCRIPT: &str = brocanth_middleware::dp::QUERY;
+
 /// The class strings the shipped screens are written in.
 ///
 /// Public so an ejected screen compiles in the application with the same

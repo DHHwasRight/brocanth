@@ -215,7 +215,8 @@ impl Module for Htmx {
         // keeps focus and typed values (docs/middleware.md §9).
         // 4: dp-morph's `outOfBand`, so dp-mutate morphs an out-of-band
         // element marked `dp-swap-oob="morph"` (M9).
-        .revision(4)
+        // 5: dp-swap 0.2 and dp-query (docs/tanstack.md, phase 2).
+        .revision(5)
         .upgrade(Upgrade::to(
             2,
             "with `i18n-routing`, `<Link>`'s example passes the locale to the route helper",
@@ -228,9 +229,17 @@ impl Module for Htmx {
             4,
             "`public/dpswap.min.js` carries a dp-morph that also merges an out-of-band element marked `dp-swap-oob=\"morph\"` in a dp-mutate response: copy the file from a new project",
         ))
+        .upgrade(Upgrade::to(
+            5,
+            "`public/dpswap.min.js` carries dp-swap 0.2 and dp-query: copy the file from a new project. A `dp-get` on a `<form>` now sends the form's fields, the last request to a target wins, a GET response morphs `dp-swap-oob=\"morph\"`, every request marks its target `aria-busy`, and a region with `dp-key` refetches on `DP-Invalidate`",
+        ))
         .adapts_to(
             "i18n-routing",
             "`<Link>`'s example passes the locale to the route helper",
+        )
+        .adapts_to(
+            "middleware",
+            "a test in `src/pages/mod.rs` holds a region and a write that name one key",
         )
     }
 
@@ -248,13 +257,56 @@ impl Module for Htmx {
         // that has to fetch a script to finish is a project that fails on
         // a train.
         s.file("public/dpswap.min.js", dpswap_js());
+        // With the middleware crate, the server half of dp-query is in
+        // reach: a test that a region and a write name one key, which is
+        // the whole contract dp-query matches on.
+        if project.has("middleware") {
+            s.at(Slot::PagesItems).block(QUERY_TESTS_RS);
+        }
     }
 }
 
+/// The test the middleware adaptation writes into `src/pages/mod.rs`.
+const QUERY_TESTS_RS: &str = r#"
+/// dp-query's contract: a region lists its keys in `dp-key`, a write lists
+/// the keys it changed in `DP-Invalidate`, and the browser refetches each
+/// region that holds one. Both halves spell a key with one type.
+#[cfg(test)]
+mod query_tests {
+    use brocanth_middleware::dp::{Directive, Key, Refetch, Region};
+
+    fn attr(pairs: &[(&'static str, String)], name: &str) -> Option<String> {
+        pairs
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn a_write_invalidates_the_region_that_holds_its_key() {
+        let posts = Key::new("posts").expect("a key");
+        let region = Region::new("posts", "/")
+            .key(posts.clone())
+            .refetch(Refetch::FOCUS);
+        let page = region.attrs();
+        assert_eq!(attr(&page, "dp-trigger").as_deref(), Some("dp:refetch"));
+        let held = attr(&page, "dp-key").expect("the region's keys");
+
+        let write = Directive::swap().invalidate(posts);
+        let named = attr(&write.headers(), "dp-invalidate").expect("the header");
+        assert!(
+            named.split(", ").any(|k| held.split(' ').any(|h| h == k)),
+            "the write names a key the region holds: {named} / {held}"
+        );
+    }
+}
+"#;
+
 /// The script as the project serves it: dp-swap, then one line that sets
-/// header mode, then dp-morph, the merge `dp-swap="morph"` asks for. One
-/// file, so the layout loads one script and a project that copies the file
-/// gets all three.
+/// header mode, then dp-morph, the merge `dp-swap="morph"` asks for, then
+/// dp-query, which refetches a region when it may be stale. One file, so
+/// the layout loads one script and a project that copies the file gets
+/// all four.
 ///
 /// dp-swap's default asks for `<url>/_fragment.html`, a prerendered file a
 /// static site has and this server does not: every boosted click got a 404
@@ -263,8 +315,9 @@ impl Module for Htmx {
 /// sets the same mode for the same reason.
 fn dpswap_js() -> String {
     format!(
-        "{DPSWAP_JS}{DPSWAP_HEADER_MODE}{}",
-        brocanth_middleware::scaffold::DP_MORPH
+        "{DPSWAP_JS}{DPSWAP_HEADER_MODE}{}{}",
+        brocanth_middleware::scaffold::DP_MORPH,
+        brocanth_middleware::scaffold::DP_QUERY
     )
 }
 
@@ -480,7 +533,7 @@ none does not rebuild anything**; run `touch src/assets.rs` after creating one.
 "#;
 
 /// The partial navigation contract, for a project that asked for it.
-const AGENTS_PARTIAL_MD: &str = r#"
+const AGENTS_PARTIAL_MD: &str = r##"
 ## Partial navigation
 
 Link to a route with the `Link` component, never a bare `<a>`:
@@ -519,10 +572,33 @@ scroll positions stay. The handler sends the same HTML either way.
 - `dp-morph-skip` on an element leaves its subtree alone (a map or an editor
   a script built).
 - A morph runs no `<script>` from the response, as a replace runs none.
-- In a `dp-post` response, an out-of-band element with an `id` and
-  `dp-swap-oob="morph"` (`Oob::morph`) merges into the element with that id.
-  In a GET response it replaces it.
-"#;
+- An out-of-band element with an `id` and `dp-swap-oob="morph"`
+  (`Oob::morph`) merges into the element with that id, in a `dp-get` or a
+  `dp-post` response.
+
+### Regions that stay fresh
+
+`public/dpswap.min.js` also carries dp-query. A region is an element with an
+`id`, a URL and keys, the cache tag names of what it shows:
+
+```
+<section id="inbox" dp-get="/inbox" dp-select="#inbox > *" dp-trigger="dp:refetch"
+         dp-swap="morph" dp-key="messages" dp-refetch="focus every:60s">
+```
+
+`brocanth_middleware::dp::Region` writes these attributes. dp-query
+refetches the region when the tab shows again, when the browser goes back
+online, on the interval, and when a write answers with
+`DP-Invalidate: messages` (`Directive::swap().invalidate(key)`; with a route
+cache, `brocanth_cache::dp::invalidate`, which drops the stored pages first).
+
+- Prefer an `Oob` fragment in the write's response, then an invalidation,
+  then `Directive::Refresh`.
+- Never poll under 5 s, and add no JSON endpoint for a region.
+- A region the user is typing in is not refetched until focus leaves it.
+- A `dp-get` on a `<form>` sends the form's fields as the query, as the
+  same form does with no script.
+"##;
 
 /// The CSS build, for a project with Tailwind.
 const AGENTS_CSS_MD: &str = r#"
@@ -1255,7 +1331,8 @@ mod tests {
         // suffix mode it asks for `<url>/_fragment.html`, which no route
         // answers.
         assert!(
-            DPSWAP_JS.contains(r#"fragmentMode==="header"&&(n[l.partialHeader]"#),
+            DPSWAP_JS
+                .contains(r#"fragmentMode==="header"&&l.partialDir===null&&(r[l.partialHeader]"#),
             "the vendored script changed how it sends the header"
         );
         let served = dpswap_js();
@@ -1266,9 +1343,14 @@ mod tests {
                     .starts_with("dpswap.configure({fragmentMode:\"header\"});\n"),
             "header mode, on its own line after the script"
         );
+        let morph = &served[DPSWAP_JS.len() + DPSWAP_HEADER_MODE.len()..];
         assert!(
-            served.ends_with(brocanth_middleware::scaffold::DP_MORPH),
+            morph.starts_with(brocanth_middleware::scaffold::DP_MORPH),
             "dp-morph, after dp-swap"
+        );
+        assert!(
+            served.ends_with(brocanth_middleware::scaffold::DP_QUERY),
+            "dp-query, after dp-morph"
         );
         // And the server reads it, and says the answer varies on it.
         assert!(PARTIAL_DEPTH_HEADER.contains(r#"self.header("dp-partial")"#));

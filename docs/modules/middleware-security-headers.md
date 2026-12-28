@@ -74,8 +74,9 @@ Section `[security_headers]`, the plugin's instance name, not the module key. En
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done middleware-security-headers@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done middleware-security-headers@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: the comment above the registration says the policy allows four inline scripts (dp-mutate, prefetch, dp-morph and dp-query); the policy itself allows dp-query by hash with no change to the file.
 - **Revision 2**: the comment above the registration says the policy allows three inline scripts (dp-mutate, prefetch and dp-morph), not two; nothing else changes.
 <!-- end generated: upgrading -->
 

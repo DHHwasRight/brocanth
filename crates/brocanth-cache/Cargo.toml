@@ -99,6 +99,12 @@ rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version
 # that publishes no changes has no use for it, so it is off.
 brocanth-events = { workspace = true, optional = true }
 
+# `src/dp.rs`: `dp::invalidate`, which drops the stored pages and then
+# names the keys to the browser in `DP-Invalidate`. The middleware's `dp`
+# module owns the header and the key type; the arrow points from here to
+# there, so the middleware still depends on no cache. Off, like the admin.
+brocanth-middleware = { workspace = true, optional = true }
+
 # `admin`: the tab's data contract crosses the backoffice wire as JSON
 # (docs/backoffice.md §7.6).
 serde = { version = "1", features = ["derive"], optional = true }
@@ -116,6 +122,9 @@ brocanth-test.workspace = true
 # `tests/route.rs` stacks the route cache with conditional GET and
 # compression, and checks the order of the three on the way out.
 brocanth-middleware = { workspace = true, features = ["compression"] }
+# This crate with `dp` on, so `cargo test -p brocanth-cache` runs
+# `tests/dp.rs`. The pattern `brocanth-middleware` uses for its features.
+brocanth-cache = { path = ".", features = ["dp"] }
 flate2 = "1"
 # `tests/route.rs` puts the route cache behind the `i18n` hook, which takes
 # the locale segment off the path: two locales of one page must be two
@@ -165,6 +174,10 @@ admin = ["runtime", "dep:brocanth-admin", "dep:rsx", "dep:serde", "dep:serde_jso
 
 # Tag invalidation from model changes. Off, like the admin.
 events = ["runtime", "dep:brocanth-events"]
+
+# `dp::invalidate`: a write drops its tags, then tells dp-query which
+# regions to refetch. Off, like the admin.
+dp = ["runtime", "dep:brocanth-middleware"]
 
 [lints.rust]
 missing_docs = "warn"

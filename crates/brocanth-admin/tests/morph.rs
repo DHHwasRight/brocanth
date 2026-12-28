@@ -2,7 +2,7 @@
 //! posts with `dp-swap="morph"` keeps what the user typed.
 //!
 //! The browser case loads a real admin page in headless Chrome, with the
-//! layout's three scripts, and answers the post with the page the admin
+//! layout's four scripts, and answers the post with the page the admin
 //! renders for it. The harness is brocanth-middleware's
 //! `tests/morph/chrome.rs`; it skips the case without Chrome.
 
@@ -88,6 +88,14 @@ fn the_layout_inlines_dp_morph() {
         brocanth_middleware::dp::MORPH,
         "the hash the default policy holds"
     );
+    assert!(
+        html.contains(&format!(
+            "<script>{}</script>",
+            brocanth_admin::QUERY_SCRIPT
+        )),
+        "the query script, inline as it is"
+    );
+    assert_eq!(brocanth_admin::QUERY_SCRIPT, brocanth_middleware::dp::QUERY);
 }
 
 #[test]

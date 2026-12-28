@@ -1453,7 +1453,7 @@ macro_rules! register {
         //
         // HSTS (over HTTPS only), nosniff, Referrer-Policy, X-Frame-Options
         // DENY, a Content-Security-Policy and a Permissions-Policy. The
-        // policy allows dp-swap's three inline scripts by their SHA-256, so
+        // policy allows dp-swap's four inline scripts by their SHA-256, so
         // there is no `'unsafe-inline'`. A script you inline yourself needs
         // `.inline_script(TEXT)` on the configuration.
         //
@@ -2553,7 +2553,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: 2f2ff6562793d63f
+// brocanth-digest: 5e90b9c2fb7fa0cf
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -3608,7 +3608,7 @@ adapted_to = []
 
 [modules.middleware-security-headers]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["middleware"]
 files = ["src/modules/middleware_security_headers.rs"]
 config = ["security_headers", "security_headers.hsts", "security_headers.csp"]
@@ -3633,7 +3633,7 @@ config = ["gtag", "gtag.banner"]
 crates = ["brocanth-gtag"]
 adapted_to = ["i18n"]
 
-# brocanth-digest: 3e2133dd05676167
+# brocanth-digest: 20e9fedb6e44da62
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

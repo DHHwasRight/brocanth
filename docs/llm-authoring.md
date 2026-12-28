@@ -374,7 +374,19 @@ card that can move an `id`. `dp-morph-reset` on a field makes the server's
 value win; `dp-morph-skip` leaves a widget's subtree alone. The handler sends
 the same HTML either way (docs/middleware.md §9). In a `dp-post` response,
 `Oob::morph` (`dp-swap-oob="morph"`) merges an out-of-band element into the
-element with its id; in a GET response it replaces it.
+element with its id, in a GET response as well.
+
+**A region that must stay fresh is a `Region`; a write names its keys.**
+`dp::Region::new("inbox", url).key(..).refetch(Refetch::FOCUS)` writes the
+attributes dp-query reads: spread `region.attrs()` on the element. A write
+answers with `Oob` when it knows the regions it changed, and with
+`brocanth_cache::dp::invalidate(cache, tags)` when it cannot know the page:
+the helper drops the stored pages, then writes `DP-Invalidate`, and the
+browser refetches each region whose `dp-key` holds a key. Without a route
+cache, `Directive::swap().invalidate(key)`. Never poll under 5 s
+(`Region::every` refuses it), and add no JSON endpoint for a region: it is
+HTML from its own handler. A `dp-get` on a `<form>` sends its fields, as a
+GET form does (docs/tanstack.md §5).
 
 ### The crates, and what each is for
 

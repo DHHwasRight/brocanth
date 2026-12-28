@@ -255,7 +255,11 @@ fn a_model_script_is_a_deferred_file_and_never_inline_code() {
             .count()
     };
     assert_eq!(inline(&with), inline(&plain));
-    assert_eq!(inline(&plain), 3, "dp-swap, dp-mutate and dp-morph");
+    assert_eq!(
+        inline(&plain),
+        4,
+        "dp-swap, dp-mutate, dp-morph and dp-query"
+    );
     let tags = script_tags(&with);
     let tag = tags
         .iter()

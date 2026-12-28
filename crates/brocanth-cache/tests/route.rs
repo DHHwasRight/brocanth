@@ -1400,3 +1400,69 @@ async fn a_zero_wait_turns_single_flight_off() {
         .count();
     assert_eq!(first, 1, "the first run's page was shared");
 }
+
+// ---------------------------------------------------------------------------
+// dp-query: a write drops the stored page, then names its keys (T12)
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dp_invalidate_drops_the_stored_page_before_it_names_the_keys() {
+    let map = Arc::new(Map::default());
+    let app = app_with(&map, |c| {
+        c.rule(RouteRule::prefix("/posts/", MINUTE).tags([Tag::table("posts").unwrap()]))
+    });
+    let handler = Handler::default();
+    let tagged = || {
+        let mut r = page("post 7");
+        r.headers_mut()
+            .insert(TAGS_HEADER, "posts:7".parse().unwrap());
+        r
+    };
+    let first = serve(&app, get("/posts/7"), &handler, tagged).await;
+    assert_eq!(status(&first), Some("miss"));
+    stored(&map, 1).await;
+
+    // The write. The helper awaits the drop, so when it returns the page
+    // is gone: there is no spawned task to wait for.
+    let tags = [Tag::row("posts", 7).unwrap()];
+    let directive = brocanth_cache::dp::invalidate(map.as_ref(), tags)
+        .await
+        .expect("the tag is a key");
+    assert_eq!(map.len(), 0, "dropped before the directive came back");
+    let post = http::Request::builder()
+        .method("POST")
+        .uri("/posts/7")
+        .body(Vec::new())
+        .unwrap();
+    let answered = serve(&app, post, &handler, || {
+        let mut r = page("");
+        directive.apply(r.headers_mut()).expect("valid values");
+        r
+    })
+    .await;
+    assert_eq!(answered.headers()["dp-invalidate"], "posts:7");
+
+    // The browser's refetch, sent at once, reads the new page.
+    let again = serve(&app, get("/posts/7"), &handler, || page("post 7, edited")).await;
+    assert_eq!(status(&again), Some("miss"));
+    assert_eq!(body(&again), "post 7, edited");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tag_that_cannot_be_a_key_drops_nothing() {
+    let map = Arc::new(Map::default());
+    let app = app_with(&map, |c| c.rule(RouteRule::path("/", MINUTE)));
+    let handler = Handler::default();
+    serve(&app, get("/"), &handler, || page("home")).await;
+    stored(&map, 1).await;
+
+    let tags = [Tag::new("route:/").unwrap(), Tag::new("two words").unwrap()];
+    let refused = brocanth_cache::dp::invalidate(map.as_ref(), tags)
+        .await
+        .expect_err("a space");
+    assert!(
+        matches!(refused, CacheError::InvalidTag { .. }),
+        "{refused}"
+    );
+    assert_eq!(map.len(), 1, "the cache is as it was");
+}

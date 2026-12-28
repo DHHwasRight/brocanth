@@ -66,6 +66,9 @@ pub fn Layout(ctx: &LayoutCtx) -> Element {
             // dp-morph, so a panel's `dp-swap="morph"` keeps focus and
             // typed values. The default policy allows it by hash.
             <script>{! brocanth_middleware::dp::MORPH }</script>
+            // dp-query, so a panel's region refetches when a write names
+            // its keys. The default policy allows it by hash.
+            <script>{! brocanth_middleware::dp::QUERY }</script>
         </body>
     </html>
 }

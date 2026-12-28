@@ -332,10 +332,14 @@
     serve(`<p>saved</p><div id="side" dp-swap-oob="morph"><p>new</p></div>`);
     const saved = window.dpmorph;
     delete window.dpmorph;
+    // dp-morph's `dp:oobSwap` listener is gone with it.
+    const absent = (event) => event.stopImmediatePropagation();
+    document.addEventListener("dp:oobSwap", absent, true);
     try {
       await post();
     } finally {
       window.dpmorph = saved;
+      document.removeEventListener("dp:oobSwap", absent, true);
     }
     check(stage.querySelector("#side") !== side, "a new element");
     equal(stage.querySelector("#side p").textContent, "new", "the new content");
