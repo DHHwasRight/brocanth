@@ -57,6 +57,24 @@
 //!
 //! That form names [`LocaleSegment`], so it needs `brocanth` as a
 //! dependency. A file with no localized route still needs none.
+//!
+//! # A route with search params
+//!
+//! [`RouteHelper::search_params`] names the struct a page reads its query
+//! string into (`docs/tanstack.md`, T16 and T37). The helper then also
+//! emits `with(.., search: &T)`, the path and the canonical query of a
+//! value of `T`, and `SEARCH_KEYS`, every key `T` reads, for the route
+//! cache's key:
+//!
+//! ```text
+//! routes::posts::with(locale, &PostsParams { tag: Some("rust".into()), ..Default::default() })
+//!                                    // "/fr/posts?tag=rust"
+//! routes::posts::with(locale, &Other::default())
+//!                                    // error[E0308]: mismatched types
+//! routes::posts::SEARCH_KEYS         // &["tag", "page"]
+//! ```
+//!
+//! That form names [`SearchParams`], so it needs `brocanth` too.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -122,6 +140,74 @@ impl<T: LocaleSegment + ?Sized> LocaleSegment for &T {
     }
 }
 
+/// The names a route with search params adds to [`RESERVED`]. Reserved
+/// only there, as [`RESERVED_LOCALIZED`] is.
+const RESERVED_SEARCH: &[&str] = &["with", "SEARCH_KEYS"];
+
+/// A struct a page reads its query string into, and writes back as a link
+/// (`docs/tanstack.md`, T16 and T37).
+///
+/// `#[derive(brocanth_input::SearchParams)]` writes the impl for a struct
+/// that derives `zod::Entry`: the reading is zod's, with its rules, and
+/// this trait is the writing. The core names no capability crate, so the
+/// generated route helpers can name this trait and nothing else.
+///
+/// The query [`SearchParams::write`] gives is canonical: the keys in the
+/// order of [`SearchParams::KEYS`], a field equal to its default left out,
+/// each key and value percent-encoded. Two equal values give one URL, so a
+/// cache keyed on the URL holds one entry for them.
+///
+/// ```
+/// use brocanth::routing::SearchParams;
+///
+/// #[derive(Default)]
+/// struct Page {
+///     page: u64,
+/// }
+///
+/// impl SearchParams for Page {
+///     const KEYS: &'static [&'static str] = &["page"];
+///     fn write(&self, out: &mut String) {
+///         if self.page != 0 {
+///             out.push_str(&format!("page={}", self.page));
+///         }
+///     }
+/// }
+///
+/// assert_eq!(Page { page: 2 }.query(), "page=2");
+/// assert_eq!(Page::default().query(), "");
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not write a query string",
+    label = "this type is not a search params struct",
+    note = "derive it: `#[derive(zod::Entry, brocanth_input::SearchParams, Default)]`, \
+            and name it in the page with `pub type SearchParams = ..;`"
+)]
+pub trait SearchParams {
+    /// Every key this struct reads, in the order [`SearchParams::write`]
+    /// writes them. A route cache keys a page on these keys only.
+    const KEYS: &'static [&'static str];
+
+    /// Append the canonical query, with no `?` in front: `tag=rust&page=2`.
+    /// A value equal to the default writes nothing.
+    fn write(&self, out: &mut String);
+
+    /// [`SearchParams::write`] into a new string.
+    fn query(&self) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out
+    }
+}
+
+impl<T: SearchParams + ?Sized> SearchParams for &T {
+    const KEYS: &'static [&'static str] = T::KEYS;
+
+    fn write(&self, out: &mut String) {
+        (**self).write(out);
+    }
+}
+
 /// The module the encoder helpers go in. A top-level route directory of
 /// this name would collide with it.
 const SUPPORT_MODULE: &str = "__brocanth_url";
@@ -133,6 +219,7 @@ pub struct RouteHelper {
     template: RouteTemplate,
     verbs: Vec<Verb>,
     localized: bool,
+    search: Option<String>,
 }
 
 impl RouteHelper {
@@ -146,6 +233,7 @@ impl RouteHelper {
             template,
             verbs: Vec::new(),
             localized: false,
+            search: None,
         }
     }
 
@@ -181,6 +269,30 @@ impl RouteHelper {
     pub const fn localized(mut self, on: bool) -> Self {
         self.localized = on;
         self
+    }
+
+    /// Emit `with(.., search: &T)` and `SEARCH_KEYS` for the struct `ty`,
+    /// which implements [`SearchParams`].
+    ///
+    /// `ty` is a Rust path from the module that holds the generated file
+    /// (the module of the `include!`): `super::pages::posts::Params`, or
+    /// `crate::PostsParams`. A path that starts with `super::` or a plain
+    /// name is reached from each helper's module through the right number
+    /// of `super::`.
+    ///
+    /// `with` takes the arguments of `path`, then the struct. It writes the
+    /// path, then `?` and the canonical query, and no `?` when every field
+    /// has its default.
+    #[must_use]
+    pub fn search_params(mut self, ty: impl Into<String>) -> Self {
+        self.search = Some(ty.into());
+        self
+    }
+
+    /// The struct [`RouteHelper::search_params`] named.
+    #[must_use]
+    pub fn search_type(&self) -> Option<&str> {
+        self.search.as_deref()
     }
 
     /// Whether [`RouteHelper::localized`] turned the localized form on.
@@ -297,7 +409,12 @@ fn check_collisions(node: &Node<'_>, stack: &mut Vec<String>) -> Result<(), Code
         } else {
             &[]
         };
-        for reserved in RESERVED.iter().chain(localized) {
+        let search = if leaf.search.is_some() {
+            RESERVED_SEARCH
+        } else {
+            &[]
+        };
+        for reserved in RESERVED.iter().chain(localized).chain(search) {
             if node.children.contains_key(*reserved) {
                 return Err(CodegenError::ReservedName {
                     module: stack.join("::"),
@@ -483,6 +600,62 @@ fn emit_leaf(out: &mut String, route: &RouteHelper, depth: usize, pad: &str) {
     );
     let _ = writeln!(out, "{pad}    out");
     let _ = writeln!(out, "{pad}}}");
+
+    if let Some(ty) = &route.search {
+        let ty = if ty.starts_with("crate::") || ty.starts_with("::") {
+            ty.clone()
+        } else {
+            "super::".repeat(depth) + ty
+        };
+        // The struct goes last, after the route's parameters. A route
+        // parameter called `search` keeps its name.
+        let search = if params.iter().any(|p| arg_ident(p.name()) == "search") {
+            "search_params"
+        } else {
+            "search"
+        };
+        let mut with_args = url_args[1..].to_vec();
+        with_args.push(format!("{search}: &{ty}"));
+        let _ = writeln!(
+            out,
+            "{pad}/// Every key the page's search params struct reads, in the order \
+             `with` writes them. Name them in the route cache's rule \
+             (`RouteRule::search_keys`), so a key the page does not read cannot \
+             make a new entry."
+        );
+        let _ = writeln!(
+            out,
+            "{pad}pub const SEARCH_KEYS: &[&str] = <{ty} as ::brocanth::routing::SearchParams>::KEYS;"
+        );
+        let _ = writeln!(
+            out,
+            "{pad}/// Build the path for `{template}` with `{search}` as its query: \
+             the keys in declaration order, a default left out."
+        );
+        let _ = writeln!(out, "{pad}#[must_use]");
+        let _ = writeln!(
+            out,
+            "{pad}pub fn with({}) -> ::std::string::String {{",
+            with_args.join(", ")
+        );
+        let _ = writeln!(
+            out,
+            "{pad}    let mut out = path({});",
+            path_call.join(", ")
+        );
+        let _ = writeln!(out, "{pad}    let bare = out.len();");
+        let _ = writeln!(out, "{pad}    out.push('?');");
+        let _ = writeln!(
+            out,
+            "{pad}    ::brocanth::routing::SearchParams::write({search}, &mut out);"
+        );
+        let _ = writeln!(
+            out,
+            "{pad}    if out.len() == bare + 1 {{ out.truncate(bare); }}"
+        );
+        let _ = writeln!(out, "{pad}    out");
+        let _ = writeln!(out, "{pad}}}");
+    }
 }
 
 fn signature(params: &[ParamSpec]) -> String {
@@ -690,6 +863,80 @@ mod tests {
             Err(CodegenError::ReservedName {
                 module: "about".to_owned(),
                 item: "bare".to_owned(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_route_with_search_params_gets_with_and_its_keys() {
+        let out = source(&[helper("src/pages/users/[id].rs").search_params("super::Params")]);
+        // Two modules down (`users::id`), so two `super::` more.
+        assert!(
+            out.contains(
+                "pub const SEARCH_KEYS: &[&str] = <super::super::super::Params as \
+                 ::brocanth::routing::SearchParams>::KEYS;"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "pub fn with(id: impl ::core::fmt::Display, \
+                 search: &super::super::super::Params) -> ::std::string::String"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("let mut out = path(id);"), "{out}");
+        // `path` keeps its signature.
+        assert!(
+            out.contains("pub fn path(id: impl ::core::fmt::Display)"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_localized_route_with_search_params_takes_the_locale_first() {
+        let out = source(&[helper("src/pages/posts/index.rs")
+            .localized(true)
+            .search_params("crate::PostsParams")]);
+        assert!(
+            out.contains(
+                "pub fn with(locale: impl ::brocanth::routing::LocaleSegment, \
+                 search: &crate::PostsParams) -> ::std::string::String"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("let mut out = path(locale);"), "{out}");
+    }
+
+    #[test]
+    fn a_parameter_called_search_keeps_its_name() {
+        let out = source(&[helper("src/pages/find/[search].rs").search_params("crate::P")]);
+        assert!(
+            out.contains(
+                "pub fn with(search: impl ::core::fmt::Display, \
+                 search_params: &crate::P)"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn search_params_reserve_with_and_a_route_without_them_does_not() {
+        let routes = [
+            helper("src/pages/posts.rs"),
+            helper("src/pages/posts/with.rs"),
+        ];
+        assert!(generate_helpers(&routes).is_ok());
+
+        let routes = [
+            helper("src/pages/posts.rs").search_params("crate::P"),
+            helper("src/pages/posts/with.rs"),
+        ];
+        assert_eq!(
+            generate_helpers(&routes),
+            Err(CodegenError::ReservedName {
+                module: "posts".to_owned(),
+                item: "with".to_owned(),
             })
         );
     }
