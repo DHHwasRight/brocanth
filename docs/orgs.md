@@ -2,7 +2,9 @@
 
 Design of the `orgs` module: organizations, members, roles and
 invitations, with the org on the policy subject. Written 2026-12-27.
-Phase 1 is built (§12); the later phases are plans.
+Phases 1 and 2 are built (§12); the later phases are plans. Phase 2
+(2026-12-28) is §8a and §11: delete, rename, transfer, the backoffice
+tab and the change history (O19 to O24).
 
 The row in `docs/module-candidates.md`: *Organizations, members, roles,
 invitations; policy subject carries the org*, size L, value 4, "fits
@@ -61,8 +63,8 @@ brocanth_org_invitations (id bigserial PK, org_id → brocanth_orgs ON DELETE CA
   tables have no foreign key into a table another module owns.
 - **The slug is the org's name in a URL.** Lowercase letters, digits and
   `-`, 2 to 40 characters, made from the name at creation (`Acme Inc.` →
-  `acme-inc`, then `acme-inc-2` when it is taken). It does not change in
-  phase 1, so a link stays good.
+  `acme-inc`, then `acme-inc-2` when it is taken). It never changes, a
+  rename included (O20), so a link stays good.
 - **An invitation keeps a digest, not the token.** The token is 32 bytes
   from the operating system's random source, in hex. The table keeps its
   SHA-256 (the reasons of `auth-api-tokens`: 256 random bits need no slow
@@ -255,7 +257,86 @@ each see two owners.
 **Decision O11: deleting an org is phase 2.** It cascades over members
 and invitations, and over the application's own rows, which the module
 cannot see. Phase 2 adds it with a confirmation (type the slug) and a
-hook for the application's tables.
+hook for the application's tables: O19.
+
+## 8a. Delete, rename, transfer (phase 2)
+
+**Decision O19: an owner deletes an org in one transaction, with a hook
+for the application's rows.** The owner types the slug as the
+confirmation. `OrgStore::delete` locks the org's row, reads the actor's
+role again under the lock (an owner, or `Forbidden`), compares the typed
+text with the slug (`Unconfirmed`), and runs the application's
+`DeleteHook` in the same transaction. Then the invitations, the members
+and the org go, and the transaction commits. An `Err` of the hook rolls
+everything back, the hook's own deletes included, and the page shows its
+sentence (`OrgError::Hook`). The generated `on_delete`, in
+`src/plugins/orgs/mod.rs`, is where a project deletes or reassigns the
+rows of each table with an `org_id`. It runs as the store's identity:
+under row-level security that is the `orgs` role, so a forced table of
+the application grants that role what the hook does
+(`.writer(orgs(), [Command::Select, Command::Delete])`). A hook may assume
+another identity with `Tx::assume`; the store takes its own back after
+it.
+
+Reasons:
+
+- **All or nothing.** A delete that left the application's rows behind
+  would leave rows that no member reads and nobody cleans. A job after
+  the commit could fail half way; a hook in the transaction cannot.
+- **The application decides.** A foreign key with `ON DELETE CASCADE`
+  from the application's table is a fine complement, but it cannot move
+  rows to another org or refuse (an unpaid invoice), and it lives in a
+  migration the module does not see.
+- **The slug, typed.** A delete cannot be undone. The slug is unique and
+  shown on the page; the name is not unique.
+- **The invitations and the members are deleted by statement, not only
+  by the foreign keys' cascade**, so a project that keeps `SCHEMA` in a
+  migration of its own without the cascade deletes the same rows.
+
+Options rejected: *a soft delete* (`deleted_at`): every rule of O3 and
+every database policy would need `deleted_at IS NULL`, and one forgotten
+clause shows a deleted org's rows. A grace period can come later, if a
+project asks. *A delete in a background job*: the org's rows stay
+readable while it waits.
+
+**Decision O20: a rename changes the name; the slug stays.** An owner or
+an admin renames (`OrgStore::rename`), with the name rules of `create`.
+Old links keep working because they are the same link: no redirect is
+needed.
+
+Reasons:
+
+- **A slug is an identifier.** It is in mails (a notification), in
+  bookmarks, and in the paths of API clients (O17,
+  `/api/orgs/{slug}/…`). A redirect does not carry a form post, and an
+  API client does not follow it the same way.
+- **A freed slug is a trap.** With a new slug, the old one is either
+  kept forever in a table of aliases, or freed. Freed, another org takes
+  it, and an old link opens the other org for a member of both: the
+  wrong-tenant bug of O1 again.
+- **No second lookup.** The extractor reads one table with one key.
+
+Option rejected: *a new slug with a table of old slugs that redirect*.
+Phase 3, if a project needs a vanity rename, with the old slugs reserved
+for good.
+
+**Decision O21: a transfer is one step.** An owner gives the org to a
+member of it (`OrgStore::transfer`): in one transaction under the lock
+of the org's row, the member gets the first owner-level role of `ROLES`,
+and the old owner the first admin-level one. A transfer to oneself is
+`SameAccount`; to an account that is not a member, `NotFound`. Two
+transfers at once take turns: the second reads its actor's role again
+under the lock, finds an admin, and is `Forbidden`.
+
+Reasons: in two steps (make the other an owner, then demote yourself)
+the order matters, and the wrong order is `LastOwner`. One step is what
+the person means. The old owner stays an admin, so the org still has
+the person who ran it; leaving is one more click. The new owner must be
+a member, so an invitation stays the only way in (O13).
+
+Option rejected: *a transfer the new owner accepts*. The owner can
+already make a member an owner with a role change; a second step adds a
+pending state and buys nothing. Phase 3, if a project asks.
 
 ## 9. Invitations
 
@@ -329,12 +410,61 @@ localized as any other page: `/fr/orgs/acme/…`.
 
 ## 11. The backoffice
 
-Phase 2. An `orgs` tab in the backoffice (`docs/backoffice.md`, RBAC per
-tab): *read* lists orgs and their members and pending invitations;
-*edit* changes a role and revokes an invitation; *owner* deletes an
-org. Each change is under the staff member's name in the audit trail. It
-reads the tables as the `orgs` role, not as a request, because staff are
-not members.
+Built in phase 2. An `orgs` tab in the backoffice (`docs/backoffice.md`,
+RBAC per tab): *read* lists orgs and their members and pending
+invitations; *edit* changes a role and revokes an invitation; *owner*
+deletes an org. Each change is under the staff member's name in the
+audit trail. It reads the tables as the `orgs` role, not as a request,
+because staff are not members.
+
+**Decision O22: the tab acts as staff, and the data side checks each
+level.** `brocanth_orgs::admin` (feature `admin`) holds `OrgsPanel` and
+its data contract `OrgsData` (docs/backoffice.md §7.6). Each call names
+its level (`OrgsCall::level`): a read needs `read`, a role change or a
+revoke `edit`, a delete `owner`. Over the wire, the server checks it
+with the claim's grants before the call runs. In one process, the
+admin's policy gates the tab (`read`) and its buttons (`edit`); a delete
+also asks the data side, which reads the staff member's grants through
+the generated `staff` function (the session's `Staff`, or the wire's
+`Claim`), so a hand-made POST without `orgs.owner` is refused. The
+writes go through `change_role_by_staff`, `revoke_by_staff` and
+`delete_by_staff`: they skip the members' level check, which the tab's
+RBAC made, and keep the rest: the lock of the org's row, the last-owner
+guard (O10), the typed slug and the hook (O19). The tab has no rename
+and no transfer: a rename is the customer's, and support makes an owner
+with a role change.
+
+Reasons: the tab must not trust the screen (§7.6, P7), and the levels of
+the roles tab are the only RBAC the backoffice has. A staff member is no
+member of the org, so a member's check would refuse every staff change.
+
+**Decision O23: the new writes keep the rules of phase 1.** Each of the
+three posts (`rename`, `transfer`, `delete`) is a form with the CSRF
+token, refuses an impersonated session (O16), and finds its org with
+`current`, so a post into an org the account is not in is the same 404
+as no org (O1). The store reads the actor's role again under the lock
+of the org's row, so a `Member` built by hand with another org's id is
+`NotFound` (O3's reasoning, one floor down).
+
+**Decision O24: each committed change is an entry of the change
+history.** `OrgStore::with_journal` takes a `Journal`; the store tells it
+an `Event` after each commit: who (the member's account, or the staff
+member's account id), whether staff made it, the org, and what changed.
+With `audit`, the generated `store(ctx)` gives it the `brocanth_audit`
+`Trail`, and the crate's `audit` feature makes each event an entry: the
+table `brocanth_orgs`, the org's id as the row, the source `orgs` or
+`backoffice`, a label, and the fields before and after (the name, the
+owner, a member's role). Every change of phase 1 is told too: create,
+invite, revoke, join, role change, removal.
+
+Reasons: after the commit, so a refused or rolled-back change records
+nothing. One row per org, so the history of an org is one query, and the
+admin's History link reads it. The trail queues and never waits, so a
+change does not wait on the history.
+
+Option rejected: *the entry in the change's transaction*. The history
+table is the `audit` module's and may not exist, and the trail writes in
+batches by design (`docs/modules/audit.md`).
 
 ## 12. Phases
 
@@ -357,8 +487,26 @@ not members.
   test of each `#[db]` policy; the generated project's own tests
   (create, invite, accept, cross-org refusal) against `[db] url`.
 
-**Phase 2.** Delete an org, rename it (the slug stays), transfer
-ownership in one step, the backoffice tab, an audit entry per change.
+**Phase 2 (built 2026-12-28).** Delete an org, rename it (the slug
+stays), transfer ownership in one step, the backoffice tab, an audit
+entry per change.
+
+- The crate: `OrgStore::delete`, `rename`, `transfer`, the staff methods
+  (`*_by_staff`, `all`, `org`, `members_of`, `invitations_of`),
+  `DeleteHook`, `Journal` and `Event`; feature `audit` (a `Trail` is a
+  journal) and feature `admin` (the tab and its data contract).
+- The module, revision 2: the `rename`, `transfer` and `delete` posts
+  and their forms on the org page, `on_delete` in the plugin file, the
+  journal with `audit`, and with `admin` the tab and `staff`.
+- Tests: the store on Postgres (the delete and its hook in one
+  transaction, a failing hook that rolls back, a rename and the old
+  link, a transfer and two at once, the staff methods, the history of
+  each change); row-level security on forced tables (a member of org A
+  neither deletes, renames nor transfers org B, and the hook deletes as
+  the `orgs` role); the tab here and over `remote::Loopback`, each level
+  with its buttons and its refusals; the generated project's own tests
+  (rename and the old link, transfer, delete with the slug typed, the
+  cross-org 404 of each post, a delete without the CSRF token).
 
 **Phase 3.** Org-owned API tokens; a remembered last org for the
 landing; invitations by link (no address) with a use count.
@@ -387,3 +535,9 @@ landing; invitations by link (no address) with a use count.
 | O16 | An impersonated session reads and does not write | §10 |
 | O17 | An API token acts as its account in the org of the path | §10 |
 | O18 | The org screens keep one URL with `i18n-routing` | §10 |
+| O19 | An owner deletes an org with the slug typed, and a hook for the application's rows, in one transaction | §8a |
+| O20 | A rename changes the name; the slug stays, so old links work | §8a |
+| O21 | A transfer is one step: the member becomes owner, the owner admin | §8a |
+| O22 | The backoffice tab acts as staff; the data side checks each call's level | §11 |
+| O23 | The new posts keep CSRF, the impersonation refusal and the 404 sameness | §11 |
+| O24 | Each committed change is an entry of the change history, under the org | §11 |
