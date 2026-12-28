@@ -1,0 +1,1007 @@
+# TanStack's ideas, rendered on the server
+
+Status: proposed (2026-12-28). Design only; nothing here is built. The
+decisions number T1 on. §16 has the questions for the owner.
+
+Read first: `docs/middleware.md` §9 (M1–M12, dp-morph and the Chrome
+harness), `crates/brocanth-middleware/src/dp.rs` (`DpRequest`,
+`Directive`, `Oob`, `Style`), `crates/brocanth-middleware/assets/`
+(`dpmutate.js`, `dpmorph.js`, `dpprefetch.js`),
+`crates/brocanth-cli/vendor/README.md` (which dp-swap build is vendored),
+`docs/cache.md` (C1–C4), `crates/brocanth-filters/README.md`,
+`crates/brocanth-pagination/src/links.rs`, `docs/i18n-urls.md` (U1–U31),
+`docs/input.md`, `docs/form-builder.md` (FB1–FB18),
+`crates/brocanth-admin/src/{query.rs,view.rs,templates/list.rsx}`,
+PLAN.md §5 and §9.
+
+## 0. Decisions, one line each
+
+| # | Decision |
+|---|---|
+| T1 | No `tanstack` crate and no `tanstack` module key. Each idea lands where its seam already is: a new crate `brocanth-table` and a `table` module; a `dp-query` script inside `rsx-htmx`; search params in the core, `brocanth-input` and `pages!`; Form is the form builder. |
+| T2 | The server owns the data, the URL holds the state, rsx renders, dp-swap moves the HTML. No JSON endpoint and no client store is added for any of the four. |
+| T3 | Every page works with no script. A script makes it faster or keeps state; it never makes it correct. |
+| T4 | A table loads its rows only through `TableState::load`, which takes the policy's list rule and puts the rule, the filters and the sort into one `WHERE`. There is no in-memory table and no API that takes rows loaded elsewhere. |
+| T5 | Table state uses the query keys `brocanth-filters` and `brocanth-pagination` already read (`name__ge=`, `sort=-name`, `page`, `per_page`, `after`, `before`), plus `q` and `cols`. One vocabulary for every list. |
+| T6 | The table is headless in the FB4 sense: `TableView` holds state, links and attributes; the crate ships plain rsx components; a project or the admin draws its own from the same view. |
+| T7 | The admin's list screen is built from `TableView`. Its runtime descriptor is a second producer of the view, as FB12 makes the admin a second producer of `FormView`. |
+| T8 | One sort column, with the primary key as the tie-break. Multi-column sort waits for a user. |
+| T9 | Row selection is form state, not URL state. "All N matching rows" posts the filter query, and the write runs the rule and the filters again in its own `WHERE`. |
+| T10 | A query key is a cache tag string (`posts`, `posts:42`). The page marks a region with keys; a write names the keys it changed. The server cache and the browser invalidate the same names. |
+| T11 | Refetch is a dp-swap request fired by an event. `dpquery.js` fires `dp:refetch` on focus, on reconnect, on an interval and on invalidation. dp-swap's `dp-trigger` already takes any event name, so the refetch path needs no change to dp-swap. |
+| T12 | A write invalidates explicitly: `Directive::invalidate(key)` writes `DP-Invalidate`. The helper `dp::invalidate(&cache, keys)` awaits the server-side tag invalidation before it returns the directive, so the browser's refetch cannot read the old cached page. |
+| T13 | Prefer an `Oob` fragment over an invalidation, and an invalidation over a refresh. The response that already holds the new HTML costs no second request. |
+| T14 | A background refetch never replaces a region that holds focus or a field the user changed. It waits until focus leaves. |
+| T15 | dp-swap changes go in one release of the dp-swap project: GET forms send their fields, `dp:oobSwap` (M10), the last request to a target wins, and a prefetch entry has an age. Everything else is our own script. |
+| T16 | Typed search params: a struct that derives `zod::Entry` and `SearchParams` reads the query and writes it back, with defaults left out and keys in declaration order. A page names its struct with `pub type SearchParams = ..;`, and `pages!` emits a typed `with(..)` helper. |
+| T17 | A search param that breaks its rule is a 400 with a `help:` line, as a refused filter is. It is not replaced by the default in silence. |
+| T18 | No new router. Typed routes, loaders, route caching and intent prefetch exist; search params are the gap. |
+| T19 | Long lists have three tiers: pages (the default), "load more" with keyset pages, and a windowed list for an exact large count. CSS `content-visibility` serves the first two with no script. |
+| T20 | A windowed list declares a fixed row height and reads windows by offset under the same condition, up to an offset cap. |
+| T21 | TanStack Form is the form builder (FB1–FB18). This design adds two items to it, field checks on blur and dependent fields, and no second form layer. |
+| T22 | Every row the table draws has an `id` from its key, so a morph matches rows by identity after a sort or a refetch. |
+| T23 | A column the policy's field mask hides is removed from the declaration for that viewer before anything renders. `cols=` cannot name it back. |
+| T24 | Tests: `brocanth-test` for every behaviour the server owns; the Chrome harness (M12) for every behaviour a script owns. |
+
+## 1. The model in one paragraph
+
+TanStack moves a server's data into the browser and manages it there:
+a table model over loaded rows, a query cache with stale times, a router
+that validates search params on the client. brocanth keeps the data on the
+server and moves HTML. A table is a SQL query under the policy's rule,
+read from the URL and rendered by rsx. A query is a region of the page
+with a URL and a set of keys; a script refetches it when it may be stale,
+and a write names the keys it changed. Search params are a typed struct
+that reads and writes the query string. A long list is a window over a
+count. A form is the form builder. The browser holds the DOM and the URL,
+and nothing else.
+
+## 2. What exists today
+
+| TanStack idea | brocanth today | Gap |
+|---|---|---|
+| Table: sort, filter | `brocanth-filters` (`Filters`, `Applied::condition`, `sort=-x`) | no column model, no view, no components |
+| Table: pagination | `brocanth-pagination` (`Page`, `Limits`, `Links`, `Pager`, keyset `Cursor`) | none |
+| Table: search | `brocanth-search` (`Index::query` around a `Condition`) | not joined to a list |
+| Table: selection, bulk action | admin `BulkAction`, checkboxes with `form=` | admin only |
+| Table: visibility, order, pinning, sizing, facets, grouping | nothing | all |
+| Admin list | `ListQuery` (`page`, `per_page`, `q`, `sort`, `dir`), `ListCtx`, `list.rsx` | a second query format; no filters |
+| Query: fetch, swap | dp-swap `dp-get`, `dp-trigger` (`load`, `revealed`, any event, `once`, `changed`, `delay:`, `throttle:`, `from:`), `dp-indicator` (class `dp-request`), `dp-select`, `dp-push-url` | no polling, no focus or reconnect refetch |
+| Query: dedup, cache | route cache with single flight per process (C4), tags, `TagInvalidator`; dp-swap's in-memory prefetch map (32 entries) | no browser-side stale time; the prefetch map never ages |
+| Query: mutations | dp-mutate (`dp-post` .. `dp-delete`, CSRF header, 422 swap), `Directive`, `Oob`, `Oob::morph` | no invalidation channel |
+| Query: optimistic updates | nothing | all |
+| Query: push | `realtime-sse`, `realtime-websocket` (topics, gate) | no bridge to a region |
+| Router: typed routes | `pages!` and `routes!` helpers, localized (U3) | none |
+| Router: search params | `ctx.query_as::<T>()` reads a zod struct | no writer, no typed link, no cache key list |
+| Router: loaders, pending, preload | the handler; route and fragment cache; `dp-indicator`; `dp-prefetch`, dp-swap's boost prefetch | no `aria-busy`; the prefetch map never ages |
+| Virtual | nothing | all |
+| Form | designed: `docs/form-builder.md` | blur checks, dependent fields |
+
+One fact from the vendored build matters for every list: dp-swap's
+`dp-get` on a `<form>` sends no form fields (M11). Today a filter form is a
+plain GET that reloads the page. That works, and it is the first dp-swap
+change (§9, E1).
+
+## 3. Packaging (T1)
+
+**Decision T1: no `tanstack` crate and no `tanstack` module key.**
+
+| Idea | Crate | Module | Why there |
+|---|---|---|---|
+| Table | new `brocanth-table` | new `table` | It joins `filters`, `pagination`, `search` and `policy`, and ships rsx components. That is a capability crate (PLAN.md §8). |
+| Virtual | `brocanth-table` (`Window`, `assets/dpwindow.js`) | `table` | A window is a mode of a table or a list, over the same state and the same load. |
+| Query | `brocanth-middleware` (`dp::Region`, `Directive::invalidate`, `assets/dpquery.js`) | `rsx-htmx` (revision bump) | It is the dp layer. dp-morph set the precedent (M1, M11): a script beside dp-swap, inert until a page uses its attributes. |
+| Search params | core `brocanth::routing::SearchParams` (trait); `brocanth-input` (`ctx.search_params`, the derive); `brocanth-pages` (`with` helper) | `input` and `rsx` (revision bumps) | The trait sits beside `LocaleSegment` (U5): the generated helpers must not name a capability crate. The reader is the entrance. |
+| Form | `brocanth-forms` (FB18) | `forms` (FB18) | It is the form builder. |
+
+Reasons:
+
+- A module key says what a project gets. `brocanth add table` reads; an
+  LLM that looks for "table" finds `table`. `tanstack` names a JavaScript
+  project, and an author would expect its API or its package.
+- The four ideas have different needs. A table needs `policy`, `filters`
+  and `pagination`. Query needs only `rsx-htmx`. Search params need only
+  `input`. An umbrella module would either write nothing on its own or
+  force all four.
+- The realtime pattern (`realtime` with `realtime-sse` as a part that is
+  off) fits a parent that owns a shared runtime. Nothing here is shared
+  that way.
+
+Rejected: one crate `brocanth-tanstack` with four modules. It ties a table
+to a script and a router change that have no code in common, and it puts a
+third-party name on a public crate.
+
+## 4. Table
+
+### 4.1 The idea
+
+TanStack Table is headless. It takes column definitions and rows, and
+gives back a row model and the state that shaped it: sorting, column
+filters, a global filter, pagination, grouping, expansion, row selection,
+column visibility, order, pinning and sizing. The state is plain data the
+application may own. Rendering is the application's.
+
+### 4.2 Server-side
+
+- The column definitions are a Rust declaration over the policy entity's
+  column enum, as `Filters` is.
+- The state is the query string (T5). It is plain data, it is in the URL,
+  and a link shares it.
+- The row model is a SQL query: the rule, the filters and the search in
+  the `WHERE`, the sort in the `ORDER BY`, the page in `LIMIT` and
+  `OFFSET` or a keyset cursor. The count uses the same condition.
+- The view is `TableView`, a plain value. rsx draws it.
+
+### 4.3 State in the URL (T5, T8)
+
+| Key | Means | Read by |
+|---|---|---|
+| `{name}`, `{name}__{lookup}` | a filter | `brocanth-filters` |
+| `sort=name`, `sort=-name` | the one sort column | `brocanth-filters` |
+| `page`, `per_page` | an offset page | `brocanth-pagination` |
+| `after`, `before` | a keyset page | `brocanth-pagination` |
+| `q` | the search term, when the table has an `Index` | `brocanth-table` |
+| `cols=title,status` | the visible columns, in order; absent means the declared default | `brocanth-table` |
+
+A declaration that uses a reserved key as a filter name (`q`, `cols`,
+`sort`, `page`, `per_page`, `after`, `before`) is refused when the table is
+built, with a `help:` line, so the conflict shows at start, not as a wrong
+list.
+
+**Decision T8: one sort column.** `Applied::sort` is one `Sort<C>` today,
+the keyset cursor needs one leading column plus the key, and a
+server-rendered header has one sort link per column. Multi-column sort is
+`sort=-score,title` later, if a user asks.
+
+### 4.4 API sketch
+
+```rust
+// src/pages/posts/table.rs
+use brocanth_table::{Table, Col, Limits, Direction};
+use crate::models::post::{Post, PostColumn, PostRow};
+
+pub fn posts(locale: Locale) -> Table<Post, PostRow> {
+    Table::new("posts")
+        .key(PostColumn::Id)
+        .column(
+            Col::new("title", t!(locale, "posts.title"))
+                .text(|r: &PostRow| &r.title)
+                .link(move |r| routes::posts::id::path(locale, r.id))
+                .sort(PostColumn::Title)
+                .filter_text(PostColumn::Title),
+        )
+        .column(
+            Col::new("status", t!(locale, "posts.status"))
+                .cell(|r| html! { <StatusBadge status={r.status} /> })
+                .filter_choice(PostColumn::Status, &["draft", "published"])
+                .facet(),
+        )
+        .column(
+            Col::new("score", t!(locale, "posts.score"))
+                .number(|r| r.score)
+                .sort(PostColumn::Score)
+                .filter_int(PostColumn::Score)
+                .hidden(),
+        )
+        .search(crate::search::POSTS)          // `q`, through brocanth-search
+        .default_sort("created", PostColumn::CreatedAt, Direction::Descending)
+        .pin_start("title")
+        .per_page(Limits::new(25, 100))
+}
+```
+
+```rust
+// src/pages/posts/index.rs
+pub async fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let table = table::posts(ctx.locale());
+    let state = ctx.table(&table)?;                 // 400 + help: on a refused value
+    let rule = policy::list::<Post>(ctx.viewer())?; // the list rule, a Pred
+    let loaded = state.load(ctx.db(), rule).await?; // one condition for count and page
+    html!(views::posts::Index { table: loaded.view() })
+}
+```
+
+The types:
+
+| Type | Holds |
+|---|---|
+| `Table<E, R>` | the declaration: columns, filters (a `Filters<E::Column>` built from the columns), sort, search, limits, defaults. Built once per request or held in a `LazyLock` when no label needs the locale. |
+| `Col<E, R>` | id, label, cell (`text`, `number`, `date`, `cell` for any `Element`), link, sort column, filter kind, facet, `hidden`, alignment, width hint. |
+| `TableState<E>` | what the request asked for: `Applied` filters, sort, `Params`, `q`, `cols`. It implements `SearchParams` (§6), so `state.with(..)` writes a link. |
+| `Loaded<R>` | the rows, the count, the page. Only `TableState::load` makes one (T4). |
+| `TableView` | headers, rows, pager, the hidden inputs that carry the rest of the state into a form, selection, facets, the summary line, the empty text, the table's `id`. |
+| `HeaderView` | id, label, `aria-sort` value, sort `href` (flips the direction, keeps the rest of the state, resets the page), pinned side, width, alignment. |
+| `RowView` | `id` (`{table}-row-{key}`, T22), key, cells as `Element`, selectable flag, `href`. |
+
+`load` takes the rule by value, ANDs the filters into it with
+`Applied::within`, and compiles one `Condition`. The row type comes from a
+`Source`: an implementation for `brocanth-model` entities, and one for a
+plain SQL `FROM` over `brocanth-db`, which is what `brocanth-search` does
+today. A load reads the page and the count in one round trip where the
+source allows it.
+
+### 4.5 rsx components
+
+```rust
+// src/pages/posts/index.rsx
+pub fn Index(table: &TableView) -> Element {
+    <h1>{t!("posts.title")}</h1>
+    <TableFilters table={table} />      // a GET form: the filter fields, `q`, the hidden state
+    <TableColumns table={table} />      // a <details> with a GET form of column checkboxes
+    <Table table={table} />             // <table> with caption, headers, rows
+    <TablePager table={table} />        // brocanth-pagination's links
+}
+```
+
+Three levels, as the form builder has: `<DataTable table={..}>` draws all
+four; each part draws one; `header.attrs()` and `row.attrs()` give the raw
+attributes for markup written by hand. The components carry no classes
+beyond `data-` hooks; `rsx-tailwind` projects get the same classes the
+admin uses (§16 asks).
+
+With `rsx-htmx`, the components add:
+
+- `dp-boost` on sort and page links, with `dp-target` on the table's
+  wrapper and `dp-swap="morph"` (T22 keeps row identity).
+- After E1 (§9): `dp-get` on the filter form with
+  `dp-trigger="input changed delay:250ms"` and `dp-push-url="true"`, so a
+  typed filter updates the list and the URL. Before E1 the form submits
+  and reloads, which is correct.
+
+### 4.6 Selection and bulk actions (T9)
+
+Selection is the admin's pattern made general: each row's checkbox has
+`form="{table}-actions"`, so the table needs no form around it. Selection
+is not in the URL: it is a choice about rows on this screen, and a URL
+that carries 200 keys is a bug.
+
+"Select all N matching rows" is a second submit in the actions form. It
+posts `scope=matching` and the current filter query as one hidden field.
+The action handler reads the filters again with the same declaration and
+runs the write as `UPDATE .. WHERE <rule> AND <filters>`. A list of keys
+runs as `UPDATE .. WHERE id = ANY($1) AND <rule>`, and fewer rows changed
+than keys sent is an authorization failure (PLAN.md §9, obligation 2). The
+browser's idea of "all" is never trusted.
+
+### 4.7 Visibility, order, pinning, sizing
+
+- **Visibility and order** are `cols=`. The columns menu is a GET form
+  with one checkbox per column, in the current order. Reordering is
+  "move up" and "move down" submit buttons, which work with no script.
+  Drag to reorder is not in scope.
+- **Pinning** is CSS: `position: sticky` on the pinned cells, with the
+  offset from the declared widths. Pinning is in the declaration, not in
+  the URL.
+- **Sizing** is a declared width hint and CSS `resize` on the header.
+  A width the user drags is not saved (§16 asks about saved views).
+
+### 4.8 Facets and grouping
+
+- **Facets.** A column with `.facet()` shows the count per value next to
+  each choice: "draft (3)". The count query runs under the rule and every
+  other filter, without the column's own filter, as TanStack's faceted
+  values do. One `GROUP BY` per faceted column. A facet count outside the
+  rule would leak the size of rows the viewer cannot see, so the rule is
+  not optional here either.
+- **Grouping** is a SQL `GROUP BY` with aggregate cells, and a group row
+  that expands with a `dp-get` into the rows below it. It is not in the
+  phases (§16 asks).
+
+### 4.9 The admin on the table (T7)
+
+The admin builds its list from a runtime `ModelDescriptor`, not from a
+column enum. It gets a second constructor of the same `TableView`, as the
+form builder's FB12 does for `FormView`:
+
+- `list.rsx` draws `TableView` with the admin's classes. `ListCtx` keeps
+  the chrome and the actions and holds a `TableView` for the rest.
+- `ListQuery` goes. The admin reads `TableState` through a descriptor
+  adapter, so it gains filters (a `ColumnKind` maps to a filter `Kind`).
+- Its sort moves from `sort=x&dir=desc` to `sort=-x`. An old URL gets a
+  308 to the new one for one release (§16 asks).
+- A `ModelAdmin` that declares a field mask hides those columns (T23).
+
+### 4.10 Security
+
+- **The rule is an argument of `load`** (T4). There is no `Table::rows(vec)`
+  and no `Loaded::from`. The obvious mistake, "load the rows, then filter
+  them in the template", has no API to call. Rejected: an in-memory mode
+  for small lists. It is the API through which a paginator lies (PLAN.md
+  §9), and a template loop serves a static list.
+- **Filters narrow, never widen.** They are `Pred`s ANDed with the rule
+  (`brocanth-filters`, "ANDed, never alone").
+- **Sort and filter only declared columns.** A name that is not declared
+  names no column.
+- **`cols=` is presentation.** A column the viewer's field mask hides is
+  removed from the declaration for that request (T23). `cols=` that names
+  it is ignored, not refused: a 400 would tell a prober the column exists.
+- **Facets and counts** run under the rule (§4.8).
+- **Bulk writes** re-run the rule (§4.6) and carry the CSRF header through
+  dp-mutate or the form field.
+- **Sizes are bounded:** `Limits` caps `per_page`, `MAX_VALUES` caps a
+  filter's values, and `q` has `MAX_TERM`.
+
+### 4.11 Accessibility
+
+- A real `<table>` with a `<caption>` (visually hidden when the page has
+  a heading that says the same), `<th scope="col">`, and `aria-sort` on
+  the sorted header only.
+- A sort control is a link, because it changes the URL. Its text names
+  the column; the arrow is `aria-hidden`.
+- Every checkbox has a label that names the row ("Select 'Hello world'").
+  The select-all box sits in the header with its own label.
+- After a swap, a `role="status"` line says "Showing 21–40 of 312". The
+  morph keeps focus on the link the user activated (M5, T22).
+- The filter form has a `<label>` per field and a submit button, which
+  stays visible: a live filter is an addition, not the only way.
+- The columns menu is a `<details>` with a `<fieldset>` and `<legend>`.
+
+### 4.12 i18n
+
+- Labels, the summary line and the empty text come from the catalog. The
+  summary uses a plural.
+- Number and date cells format through `humanize` when the project has it,
+  in the request's locale.
+- Sort, page and filter links are built from the localized route helper
+  (`routes::posts::with(locale, ..)`, §6), so they keep the segment (U3).
+- Query keys are never translated, as segments are not (U14).
+- Text sort uses the database collation. A per-locale `COLLATE` is a
+  later option, not in the phases.
+
+### 4.13 Tests
+
+`brocanth-table`'s own tests, Postgres in its own schema:
+
+- A filter, a sort and a page give the expected rows and count; the rule
+  removes a row the filters would show.
+- Each sort link flips its direction, keeps the filters and resets the
+  page. A page link keeps the sort.
+- A facet count ignores its own filter and keeps the rule.
+- A masked column is absent from the view, and `cols=` cannot bring it
+  back.
+- "All matching" changes only the rows under the rule.
+
+A generated project's test, with `brocanth-test`:
+
+```rust
+#[test]
+fn a_sorted_filtered_list_keeps_its_state_in_every_link() {
+    let client = app::test_client();
+    let page = client.get("/en/posts?status=published&sort=-score").send();
+    page.assert_ok();
+    let html = page.html();
+    let header = html.within("th", "aria-sort", "descending");
+    assert!(header.text().contains("Score"));
+    html.assert_link_to("/en/posts?status=published&sort=-score&page=2");
+    let filtered = brocanth_test::Form::from_page(&html, "/en/posts", "posts-filters")
+        .select("status", "draft")
+        .submit();
+    assert!(client.send(filtered).html().text().contains("draft (3)"));
+}
+```
+
+## 5. Query
+
+### 5.1 The idea
+
+TanStack Query names each piece of server data with a key, caches it,
+marks it stale after a stale time, removes it after a cache time,
+refetches it on window focus, on reconnect and on an interval, shares one
+request between callers (dedup), and lets a mutation invalidate keys or
+update the cache before the server answers (optimistic).
+
+### 5.2 Server-side
+
+The piece of data is a region of HTML: an element with an `id`, a URL
+that renders it, and a set of keys.
+
+| TanStack | brocanth |
+|---|---|
+| query key | `dp-key="posts posts:42"`, cache tag strings (T10) |
+| query function | the region's `dp-get` URL: the page with `dp-select="#id"`, or a route that renders the region alone |
+| cache time | the route cache's TTL and tags on the server (C1–C4) |
+| stale time | `dp-stale="30s"`: the age after which a focus or reconnect refetches |
+| refetch on focus, reconnect, interval | `dp-refetch="focus reconnect every:60s"` |
+| dedup | in the browser, one in-flight GET per URL (E8); on the server, single flight per key (C4) |
+| `invalidateQueries` | `DP-Invalidate: posts:42` on a dp-mutate response (T12) |
+| `setQueryData` | an `Oob` fragment in the mutation's response (T13) |
+| optimistic update | `dp-optimistic`, a server-rendered `<template>`, phase 7 |
+| `isFetching` | `aria-busy="true"` on the region, and dp-swap's `dp-request` class on `dp-indicator` |
+| `placeholderData: keepPrevious` | the default: the old HTML stays until the new HTML swaps |
+
+**Decision T10: a key is a cache tag string.** `brocanth_cache::Tag`
+already names data as `posts` and `posts:42`, and `TagInvalidator` turns a
+model write into those names. The page uses the same names, so one word
+means one thing on both sides. `dp::Key` is a newtype in the middleware
+with the same grammar (no space, no comma); `brocanth-cache` gives
+`From<Tag> for dp::Key`, so the middleware still depends on nothing.
+
+**Decision T11: refetch is a dp-swap request fired by an event.** The
+region carries `dp-get` and `dp-trigger="dp:refetch"`. `dpquery.js` fires
+`dp:refetch` on the element when the region is stale and the window
+gains focus, when the browser goes online, on each interval tick while
+the page is visible, and when an invalidation names one of its keys.
+dp-swap already accepts any event name as a trigger, so the swap, the
+`dp-select`, the settle and the morph are dp-swap's own. The region is
+rendered with the page, so it needs no `load` trigger: HTML first.
+
+A region that is not in the viewport when its key is invalidated is
+marked stale, not fetched. It refetches when it scrolls into view.
+
+### 5.3 API sketch
+
+```rust
+// Rust: a region's attributes, spread in rsx.
+use brocanth_middleware::dp::{Region, Refetch};
+
+let inbox = Region::new("inbox", routes::inbox::path(locale))
+    .select("#inbox")                       // the page itself, cut to the region
+    .keys([Tag::table("messages"), Tag::row("users", viewer.id)])
+    .stale(Duration::from_secs(30))
+    .refetch(Refetch::FOCUS | Refetch::RECONNECT)
+    .every(Duration::from_secs(60))         // refused below 5 s, with a help: line
+    .morph();
+```
+
+```rust
+// rsx
+<section { ...inbox.attrs() } aria-labelledby="inbox-title">
+    <h2 id="inbox-title">{t!("inbox.title")}</h2>
+    for message in &messages { <MessageRow message={message} /> }
+</section>
+```
+
+That writes:
+
+```html
+<section id="inbox" dp-get="/en/inbox" dp-select="#inbox" dp-trigger="dp:refetch"
+         dp-swap="morph" dp-key="messages users:7" dp-stale="30s"
+         dp-refetch="focus reconnect every:60s" aria-labelledby="inbox-title">
+```
+
+A mutation:
+
+```rust
+pub async fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let read = ctx.form::<MarkRead>()?;
+    let verified = policy::verify::<Message>(ctx.viewer(), read.id)?;
+    message::mark_read(ctx.db(), verified).await?;     // consumes the witness
+    // Awaits the server-side tag invalidation, then returns the directive (T12).
+    let directive = dp::invalidate(ctx.cache(), [Tag::row("messages", read.id)]).await?;
+    Ok(Response::empty(204).with_directive(directive))
+}
+```
+
+`Directive::invalidate(key)` is the plain form, for a project with no
+route cache. `dp::invalidate` exists because `TagInvalidator` spawns its
+work and "lands just after the write" (`docs/cache.md` §4): a browser that
+refetches at once could read the old stored page. Awaiting in the helper
+puts both halves in one call, so they cannot drift.
+
+**Decision T13: the order of preference.** (1) The response carries the
+changed regions as `Oob` fragments, `Oob::morph` where the region holds
+state: zero extra requests. (2) The response names keys: one GET per
+visible region that holds them. (3) `Directive::Refresh`. A handler that
+knows which regions it changed uses (1); a handler that cannot know what
+the page shows uses (2).
+
+**Rejected: invalidation derived from model writes inside the request.**
+A per-request `ChangeSink` could collect each `RowChange` and write
+`DP-Invalidate` with no code in the handler. But `ChangeSink`s are
+process-wide today (`TagInvalidator`, the broker), a request-scoped one
+needs the request in the write path, and a write outside the published
+methods would miss it in silence. Explicit keys first; derived keys when a
+user asks and the write path has a request context.
+
+### 5.4 What `dpquery.js` does
+
+One file in `crates/brocanth-middleware/assets/`, `dp::QUERY` in Rust,
+appended to `public/dpswap.min.js` by `rsx-htmx` as dp-morph is, inlined
+by the admin after dp-morph. Target size: under 4 KB minified.
+
+- **Triggers (E2).** Focus (`visibilitychange` to visible) refetches each
+  visible region older than its `dp-stale`. `online` does the same.
+  `every:N` ticks only while the page is visible; it pauses in a hidden
+  tab, as TanStack's `refetchIntervalInBackground: false` does.
+- **Invalidation (E3).** dp-mutate reads `DP-Invalidate` and fires
+  `dp:invalidate` on the document with the keys. dpquery refetches each
+  visible region that holds one, marks the rest stale, and clears
+  dp-swap's prefetch map (E7). It posts the keys to a `BroadcastChannel`,
+  so the user's other tabs on this origin do the same.
+- **Pending (E6).** `aria-busy="true"` on the target between
+  `dp:beforeRequest` and `dp:afterRequest`, for every dp-swap request, not
+  only refetches.
+- **Dedup (E8).** It wraps `dpswap.config.fetch`: two GETs of one URL in
+  flight share one response (cloned). A refetch sends
+  `cache: "no-cache"`, so the browser revalidates with the ETag that
+  conditional GET writes, and an unchanged region costs a 304.
+- **Unchanged content.** When the new HTML equals the last HTML for the
+  region, the swap is cancelled in `dp:beforeSwap` (dp-swap honours the
+  cancel). No DOM work and no announcement.
+- **Focus guard (T14).** A refetch of a region that holds the focused
+  element or a field whose value differs from its default waits until
+  focus leaves the region. dp-morph already keeps typed values (M5); the
+  guard also keeps the caret and the selection still while the user types.
+- **Last wins (E5, interim).** Each request to a target gets a number. In
+  `dp:beforeSwap`, a response older than the newest started request for
+  the same target is cancelled. The bytes still arrive; E5 in dp-swap
+  aborts them.
+
+### 5.5 Optimistic updates
+
+TanStack writes the expected result into the cache and rolls back on
+error. Here the server renders the expected result ahead of time:
+
+```html
+<button dp-post="/posts/7/like" dp-target="this" dp-swap="outerHTML"
+        dp-optimistic="#like-7-next">Like (12)</button>
+<template id="like-7-next"><button disabled>Liked (13)</button></template>
+```
+
+dp-mutate swaps the template in when the request starts, and puts the
+original back when the answer is not 2xx or 422. The server's answer
+replaces the guess either way. Scope: toggles and counters whose next
+state the server can render with the current one. Phase 7, and §16 asks
+whether it is wanted at all: a guess the server then corrects is a lie on
+screen for a few hundred milliseconds, and most writes here answer in
+less than that.
+
+### 5.6 Push: realtime to regions
+
+`<html dp-live="/realtime/events">` makes dpquery open one `EventSource`
+with the topics of the keys on the page (`posts:42` is topic `posts/42`).
+An event invalidates its key. The realtime gate authorises each topic as
+today, and the refetch goes through the page's handler and its policy, so
+the event carries no data. Phase 6.
+
+### 5.7 Security
+
+- A refetch is a GET. A GET never writes, so an interval or a focus event
+  cannot repeat a write. Mutations stay with dp-mutate, which sends the
+  CSRF header (`Csrf` reads it).
+- A key is a name, not authority. A region refetches through its handler,
+  under its policy. `DP-Invalidate` names only rows the user's own write
+  touched.
+- `every:` below 5 s is refused by `Region` with a `help:` line, and
+  dpquery clamps a hand-written value to 5 s. A busy route still needs the
+  `middleware-rate-limit` module; polling counts against it like any GET.
+- A region with personal data sits on a page with a session, which the
+  route cache does not store unless `allow_authenticated()` (C1 table).
+  Keys do not change that.
+- `BroadcastChannel` is same-origin. It carries key names only.
+
+### 5.8 Accessibility
+
+- A background refetch announces nothing, moves no focus and does not
+  scroll (T14, and dp-swap's `scroll` stays unset).
+- A refetch the user asked for (a "Refresh" button) announces through the
+  region's own `role="status"` line, when it has one.
+- `aria-busy` is set and cleared on every request (E6).
+- A pending indicator waits before it shows: `.dp-request .spinner
+  { transition-delay: 150ms }` in the shipped CSS, so a fast answer does
+  not flash.
+
+### 5.9 i18n
+
+Nothing new. A region's URL comes from a localized helper, so it keeps
+its segment; the route cache keys on `ClientUri` (U10, U19).
+
+### 5.10 Tests
+
+Server half, with `brocanth-test`: `Directive::invalidate` writes
+`DP-Invalidate`; `dp::invalidate` removes the stored page before it
+returns (a GET right after is a `brocanth-cache: miss`); `Region::every`
+refuses 1 s; `Region::attrs` writes the attributes above.
+
+Client half, in Chrome (M8, M12), `tests/query.rs` with
+`tests/query/query.test.js` beside `morph.test.js`, using the same
+`chrome.rs`:
+
+- A stale region refetches on `visibilitychange`; a fresh one does not.
+- `every:` ticks while visible and stops while hidden.
+- A dp-mutate response with `DP-Invalidate` refetches the region with the
+  key, and only that one; an off-screen region refetches when revealed.
+- Two regions with one URL make one request.
+- A region with the focused field does not swap until blur.
+- The older of two answers does not swap (E5).
+- Equal HTML does not swap.
+
+## 6. Router: typed search params
+
+### 6.1 The idea, and the overlap (T18)
+
+TanStack Router gives typed routes, typed and validated search params,
+loaders with caching, pending states and preloading on intent.
+
+| Feature | brocanth | State |
+|---|---|---|
+| typed routes | `pages!` and `routes!` helpers; a missing parameter or locale is a compile error (U3) | done |
+| loaders | the handler | done |
+| loader cache | route cache, fragment cache, single flight | done |
+| pending state | `dp-indicator`; `aria-busy` (E6) | E6 is new |
+| preload on intent | `dp-prefetch` (`hover`, `tap`, `viewport`, `load`), dp-swap's boost prefetch | done; E7 adds an age |
+| typed search params | `ctx.query_as::<T>()` reads | **the gap: writing, typed links, cache keys** |
+
+**Decision T18: no new router.** The file tree is the route table, and
+the helpers are typed. What is missing is the other half of a URL.
+
+### 6.2 API sketch (T16)
+
+```rust
+// src/pages/posts/index.rs
+#[derive(zod::Entry, brocanth_input::SearchParams, Clone, Default, PartialEq)]
+pub struct PostsParams {
+    #[check(zod::Text::new().max(64))]
+    pub tag: Option<String>,
+    #[check(zod::Int::new().from(1).to(10_000))]
+    pub page: Option<u64>,
+}
+
+pub type SearchParams = PostsParams;
+
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let params: PostsParams = ctx.search_params()?;   // a fault is a 400 (T17)
+    ..
+}
+```
+
+```rust
+// any page: a typed link
+routes::posts::with(locale, &PostsParams { tag: Some("rust".into()), ..Default::default() })
+// "/fr/posts?tag=rust"
+
+// the next page, every other param kept
+let next = PostsParams { page: Some(2), ..params.clone() };
+routes::posts::with(locale, &next)
+```
+
+What each piece is:
+
+- **`brocanth::routing::SearchParams`**, a core trait beside
+  `LocaleSegment` (U5): `fn write(&self, out: &mut String)` and
+  `fn keys() -> &'static [&'static str]`. The core depends on nothing, so
+  the generated helpers can name it.
+- **`#[derive(SearchParams)]`**, in a new `brocanth-input-macros` crate
+  re-exported by `brocanth-input`, as `brocanth-policy-macros` serves
+  `brocanth-policy`. It writes the trait for the struct: each field's
+  value through `zod::Give`, a field equal to its `Default` left out, keys
+  in declaration order, percent-encoded. Reading stays `zod::Entry`, so
+  one set of rules covers both directions.
+- **`ctx.search_params::<T>()`**, in `brocanth-input`'s context items:
+  `query_as` with T17's answer.
+- **`pages!`** reads `pub type SearchParams = ..;` in a page file, as it
+  reads `LOCALIZED` (U2), and emits `with(.., params: &that::SearchParams)`
+  beside `path(..)`. `path` keeps its signature, so nothing breaks. A link
+  to the posts page with another page's params struct is a type error.
+- **`routes!`** gets `get "/posts" => h, search: PostsParams;`.
+- **`pages!` also emits `SEARCH_KEYS`** per route, so a `RouteRule` can
+  name exactly the keys a page reads: `.query_params(SEARCH_KEYS)`. The
+  cache doc already asks for this ("name the parameters a page reads, so
+  a random one cannot fill the cache").
+
+`TableState` implements `SearchParams` by hand, because its keys come
+from a declaration at run time. Its `keys()` is the declaration's.
+
+Naming: "search params", the browser's `URLSearchParams`, not "search".
+`search` is the full-text module, and an LLM that reads `search` in two
+senses writes the wrong one.
+
+### 6.3 Faults (T17)
+
+A value that breaks its rule answers 400 with the field and a `help:`
+line that links to the same page without that key. Reasons: the filters
+already refuse (a silent default "answers a different question", its
+README); a crawler that finds a broken link gets a status that says so;
+and one rule is simpler than a per-field `catch`. An unknown key is
+ignored, because campaign parameters and `fbclid` arrive on any URL.
+There is no redirect to a canonical URL: the links the helpers write are
+already canonical, and `meta` can write `<link rel="canonical">` from
+`params.write`. §16 asks the owner to confirm the 400.
+
+### 6.4 Security, accessibility, i18n
+
+- Every field has a bound through its zod rule, so a query string cannot
+  make an unbounded allocation or an unbounded `IN`.
+- The URL is state the user can edit. Search params never carry
+  authority; the handler's policy decides what the values may show.
+- State in the URL makes the back button, a bookmark and a shared link
+  work, which a client store does not give.
+- `with(locale, ..)` keeps the segment. Keys are not translated (U14).
+
+### 6.5 Tests
+
+trybuild: a link with the wrong params type does not compile. Unit: a
+default is left out; keys keep declaration order; a value with `&`, `=`
+and non-ASCII text round-trips. Generated project: a page with a
+`SearchParams` alias gets `with`; a refused value is 400 with `help:`;
+under `i18n-routing`, `with(locale, ..)` keeps the segment (golden).
+
+## 7. Virtual
+
+### 7.1 The idea
+
+TanStack Virtual renders only the rows in the viewport, with spacers for
+the rest, so a list of 100 000 rows costs the DOM of 30.
+
+### 7.2 Three tiers (T19)
+
+| Tier | When | How | Script |
+|---|---|---|---|
+| Pages | the default, any size | `TablePager`, offset or keyset | none |
+| Load more | a feed, a log, a timeline | a keyset page; the last row is a sentinel with `dp-get="?after=.."`, `dp-trigger="revealed"`, `dp-swap="outerHTML"`; it is also a plain "Next" link | dp-swap only |
+| Window | a large list where the user wants the scrollbar to mean the whole count | `dpwindow.js` keeps about three windows of rows in the DOM, with a spacer row above and below sized from the count | `dpwindow.js` |
+
+The first two tiers set `content-visibility: auto` and
+`contain-intrinsic-size` on rows, so the browser skips layout for rows
+off screen. That alone makes a few thousand rows cheap, with no script.
+
+"Load more" grows the DOM without limit. That is accepted: it is the tier
+for a feed, where a user reads a few hundred rows. Past that, the window.
+
+### 7.3 The window (T20)
+
+```rust
+Table::new("events")
+    .window(Window::rows(50).row_height(Px(36)).max_offset(50_000))
+```
+
+- The first render draws rows 0–49 and two spacer rows, with
+  `aria-rowcount` set to the count and `aria-rowindex` on each row.
+- On scroll, `dpwindow.js` computes the first visible index from
+  `scrollTop / row_height`, and fetches `?window=1200` when that window is
+  not in the DOM. The server renders 50 rows by offset under the same
+  condition, the same filters and the same sort. A window far from the
+  viewport is removed, and its height goes back into a spacer.
+- Fixed row height, declared by the server, because a measured height
+  needs a render first and a server cannot measure. A cell that would wrap
+  is cut with an ellipsis and shows the full text in its `title` and on
+  the detail page.
+- Offset, not keyset, because a scrollbar jumps. `max_offset` caps the
+  depth; a deeper window answers with a line that asks the user to filter.
+  Deep offsets are slow in Postgres, and the cap is what bounds a query.
+- The count is read once, at first render. A window does not count again.
+  A refetch of the region (§5) corrects a count that drifted.
+
+### 7.4 Accessibility
+
+A window breaks find-in-page and reading the whole list with a screen
+reader. That is why it is the third tier and not the default.
+`aria-rowcount` and `aria-rowindex` tell assistive technology where a row
+sits. The window keeps the focused row in the DOM even when it scrolls
+far away. The pager stays below the list as a link, so the same rows are
+reachable with no script and by page.
+
+### 7.5 Tests
+
+Server: `?window=1200` renders rows 1201–1250 under the rule; past
+`max_offset` is the refusal line; `aria-rowindex` is right. Chrome: a
+scroll to the middle fetches one window and removes a far one; the total
+height stays equal to `count * row_height`; a focused row survives a long
+scroll.
+
+## 8. Form (T21)
+
+TanStack Form gives typed fields, sync and async validation per field,
+field arrays and listeners between fields. `docs/form-builder.md` covers
+the same ground on the server: one zod struct (FB2), a view (FB4), dotted
+names (FB6), repeated rows with add and remove buttons (FB8), the 422 that
+keeps what the user typed (FB5), and `dp-post` with a morph (FB15).
+
+**Decision T21: Form is the form builder.** A second form layer would
+mean two views, two error formats and two answers to FB12. This design
+adds two items to the form-builder phases, both after its phase 3:
+
+- **F1, a field check on blur.** `<Field check>` adds
+  `dp-post` with `dp-trigger="change"` and `DP-Check: email` to the
+  field's own form. `ctx.form::<T>()` returns `Submitted::Checked(view)`
+  for such a request: the faults of that field only, never a write. The
+  generated helper answers it with the field re-rendered as
+  `Oob::morph`. It is a POST, so it carries the CSRF header. A check that
+  reveals a fact ("this email is taken") is an enumeration oracle that is
+  cheaper than a signup, so F1 on such a field needs the rate limit, and
+  the generated signup does not use F1 on its email.
+- **F2, dependent fields.** A field with `dp-depends` re-posts the form
+  on change and gets `Submitted::Changed(view)` (FB7's variant), and the
+  form morphs in place. Example: a country select that changes the
+  region choices. No client-side listener.
+
+Field arrays are FB8. Async validation is F1. Nothing else in TanStack
+Form needs the client.
+
+## 9. dp-swap extensions
+
+| # | Extension | Where | Cost | Phase |
+|---|---|---|---|---|
+| E1 | `dp-get` on a `<form>` sends its fields as the query; with `dp-push-url="true"` the built URL is pushed | vendored dp-swap: `st()` in the request spec | ~20 lines in dp-swap | 2 |
+| E2 | refetch triggers: focus, reconnect, `every:N`, invalidation, reveal of a stale region | `dpquery.js` (ours), fires `dp:refetch` | one file; a CSP hash | 2 |
+| E3 | `DP-Invalidate` read by dp-mutate, `dp:invalidate` event, `Directive::invalidate`, `dp::invalidate` | `dpmutate.js`, `dp.rs` (ours) | small | 2 |
+| E4 | `dp:oobSwap`, cancelable, on each out-of-band target, so dp-morph merges `dp-swap-oob="morph"` in a GET response too | vendored dp-swap: `applyOutOfBand` in `src/swap.ts` (M10's text) | M10's cost | 2 |
+| E5 | the last request to a target wins: dp-swap aborts the older request to the same target | vendored dp-swap: one `AbortController` per target in `perform` | ~15 lines; interim in `dpquery.js` until the release | 2 |
+| E6 | `aria-busy` on the target during a request | `dpquery.js` (ours) | trivial | 2 |
+| E7 | a prefetch entry has an age (`config.prefetchTtl`, default 30 s), and dpquery clears the map on invalidation | vendored dp-swap: the prefetch map; `dpquery.js` calls its `clear` | ~10 lines | 2 |
+| E8 | one in-flight GET per URL; `no-cache` on a refetch | `dpquery.js`, wraps `config.fetch` | small | 2 |
+| E9 | `dp-optimistic` | `dpmutate.js` (ours) | ~40 lines | 7 |
+| E10 | the window | `brocanth-table/assets/dpwindow.js` (ours) | ~250 lines | 5 |
+| E11 | `dp-live`, realtime topics to invalidations | `dpquery.js` (ours) | ~40 lines | 6 |
+
+**Decision T15: the vendored changes go out together.** E1, E4, E5 and E7
+are one dp-swap release. Each vendored change costs the same fixed amount:
+a commit to the dp-swap project, three vendored copies (the CLI, the
+admin, `examples/nested-cards`), the `rsx-htmx` revision with its
+`Upgrade` line, and a golden for every shape with `rsx-htmx`. Four changes
+for one fixed cost, not four. M10 deferred E4 because it was alone; it is
+not alone now.
+
+E1 belongs in dp-swap and not in our script. The alternative, a submit
+listener that calls `dpswap.perform` with a hand-built request spec,
+depends on the shape of an internal object, and breaks when dp-swap
+changes it.
+
+Our scripts follow M1: each is a file in this repository, tested here,
+guarded against a second copy on the page, and without `</script>`, so
+the admin can inline it. Each one inlined is a hash in `Csp::dp_scripts`
+and a `security-headers` revision.
+
+## 10. How it reaches a generated project
+
+| Module | Manifest | Writes |
+|---|---|---|
+| `table` (new) | category Renderer; needs `policy`, `filters`, `pagination`; adapts to `rsx` (components), `rsx-htmx` (live filter, `dpwindow.js` in `public/`), `search` (`q`), `i18n` (catalog keys), `humanize` (cells), `admin` (nothing; the admin depends on the crate) | `ctx.table(&decl)` in `PagesItems`; the AGENTS section; `src/pages/parts/table.rsx` when the project wants to own the markup (eject, as the admin does) |
+| `rsx-htmx` (revision) | unchanged | `public/dpswap.min.js` with dp-query appended, after dp-morph |
+| `input` (revision) | unchanged | `ctx.search_params::<T>()` |
+| `rsx` (revision) | unchanged | the `pages!` line is the same; the helper gains `with` where a page declares `SearchParams` |
+| `forms` | FB18 | F1 and F2 |
+
+The `table` module writes no example page: a new project has no entity
+to list, as `resource` writes none (G5). The AGENTS section shows one.
+
+## 11. Security, collected
+
+- Lists: the rule is an argument of `load` (T4); filters, search and facets
+  are ANDed with it; counts run under it.
+- Bulk writes re-run the rule in the write's own `WHERE` (T9).
+- Hidden columns follow the field mask, not `cols=` (T23).
+- Every mutation goes through dp-mutate or a form, with CSRF. A refetch is
+  a GET and never writes.
+- Every size has a bound: `per_page`, filter values, `q`, search param
+  rules, `every:` ≥ 5 s, `max_offset`.
+- The route cache keys on declared search keys only (`SEARCH_KEYS`), so a
+  random key cannot fill it.
+- Nothing serialises a row to the browser except as rendered HTML. There
+  is no endpoint that returns all the fields of a row "for the client to
+  pick from".
+
+## 12. Testing, collected
+
+| What | Tool | Where |
+|---|---|---|
+| table load, rule, filters, sort, facets, mask, bulk scope | Postgres, own schema | `brocanth-table` |
+| links keep state; `aria-sort`; the filter form | `brocanth-test` HTML reader and `Form` | `brocanth-table`; the generated `table` test |
+| `Directive::invalidate`, `dp::invalidate`, `Region` | unit and `brocanth-test` | `brocanth-middleware` |
+| refetch, invalidation, dedup, focus guard, last wins | Chrome (M8, M12) | `brocanth-middleware/tests/query.rs` |
+| E1, E4, E5, E7 | dp-swap's own tests; then Chrome here | dp-swap; `tests/query.rs` |
+| search params round trip, wrong type | unit, trybuild | `brocanth-input`, `brocanth-pages` |
+| the window | `brocanth-test` for the server half; Chrome for scrolling | `brocanth-table` |
+| admin list on `TableView` | the admin's tests, unchanged, plus filters | `brocanth-admin` |
+
+The Chrome tests skip, and say so, on a machine without Chrome (M8).
+
+## 13. Guidance for an LLM author
+
+The `table` AGENTS section, and the additions to the `rsx-htmx` and
+`input` sections, say:
+
+- A list of rows from the database is a `Table`. Declare it once, read
+  the state with `ctx.table(&decl)?`, load with `state.load(db, rule)`.
+  Never load rows and filter or sort them in Rust or in a template.
+- Pass the policy's list rule to `load`. There is no other way in; if you
+  look for one, you are writing the bug PLAN.md §9 describes.
+- Build every link to a list with `state.with(..)` or
+  `routes::x::with(locale, &params)`. Never format a query string by hand.
+- A region that must stay fresh gets `Region::new(..)`. A write that
+  changes it answers with `Oob` when it can, `dp::invalidate` when it
+  cannot know the page. Never poll faster than 5 s.
+- Do not add a JSON endpoint for a page's own data. Render HTML.
+- Do not add client-side state for a list's sort, filter or page. It is
+  in the URL.
+- A search param that fails its rule is a 400. Do not catch it and use a
+  default.
+- A long list is pages first. Ask the person before you use a window
+  (`docs/llm-authoring.md`, "Decisions that belong to the person").
+- Test a list with `brocanth-test`: read `aria-sort`, follow a sort link,
+  submit the filter form. Assert on rows and links, not on classes.
+
+## 14. Options rejected
+
+| Option | Why not |
+|---|---|
+| Ship TanStack's JavaScript (its core or a framework adapter) | It wants the data in the browser: a JSON API per list, the rows serialised whole, the filters run on the client. That breaks T2, T3 and T4, adds a build step that `brocanth create` avoids (vendor README), and a script the CSP must allow. |
+| A client-side state store | The URL and the DOM are the state. A store duplicates them and goes out of step with the back button. |
+| JSON APIs and client rendering | Two renderers for one page, a second place to apply the policy, and a page that does not work with no script. `resource` already serves JSON for programs; a page is HTML. |
+| Upstream htmx | The owner's direction: dp-swap is our layer, and every attribute here extends it. |
+| A `tanstack` crate or module | T1. |
+| An in-memory table | T4: the paginator that lies. |
+| Multi-column sort now | T8. |
+| Selection in the URL | T9: a URL with 200 keys, and a shared link that selects rows for someone else. |
+| Model writes that invalidate the browser by themselves | §5.3: process-wide sinks, and a silent miss for a write outside the published methods. |
+| A WebSocket per region | `realtime-sse` exists and carries topics; E11 reuses it. |
+| A `catch` per search param | T17: one rule, and a status that says what happened. |
+| Measured row heights in the window | The server cannot measure; a first render to measure is the client renderer this design avoids. |
+
+## 15. Risks
+
+- **The invalidation race.** A refetch can reach the route cache before a
+  spawned tag invalidation lands. T12 awaits it in `dp::invalidate`; a
+  handler that writes `Directive::invalidate` by hand with a route cache
+  still races. The AGENTS text names the helper only.
+- **URL length.** Many filters and a long `cols=` can pass 2 KB. `cols` is
+  left out when it equals the default, and the filters are bounded; a page
+  that still grows past it needs a saved view (§16).
+- **`count(*)` on large tables.** Each page counts. A table can declare
+  `.estimate_count()` to read `pg_class.reltuples` when no filter is set;
+  the summary then says "about".
+- **Row identity.** A morph after a re-sort matches rows by `id` (T22). A
+  hand-written row without the id is matched by position, and a checkbox
+  state moves to the wrong row. `row.attrs()` always writes the id.
+- **Table parts out of band.** The wrapped `Oob` forms put markup in a
+  `<div>`, and the parser drops a `<tr>` there (`dp.rs`). Row updates use
+  `Oob::replace` or `Oob::morph` on the `<tr id>` itself, or replace the
+  `<tbody>`. The Chrome tests cover a `<tr>` out of band.
+- **The dp-swap release.** T15 bundles four changes into one release.
+  If the dp-swap project does not take them, E1 falls back to a plain GET
+  form (today's behaviour), E5 to the interim, E4 and E7 stay open.
+- **Script count.** dp-swap, dp-mutate, dp-morph, dp-query, and on a table
+  page dp-window. Each is small and inert without its attributes, but each
+  is a CSP hash and a file to keep. dp-query is the last general one this
+  design adds.
+- **Background refetch and attention.** A region that changes under the
+  user is a distraction and an accessibility problem. T14 and §5.8 bound
+  it; the default for a region is no interval.
+
+## 16. Questions for the owner
+
+1. **Names.** No `tanstack` crate or module key: a `table` module, dp-query
+   inside `rsx-htmx`, search params in `input` (T1). Accept, or do you want
+   `tanstack` on the menu as a group label?
+2. **Saved views.** Column visibility and order live in the URL only.
+   Do you also want a saved view per user (a table, needs `sessions`), or
+   later?
+3. **The admin's sort URL.** Move the admin from `sort=x&dir=desc` to
+   `sort=-x`, with a 308 from the old form for one release (§4.9)?
+4. **Faulty search params.** A 400 with a `help:` line (T17), or the
+   default in silence, as the admin's `ListQuery` does today?
+5. **The dp-swap release.** Change the dp-swap project for E1, E4, E5 and
+   E7 in one release (T15)?
+6. **Optimistic updates.** Build `dp-optimistic` (phase 7), or drop it?
+7. **Grouping.** Server-side `GROUP BY` rows in the table: wanted, or out?
+8. **Default looks.** Plain markup with `data-` hooks, or the admin's
+   Tailwind classes when the project has `rsx-tailwind` (the form
+   builder's question 9, answered once for both)?
+
+## 17. Phases
+
+Each phase merges on its own and leaves `main` green. The gates for every
+phase: `cargo fmt --check` on the files touched, `mise run lint`,
+`cargo nextest run -p <crates touched>` and their doctests. A phase that
+changes the generator also runs `mise run scaffold`, re-blesses the
+goldens it changes and reads the diff, and runs the generated shapes it
+touches plus the golden shapes (the scoped run). A phase that changes a
+script runs its Chrome tests. A phase that changes what the admin serves
+runs `mise run standalone` before the merge.
+
+| # | Ships | Tests | Extra gates |
+|---|---|---|---|
+| 1 | `brocanth-table`: `Table`, `Col`, `TableState` (filters, pagination, `q`, `cols`), `load` with the rule, `Source` for model entities and plain SQL, `TableView`, the rsx components, selection and "all matching", the field mask. The `table` module: `ctx.table`, the AGENTS section, `docs/modules/table.md`. No script: sort and page links are `dp-boost`; the filter form is a plain GET. | §4.13: Postgres in its own schema; `brocanth-test` on links, `aria-sort`, the filter form; the bulk scope under the rule; a masked column. | Goldens for `table` with `rsx`, with `rsx-htmx`, with `i18n-routing`; the scoped generated run of those shapes. |
+| 2 | Query on dp-swap: the dp-swap release (E1, E4, E5, E7) vendored in three places; `dpquery.js` (E2, E3, E6, E8, the focus guard, equal-HTML skip); `dp::Key`, `Region`, `Directive::invalidate`, `dp::invalidate`; `From<Tag>`; dp-mutate reads `DP-Invalidate`; the table's live filter form; the admin inlines dp-query. | §5.10 server and Chrome cases; the table filters live in Chrome; the morph tests, unchanged, pass. | dp-swap's own CI; `rsx-htmx` revision with its `Upgrade` line; goldens of every shape with `rsx-htmx`; admin goldens; `security-headers` revision for the new hash; `mise run standalone`. |
+| 3 | Search params: the core trait, `brocanth-input-macros` with the derive, `ctx.search_params`, the `with` helper and `SEARCH_KEYS` from `pages!` and `routes!`, `TableState` as a `SearchParams`. | §6.5: trybuild, round trips, a 400 with `help:`, a localized `with`. | `input` and `rsx` revisions; goldens with `i18n-routing`; the scoped run. |
+| 4 | The admin on `TableView`: `list.rsx` draws the view, `ListQuery` goes, admin filters from `ColumnKind`, the sort URL move (per §16 Q3). | The admin's tests pass; new: a filter, a facet, an old sort URL redirects. | Admin goldens; `mise run standalone`. |
+| 5 | Virtual: `content-visibility` on rows; "load more" (`<TableMore>`, keyset); `Window` and `dpwindow.js`. | §7.5. | Chrome; goldens for `table` with `rsx-htmx`. |
+| 6 | Push: `dp-live` (E11), the `BroadcastChannel` for other tabs, facet counts if not in phase 1. | Chrome: a realtime event refetches its region; a second tab refetches on the first tab's write. Server: a topic the gate refuses is never subscribed. | `realtime-sse` goldens with `rsx-htmx`. |
+| 7 | `dp-optimistic` (E9), if §16 Q6 says yes. | Chrome: the guess shows, a 500 rolls it back, a 2xx replaces it. | none |
+
+Form has no phase here: F1 and F2 go into `docs/form-builder.md` as items
+after its phase 3, and ship with that work.
+
+Phases 1 and 3 can run in parallel: phase 1 builds links with
+`Links`, and phase 3 moves them to `with`. Phase 4 needs 1. Phase 5 needs
+1 and, for the window's fetches, 2. Phase 6 needs 2.
