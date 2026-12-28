@@ -1,7 +1,8 @@
 # TanStack's ideas, rendered on the server
 
 Status: proposed (2026-12-28). Design only; nothing here is built. The
-decisions number T1 on. §16 has the questions for the owner.
+decisions number T1 on. §16 has the questions for the owner; the owner
+answered four of them on 2026-12-28 (T25–T28).
 
 Read first: `docs/middleware.md` §9 (M1–M12, dp-morph and the Chrome
 harness), `crates/brocanth-middleware/src/dp.rs` (`DpRequest`,
@@ -42,6 +43,10 @@ PLAN.md §5 and §9.
 | T22 | Every row the table draws has an `id` from its key, so a morph matches rows by identity after a sort or a refetch. |
 | T23 | A column the policy's field mask hides is removed from the declaration for that viewer before anything renders. `cols=` cannot name it back. |
 | T24 | Tests: `brocanth-test` for every behaviour the server owns; the Chrome harness (M12) for every behaviour a script owns. |
+| T25 | (Owner, 2026-12-28.) T1 stands: no `tanstack` crate, no `tanstack` module key, and no `tanstack` group label on the menu. |
+| T26 | (Owner, 2026-12-28.) Column visibility and order live in the URL only. A saved view per user is a later phase. |
+| T27 | (Owner, 2026-12-28.) The components ship plain semantic markup with attributes and `data-` hooks, headless as the form builder's FB4. No Tailwind classes, also in a project with `rsx-tailwind`. |
+| T28 | (Owner, 2026-12-28.) The bundled dp-swap release of phase 2 (E1, E4, E5, E7, T15) is approved. |
 
 ## 1. The model in one paragraph
 
@@ -236,8 +241,9 @@ pub fn Index(table: &TableView) -> Element {
 Three levels, as the form builder has: `<DataTable table={..}>` draws all
 four; each part draws one; `header.attrs()` and `row.attrs()` give the raw
 attributes for markup written by hand. The components carry no classes
-beyond `data-` hooks; `rsx-tailwind` projects get the same classes the
-admin uses (§16 asks).
+beyond `data-` hooks, also in an `rsx-tailwind` project (T27). A project
+that wants classes draws its own markup from the same `TableView`, as the
+admin does (T7).
 
 With `rsx-htmx`, the components add:
 
@@ -273,7 +279,8 @@ browser's idea of "all" is never trusted.
   offset from the declared widths. Pinning is in the declaration, not in
   the URL.
 - **Sizing** is a declared width hint and CSS `resize` on the header.
-  A width the user drags is not saved (§16 asks about saved views).
+  A width the user drags is not saved: saved views are a later phase
+  (T26).
 
 ### 4.8 Facets and grouping
 
@@ -960,23 +967,23 @@ The `table` AGENTS section, and the additions to the `rsx-htmx` and
 
 ## 16. Questions for the owner
 
-1. **Names.** No `tanstack` crate or module key: a `table` module, dp-query
-   inside `rsx-htmx`, search params in `input` (T1). Accept, or do you want
-   `tanstack` on the menu as a group label?
-2. **Saved views.** Column visibility and order live in the URL only.
-   Do you also want a saved view per user (a table, needs `sessions`), or
-   later?
+1. ~~**Names.**~~ Answered 2026-12-28: T1 stands, with no group label
+   (T25).
+2. ~~**Saved views.**~~ Answered 2026-12-28: the URL only for now; a saved
+   view per user is a later phase (T26).
 3. **The admin's sort URL.** Move the admin from `sort=x&dir=desc` to
    `sort=-x`, with a 308 from the old form for one release (§4.9)?
 4. **Faulty search params.** A 400 with a `help:` line (T17), or the
    default in silence, as the admin's `ListQuery` does today?
-5. **The dp-swap release.** Change the dp-swap project for E1, E4, E5 and
-   E7 in one release (T15)?
+5. ~~**The dp-swap release.**~~ Answered 2026-12-28: approved, for phase 2
+   (T28).
 6. **Optimistic updates.** Build `dp-optimistic` (phase 7), or drop it?
 7. **Grouping.** Server-side `GROUP BY` rows in the table: wanted, or out?
-8. **Default looks.** Plain markup with `data-` hooks, or the admin's
-   Tailwind classes when the project has `rsx-tailwind` (the form
-   builder's question 9, answered once for both)?
+8. ~~**Default looks.**~~ Answered 2026-12-28: plain semantic markup with
+   attributes, headless as FB4, and no Tailwind classes even with
+   `rsx-tailwind` (T27).
+
+Questions 3, 4, 6 and 7 stay open.
 
 ## 17. Phases
 
