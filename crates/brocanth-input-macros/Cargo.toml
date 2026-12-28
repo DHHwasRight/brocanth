@@ -1,0 +1,22 @@
+[package]
+name = "brocanth-input-macros"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "The SearchParams derive. Not used directly; brocanth-input re-exports it."
+
+[lib]
+proc-macro = true
+
+# A derive and not a blanket impl: `SearchParams::KEYS` is a `const`, so the
+# route helpers can emit `SEARCH_KEYS` as one, and a const list of the
+# fields' names needs the fields, which only a derive reads.
+[dependencies]
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
+quote = "1"
+proc-macro2 = "1"
+
+[lints.rust]
+missing_docs = "deny"

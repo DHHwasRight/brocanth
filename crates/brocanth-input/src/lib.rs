@@ -82,6 +82,10 @@
 #[cfg(feature = "runtime")]
 use std::fmt;
 
+/// `#[derive(SearchParams)]`: a struct that derives `zod::Entry`, written back
+/// as a query string. The [`search`] module has the reader and the design.
+#[cfg(feature = "runtime")]
+pub use brocanth_input_macros::SearchParams;
 #[cfg(feature = "runtime")]
 pub use described::Described;
 #[cfg(feature = "runtime")]
@@ -100,6 +104,8 @@ pub mod described;
 pub mod multipart;
 #[cfg(feature = "runtime")]
 pub mod rerender;
+#[cfg(feature = "runtime")]
+pub mod search;
 
 #[cfg(feature = "scaffold")]
 pub mod scaffold;

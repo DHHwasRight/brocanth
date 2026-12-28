@@ -1496,10 +1496,20 @@ version = "0.1.0"
 dependencies = [
  "brocanth",
  "brocanth-cli",
+ "brocanth-input-macros",
  "brocanth-scaffold",
  "brocanth-server",
  "serde_json",
  "zod",
+]
+
+[[package]]
+name = "brocanth-input-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -1748,9 +1758,11 @@ name = "brocanth-pages"
 version = "0.1.0"
 dependencies = [
  "brocanth",
+ "brocanth-input",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+ "zod",
 ]
 
 [[package]]

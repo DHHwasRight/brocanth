@@ -11,6 +11,9 @@ description = "The entrance: a request becomes a struct the handler asked for, o
 brocanth = { workspace = true, optional = true }
 brocanth-server = { workspace = true, optional = true }
 zod = { workspace = true, features = ["json"], optional = true }
+# `#[derive(SearchParams)]`, re-exported: the code it writes names this
+# crate (`brocanth_input::search::write`), `brocanth` and `zod`.
+brocanth-input-macros = { workspace = true, optional = true }
 serde_json = { version = "1", optional = true }
 
 # `src/scaffold.rs` is the module `brocanth create` offers under the key
@@ -33,7 +36,7 @@ brocanth-cli = { path = "../brocanth-cli" }
 default = ["runtime"]
 # The entrance hook: everything but the scaffold module. The CLI turns it off
 # and takes `scaffold` alone, so `brocanth create` links no server.
-runtime = ["dep:brocanth", "dep:brocanth-server", "dep:zod", "dep:serde_json"]
+runtime = ["dep:brocanth", "dep:brocanth-input-macros", "dep:brocanth-server", "dep:zod", "dep:serde_json"]
 scaffold = ["dep:brocanth-scaffold"]
 
 [lints.rust]

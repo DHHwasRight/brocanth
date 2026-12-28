@@ -52,6 +52,9 @@ the generated pages, and registers no plugin:
 - `Json<T>`, a response wrapper that publishes `T` as the response schema.
 - `refused`: a 422 with `application/problem+json`, or one line per field
   when the project also has `rsx`.
+- `ctx.search_params::<T>()`: the query string as a typed struct (below).
+  A refused value is a 400 with a `help:` line. With `rsx`, the module
+  also writes `/greeting`, the example page, with its tests.
 
 These are generated code in the project, not items of this crate. The
 module declares no settings: no flag, no environment variable, no config
@@ -100,6 +103,35 @@ assert_eq!(faults.all()[0].flaw.code, zod::Code::WrongType);
 // The query string is a form by another name.
 let asked = Entrance::new(None, "?handle=ada-lovelace&age=36", b"");
 assert!(Signup::parse(asked.asked()).is_ok());
+```
+
+### Typed search params
+
+A struct that derives `zod::Entry` and `SearchParams` reads the query
+string and writes it back: keys in declaration order, a default left out.
+A page names it with `pub type SearchParams = Posts;`, and `pages!` gives
+its route helper `with(.., &params)` and `SEARCH_KEYS`
+(`docs/tanstack.md`, §19).
+
+```rust
+use brocanth::routing::SearchParams as _;
+use brocanth_input::{search, SearchParams};
+
+#[derive(zod::Entry, SearchParams, Default, Debug, PartialEq)]
+struct Posts {
+    #[text(max = 64)]
+    tag: Option<String>,
+    #[int(min = 1, max = 10_000)]
+    page: Option<u64>,
+}
+
+let read: Posts = search::read("page=2&utm_source=x&tag=rust").unwrap();
+assert_eq!(read.query(), "tag=rust&page=2");
+
+let faults = search::read::<Posts>("page=0").unwrap_err();
+let refused = search::Refused::new(&faults, "/posts", "page=0&tag=rust");
+assert_eq!(refused.status(), 400);
+assert!(refused.message().contains("help: open /posts?tag=rust"));
 ```
 
 ### Answer a refusal with the right status
