@@ -26,8 +26,7 @@ run = "bash scripts/ci.sh"
 # every generated unit. `integrate-watch` runs it on each new commit of
 # main and bisects a failure. `bless-shared` writes again the outputs that
 # follow from the whole registry (the CLI goldens, revisions.toml, the
-# docs/modules tables). Run each in the test slot:
-# `bash scripts/with-slot.sh mise run gate`.
+# docs/modules tables). Each takes the test slot per step itself.
 [tasks.gate]
 run = "bash scripts/gate.sh"
 [tasks.integration]

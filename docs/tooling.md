@@ -672,8 +672,9 @@ them).
 
 ### The module gate: `mise run gate`
 
-`scripts/gate.sh`. Run it before each merge, in the test slot:
-`bash scripts/with-slot.sh mise run gate`.
+`scripts/gate.sh`. Run it before each merge: `mise run gate`. Each step
+but `fmt` and `generated` takes the test slot for itself, so another
+job's tests run beside the gate's `generated` step.
 CI runs it again on each pull request (the `gate` job of
 `.github/workflows/ci.yml`, `--base origin/<base>`), after the fact: the
 merge does not wait for it.
@@ -850,7 +851,7 @@ library grows to a share of the gate that the gate's table shows.
 
 ### An agent brief can quote this
 
-> Before the merge, run `bash scripts/with-slot.sh mise run gate` in your
+> Before the merge, run `mise run gate` in your
 > worktree, and merge when it passes. It checks only the crates your
 > change touches, their dependents and their golden neighbours, never
 > brocanth-cli. Bless only your crates' goldens and fingerprints
@@ -859,7 +860,7 @@ library grows to a share of the gate that the gate's table shows.
 > `docs/modules/`: the integration suite does that on main after the
 > merge. When the gate says that the set widened (a change to brocanth,
 > brocanth-scaffold, brocanth-cli, Cargo.lock, mise.toml, scripts/ or
-> .config/), also run `bash scripts/with-slot.sh mise run integration`
+> .config/), also run `mise run integration`
 > and bless the CLI's outputs in your change. A new module needs a page
 > in `docs/modules/<key>.md`. After the merge, the watcher runs the
 > integration suite on main; if it names your commit, fix it with a new

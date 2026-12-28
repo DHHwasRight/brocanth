@@ -103,7 +103,7 @@ prepare() {
   mkdir -p "$state/checked" "$state/bin"
   # The scripts a bisect runs on older commits: this version, outside the
   # tree, so a checkout does not change them.
-  cp "$here/integration.sh" "$here/bless-shared.sh" "$here/generated.sh" "$here/with-slot.sh" "$state/bin/"
+  cp "$here/integration.sh" "$here/bless-shared.sh" "$here/generated.sh" "$here/with-slot.sh" "$here/slot.sh" "$state/bin/"
 }
 
 # One round on one commit (the watcher calls itself with --round; the

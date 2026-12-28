@@ -48,9 +48,15 @@
 #
 # A step with nothing to do says so. The steps run one after another; at
 # the end a table gives each step, its result and its time. The exit code
-# is 1 when a step failed. Run it in the laptop's test slot:
+# is 1 when a step failed.
 #
-#   bash scripts/with-slot.sh mise run gate
+#   mise run gate
+#
+# Each step but `fmt` and `generated` takes the laptop's test slot
+# (scripts/slot.sh) for itself and frees it after: `generated` builds and
+# tests one unit at a time on two workers, so another job's tests run
+# beside it. Under `bash scripts/with-slot.sh mise run gate` the whole gate
+# holds one slot, as before.
 set -uo pipefail
 
 cd "$(dirname "$0")/.." || exit 2
@@ -307,6 +313,15 @@ wanted() {
   return 1
 }
 
+# The slot per step, unless the caller holds one already.
+# shellcheck source=scripts/slot.sh
+. "$root/scripts/slot.sh"
+per_step=0
+[ -z "${BROCANTH_SLOT_HELD:-}" ] && per_step=1
+# `generated` runs outside the slot: two workers, as the slot would give.
+export BROCANTH_TEST_WORKERS=${BROCANTH_TEST_WORKERS:-2}
+trap slot_release EXIT
+
 results=()
 failed=0
 started=$(date +%s)
@@ -316,6 +331,9 @@ for step in $all_steps; do
     continue
   fi
   echo "==> gate: $step" >&2
+  if [ "$per_step" = 1 ]; then
+    case $step in fmt | generated) ;; *) slot_take test || exit 2 ;; esac
+  fi
   start=$(date +%s)
   if "step_${step//-/_}"; then
     result=ok
@@ -323,6 +341,7 @@ for step in $all_steps; do
     result=FAILED
     failed=1
   fi
+  [ "$per_step" = 1 ] && slot_release
   results+=("$step $result $(($(date +%s) - start))")
 done
 

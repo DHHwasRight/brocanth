@@ -43,8 +43,9 @@ mise run disk      # where the disk goes, and how many agents fit (reports only)
 
 docs/tooling.md "Two suites" has the measurements and the decisions.
 
-**Before a merge, run the module gate:** `bash scripts/with-slot.sh mise
-run gate`. Merge when it passes; do not wait for remote CI. It takes the
+**Before a merge, run the module gate:** `mise run gate`. It takes the
+test slot itself, one step at a time, and leaves it free for its
+`generated` step. Merge when it passes; do not wait for remote CI. It takes the
 change since the merge-base with main (`--base <ref>` for another base),
 and finds the set of crates: the changed crates, their dependents in the
 workspace, and the golden neighbours (a crate whose golden holds a
@@ -89,7 +90,10 @@ another, and prints a table (gate, result, time); `--fail-fast` stops at
 the first failure.
 
 The lock scripts are in the repository: `scripts/with-slot.sh` (one
-laptop-wide test slot; 4 test threads, `BROCANTH_TEST_WORKERS=2`) and
+laptop-wide test slot; 4 test threads, `BROCANTH_TEST_WORKERS=2`; the
+file `slots` in the lock directory sets how many; `--short` takes the
+one short slot, 2 threads, for a job under about 5 minutes such as a
+crate's tests or a bless; `scripts/slot.sh` holds the functions) and
 `scripts/with-io.sh` (one big copy or deletion at a time). They use the
 lock directory of the copies in `/tmp/claude-<uid>/brocanth-test-slots`
 (`BROCANTH_LOCK_DIR` changes it), so both sets share one slot.

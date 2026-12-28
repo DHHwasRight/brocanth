@@ -160,6 +160,8 @@ export NEXTEST_PROFILE=ci
 # with-slot.sh runs a step as `bash -c step_<name>`, so the steps and what
 # they read go to the child shell.
 export here commit_shared units
+# `generated` runs outside the slot: two workers, as the slot would give.
+export BROCANTH_TEST_WORKERS=${BROCANTH_TEST_WORKERS:-2}
 for f in $all_steps; do export -f "step_$f"; done
 started=$(date +%s)
 rows=()
