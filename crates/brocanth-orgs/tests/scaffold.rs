@@ -132,6 +132,42 @@ fn with_policy_and_rls_the_subject_carries_the_org_and_the_database_holds_the_ru
     assert!(page.contains(".members(&member, Some(&rule))"), "{page}");
 }
 
+/// With the admin and the change history: the orgs tab reads the store as
+/// the generated `store(ctx)` builds it, and each change is told to the
+/// trail. No `superuser` here: nobody holds `orgs.owner`, so the tab
+/// deletes nothing.
+#[test]
+fn with_the_admin_and_audit_the_backoffice_has_an_orgs_tab() {
+    let mut picks = BASE.to_vec();
+    picks.extend(["model", "admin", "audit"]);
+    let files = shape("orgs-admin", &picks);
+    let plugin = file(&files, "src/plugins/orgs/mod.rs");
+    assert!(plugin.contains("pub fn staff("), "{plugin}");
+    assert!(plugin.contains("let _ = principal;"), "{plugin}");
+    assert!(
+        plugin.contains("ctx.provided::<brocanth_audit::Trail, _>()"),
+        "{plugin}"
+    );
+    assert!(
+        plugin.contains(".on_delete(std::sync::Arc::new(on_delete))"),
+        "{plugin}"
+    );
+    let panels = file(&files, "src/plugins/mod.rs");
+    assert!(
+        panels.contains("brocanth_orgs::admin::OrgsPanel::late(store)"),
+        "{panels}"
+    );
+    let manifest = file(&files, "Cargo.toml");
+    let line = manifest
+        .lines()
+        .find(|l| l.starts_with("brocanth-orgs"))
+        .expect("the crate");
+    assert!(
+        line.contains("\"admin\"") && line.contains("\"audit\""),
+        "{line}"
+    );
+}
+
 /// Each module of this crate holds its revision to its output
 /// (`docs/module-versions.md`, MV3). `tests/revisions.toml` records the
 /// revision and a fingerprint of what each one writes. After an output
