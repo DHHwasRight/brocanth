@@ -4,5 +4,5 @@
 # then run the test with BROCANTH_BLESS=1, which records the fingerprint.
 
 realtime = { revision = 1, fingerprint = "a877228917211590" }
-realtime-sse = { revision = 2, fingerprint = "69cb9f5660c0a513" }
+realtime-sse = { revision = 3, fingerprint = "b458df7b7a3d0ccf" }
 realtime-websocket = { revision = 1, fingerprint = "8162168384aab3ea" }

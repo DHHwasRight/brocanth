@@ -129,10 +129,16 @@ impl Module for Sse {
         // 2: the route authorises every topic in `follow`, whose test shows
         // a refused topic is never subscribed; with `rsx-htmx`, AGENTS.md
         // says how `dp-live` refetches regions (docs/tanstack.md, phase 6).
-        .revision(2)
+        // 3: that test reads the refusal with `let Err(..) else`, which the
+        // project's `clippy -D warnings` accepts (`.err().expect()` failed it).
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "`src/pages/realtime/events.rs` authorises and subscribes the topics in a new `follow`, with a test that a topic the gate refuses is never subscribed: copy the file from a new project, or move the loop over `authorise` and `subscribe` into such a function. With `rsx-htmx`, `AGENTS.md` has a section on `dp-live`",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "in `src/pages/realtime/events.rs`, the test `a_topic_the_gate_refuses_is_never_subscribed` reads the refusal with `let Err(refused) = follow(..) else { panic!(..) };`: `cargo clippy -- -D warnings` refused `.err().expect(..)`",
         ))
         .adapts_to(
             "rsx-htmx",
@@ -511,9 +517,9 @@ mod tests {
     fn a_topic_the_gate_refuses_is_never_subscribed() {
         let broker = Broker::new();
         let asked = ["posts/*", "secrets/*"].map(|t| Topic::parse(t).expect("a topic"));
-        let refused = follow(&broker, asked.to_vec(), posts_only)
-            .err()
-            .expect("one refusal refuses the request");
+        let Err(refused) = follow(&broker, asked.to_vec(), posts_only) else {
+            panic!("one refusal refuses the request");
+        };
         assert_eq!(refused.status, 403);
         assert_eq!(broker.clients(), 0, "a client was connected");
         assert_eq!(broker.stats().topics, 0, "a topic was filed");
