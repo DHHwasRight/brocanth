@@ -13,7 +13,9 @@
 # process.
 #
 # In the slot, the command gets 4 test threads (`NEXTEST_TEST_THREADS`,
-# `RUST_TEST_THREADS`) and 2 fan-out workers (`BROCANTH_TEST_WORKERS`).
+# `RUST_TEST_THREADS`), or 2 when the load is over 6 as it starts
+# (`BROCANTH_TEST_THREADS` sets the number), and 2 fan-out workers
+# (`BROCANTH_TEST_WORKERS`).
 #
 # Settings (environment):
 #   BROCANTH_LOCK_DIR   the directory of the slots and the io lock
@@ -55,7 +57,12 @@ while :; do
       echo $$ >"$d/pid"
       trap 'rm -rf "$d"' EXIT
       echo "with-slot: slot $n at $(date +%H:%M)" >&2
-      export NEXTEST_TEST_THREADS=4 RUST_TEST_THREADS=4 BROCANTH_TEST_WORKERS=2
+      # 4 test threads on a quiet machine, 2 when the load is already over
+      # 6 (another project's suite, a Docker build): one suite at 4
+      # threads beside other work took the load past 14.
+      threads=${BROCANTH_TEST_THREADS:-$([ "$(load)" -le 6 ] && echo 4 || echo 2)}
+      export NEXTEST_TEST_THREADS=$threads RUST_TEST_THREADS=$threads BROCANTH_TEST_WORKERS=2
+      echo "with-slot: $threads test threads" >&2
       "$@"
       exit $?
     fi
