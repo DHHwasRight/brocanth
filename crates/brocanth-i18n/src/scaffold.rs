@@ -38,15 +38,29 @@ impl Module for I18n {
         // 2: `ctx.lang()` for `<html lang>`, and with `i18n-routing` the
         // `LocaleSegment` impl and the page table handed to the hook
         // (docs/i18n-urls.md, phase 3).
-        .revision(2)
+        // 3: with `table`, the catalogs carry the `[table]` keys.
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "`ctx.lang()` for `<html lang>`, and with `i18n-routing` the `LocaleSegment` impl for `Locale` and the page tables handed to the hook",
         ))
+        .upgrade(Upgrade::to(
+            3,
+            "with `table`, the catalogs carry the table's words and the /tables/posts example's column names (`[table]`)",
+        )
+        .manual(
+            "copy the `[table]` sections of a new project's `locales/en.toml` and `locales/fr.toml` into yours",
+            "the catalogs are yours once written, and /tables/posts calls those keys",
+        )
+        .only_with("table"))
         .adapts_to(
             "gtag",
             "the catalogs carry the consent banner's strings, so the banner follows the locale; \
              with `i18n-routing`, the consent report's path is unprefixed",
+        )
+        .adapts_to(
+            "table",
+            "the catalogs carry the table's words and the /tables/posts example's column names",
         )
         .adapts_to(
             "rsx",
@@ -100,14 +114,23 @@ impl Module for I18n {
 
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
         let gtag = project.has("gtag");
+        let table = project.has("table");
         s.at(Slot::BuildMain).block(BUILD_STEP.to_string());
         s.file(
             "locales/en.toml",
-            format!("{EN}{}", if gtag { GTAG_EN } else { "" }),
+            format!(
+                "{EN}{}{}",
+                if gtag { GTAG_EN } else { "" },
+                if table { TABLE_EN } else { "" }
+            ),
         );
         s.file(
             "locales/fr.toml",
-            format!("{FR}{}", if gtag { GTAG_FR } else { "" }),
+            format!(
+                "{FR}{}{}",
+                if gtag { GTAG_FR } else { "" },
+                if table { TABLE_FR } else { "" }
+            ),
         );
         let routing = project.has("i18n-routing");
         s.file(
@@ -617,6 +640,79 @@ accept = "Accepter"
 refuse = "Refuser"
 manage = "Gérer les cookies"
 policy = "Politique de confidentialité"
+"#;
+
+const TABLE_EN: &str = r#"
+# The words of the `table` module's tables. /posts reads them in the
+# request's locale; a table of your own takes them with `Labels`.
+[table]
+filters = "Filters"
+apply = "Apply"
+search = "Search"
+any = "Any"
+yes = "Yes"
+no = "No"
+columns = "Columns"
+show = "Show"
+empty = "Nothing to show."
+pages = "Pages"
+previous = "Previous"
+next = "Next"
+action = "Action"
+apply_selected = "Apply to the selected rows"
+select = "Select “{row}”"
+showing = "Showing {first}–{last} of {rows}"
+
+[table.rows]
+one = "{count} row"
+other = "{count} rows"
+
+[table.matching]
+one = "Apply to the {count} matching row"
+other = "Apply to all {count} matching rows"
+
+# The /posts example's caption and column names.
+[table.posts]
+caption = "Posts"
+body = "Post"
+status = "Status"
+author = "Author"
+id = "Number"
+"#;
+
+const TABLE_FR: &str = r#"
+[table]
+filters = "Filtres"
+apply = "Appliquer"
+search = "Rechercher"
+any = "Tous"
+yes = "Oui"
+no = "Non"
+columns = "Colonnes"
+show = "Afficher"
+empty = "Rien à afficher."
+pages = "Pages"
+previous = "Précédente"
+next = "Suivante"
+action = "Action"
+apply_selected = "Appliquer aux lignes choisies"
+select = "Choisir « {row} »"
+showing = "{first}–{last} sur {rows}"
+
+[table.rows]
+one = "{count} ligne"
+other = "{count} lignes"
+
+[table.matching]
+one = "Appliquer à {count} ligne trouvée"
+other = "Appliquer aux {count} lignes trouvées"
+
+[table.posts]
+caption = "Articles"
+body = "Article"
+status = "Statut"
+author = "Auteur"
+id = "Numéro"
 "#;
 
 const MOD_RS: &str = r#"//! Written by `brocanth`. The catalogs in `locales/`, compiled by

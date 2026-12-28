@@ -1,0 +1,53 @@
+[package]
+name = "brocanth-table"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Server-rendered tables: columns over a policy entity, state in the URL, rows loaded under the policy's rule, and plain rsx components that need no script."
+readme = "README.md"
+
+# A table joins four crates that already exist: the rule (`brocanth-policy`),
+# the filters and the sort (`brocanth-filters`), the page (`brocanth-pagination`)
+# and, for `q`, the search (`brocanth-search`). It adds the column model, the
+# URL state, the load and the view. All small and pure, behind `runtime`.
+[dependencies]
+brocanth-policy = { workspace = true, optional = true }
+brocanth-filters = { workspace = true, optional = true, features = ["runtime"] }
+brocanth-pagination = { workspace = true, optional = true, features = ["policy"] }
+# `search`: `q` narrows the rows through a `brocanth_search::Index`. Its
+# `runtime` side only: the table runs the statement itself.
+brocanth-search = { workspace = true, optional = true, features = ["runtime"] }
+
+# `postgres`: `TableState::load` and the selection's writes, over the pool the
+# `db` module opens. Off, the crate builds state, links and views and runs
+# nothing.
+brocanth-db = { workspace = true, optional = true }
+
+# `rsx`: the shipped components. The same git source as `brocanth-admin` and
+# a generated project, so one copy of the renderer is in the tree.
+rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version = "0.1.0", optional = true }
+
+# `src/scaffold.rs` is the module `brocanth create` offers under the key
+# `table`. Off: only the CLI asks for `features = ["scaffold"]`.
+brocanth-scaffold = { workspace = true, optional = true }
+
+[dev-dependencies]
+brocanth-table = { path = ".", features = ["postgres", "rsx", "search", "scaffold"] }
+brocanth-test.workspace = true
+brocanth-db.workspace = true
+rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version = "0.1.0" }
+brocanth-scaffold = { workspace = true, features = ["testing"] }
+brocanth-cli = { path = "../brocanth-cli" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[features]
+default = ["runtime"]
+runtime = ["dep:brocanth-policy", "dep:brocanth-filters", "dep:brocanth-pagination"]
+postgres = ["runtime", "dep:brocanth-db"]
+rsx = ["runtime", "dep:rsx"]
+search = ["runtime", "dep:brocanth-search"]
+scaffold = ["dep:brocanth-scaffold"]
+
+[lints.rust]
+missing_docs = "warn"

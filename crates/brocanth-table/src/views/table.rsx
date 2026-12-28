@@ -1,0 +1,201 @@
+// The shipped table components: plain semantic markup, no class, and
+// `data-` hooks a stylesheet can select (T27). Each draws one part of a
+// `TableView`; `DataTable` draws them all. Every value is escaped on the
+// way out, but a cell's markup, which its own template escaped.
+//
+// No script: the forms are plain GET forms and the sort and page links are
+// real links. `dp-boost` on them is inert without dp-swap, and with it
+// swaps the page in place.
+
+use crate::view::{CellView, FieldKind, HeaderView, TableView};
+
+/// The whole table: the filter form, the columns menu, the actions form,
+/// the grid and the pager.
+pub fn DataTable(table: &TableView) -> Element {
+    <div id={&table.id} data-table={&table.id}>
+        <TableFilters table={table} />
+        <TableColumns table={table} />
+        <TableActions table={table} />
+        <TableGrid table={table} />
+        <TablePager table={table} />
+    </div>
+}
+
+/// A GET form: a field per filterable column, `q` when the table has a
+/// search, and the rest of the state in hidden fields. Its button stays:
+/// a live filter is an addition, not the only way.
+pub fn TableFilters(table: &TableView) -> Element {
+    if !table.filters.is_empty() {
+        <form id={&table.filters.id} method="get" action={&table.filters.action} data-table-filters>
+            <fieldset>
+                <legend>{&table.labels.filters}</legend>
+                if let Some(q) = &table.filters.search {
+                    <label for={search_id(table)}>{&table.labels.search}</label>
+                    <input type="search" id={search_id(table)} name={table.filters.search_name} value={q} />
+                }
+                for field in &table.filters.fields {
+                    <label for={&field.id}>{&field.label}</label>
+                    match &field.kind {
+                        FieldKind::Text => <input type="text" id={&field.id} name={&field.name} value={&field.value} />,
+                        FieldKind::Number => <input type="number" id={&field.id} name={&field.name} value={&field.value} />,
+                        FieldKind::Choice(options) => {
+                            <select id={&field.id} name={&field.name}>
+                                <option value="">{&table.labels.any}</option>
+                                for (value, label) in options {
+                                    <option value={value} selected?={*value == field.value}>{label}</option>
+                                }
+                            </select>
+                        }
+                    }
+                }
+                for (name, value) in &table.filters.hidden {
+                    <input type="hidden" name={name} value={value} />
+                }
+                <button type="submit">{&table.labels.apply}</button>
+            </fieldset>
+        </form>
+    }
+}
+
+/// A `<details>` with a GET form of column checkboxes, shown ones first.
+pub fn TableColumns(table: &TableView) -> Element {
+    <details data-table-columns>
+        <summary>{&table.labels.columns}</summary>
+        <form id={&table.columns.id} method="get" action={&table.columns.action}>
+            <fieldset>
+                <legend>{&table.labels.columns}</legend>
+                for option in &table.columns.options {
+                    <input type="checkbox" id={&option.id} name={table.columns.name} value={&option.value} checked?={option.checked} />
+                    <label for={&option.id}>{&option.label}</label>
+                }
+                for (name, value) in &table.columns.hidden {
+                    <input type="hidden" name={name} value={value} />
+                }
+                <button type="submit">{&table.labels.show}</button>
+            </fieldset>
+        </form>
+    </details>
+}
+
+/// The actions form, when the table declares an action. The rows'
+/// checkboxes join it through `form=`; the second button posts
+/// `scope=matching` with the filters, and the write reads them again (T9).
+pub fn TableActions(table: &TableView) -> Element {
+    if let Some(actions) = &table.actions {
+        <form id={&actions.id} method="post" action={&actions.action} data-table-actions>
+            <label for={action_id(table)}>{&table.labels.action}</label>
+            <select id={action_id(table)} name="action">
+                for (value, label) in &actions.actions {
+                    <option value={value}>{label}</option>
+                }
+            </select>
+            <input type="hidden" name="query" value={&actions.query} />
+            for (name, value) in &actions.hidden {
+                <input type="hidden" name={name} value={value} />
+            }
+            <button type="submit">{&table.labels.apply_selected}</button>
+            <button type="submit" name="scope" value="matching">{&actions.matching_label}</button>
+        </form>
+    }
+}
+
+/// The `<table>`: a caption, a header per visible column with `scope` and,
+/// on the sorted one only, `aria-sort`, and a row per record with an `id`
+/// from its key (T22). An empty list says so instead.
+pub fn TableGrid(table: &TableView) -> Element {
+    if table.empty {
+        <p data-table-empty>{&table.labels.empty}</p>
+    } else {
+        <table data-table-grid>
+            <caption>{&table.caption}</caption>
+            <thead>
+                <tr>
+                    if table.actions.is_some() {
+                        <td></td>
+                    }
+                    for header in &table.headers {
+                        if let Some(sort) = header.aria_sort {
+                            <th scope="col" aria-sort={sort} data-align={header.align}>
+                                <HeaderLabel header={header} />
+                            </th>
+                        } else {
+                            <th scope="col" data-align={header.align}>
+                                <HeaderLabel header={header} />
+                            </th>
+                        }
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                for row in &table.rows {
+                    <tr id={&row.id}>
+                        if let Some(actions) = &table.actions {
+                            <td>
+                                <input type="checkbox" name="key" value={&row.key} form={&actions.id} aria-label={&row.select_label} />
+                            </td>
+                        }
+                        for cell in &row.cells {
+                            <td data-align={cell.align}>
+                                if let Some(href) = &cell.href {
+                                    <a href={href}><Cell cell={cell} /></a>
+                                } else {
+                                    <Cell cell={cell} />
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+}
+
+/// The summary line, a `role="status"` a screen reader announces after a
+/// swap, and the page links when there is more than one page.
+pub fn TablePager(table: &TableView) -> Element {
+    <p role="status" data-table-summary>{&table.summary}</p>
+    if table.pager.is_needed() {
+        <nav aria-label={&table.labels.pages} data-table-pager>
+            if let Some(href) = &table.pager.previous {
+                <a href={href} rel="prev" dp-boost>{&table.labels.previous}</a>
+            }
+            for link in &table.pager.pages {
+                if link.current {
+                    <a href={&link.href} aria-current="page" dp-boost>{link.number}</a>
+                } else {
+                    <a href={&link.href} dp-boost>{link.number}</a>
+                }
+            }
+            if let Some(href) = &table.pager.next {
+                <a href={href} rel="next" dp-boost>{&table.labels.next}</a>
+            }
+        </nav>
+    }
+}
+
+/// A header's text: a sort link that names the column, with the arrow
+/// hidden from a screen reader, or the label alone.
+pub fn HeaderLabel(header: &HeaderView) -> Element {
+    if let Some(href) = &header.sort_href {
+        <a href={href} dp-boost>{&header.label}<span aria-hidden="true">{header.arrow()}</span></a>
+    } else {
+        <span>{&header.label}</span>
+    }
+}
+
+/// A cell's content: its text, or the markup its template rendered.
+pub fn Cell(cell: &CellView) -> Element {
+    if let Some(markup) = &cell.markup {
+        {! markup}
+    } else {
+        {&cell.text}
+    }
+}
+
+fn search_id(table: &TableView) -> String {
+    format!("{}-q", table.id)
+}
+
+fn action_id(table: &TableView) -> String {
+    format!("{}-action", table.id)
+}

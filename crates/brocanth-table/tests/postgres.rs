@@ -1,0 +1,434 @@
+//! A table on a real Postgres, with `BROCANTH_TEST_DATABASE_URL`: the rule
+//! keeps its rows out of the page, the count and the selection; the sort
+//! breaks ties on the key; and the screen, drawn by the shipped components,
+//! is walked through its own links and forms with `brocanth-test`.
+//!
+//! Each test runs in a schema of its own and drops it after.
+
+mod common;
+
+use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use brocanth_db::sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use brocanth_db::sqlx::{self, AssertSqlSafe, PgPool};
+use brocanth_db::Db;
+use brocanth_policy::{FieldMask, Pred, Value};
+use brocanth_table::{Table, TableError};
+use brocanth_test::{Form, Html};
+use common::{posts, Post, PostColumn, PostRow};
+use rsx::Template as _;
+
+struct Scoped {
+    db: Db,
+    admin: PgPool,
+    schema: String,
+}
+
+impl Scoped {
+    async fn drop_schema(self) {
+        self.db.close().await;
+        sqlx::query(AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS {} CASCADE",
+            self.schema
+        )))
+        .execute(&self.admin)
+        .await
+        .expect("dropping the test schema");
+        self.admin.close().await;
+    }
+}
+
+/// A schema of its own with `posts` in it: ten rows. Authors 1 and 2 take
+/// turns; rows 1, 4, 7 and 10 are drafts; scores repeat, so a sort on the
+/// score needs the key to break ties.
+async fn scoped() -> Option<Scoped> {
+    let Ok(url) = std::env::var("BROCANTH_TEST_DATABASE_URL") else {
+        eprintln!("skipped: set BROCANTH_TEST_DATABASE_URL to run the Postgres tests");
+        return None;
+    };
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let schema = format!(
+        "brocanth_table_t{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let admin = PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&url)
+        .await
+        .expect("connecting to the test database");
+    for statement in [
+        format!("DROP SCHEMA IF EXISTS {schema} CASCADE"),
+        format!("CREATE SCHEMA {schema}"),
+    ] {
+        sqlx::query(AssertSqlSafe(statement))
+            .execute(&admin)
+            .await
+            .expect("making the test schema");
+    }
+    let options = PgConnectOptions::from_str(&url)
+        .expect("a Postgres URL")
+        .options([("search_path", schema.as_str())]);
+    let pool = PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(options)
+        .await
+        .expect("connecting to the test schema");
+    sqlx::raw_sql(AssertSqlSafe(
+        "CREATE TABLE posts (
+            id bigint PRIMARY KEY,
+            author_id bigint NOT NULL,
+            title text NOT NULL,
+            status text NOT NULL,
+            score bigint NOT NULL
+        )",
+    ))
+    .execute(&pool)
+    .await
+    .expect("the posts table");
+    for id in 1..=10_i64 {
+        let status = if id % 3 == 1 { "draft" } else { "published" };
+        sqlx::query("INSERT INTO posts VALUES ($1, $2, $3, $4, $5)")
+            .bind(id)
+            .bind(1 + id % 2)
+            .bind(format!("Post {id:02}"))
+            .bind(status)
+            .bind(id % 3)
+            .execute(&pool)
+            .await
+            .expect("a post");
+    }
+    Some(Scoped {
+        db: Db::from_pool(pool),
+        admin,
+        schema,
+    })
+}
+
+/// The list rule of a reader: the published posts, and author 1's own.
+fn reader() -> Pred<PostColumn> {
+    Pred::any([
+        Pred::eq(PostColumn::Status, "published"),
+        Pred::eq(PostColumn::AuthorId, 1_i64),
+    ])
+}
+
+/// A rule that admits only the published posts.
+fn published() -> Pred<PostColumn> {
+    Pred::eq(PostColumn::Status, "published")
+}
+
+async fn ids(
+    db: &Db,
+    table: &Table<Post, PostRow>,
+    query: &str,
+    rule: Pred<PostColumn>,
+) -> (Vec<i64>, u64) {
+    let state = table.state("/posts", query).expect("a valid query");
+    let loaded = state.load(db, rule).await.expect("the load");
+    (
+        loaded.rows().iter().map(|r| r.id).collect(),
+        loaded.page().total(),
+    )
+}
+
+#[tokio::test]
+async fn a_row_the_rule_refuses_is_never_read_nor_counted() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts();
+    // Every published post, and no draft: drafts are 1, 4, 7, 10.
+    let (rows, total) = ids(&scoped.db, &table, "per_page=10", published()).await;
+    assert_eq!(rows, [9, 8, 6, 5, 3, 2]);
+    assert_eq!(total, 6);
+    // A filter for drafts finds none: it narrows the rule, never widens it.
+    let (rows, total) = ids(&scoped.db, &table, "status=draft", published()).await;
+    assert!(rows.is_empty());
+    assert_eq!(total, 0);
+    // Under the reader's rule, author 1's drafts (4, 10) are in.
+    let (rows, _) = ids(&scoped.db, &table, "status=draft&per_page=10", reader()).await;
+    assert_eq!(rows, [10, 4]);
+    scoped.drop_schema().await;
+}
+
+#[tokio::test]
+async fn filter_sort_and_page_run_in_one_query() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts();
+    // Published, by author 1 (odd ids... author is 1 + id % 2: even ids),
+    // score largest first, page 2 of 2 at 3 a page.
+    let query = "author=1&sort=-score&page=2";
+    let state = table.state("/posts", query).unwrap();
+    let statements = state.statements(published()).unwrap();
+    assert!(statements
+        .select
+        .contains("WHERE (\"posts\".\"status\" = $1) AND (\"posts\".\"author_id\" = $2)"));
+    assert!(statements
+        .select
+        .contains("ORDER BY \"posts\".\"score\" DESC, \"posts\".\"id\" DESC LIMIT 3 OFFSET 3"));
+    // Author 1 wrote the even ids; the published ones are 2, 6, 8. Scores:
+    // 2 → 2, 6 → 0, 8 → 2. Sorted: 8, 2 (score 2, key desc), 6.
+    let (rows, total) = ids(&scoped.db, &table, "author=1&sort=-score", published()).await;
+    assert_eq!(rows, [8, 2, 6]);
+    assert_eq!(total, 3);
+    // Page 2 is past the end: the last page.
+    let (rows, _) = ids(&scoped.db, &table, query, published()).await;
+    assert_eq!(rows, [8, 2, 6]);
+    scoped.drop_schema().await;
+}
+
+#[tokio::test]
+async fn equal_sort_keys_break_on_the_key_so_pages_never_share_a_row() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts();
+    for sort in ["score", "-score"] {
+        let mut seen = Vec::new();
+        // Eight rows, three a page: three pages. A fourth would be the
+        // last one again (the load clamps).
+        for page in 1..=3 {
+            let query = format!("sort={sort}&page={page}");
+            let (rows, total) = ids(&scoped.db, &table, &query, reader()).await;
+            assert_eq!(total, 8);
+            seen.extend(rows);
+        }
+        let mut sorted = seen.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(seen.len(), 8, "{sort}: {seen:?}");
+        assert_eq!(sorted.len(), 8, "{sort}: a row on two pages: {seen:?}");
+    }
+    scoped.drop_schema().await;
+}
+
+#[tokio::test]
+async fn a_selection_writes_under_the_rule_or_not_at_all() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts();
+    let mask = FieldMask::only([PostColumn::Status]);
+    let set = || vec![(PostColumn::Status, Value::from("archived"))];
+    // Row 1 is a draft: the published rule refuses it, so the whole write
+    // is refused and rolled back, row 2 included.
+    let selection = table.selection("action=publish&key=1&key=2").unwrap();
+    let refused = selection
+        .update(&scoped.db, published(), &mask, set())
+        .await;
+    let Err(TableError::Denied { asked, changed }) = refused else {
+        panic!("a key the rule refuses is a denial: {refused:?}");
+    };
+    assert_eq!((asked, changed), (2, 1));
+    assert_eq!(status(&scoped.db, 2).await, "published", "rolled back");
+
+    // A column the mask does not permit.
+    let selection = table.selection("action=publish&key=2").unwrap();
+    let refused = selection
+        .update(
+            &scoped.db,
+            published(),
+            &mask,
+            vec![(PostColumn::Score, Value::Int(9))],
+        )
+        .await;
+    assert!(matches!(refused, Err(TableError::Mask(_))), "{refused:?}");
+
+    // Keys the rule admits.
+    let selection = table.selection("action=publish&key=2&key=3").unwrap();
+    let changed = selection
+        .update(&scoped.db, published(), &mask, set())
+        .await
+        .unwrap();
+    assert_eq!(changed, 2);
+    assert_eq!(status(&scoped.db, 3).await, "archived");
+    scoped.drop_schema().await;
+}
+
+#[tokio::test]
+async fn all_matching_reads_the_filters_again_and_keeps_the_rule() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts();
+    let mask = FieldMask::only([PostColumn::Status]);
+    // "All matching author 2" under the published rule: 5, 9 (3 is author
+    // 2 too: 1 + 3 % 2 = 2). Author 2's drafts (1, 7) stay as they are.
+    let selection = table
+        .selection("action=publish&scope=matching&query=author%3D2")
+        .unwrap();
+    let changed = selection
+        .update(
+            &scoped.db,
+            published(),
+            &mask,
+            vec![(PostColumn::Status, Value::from("archived"))],
+        )
+        .await
+        .unwrap();
+    assert_eq!(changed, 3);
+    for (id, now) in [
+        (3, "archived"),
+        (5, "archived"),
+        (9, "archived"),
+        (1, "draft"),
+        (7, "draft"),
+        (2, "published"),
+    ] {
+        assert_eq!(status(&scoped.db, id).await, now, "post {id}");
+    }
+    scoped.drop_schema().await;
+}
+
+async fn status(db: &Db, id: i64) -> String {
+    sqlx::query_scalar("SELECT status FROM posts WHERE id = $1")
+        .bind(id)
+        .fetch_one(db.pool())
+        .await
+        .expect("the row")
+}
+
+/// The page at `target`, drawn by `DataTable`, under the reader's rule.
+async fn screen(db: &Db, table: &Table<Post, PostRow>, target: &str) -> Html {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let state = table.state(path, query).expect("a valid query");
+    let loaded = state.load(db, reader()).await.expect("the load");
+    let view = loaded.view();
+    let html = brocanth_table::views::DataTable { table: &view }
+        .render_to_string()
+        .expect("the components render");
+    Html::new(html)
+}
+
+#[tokio::test]
+async fn the_screen_keeps_its_state_in_every_link_and_form() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts();
+    let db = &scoped.db;
+
+    // Sorted and filtered: the sorted header says so, the others do not.
+    // Score is hidden by default, so `cols` names it.
+    let page = screen(
+        db,
+        &table,
+        "/posts?status=published&sort=-score&cols=title,score",
+    )
+    .await;
+    let header = page.within("th", "aria-sort", "descending");
+    assert!(header.text().contains("Score"), "{}", page.source());
+    assert_eq!(
+        page.tags("th")
+            .iter()
+            .filter(|th| th.has_attr("aria-sort"))
+            .count(),
+        1
+    );
+    assert!(page.tags("caption").iter().any(|c| c.text() == "Posts"));
+    assert_eq!(
+        row_ids(&page),
+        ["posts-row-8", "posts-row-5", "posts-row-2"]
+    );
+    page.assert_link_to("/posts?status=published&sort=score&cols=title,score");
+    page.assert_link_to("/posts?status=published&sort=-score&cols=title,score&page=2");
+
+    // The sort link, followed, flips the order and keeps the filter.
+    let page = screen(
+        db,
+        &table,
+        "/posts?status=published&sort=score&cols=title,score",
+    )
+    .await;
+    assert!(page
+        .within("th", "aria-sort", "ascending")
+        .text()
+        .contains("Score"));
+    assert_eq!(
+        row_ids(&page),
+        ["posts-row-3", "posts-row-6", "posts-row-9"],
+        "score 0 first, ties by key"
+    );
+
+    // A page link, followed: the next rows, the sort kept.
+    let page = screen(
+        db,
+        &table,
+        "/posts?status=published&sort=score&cols=title,score&page=2",
+    )
+    .await;
+    assert_eq!(
+        row_ids(&page),
+        ["posts-row-2", "posts-row-5", "posts-row-8"]
+    );
+    assert!(
+        page.text().contains("Showing 4–6 of 6 rows"),
+        "{}",
+        page.text()
+    );
+
+    // The filter form, submitted through the page's own form: it keeps the
+    // sort and the columns, and starts at page one.
+    let form = Form::from_page(&page, "/posts", "posts-filters").select("status", "draft");
+    let sent = form.submit();
+    assert!(
+        sent.target().starts_with("/posts?status=draft&"),
+        "{}",
+        sent.target()
+    );
+    assert!(!sent.target().contains("page="), "{}", sent.target());
+    let drafts = screen(db, &table, sent.target()).await;
+    assert!(drafts
+        .within("th", "aria-sort", "ascending")
+        .text()
+        .contains("Score"));
+    assert_eq!(
+        row_ids(&drafts),
+        ["posts-row-4", "posts-row-10"],
+        "author 1's drafts, ties by key"
+    );
+
+    // The column toggle: tick the hidden score, untick the status.
+    let page = screen(db, &table, "/posts").await;
+    assert!(
+        !page.tags("th").iter().any(|th| th.text().contains("Score")),
+        "score is hidden by default"
+    );
+    let form = Form::from_page(&page, "/posts", "posts-columns")
+        .select("cols", "score")
+        .unselect("cols", "status");
+    let sent = form.submit();
+    let toggled = screen(db, &table, sent.target()).await;
+    let headers: Vec<String> = toggled.tags("th").iter().map(|th| th.text()).collect();
+    assert_eq!(headers.len(), 3, "{headers:?}");
+    assert!(
+        headers[0].contains("Title")
+            && headers[1].contains("Author")
+            && headers[2].contains("Score"),
+        "{headers:?}"
+    );
+
+    // Each row's checkbox joins the actions form and names its row.
+    let first = toggled
+        .fields()
+        .into_iter()
+        .find(|f| f.attr("name") == Some("key"))
+        .expect("a row checkbox");
+    assert_eq!(first.attr("form"), Some("posts-actions"));
+    assert!(first
+        .attr("aria-label")
+        .unwrap_or_default()
+        .starts_with("Select “Post"));
+    scoped.drop_schema().await;
+}
+
+fn row_ids(page: &Html) -> Vec<String> {
+    page.tags("tr")
+        .iter()
+        .filter_map(|tr| tr.attr("id").map(str::to_string))
+        .collect()
+}
+
+/// The view's links are the state's own, so the HTML reader also proves the
+/// load and the view agree on what a page is.
+#[tokio::test]
+async fn an_empty_list_says_so_and_draws_no_table() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts();
+    let page = screen(&scoped.db, &table, "/posts?author=99").await;
+    assert!(page.tags("table").is_empty());
+    assert!(page.text().contains("Nothing to show."));
+    scoped.drop_schema().await;
+}

@@ -1,0 +1,347 @@
+//! What one request asked a table for, read from the URL, and every link
+//! written back from it.
+
+use brocanth_filters::{Applied, Direction, Lookup, Sort, SORT};
+use brocanth_pagination::{query, Params, AFTER, BEFORE, PAGE, PER_PAGE};
+use brocanth_policy::Entity;
+
+use crate::error::TableError;
+use crate::table::{Col, Table};
+
+/// The search term's query key.
+pub const Q: &str = "q";
+
+/// The visible columns' query key: `cols=title,status`, in order.
+pub const COLS: &str = "cols";
+
+/// What one request asked for: the filters and the sort, the page, `q`
+/// and the visible columns.
+///
+/// Read from the URL with [`Table::state`], so a link shares it (T5).
+/// Every link it writes keeps the rest of the state, in one canonical
+/// order: the filters, `q`, `sort`, `cols`, `per_page`, `page`, then any key
+/// the table does not read, as it came. A value equal to the default is left
+/// out, so one state has one address.
+pub struct TableState<'t, E: Entity, R> {
+    pub(crate) table: &'t Table<E, R>,
+    pub(crate) path: String,
+    pub(crate) applied: Applied<E::Column>,
+    pub(crate) page: u64,
+    pub(crate) per_page: Option<u64>,
+    pub(crate) q: String,
+    pub(crate) cols: Option<Vec<usize>>,
+    pub(crate) extra: Vec<(String, String)>,
+}
+
+impl<E: Entity, R: 'static> Table<E, R> {
+    /// Reads what the request at `path` with `query_string` asks of this
+    /// table.
+    ///
+    /// A key the table does not read is kept in its links and otherwise left
+    /// alone, because a campaign tag or another part of the page shares the
+    /// query string. `cols=` that names no column (or one the mask removed)
+    /// drops that name, not the request: a 400 would tell a prober the
+    /// column exists (T23).
+    ///
+    /// # Errors
+    ///
+    /// [`TableError`], a 400 with a `help:` line, for a value the table
+    /// refuses: a filter of the wrong kind, a sort on a column that is not
+    /// sortable, a page that is not a number, or a keyset cursor, which a
+    /// numbered table does not read.
+    pub fn state(
+        &self,
+        path: &str,
+        query_string: &str,
+    ) -> Result<TableState<'_, E, R>, TableError> {
+        let applied = self.filters().parse(query_string)?;
+        let params = Params::parse(query_string)?;
+        if params.after.is_some() || params.before.is_some() {
+            return Err(TableError::Keyset);
+        }
+        let searchable = self.searchable();
+        let mut q = String::new();
+        let mut cols: Vec<usize> = Vec::new();
+        let mut named_cols = false;
+        let mut extra = Vec::new();
+        for (key, value) in query::pairs(query_string) {
+            let name = key.split_once("__").map_or(key.as_str(), |(n, _)| n);
+            let read = key == SORT
+                || key == PAGE
+                || key == PER_PAGE
+                || key == AFTER
+                || key == BEFORE
+                || self
+                    .columns
+                    .iter()
+                    .any(|c| c.id == name && c.filter.is_some());
+            if read {
+                continue;
+            }
+            if key == Q && searchable {
+                if q.is_empty() {
+                    q = value.trim().to_string();
+                }
+                continue;
+            }
+            if key == COLS {
+                named_cols = true;
+                for id in value.split(',').map(str::trim) {
+                    if let Some(index) = self.index_of(id) {
+                        if !cols.contains(&index) {
+                            cols.push(index);
+                        }
+                    }
+                }
+                continue;
+            }
+            extra.push((key, value));
+        }
+        let cols = (named_cols && !cols.is_empty() && cols != self.default_cols()).then_some(cols);
+        Ok(TableState {
+            table: self,
+            path: path.to_string(),
+            applied,
+            page: params.page,
+            per_page: params.per_page,
+            q,
+            cols,
+            extra,
+        })
+    }
+}
+
+/// What a link changes in the state it is written from.
+#[derive(Default)]
+struct Change {
+    sort: Option<Option<String>>,
+    page: Option<u64>,
+    cols: Option<Option<Vec<usize>>>,
+}
+
+impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
+    /// The table this state is about.
+    pub fn table(&self) -> &'t Table<E, R> {
+        self.table
+    }
+
+    /// The path the links point at.
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The filters and the sort, as `brocanth-filters` read them.
+    pub fn applied(&self) -> &Applied<E::Column> {
+        &self.applied
+    }
+
+    /// The sort in force: the one asked for, or the declared default.
+    pub fn sort(&self) -> Option<Sort<E::Column>> {
+        self.applied.sort()
+    }
+
+    /// The page asked for, from one. The load clamps it to the last page.
+    pub fn page(&self) -> u64 {
+        self.page
+    }
+
+    /// The page size: the asked one, or the default, under the ceiling.
+    pub fn per_page(&self) -> u64 {
+        self.table.limits.per_page(self.per_page)
+    }
+
+    /// The search term, trimmed. Empty when there is none, or when the table
+    /// has no search.
+    pub fn q(&self) -> &str {
+        &self.q
+    }
+
+    /// The columns shown, in order.
+    pub fn visible(&self) -> Vec<&'t Col<E, R>> {
+        self.visible_indexes()
+            .into_iter()
+            .map(|i| &self.table.columns[i])
+            .collect()
+    }
+
+    pub(crate) fn visible_indexes(&self) -> Vec<usize> {
+        self.cols
+            .clone()
+            .unwrap_or_else(|| self.table.default_cols())
+    }
+
+    /// This state's own address.
+    pub fn href(&self) -> String {
+        self.write(Change::default())
+    }
+
+    /// The link of a header: sorted on `column`, the other way round when it
+    /// is already sorted on it, ascending when it is not. It keeps the
+    /// filters, `q` and the columns, and goes back to the first page.
+    pub fn sort_href(&self, column: &str) -> String {
+        let way = match self.sort() {
+            Some(sort) if sort.name == column && sort.direction == Direction::Ascending => {
+                Direction::Descending
+            }
+            _ => Direction::Ascending,
+        };
+        let default = self
+            .table
+            .default_sort
+            .is_some_and(|(name, _, d)| name == column && d == way);
+        let param = (!default).then(|| match way {
+            Direction::Ascending => column.to_string(),
+            Direction::Descending => format!("-{column}"),
+        });
+        self.write(Change {
+            sort: Some(param),
+            page: Some(1),
+            ..Change::default()
+        })
+    }
+
+    /// Page `number`, every other key kept. Page one has no `page` key.
+    pub fn page_href(&self, number: u64) -> String {
+        self.write(Change {
+            page: Some(number),
+            ..Change::default()
+        })
+    }
+
+    /// The columns form's target: these columns, in this order, from the
+    /// first page.
+    pub fn cols_href(&self, ids: &[&str]) -> String {
+        let cols: Vec<usize> = ids
+            .iter()
+            .filter_map(|id| self.table.index_of(id))
+            .collect();
+        let cols = (!cols.is_empty() && cols != self.table.default_cols()).then_some(cols);
+        self.write(Change {
+            cols: Some(cols),
+            page: Some(1),
+            ..Change::default()
+        })
+    }
+
+    /// The filters and `q` alone, as a query string: what "all matching
+    /// rows" posts, so the write can read them again (T9).
+    pub fn filter_query(&self) -> String {
+        let mut pairs = self.filter_pairs();
+        if !self.q.is_empty() {
+            pairs.push((Q.to_string(), self.q.clone()));
+        }
+        join(&pairs)
+    }
+
+    fn filter_pairs(&self) -> Vec<(String, String)> {
+        self.applied
+            .active()
+            .iter()
+            .map(|active| {
+                let key = match active.lookup {
+                    Lookup::Eq => active.name.to_string(),
+                    other => format!("{}__{}", active.name, other.suffix()),
+                };
+                (key, active.value.clone())
+            })
+            .collect()
+    }
+
+    /// The state that is not a filter and not `q`, as name and value: what a
+    /// filter form carries in hidden fields so it keeps the sort, the columns
+    /// and the page size. A filter with a lookup the form has no field for
+    /// (`score__ge`) is carried too.
+    pub(crate) fn kept_by_filter_form(&self) -> Vec<(String, String)> {
+        let mut pairs: Vec<(String, String)> = self
+            .filter_pairs()
+            .into_iter()
+            .filter(|(key, _)| key.contains("__"))
+            .collect();
+        if let Some(sort) = self.applied.sort_param() {
+            pairs.push((SORT.to_string(), sort));
+        }
+        if let Some(cols) = &self.cols {
+            pairs.push((COLS.to_string(), self.cols_value(cols)));
+        }
+        if let Some(per_page) = self.per_page_param() {
+            pairs.push((PER_PAGE.to_string(), per_page));
+        }
+        pairs
+    }
+
+    /// What a columns form carries in hidden fields: everything but `cols`
+    /// and the page.
+    pub(crate) fn kept_by_columns_form(&self) -> Vec<(String, String)> {
+        let mut pairs = self.filter_pairs();
+        if !self.q.is_empty() {
+            pairs.push((Q.to_string(), self.q.clone()));
+        }
+        if let Some(sort) = self.applied.sort_param() {
+            pairs.push((SORT.to_string(), sort));
+        }
+        if let Some(per_page) = self.per_page_param() {
+            pairs.push((PER_PAGE.to_string(), per_page));
+        }
+        pairs
+    }
+
+    /// `per_page` as a link writes it: clamped under the ceiling, and left
+    /// out when it is the default.
+    fn per_page_param(&self) -> Option<String> {
+        self.per_page?;
+        let per_page = self.per_page();
+        (per_page != self.table.limits.default).then(|| per_page.to_string())
+    }
+
+    fn cols_value(&self, cols: &[usize]) -> String {
+        cols.iter()
+            .map(|i| self.table.columns[*i].id)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    fn write(&self, change: Change) -> String {
+        let mut pairs = self.filter_pairs();
+        if !self.q.is_empty() {
+            pairs.push((Q.to_string(), self.q.clone()));
+        }
+        let sort = change.sort.unwrap_or_else(|| self.applied.sort_param());
+        if let Some(sort) = sort {
+            pairs.push((SORT.to_string(), sort));
+        }
+        let cols = change.cols.unwrap_or_else(|| self.cols.clone());
+        if let Some(cols) = cols {
+            pairs.push((COLS.to_string(), self.cols_value(&cols)));
+        }
+        if let Some(per_page) = self.per_page_param() {
+            pairs.push((PER_PAGE.to_string(), per_page));
+        }
+        let page = change.page.unwrap_or(self.page);
+        if page > 1 {
+            pairs.push((PAGE.to_string(), page.to_string()));
+        }
+        pairs.extend(self.extra.iter().cloned());
+        let query = join(&pairs);
+        if query.is_empty() {
+            self.path.clone()
+        } else {
+            format!("{}?{query}", self.path)
+        }
+    }
+}
+
+/// Pairs as a query string. A `,` stays as it is, so `cols=title,status` and
+/// `id__in=1,2` read as they were written.
+fn join(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| {
+            format!(
+                "{}={}",
+                query::encode(key),
+                query::encode(value).replace("%2C", ",")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("&")
+}

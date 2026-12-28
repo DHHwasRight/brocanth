@@ -1227,6 +1227,7 @@ dependencies = [
  "brocanth-search",
  "brocanth-static",
  "brocanth-storage",
+ "brocanth-table",
  "brocanth-webhooks",
  "cargo_metadata",
  "clap",
@@ -2022,6 +2023,23 @@ dependencies = [
  "subtle",
  "tempfile",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "brocanth-table"
+version = "0.1.0"
+dependencies = [
+ "brocanth-cli",
+ "brocanth-db",
+ "brocanth-filters",
+ "brocanth-pagination",
+ "brocanth-policy",
+ "brocanth-scaffold",
+ "brocanth-search",
+ "brocanth-table",
+ "brocanth-test",
+ "rsx",
  "tokio",
 ]
 
