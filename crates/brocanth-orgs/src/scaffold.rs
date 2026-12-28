@@ -80,6 +80,14 @@ impl Module for Orgs {
             "audit",
             "each change to an org is an entry of the change history, under the org's row",
         )
+        .adapts_to(
+            "superuser",
+            "with `admin`, the orgs tab reads the session's member of staff: their account id for the history, their grants for a delete",
+        )
+        .adapts_to(
+            "backoffice",
+            "with `admin`, the orgs tab reads the claim a call over the wire carries, so the data side names the member of staff and checks `orgs.owner`",
+        )
         .contributes::<AdminPanel>(
             Tab::new(
                 "orgs",

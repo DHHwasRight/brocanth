@@ -36581,7 +36581,7 @@ kind = ["routes", "enhancer"]
 files = ["src/modules/orgs.rs", "src/pages/account/invitations/[token].rs", "src/pages/account/orgs/[slug]/delete.rs", "src/pages/account/orgs/[slug]/index.rs", "src/pages/account/orgs/[slug]/invite.rs", "src/pages/account/orgs/[slug]/remove.rs", "src/pages/account/orgs/[slug]/rename.rs", "src/pages/account/orgs/[slug]/revoke.rs", "src/pages/account/orgs/[slug]/role.rs", "src/pages/account/orgs/[slug]/transfer.rs", "src/pages/account/orgs/index.rs", "src/pages/account/orgs/screens.rsx", "src/plugins/orgs/"]
 config = ["orgs"]
 crates = ["brocanth-orgs", "brocanth-test"]
-adapted_to = ["policy", "rls", "i18n-routing", "audit"]
+adapted_to = ["policy", "rls", "i18n-routing", "audit", "superuser", "backoffice"]
 
 [modules.commands]
 version = "0.1.0"
@@ -36835,7 +36835,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 99c35f8056f94bd9
+# brocanth-digest: a82e018c909ea654
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
