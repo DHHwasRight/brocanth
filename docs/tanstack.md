@@ -107,6 +107,12 @@ PLAN.md §5 and §9.
 | T90 | A move button is a submit button of the columns form, `name="move" value="up:<id>"`: the form sends the ticked boxes and the move, and the state applies the move to them. `move` is a reserved key, and the links never hold it. A move swaps two shown columns of one pin group; a move that cannot apply changes nothing and is not a 400, as `cols=` is presentation (T23). |
 | T91 | The show button comes first in the columns form, so it is the default button: Enter and `brocanth_test::Form::submit` press it, not a move. A move button's text is an arrow with `aria-hidden`; its `aria-label` names the column and the way. The first column of a group has no up button and the last no down button. |
 | T92 | The four new words are `Labels` fields: `move_up`, `move_down`, `summary_about`, `apply_all`. The `i18n` module writes their keys (revision 4), and the table example's `labels()` fills them (`table` revision 3). Both upgrades are manual: `Labels` is a struct literal in a project's `labels()`, which does not build without the new fields. |
+| T93 | `routes!` takes `search: T` on a single route, any verb: the table's form of `pub type SearchParams = ..;`, through the same `RouteHelper::search_params`, so `with` and `SEARCH_KEYS` cannot differ between the two tables. `T` is a path with no generics, read from the module that calls the macro. It is refused on a resource or a group, with `help:` (the page on its own line, `except: [index]`), and one path takes one struct. |
+| T94 | The trybuild case is `brocanth-routes/tests/ui/search_params_of_another_page.rs`, in the `trybuild` nextest group: `with(&TagsParams)` on the posts route is `E0308`. The structs implement `SearchParams` by hand, so the crate gains no dev-dependency on `brocanth-input` and zod. One case covers `pages!` too: the same generator writes `with`. |
+| T95 | The canonical URL of a page with search params comes from the struct: `ctx.meta().search_params(&params)` stores `params.query()`, and `Head` puts it after the request's path. The struct's `write` is already canonical (declared keys only, declared order, defaults out); `Head` cannot know the keys or the defaults, and `input` and `meta` stay independent modules, so the page hands the struct over. An explicit `canonical(..)` stays the whole URL. A page that hands nothing over keeps the path-only canonical, as before. |
+| T96 | The hreflang alternates and `og:url` keep the same query as the canonical URL. Reason: the alternates of one page must name the same page in each language, and a search engine can ignore a canonical URL that its alternates contradict. |
+| T97 | `meta` revision 3, with its `Upgrade` line: the AGENTS section tells a page with search params to call `ctx.meta().search_params(&params)`. The `content` and `i18n` goldens that hold `meta` follow. `input` stays at revision 2: `/greeting` does not adapt to `meta`, so the two modules need nothing of each other. |
+| T98 | §16 question 4 is untouched: the canonical URL takes the struct that `ctx.search_params` read, so a refused value is still the 400 of T47 and a canonical URL never names a refused value. The table's links through `with` still wait (T48). |
 | T99 | dp-window ships in `public/dpswap.min.js`, after dp-query (`rsx-htmx` revision 8). A `dp-boost` visit runs no `<script>` of the page it swaps in; the layout's file stays loaded across visits, and dp-window already picks up a table on `dp:afterSwap`. Not chosen: re-initialising on the swap event (the script does that already; it was never loaded), a loader that runs a swapped page's scripts (dp-swap's work, and a swap that runs code is a wider surface), a second `<script>` in the layout's head (one more request on every page, and a layout edit per module). |
 | T100 | The `table` module, revision 5, writes no `public/dpwindow.js`. `brocanth upgrade` deletes the file when unedited; its `Upgrade` line has a manual step, with `rsx-htmx` only: remove any `<script>` a page of the project's own wrote for it. `brocanth-table`'s `scaffold` feature no longer needs `brocanth-middleware`. Supersedes §10's "`dpwindow.js` in `public/`" and §23's revision 4 file. |
 | T101 | dp-window is in the file with or without `table`: `rsx-htmx` writes one file per revision, and a project that adds `table` later copies nothing. It costs 10 KB (3.7 KB gzipped) on every page; on a page with no window table a scroll or a resize schedules no work. |
@@ -1283,6 +1289,38 @@ What waits: `routes!` with `search:`, a trybuild case for a struct of
 another page, `<link rel="canonical">` from `meta`, the table's links
 through `with` (T48 keeps `TableState` apart), and the owner's answer to
 §16 question 4.
+
+### Phase 3 leftovers, as built (2026-12-29)
+
+Three of the items above (T93–T98).
+
+```rust
+// routes!: the table's form of `pub type SearchParams = ..;` (T93)
+brocanth_routes::routes! {
+    get "/posts" => pages::posts, search: PostsParams;
+}
+routes::posts::with(&params)       // "/posts?tag=rust&page=2"
+routes::posts::SEARCH_KEYS         // &["tag", "page"]
+routes::posts::with(&TagsParams::default())   // error[E0308] (T94)
+
+// meta: the canonical URL keeps the declared keys (T95, T96)
+let params: PostsParams = ctx.search_params()?;
+ctx.meta().title("Posts").search_params(&params);
+// ?utm_source=x&page=2&tag=rust
+// <link rel="canonical" href="https://blog.example/posts?tag=rust&amp;page=2">
+```
+
+- `brocanth-routes`: `search: T` on a single route, with parse and
+  expansion tests, and `tests/mount.rs` for `with` on a plain, a
+  parameter and a `localized;` route.
+- `brocanth-routes/tests/ui/search_params_of_another_page.rs`: the
+  trybuild case, in the `trybuild` group.
+- `brocanth-meta`: `Meta::search_params` and its field `query`; `Head` puts
+  the query on the canonical URL, `og:url` and the alternates. `meta`
+  revision 3 (AGENTS section).
+
+What still waits: the table's links through `with` (T48), and the
+owner's answer to §16 question 4.
 
 ## 22. The live filter form, as built (2026-12-28)
 

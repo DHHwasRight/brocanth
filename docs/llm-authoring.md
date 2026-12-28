@@ -239,6 +239,14 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
   anyone.
 - **Do not use `#[entry(strict)]`** on a search params struct: campaign keys
   (`utm_source`, `fbclid`) arrive on any URL.
+- **A route in `routes!` declares its struct** with `search:`:
+  `get "/posts" => posts::index, search: PostsParams;`. It gets the same
+  `with` and `SEARCH_KEYS`. Do not write `search:` on a resource; give
+  the page its own line.
+- **Hand the struct to `meta`** for the canonical URL:
+  `ctx.meta().search_params(&params)`. The canonical URL then keeps the
+  declared keys only, in declared order, without defaults. Do not pass a
+  URL with a query to `.canonical(..)` for this.
 - **A route cache rule names the keys**: `.search_keys(routes::posts::SEARCH_KEYS)`,
   so a random key cannot make a new entry. A page that also reads keys of
   its own (a table's `sort`, `page`, filters) adds them, or keeps the whole
