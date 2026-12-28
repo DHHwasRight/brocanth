@@ -71,6 +71,13 @@ Words after the path turn on more output:
   file route such as `robots.txt.rs`. The word also emits
   `LOCALIZED_TEMPLATES`, for `NegotiatorConfig::with_localized`.
 
+A page that reads its query string names its struct with
+`pub type SearchParams = PostsParams;` (no word needed). Its helper then
+also has `with(.., &PostsParams)`, the path and the canonical query, and
+`SEARCH_KEYS`, the keys for a route cache rule. `path` keeps its
+signature. The struct derives `zod::Entry` and
+`brocanth_input::SearchParams` (`docs/tanstack.md`, §19).
+
 `pages!` and `html!` name these items of the project, which a generated
 `src/pages/mod.rs` defines: `Handler`, `page`, `page_with_body` (for a
 handler that takes a body), `render`, `render_with`, `render_oob`, `prefix`,

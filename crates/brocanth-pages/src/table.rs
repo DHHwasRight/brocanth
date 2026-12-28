@@ -34,6 +34,9 @@ struct Page {
     /// The file declares `pub const LOCALIZED`, which the expansion then
     /// names so a binary crate does not warn that it is never used.
     declares_localized: bool,
+    /// The file declares `pub type SearchParams = ..;`: its helper gains
+    /// `with(.., &SearchParams)` and `SEARCH_KEYS` (T16, T37).
+    search_params: bool,
 }
 
 /// One handler, read off its signature.
@@ -596,6 +599,7 @@ fn page(root: &Path, path: &Path, localized: bool) -> Result<Page, String> {
         matches!(item, syn::Item::Const(c)
             if c.ident == "LOCALIZED" && matches!(c.vis, syn::Visibility::Public(_)))
     });
+    let search_params = declares_search_params(&file, &route_file)?;
     Ok(Page {
         handlers: handlers(&file, &route_file)?,
         route_file,
@@ -604,7 +608,42 @@ fn page(root: &Path, path: &Path, localized: bool) -> Result<Page, String> {
         template,
         localized,
         declares_localized,
+        search_params,
     })
+}
+
+/// Whether a page names the struct it reads its query string into, with
+/// `pub type SearchParams = ..;` (`docs/tanstack.md`, T16 and T37).
+///
+/// Read as `LOCALIZED` is: by this macro, off the parsed file. Only the
+/// name is checked here; the compiler checks that the type implements
+/// `brocanth::routing::SearchParams` where the helper names it. A private
+/// alias is an error, because the helper in `routes` cannot reach it.
+fn declares_search_params(file: &syn::File, route_file: &str) -> Result<bool, String> {
+    for item in &file.items {
+        let syn::Item::Type(alias) = item else {
+            continue;
+        };
+        if alias.ident != "SearchParams" {
+            continue;
+        }
+        if !matches!(alias.vis, syn::Visibility::Public(_)) {
+            return Err(format!(
+                "`{route_file}` has a private `type SearchParams`, and the route helper \
+                 that names it cannot reach it\n\
+                 help: write `pub type SearchParams = YourParams;`"
+            ));
+        }
+        if !alias.generics.params.is_empty() {
+            return Err(format!(
+                "`{route_file}`: `SearchParams` takes generic parameters, and the route \
+                 helper names one type\n\
+                 help: write `pub type SearchParams = YourParams<Concrete>;`"
+            ));
+        }
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// A page's source, parsed.
@@ -814,7 +853,14 @@ fn helpers(root: &Path, pages: &[Page]) -> Result<TokenStream2, String> {
             )
         })?;
         let verbs: Vec<Verb> = page.handlers.iter().map(|found| found.verb).collect();
-        routes.push(helper.with_verbs(verbs).localized(page.localized));
+        let mut helper = helper.with_verbs(verbs).localized(page.localized);
+        if page.search_params {
+            // From `routes`, the module the helpers are generated into, up
+            // one to where `pages!` declared the page modules.
+            helper =
+                helper.search_params(format!("super::{}::SearchParams", page.module.join("::")));
+        }
+        routes.push(helper);
     }
 
     let source = generate_helpers(&routes).map_err(|e| {
@@ -1241,5 +1287,35 @@ mod tests {
         let index = out.find(r#""index.rs""#).unwrap();
         let users = out.find(r#""users/[id].rs""#).unwrap();
         assert!(about < index && index < users, "{out}");
+    }
+
+    #[test]
+    fn a_page_that_names_its_search_params_gets_with_and_its_keys() {
+        let out = table(&[
+            ("about.rs", GET),
+            (
+                "posts/index.rs",
+                &format!("pub type SearchParams = Params;\n{GET}"),
+            ),
+        ]);
+        assert!(!out.contains("compile_error !"), "{out}");
+        // From `routes::posts`, up to `routes`, then to the pages module.
+        assert!(
+            out.contains(
+                "pub fn with (search : & super :: super :: posts :: index :: SearchParams)"
+            ),
+            "{out}"
+        );
+        assert!(out.contains("SEARCH_KEYS"), "{out}");
+        // A page without the alias keeps `path` alone.
+        assert_eq!(out.matches("pub fn with").count(), 1, "{out}");
+    }
+
+    #[test]
+    fn a_private_search_params_alias_is_an_error_with_help() {
+        let out = table(&[("posts.rs", &format!("type SearchParams = Params;\n{GET}"))]);
+        assert!(out.contains("compile_error !"), "{out}");
+        assert!(out.contains("private `type SearchParams`"), "{out}");
+        assert!(out.contains("help: write `pub type SearchParams"), "{out}");
     }
 }

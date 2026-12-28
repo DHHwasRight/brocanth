@@ -28,3 +28,9 @@ quote = "1"
 # would disagree the first time a segment rule changed.
 brocanth = { path = "../brocanth", version = "0.1.0" }
 syn = { version = "2", default-features = false, features = ["full", "parsing", "printing", "clone-impls", "proc-macro"] }
+
+[dev-dependencies]
+# `tests/localized`: a page with `pub type SearchParams`, derived the way a
+# project derives it, so the test reads the URL `with` writes.
+brocanth-input.workspace = true
+zod.workspace = true
