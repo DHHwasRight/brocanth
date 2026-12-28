@@ -66,7 +66,7 @@ middleware-compression = { revision = 1, fingerprint = "ada62032b80aa4ac" }
 middleware-conditional-get = { revision = 1, fingerprint = "794e2e9886aede49" }
 middleware-csrf = { revision = 1, fingerprint = "3e6fde71685175a0" }
 middleware-rate-limit = { revision = 2, fingerprint = "b193d082da9ace62" }
-middleware-security-headers = { revision = 1, fingerprint = "e9685dc717906b28" }
+middleware-security-headers = { revision = 2, fingerprint = "5a3132a6f51381f6" }
 model = { revision = 1, fingerprint = "394e267978794178" }
 notifications = { revision = 2, fingerprint = "e99a97703cfc3bde" }
 oauth = { revision = 1, fingerprint = "e8b40bd1452d0e55" }
@@ -89,7 +89,7 @@ rls = { revision = 3, fingerprint = "d663d2fb713f2060" }
 robots = { revision = 1, fingerprint = "f3519ad37e61e147" }
 roles = { revision = 1, fingerprint = "8e8ceb16b7156f1c" }
 rsx = { revision = 2, fingerprint = "332f785a00afd668" }
-rsx-htmx = { revision = 3, fingerprint = "55f50368022e0d07" }
+rsx-htmx = { revision = 4, fingerprint = "142d8fd1516fe49b" }
 rsx-tailwind = { revision = 1, fingerprint = "7662a0582036e979" }
 sanitize = { revision = 1, fingerprint = "f73637749c467740" }
 search = { revision = 1, fingerprint = "7e830a795ae9ee78" }

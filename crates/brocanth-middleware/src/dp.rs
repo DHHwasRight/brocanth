@@ -303,6 +303,29 @@ impl Oob {
     /// The root must carry an `id`: that is how the client finds what it
     /// replaces. `html` is trusted markup, as every rendered fragment is.
     pub fn replace(html: &str) -> Oob {
+        Oob::marked(Style::OuterHtml, html)
+    }
+
+    /// Merge `html` into the element with the same id as its root, and keep
+    /// that element's state: focus, the caret, a typed value, an open
+    /// `<details>`. `docs/middleware.md` §9 has the rules (M9).
+    ///
+    /// ```
+    /// use brocanth_middleware::dp::Oob;
+    ///
+    /// let note = Oob::morph(r#"<div id="note">saved</div>"#);
+    /// assert_eq!(note.to_string(), r#"<div dp-swap-oob="morph" id="note">saved</div>"#);
+    /// ```
+    ///
+    /// The root must carry an `id`. dp-mutate morphs it when the page has
+    /// [`MORPH`]; a dp-swap GET response and a page without [`MORPH`]
+    /// replace it, as [`Oob::replace`] does.
+    pub fn morph(html: &str) -> Oob {
+        Oob::marked(Style::Morph, html)
+    }
+
+    /// `html` with `dp-swap-oob="<style>"` on its root element.
+    fn marked(style: Style, html: &str) -> Oob {
         let trimmed = html.trim_start();
         let name_end = trimmed
             .char_indices()
@@ -311,12 +334,13 @@ impl Oob {
             .map(|(at, _)| at);
         match (trimmed.starts_with('<'), name_end) {
             (true, Some(at)) => Oob(format!(
-                r#"{} dp-swap-oob="outerHTML"{}"#,
+                r#"{} dp-swap-oob="{}"{}"#,
                 &trimmed[..at],
+                style.as_str(),
                 &trimmed[at..]
             )),
             // Not an element. Wrapped, so it still reaches the page.
-            _ => Oob::wrapped(Style::OuterHtml, "", html),
+            _ => Oob::wrapped(style, "", html),
         }
     }
 
@@ -539,6 +563,14 @@ mod tests {
         assert_eq!(
             Oob::replace("<hr/>").as_str(),
             r#"<hr dp-swap-oob="outerHTML"/>"#
+        );
+    }
+
+    #[test]
+    fn an_oob_morph_marks_the_root_element() {
+        assert_eq!(
+            Oob::morph(r#"<li id="n">1</li>"#).as_str(),
+            r#"<li dp-swap-oob="morph" id="n">1</li>"#
         );
     }
 

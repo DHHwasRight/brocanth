@@ -372,7 +372,9 @@ errors, a search box above live results, or a panel with open `<details>`:
 focus, the caret, typed values and scroll positions survive. Give each row or
 card that can move an `id`. `dp-morph-reset` on a field makes the server's
 value win; `dp-morph-skip` leaves a widget's subtree alone. The handler sends
-the same HTML either way (docs/middleware.md §9).
+the same HTML either way (docs/middleware.md §9). In a `dp-post` response,
+`Oob::morph` (`dp-swap-oob="morph"`) merges an out-of-band element into the
+element with its id; in a GET response it replaces it.
 
 ### The crates, and what each is for
 

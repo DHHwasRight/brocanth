@@ -186,12 +186,21 @@ fn an_override_can_wrap_the_shipped_screen() {
 
 /// The opening `<script ...>` tags, read from the source: the HTML reader
 /// skips raw-text elements.
+/// The opening tag of each `<script>`. A script's own text is skipped up
+/// to its `</script>`: dp-morph's comments name `<script>`.
 fn script_tags(page: &Html) -> Vec<String> {
-    page.source()
-        .split("<script")
-        .skip(1)
-        .map(|rest| rest[..rest.find('>').unwrap_or(rest.len())].to_string())
-        .collect()
+    let mut tags = Vec::new();
+    let mut rest = page.source();
+    while let Some(at) = rest.find("<script") {
+        rest = &rest[at + "<script".len()..];
+        let end = rest.find('>').unwrap_or(rest.len());
+        tags.push(rest[..end].to_string());
+        rest = &rest[end..];
+        if let Some(close) = rest.find("</script>") {
+            rest = &rest[close + "</script>".len()..];
+        }
+    }
+    tags
 }
 
 fn scripts(page: &Html) -> Vec<String> {
@@ -232,7 +241,7 @@ fn the_admin_script_is_on_every_screen_and_a_model_one_only_on_its_own() {
 #[test]
 fn a_model_script_is_a_deferred_file_and_never_inline_code() {
     // The CSP decision: a file passes `script-src 'self'` with no hash. So
-    // a model script adds no inline script, and the two inline scripts the
+    // a model script adds no inline script, and the three inline scripts the
     // layout has are the ones a policy already allows by hash.
     let plain = list(&blog(AdminConfig::new()), "post");
     let with = list(
@@ -246,7 +255,7 @@ fn a_model_script_is_a_deferred_file_and_never_inline_code() {
             .count()
     };
     assert_eq!(inline(&with), inline(&plain));
-    assert_eq!(inline(&plain), 2, "dp-swap's two");
+    assert_eq!(inline(&plain), 3, "dp-swap, dp-mutate and dp-morph");
     let tags = script_tags(&with);
     let tag = tags
         .iter()

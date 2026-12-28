@@ -569,11 +569,68 @@ on GitHub's Ubuntu runners, so there is nothing to download or pin; a
 machine without it skips the case and says so, as the `node` cases of
 `tests/prefetch.rs` do. `BROCANTH_TEST_CHROME` names another binary.
 
+**Decision M9: an out-of-band element asks with `dp-swap-oob="morph"`,
+by id only.** The word is the one `dp-swap` takes, in the attribute
+dp-swap already reads, so nothing new to learn. The live element with
+the new element's id takes its attributes and children and keeps its
+state, as `outerHTML` would replace it; a different tag replaces.
+`Oob::morph(html)` writes it, as `Oob::replace` writes `outerHTML`.
+
+```html
+<span id="cart-count" dp-swap-oob="morph">3</span>
+```
+
+There is no `morph:<selector>` form. dp-swap reads an unknown word as
+`outerHTML` and keeps the selector, so without dp-morph, `morph:#cart`
+would replace `#cart` with the wrapper `<div>`: a wrong page, not a
+plain one. Bare `morph` degrades to a replace of the same element, which
+is M3's rule for out-of-band swaps. An element without an id is left to
+dp-swap, which drops it, as it drops any out-of-band element with no
+target.
+
+**Decision M10: dp-mutate morphs out-of-band elements; dp-swap's GET
+swaps still replace them, and dp-swap is not changed.** dp-mutate parses
+its own response, so it calls `dpmorph.outOfBand(fragment)` before
+`applyOutOfBand`: the morph takes its elements out, and dp-swap applies
+the rest. dp-swap's GET path calls its `applyOutOfBand` right after it
+parses the response, before any event, and through an internal reference,
+so neither a listener nor a change to `dpswap.swapping` reaches it. The
+other ways in were rejected: a `MutationObserver` that undoes the
+replace loses focus and scroll before it runs; wrapping `config.fetch`
+to rewrite the body also runs for prefetches and misses cached ones.
+Reason for not changing dp-swap now: out-of-band fragments are the
+server half of the mutating verbs (`Oob` lives beside `Directive`), so
+dp-mutate covers the common case, and a dp-swap change means a commit
+to the dp-swap project, three vendored copies (the CLI, the admin and
+`examples/nested-cards`) and a golden for every shape with rsx-htmx.
+The change, when a GET response needs it: in `src/swap.ts`,
+`applyOutOfBand` dispatches a cancelable `dp:oobSwap` event on each live
+target, with `{ element, how }` (the element and the raw attribute
+value), and skips the swap when a listener cancels it. dp-morph then
+listens for `how === "morph"`, and dp-mutate no longer calls it.
+
+**Decision M11: the admin loads dp-morph; its shipped screens do not
+morph.** The layout inlines `dp::MORPH` as a third script, after
+dp-mutate, as it inlines `dp::SCRIPT`. The default policy already holds
+its hash (`Csp::dp_scripts`), so `INLINE_SCRIPT` and the CSP the
+`security-headers` module writes for the admin do not change. An
+ejected layout names it `brocanth_admin::MORPH_SCRIPT`. A panel or an
+ejected screen can now post with `dp-swap="morph"`, and
+`brocanth-admin`'s `tests/morph.rs` loads a panel page in Chrome to show
+a typed value and the caret survive a 422. The shipped screens do not
+use it, because none of them swaps a form: the search form is a GET
+that navigates (dp-swap's `dp-get` sends no form fields), the record
+and inline forms post and reload (PLAN.md §5), and a boosted link swaps
+a whole screen, where a morph would carry a typed value from one
+record's form into the next (M2).
+
+**Decision M12: one Chrome harness.** `tests/morph/chrome.rs` finds
+Chrome, loads a page and reads its results. The middleware's and the
+admin's `tests/morph.rs` include it by path, so the two browser tests
+cannot drift apart.
+
 **What is open.**
 
-- `dp-swap-oob` elements swap as before. dp-swap applies them before
-  `dp:beforeSwap`, so the hook cannot reach them; a native `morph` style
-  in dp-swap would.
-- The admin inlines dp-swap and dp-mutate but not dp-morph.
+- dp-swap's GET swaps replace a `dp-swap-oob="morph"` element (M10).
 - A CSS-only change under `debug-reload` still reloads the page. A morph
   of the whole document could keep the page instead; not done here.

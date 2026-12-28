@@ -334,6 +334,13 @@ impl Module for SecurityHeaders {
             "middleware-security-headers",
             "HSTS, nosniff, a referrer policy, no framing, a CSP that runs dp-swap by hash",
         )
+        // 2: the comment above the registration counts three inline
+        // scripts: dp-morph's joined dp-mutate and prefetch.
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "the comment above the registration says the policy allows three inline scripts (dp-mutate, prefetch and dp-morph), not two; nothing else changes",
+        ))
         .contributes::<AgentsSection>(Contribution::new("middleware-security-headers", "how to inline a script under the Content-Security-Policy"), true)
         .category(Category::Middleware)
         .adapts_to("admin", "the CSP allows the admin's inline script by hash")
@@ -449,7 +456,7 @@ const SECURITY_HEADERS_PRELUDE: &str = r#"
         //
         // HSTS (over HTTPS only), nosniff, Referrer-Policy, X-Frame-Options
         // DENY, a Content-Security-Policy and a Permissions-Policy. The
-        // policy allows dp-swap's two inline scripts by their SHA-256, so
+        // policy allows dp-swap's three inline scripts by their SHA-256, so
         // there is no `'unsafe-inline'`. A script you inline yourself needs
         // `.inline_script(TEXT)` on the configuration.
         //

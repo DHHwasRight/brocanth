@@ -63,6 +63,9 @@ pub fn Layout(ctx: &LayoutCtx) -> Element {
             </div>
             <script>{! SCRIPT }</script>
             <script>{! brocanth_middleware::dp::SCRIPT }</script>
+            // dp-morph, so a panel's `dp-swap="morph"` keeps focus and
+            // typed values. The default policy allows it by hash.
+            <script>{! brocanth_middleware::dp::MORPH }</script>
         </body>
     </html>
 }

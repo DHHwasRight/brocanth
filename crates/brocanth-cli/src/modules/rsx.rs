@@ -213,7 +213,9 @@ impl Module for Htmx {
         // the route helper (docs/i18n-urls.md, phase 3).
         // 3: `public/dpswap.min.js` carries dp-morph, so `dp-swap="morph"`
         // keeps focus and typed values (docs/middleware.md §9).
-        .revision(3)
+        // 4: dp-morph's `outOfBand`, so dp-mutate morphs an out-of-band
+        // element marked `dp-swap-oob="morph"` (M9).
+        .revision(4)
         .upgrade(Upgrade::to(
             2,
             "with `i18n-routing`, `<Link>`'s example passes the locale to the route helper",
@@ -221,6 +223,10 @@ impl Module for Htmx {
         .upgrade(Upgrade::to(
             3,
             "`public/dpswap.min.js` carries dp-morph after dp-swap: copy the file from a new project, and `dp-swap=\"morph\"` then merges a response into the page and keeps focus, typed values and open `<details>`",
+        ))
+        .upgrade(Upgrade::to(
+            4,
+            "`public/dpswap.min.js` carries a dp-morph that also merges an out-of-band element marked `dp-swap-oob=\"morph\"` in a dp-mutate response: copy the file from a new project",
         ))
         .adapts_to(
             "i18n-routing",
@@ -513,6 +519,9 @@ scroll positions stay. The handler sends the same HTML either way.
 - `dp-morph-skip` on an element leaves its subtree alone (a map or an editor
   a script built).
 - A morph runs no `<script>` from the response, as a replace runs none.
+- In a `dp-post` response, an out-of-band element with an `id` and
+  `dp-swap-oob="morph"` (`Oob::morph`) merges into the element with that id.
+  In a GET response it replaces it.
 "#;
 
 /// The CSS build, for a project with Tailwind.

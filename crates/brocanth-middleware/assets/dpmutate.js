@@ -218,6 +218,8 @@
 
     const s = g.dpswap.swapping;
     const fragment = s.parseFragment(doc, text);
+    // `dp-swap-oob="morph"` first: dp-swap reads it as `outerHTML`.
+    g.dpmorph?.outOfBand?.(fragment);
     s.applyOutOfBand(doc, fragment);
     const content = s.selectFrom(doc, fragment, spec.select);
     const empty = (opaque || response.status === 204) && swap.style !== "delete";

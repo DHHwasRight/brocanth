@@ -2633,8 +2633,17 @@ dpswap.configure({fragmentMode:"header"});
 // `dp:afterSettle`, and the settling class. dp-swap still binds the new
 // elements; the kept ones are bound already.
 //
+// An out-of-band element asks for a morph with `dp-swap-oob="morph"`. It
+// must carry an id: the live element with that id takes the new one's
+// attributes and children, as `outerHTML` would replace it, and keeps its
+// state. dp-mutate morphs these; dp-swap's own GET swaps apply out-of-band
+// elements before any event, so there `morph` replaces.
+//
+//   <span id="cart-count" dp-swap-oob="morph">3</span>
+//
 // Without this script, dp-swap and dp-mutate read `morph` as `innerHTML`,
-// so a page that loses it still swaps, only without keeping state.
+// and `dp-swap-oob="morph"` as `outerHTML`, so a page that loses it still
+// swaps, only without keeping state.
 (() => {
   "use strict";
   const g = globalThis;
@@ -2649,6 +2658,32 @@ dpswap.configure({fragmentMode:"header"});
     const kept = remember(target);
     morphChildren(target, content, context(target, content));
     restore(kept);
+  }
+
+  // Merges `fresh` into the live element `live`: its attributes and its
+  // children. A different tag cannot be merged, so it replaces.
+  function morphElement(live, fresh) {
+    if (live.tagName !== fresh.tagName) {
+      live.replaceWith(fresh);
+      return;
+    }
+    const kept = remember(live);
+    morphNode(live, fresh, context(live, fresh));
+    restore(kept);
+  }
+
+  // Takes each `dp-swap-oob="morph"` element out of `fragment` and morphs
+  // the live element with its id into it. What is left is dp-swap's: call
+  // this before `applyOutOfBand`. An element without an id, or with a
+  // selector after `morph:`, stays for dp-swap.
+  function outOfBand(fragment) {
+    for (const fresh of Array.from(fragment.querySelectorAll("[dp-swap-oob]"))) {
+      if (fresh.getAttribute("dp-swap-oob").trim() !== "morph" || !fresh.id) continue;
+      fresh.removeAttribute("dp-swap-oob");
+      fresh.remove();
+      const live = doc.getElementById(fresh.id);
+      if (live) morphElement(live, fresh);
+    }
   }
 
   // --- Matching ----------------------------------------------------------
@@ -2941,7 +2976,7 @@ dpswap.configure({fragmentMode:"header"});
     true,
   );
 
-  g.dpmorph = { config, morph };
+  g.dpmorph = { config, morph, outOfBand };
 })();
 ===== src/assets.rs =====
 //! Every static file this binary serves.
@@ -3569,6 +3604,9 @@ scroll positions stay. The handler sends the same HTML either way.
 - `dp-morph-skip` on an element leaves its subtree alone (a map or an editor
   a script built).
 - A morph runs no `<script>` from the response, as a replace runs none.
+- In a `dp-post` response, an out-of-band element with an `id` and
+  `dp-swap-oob="morph"` (`Oob::morph`) merges into the element with that id.
+  In a GET response it replaces it.
 
 ## Tasks
 
@@ -3629,7 +3667,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 024977be2ca511e6 -->
+<!-- brocanth-digest: 2b557924e3e12b54 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -3666,7 +3704,7 @@ adapted_to = []
 
 [modules.rsx-htmx]
 version = "0.1.0"
-revision = 3
+revision = 4
 kind = ["renderer"]
 files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "src/pages/link.rsx"]
 config = []
@@ -3682,7 +3720,7 @@ config = []
 crates = ["brocanth-command"]
 adapted_to = []
 
-# brocanth-digest: 15d8eba602ce5c59
+# brocanth-digest: 0b1c046abca253c8
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -3696,7 +3734,7 @@ generator = "0.1.0"
 "assets/css/site.css" = { hash = "b49df8f6c0db2254", by = ["rsx-tailwind"] }
 "mise.toml" = { hash = "a2cba77ef68178dd", by = ["brocanth", "rsx-tailwind", "commands"] }
 "package.json" = { hash = "e0ac82cee7a383b5", by = ["rsx-tailwind"] }
-"public/dpswap.min.js" = { hash = "9b3dd71bac89519a", by = ["rsx-htmx"] }
+"public/dpswap.min.js" = { hash = "d64eae314d027447", by = ["rsx-htmx"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
 "src/assets.rs" = { hash = "8f2d2771fc1976a2", by = ["rsx"] }
@@ -3723,4 +3761,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: a73d8f759ef281d2
+# brocanth-digest: 175b54704cb29da8

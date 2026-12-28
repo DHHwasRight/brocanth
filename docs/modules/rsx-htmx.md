@@ -52,8 +52,9 @@ None.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done rsx-htmx@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done rsx-htmx@<revision>`. This module writes revision 4; revision 1 covers a project from before revisions.
 
+- **Revision 4**: `public/dpswap.min.js` carries a dp-morph that also merges an out-of-band element marked `dp-swap-oob="morph"` in a dp-mutate response: copy the file from a new project.
 - **Revision 3**: `public/dpswap.min.js` carries dp-morph after dp-swap: copy the file from a new project, and `dp-swap="morph"` then merges a response into the page and keeps focus, typed values and open `<details>`.
 - **Revision 2**: with `i18n-routing`, `<Link>`'s example passes the locale to the route helper.
 <!-- end generated: upgrading -->

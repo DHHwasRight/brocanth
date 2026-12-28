@@ -35,8 +35,17 @@
 // `dp:afterSettle`, and the settling class. dp-swap still binds the new
 // elements; the kept ones are bound already.
 //
+// An out-of-band element asks for a morph with `dp-swap-oob="morph"`. It
+// must carry an id: the live element with that id takes the new one's
+// attributes and children, as `outerHTML` would replace it, and keeps its
+// state. dp-mutate morphs these; dp-swap's own GET swaps apply out-of-band
+// elements before any event, so there `morph` replaces.
+//
+//   <span id="cart-count" dp-swap-oob="morph">3</span>
+//
 // Without this script, dp-swap and dp-mutate read `morph` as `innerHTML`,
-// so a page that loses it still swaps, only without keeping state.
+// and `dp-swap-oob="morph"` as `outerHTML`, so a page that loses it still
+// swaps, only without keeping state.
 (() => {
   "use strict";
   const g = globalThis;
@@ -51,6 +60,32 @@
     const kept = remember(target);
     morphChildren(target, content, context(target, content));
     restore(kept);
+  }
+
+  // Merges `fresh` into the live element `live`: its attributes and its
+  // children. A different tag cannot be merged, so it replaces.
+  function morphElement(live, fresh) {
+    if (live.tagName !== fresh.tagName) {
+      live.replaceWith(fresh);
+      return;
+    }
+    const kept = remember(live);
+    morphNode(live, fresh, context(live, fresh));
+    restore(kept);
+  }
+
+  // Takes each `dp-swap-oob="morph"` element out of `fragment` and morphs
+  // the live element with its id into it. What is left is dp-swap's: call
+  // this before `applyOutOfBand`. An element without an id, or with a
+  // selector after `morph:`, stays for dp-swap.
+  function outOfBand(fragment) {
+    for (const fresh of Array.from(fragment.querySelectorAll("[dp-swap-oob]"))) {
+      if (fresh.getAttribute("dp-swap-oob").trim() !== "morph" || !fresh.id) continue;
+      fresh.removeAttribute("dp-swap-oob");
+      fresh.remove();
+      const live = doc.getElementById(fresh.id);
+      if (live) morphElement(live, fresh);
+    }
   }
 
   // --- Matching ----------------------------------------------------------
@@ -343,5 +378,5 @@
     true,
   );
 
-  g.dpmorph = { config, morph };
+  g.dpmorph = { config, morph, outOfBand };
 })();

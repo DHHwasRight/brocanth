@@ -596,6 +596,7 @@ A copy names the crate through this public API:
 | `brocanth_admin::STYLESHEET` | The shipped stylesheet. The layout inlines it in a `<style>`. |
 | `brocanth_admin::INLINE_SCRIPT` | The layout's own inline script. |
 | `brocanth_admin::MUTATE_SCRIPT` | dp-swap's mutating verbs, the layout's second script. |
+| `brocanth_admin::MORPH_SCRIPT` | dp-morph, the layout's third script: `dp-swap="morph"` keeps focus and typed values. |
 | `AdminConfig::map_views` | Changes the screens already installed. `with_views` replaces the whole set. |
 
 `ejected.rs` installs a copy for every model through `map_views`, so a

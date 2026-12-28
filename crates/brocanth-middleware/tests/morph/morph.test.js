@@ -285,6 +285,62 @@
     equal(stage.querySelector("#p").textContent, "new", "the new content");
   });
 
+  // --- Out of band -----------------------------------------------------------
+
+  const SIDE = `<div id="t"><button id="go" dp-post="/x" dp-target="#t">go</button></div>
+    <div id="side" class="a"><p>old</p><input id="note" name="note" value=""></div>`;
+
+  async function post() {
+    const seen = record(["dp:afterRequest"]);
+    stage.querySelector("#go").click();
+    await settled(seen);
+  }
+
+  test("dp-swap-oob=morph keeps the focused field of its target", async () => {
+    setup(SIDE);
+    const side = stage.querySelector("#side");
+    const note = stage.querySelector("#note");
+    note.value = "half a sentence";
+    note.focus();
+    note.setSelectionRange(4, 4);
+    serve(`<p>saved</p><div id="side" class="b" dp-swap-oob="morph"><p>new</p><input id="note" name="note" value="server"></div>`);
+    await post();
+    equal(stage.querySelector("#t").textContent, "saved", "the main swap");
+    check(stage.querySelector("#side") === side, "the same element");
+    equal(side.className, "b", "its new attribute");
+    equal(side.hasAttribute("dp-swap-oob"), false, "no dp-swap-oob left");
+    equal(side.querySelector("p").textContent, "new", "its new content");
+    check(stage.querySelector("#note") === note, "the same field");
+    equal(note.value, "half a sentence", "the typed value");
+    equal(document.activeElement, note, "focus");
+    equal(note.selectionStart, 4, "the caret");
+  });
+
+  test("a plain out-of-band element still replaces", async () => {
+    setup(SIDE);
+    const note = stage.querySelector("#note");
+    note.value = "typed";
+    serve(`<p>saved</p><div id="side" dp-swap-oob="outerHTML"><input id="note" name="note" value="server"></div>`);
+    await post();
+    check(stage.querySelector("#note") !== note, "a new field");
+    equal(stage.querySelector("#note").value, "server", "the server's value");
+  });
+
+  test("dp-swap-oob=morph replaces when dp-morph is absent", async () => {
+    setup(SIDE);
+    const side = stage.querySelector("#side");
+    serve(`<p>saved</p><div id="side" dp-swap-oob="morph"><p>new</p></div>`);
+    const saved = window.dpmorph;
+    delete window.dpmorph;
+    try {
+      await post();
+    } finally {
+      window.dpmorph = saved;
+    }
+    check(stage.querySelector("#side") !== side, "a new element");
+    equal(stage.querySelector("#side p").textContent, "new", "the new content");
+  });
+
   // --- Runner --------------------------------------------------------------
 
   (async () => {

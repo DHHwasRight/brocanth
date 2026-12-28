@@ -71,6 +71,14 @@ Section `[security_headers]`, the plugin's instance name, not the module key. En
 | `csp.report_only` | bool | `false` | `--security_headers.csp.report_only` | Send the policy as `Content-Security-Policy-Report-Only`. |
 | `csp.report_uri` | text | `"/csp-reports"` (commented out) | `--security_headers.csp.report_uri` | Where a browser reports what the policy blocked. Empty means none. |
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done middleware-security-headers@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the comment above the registration says the policy allows three inline scripts (dp-mutate, prefetch and dp-morph), not two; nothing else changes.
+<!-- end generated: upgrading -->
+
 ## Read more
 
 - [Middleware](../middleware.md)

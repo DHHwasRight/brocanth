@@ -157,6 +157,15 @@ pub const STYLESHEET: &str = assets::STYLE;
 #[cfg(feature = "runtime")]
 pub const MUTATE_SCRIPT: &str = brocanth_middleware::dp::SCRIPT;
 
+/// dp-morph, the layout's third script: `dp-swap="morph"` and
+/// `dp-swap-oob="morph"` in a panel keep focus and typed values.
+///
+/// Re-exported from `brocanth_middleware::dp::MORPH` for an ejected
+/// layout, as [`MUTATE_SCRIPT`] is. The default Content-Security-Policy
+/// allows it by hash.
+#[cfg(feature = "runtime")]
+pub const MORPH_SCRIPT: &str = brocanth_middleware::dp::MORPH;
+
 /// The class strings the shipped screens are written in.
 ///
 /// Public so an ejected screen compiles in the application with the same
