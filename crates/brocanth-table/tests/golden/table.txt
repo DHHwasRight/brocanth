@@ -3911,6 +3911,13 @@ log, never to the client.
 - Keep a list's sort, filters, page and columns in the URL. Do not
   add client-side state or a JSON endpoint for them.
 - Sort only on a NOT NULL column; the primary key breaks ties.
+- A long list is pages first. For a feed or a log, `.more()` reads
+  keyset pages (`after=`): the last row loads the next rows as it
+  scrolls into view, and is a "Next" link with no script. Ask the
+  person before you use `.window(Window::rows(50).row_height(36))`:
+  it keeps a few windows of rows in the DOM over the whole count,
+  and breaks find-in-page and reading the list with a screen reader.
+  Its page needs the window script, `brocanth_middleware::dp::WINDOW`.
 - A bulk action posts the selected keys, or `scope=matching` with the
   filters. Write it with `table.selection(body)?` and
   `selection.update(db, rule, mask, set)`: the rule runs again in the
@@ -4006,14 +4013,14 @@ adapted_to = []
 
 [modules.table]
 version = "0.1.0"
-revision = 3
+revision = 4
 kind = ["routes", "renderer"]
 files = ["src/modules/table.rs", "migrations/20260101_000001_posts.sql", "src/pages/tables/posts.rs", "src/pages/tables/posts.rsx"]
 config = []
 crates = ["brocanth-table", "brocanth-test"]
 adapted_to = []
 
-# brocanth-digest: 96eb9b1c7cafb208
+# brocanth-digest: 544d8b826778ed4d
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.

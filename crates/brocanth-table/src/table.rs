@@ -5,8 +5,8 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use brocanth_filters::{Filters, Kind};
-use brocanth_pagination::{Direction, Limits};
-use brocanth_policy::{Entity, FieldMask};
+use brocanth_pagination::{Cursor, CursorError, Direction, Keyset, Limits};
+use brocanth_policy::{Column, Entity, FieldMask, Pred, SortKind, Sortable};
 
 use crate::select::Action;
 
@@ -474,6 +474,7 @@ pub struct Table<E: Entity, R> {
     pub(crate) labels: Labels,
     pub(crate) actions: Vec<Action>,
     pub(crate) estimate: Option<u64>,
+    pub(crate) paging: Paging<E::Column>,
     #[cfg(feature = "search")]
     pub(crate) search: Option<brocanth_search::Index<E>>,
 }
@@ -506,6 +507,7 @@ impl<E: Entity, R: 'static> Table<E, R> {
             labels: Labels::default(),
             actions: Vec::new(),
             estimate: None,
+            paging: Paging::Numbered,
             #[cfg(feature = "search")]
             search: None,
         }
@@ -550,6 +552,21 @@ impl<E: Entity, R: 'static> Table<E, R> {
     /// The page size: a default and a ceiling for `per_page`.
     pub fn per_page(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// The rows are a window over the whole count (T20): `dpwindow.js`
+    /// keeps a few windows of rows in the DOM as the list scrolls, and the
+    /// scrollbar means every row. A window is a page: the page size is the
+    /// window's rows, and the script fetches the pager's own page links.
+    ///
+    /// The third tier, for a large list read by scrolling. Ask the person
+    /// before you use it: a window breaks find-in-page and reading the whole
+    /// list with a screen reader. The pager stays, so every row is reachable
+    /// by page and with no script.
+    pub fn window(mut self, window: Window) -> Self {
+        self.limits = Limits::new(window.rows, window.rows);
+        self.paging = Paging::Window(window);
         self
     }
 
@@ -690,6 +707,19 @@ impl<E: Entity, R: 'static> Table<E, R> {
         filters
     }
 
+    /// The window, when the table is one.
+    pub fn windowed(&self) -> Option<Window> {
+        match self.paging {
+            Paging::Window(window) => Some(window),
+            _ => None,
+        }
+    }
+
+    /// Whether the table reads keyset pages and draws "load more".
+    pub fn is_more(&self) -> bool {
+        matches!(self.paging, Paging::More(_))
+    }
+
     pub(crate) fn index_of(&self, id: &str) -> Option<usize> {
         self.columns.iter().position(|c| c.id == id)
     }
@@ -719,5 +749,126 @@ impl<E: Entity, R: 'static> Table<E, R> {
             None => 1,
             Some(Pin::End) => 2,
         }
+    }
+}
+
+impl<E: Entity, R: 'static> Table<E, R>
+where
+    E::Column: Sortable,
+{
+    /// The table reads keyset pages (`after=`, `before=`) and draws "load
+    /// more" instead of numbered pages (T19): a feed, a log, a timeline.
+    ///
+    /// The last row is a sentinel: with dp-swap it fetches the next page
+    /// when it scrolls into view and puts those rows in its place; with no
+    /// script it is a "Next" link. A cursor holds the sort column's value
+    /// and the key of a row, so a new row cannot shift a page, and a deep
+    /// page costs one index seek. `page=` on such a table is a 400.
+    ///
+    /// The sort columns must hold integers or text (`Sortable`): a cursor
+    /// cannot carry another kind, and a sort on one is refused (500) on the
+    /// first request.
+    pub fn more(mut self) -> Self {
+        self.paging = Paging::More(KeysetFns {
+            after: Keyset::<E::Column>::after,
+            before: Keyset::<E::Column>::before,
+            kind: <E::Column as Sortable>::sort_kind,
+        });
+        self
+    }
+}
+
+/// How a table pages (T19).
+pub(crate) enum Paging<C: Column> {
+    /// `page` and `per_page`, and a numbered pager.
+    Numbered,
+    /// `after` and `before`, and "load more".
+    More(KeysetFns<C>),
+    /// `page`, and a window over the whole count.
+    Window(Window),
+}
+
+/// `Keyset::after`: the rows after a cursor, or every row with none.
+type AfterFn<C> = fn(&Keyset<C>, Option<&Cursor>) -> Result<Pred<C>, CursorError>;
+
+/// `Keyset::before`: the rows before a cursor.
+type BeforeFn<C> = fn(&Keyset<C>, &Cursor) -> Result<Pred<C>, CursorError>;
+
+/// What a keyset needs of `Sortable`, taken where [`Table::more`] has the
+/// bound, so the state and the load do not need it.
+pub(crate) struct KeysetFns<C: Column> {
+    pub(crate) after: AfterFn<C>,
+    pub(crate) before: BeforeFn<C>,
+    pub(crate) kind: fn(&C) -> Option<SortKind>,
+}
+
+/// A window over a large list (T20): how many rows one fetch reads, the
+/// height of one row, and how deep a fetch may go.
+///
+/// ```
+/// use brocanth_table::Window;
+///
+/// let window = Window::rows(50).row_height(36).max_offset(50_000);
+/// assert_eq!(window.rows_per_window(), 50);
+/// assert_eq!(window.height(), 36);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub(crate) rows: u64,
+    pub(crate) row_height: u32,
+    pub(crate) max_offset: u64,
+}
+
+impl Window {
+    /// A window of `rows` rows (at least one), 36 pixels each, at most
+    /// 50 000 rows deep.
+    pub fn rows(rows: u64) -> Self {
+        Window {
+            rows: rows.max(1),
+            row_height: 36,
+            max_offset: 50_000,
+        }
+    }
+
+    /// The height of one row, in CSS pixels. Fixed, because the server
+    /// cannot measure a row: the script sizes the spacers from it, and cuts
+    /// a cell that would wrap (its full text is in its `title`).
+    pub fn row_height(mut self, px: u32) -> Self {
+        self.row_height = px.max(1);
+        self
+    }
+
+    /// The deepest offset a window reads. Deep offsets are slow in
+    /// Postgres; a page that starts at it or past it is a 400 that asks for
+    /// a filter, and the pager and the script stop before it.
+    pub fn max_offset(mut self, offset: u64) -> Self {
+        // The first page starts at 0, and is always read.
+        self.max_offset = offset.max(1);
+        self
+    }
+
+    /// The rows one fetch reads.
+    pub fn rows_per_window(&self) -> u64 {
+        self.rows
+    }
+
+    /// The height of one row, in CSS pixels.
+    pub fn height(&self) -> u32 {
+        self.row_height
+    }
+
+    /// The deepest offset a window reads.
+    pub fn deepest(&self) -> u64 {
+        self.max_offset
+    }
+
+    /// The rows a window table can show of `total`: those on the pages
+    /// that start before the deepest offset.
+    pub fn reachable(&self, total: u64) -> u64 {
+        total.min(
+            self.max_offset
+                .div_ceil(self.rows)
+                .saturating_mul(self.rows),
+        )
     }
 }

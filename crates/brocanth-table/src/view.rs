@@ -2,7 +2,7 @@
 //! has to compute (T6).
 
 use brocanth_filters::{Direction, Kind, Lookup};
-use brocanth_pagination::{Page, Pager};
+use brocanth_pagination::{Cursor, Page, Pager};
 use brocanth_policy::Entity;
 
 use crate::state::{move_value, TableState, MOVE, Q};
@@ -39,6 +39,74 @@ pub struct TableView {
     pub actions: Option<ActionsView>,
     /// The words.
     pub labels: Labels,
+    /// The "load more" row, on a table that pages by cursor
+    /// ([`Table::more`](crate::Table::more)).
+    pub more: Option<MoreView>,
+    /// The window, on a table that is one
+    /// ([`Table::window`](crate::Table::window)).
+    pub window: Option<WindowView>,
+}
+
+/// The last row of a "load more" table (T19): the range this page shows,
+/// and the next page's link. With dp-swap the row fetches the next page
+/// when it scrolls into view, and puts that page's rows, and its own last
+/// row, in its place.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoreView {
+    /// The row's id: `{table}-more`.
+    pub id: String,
+    /// What the fetch takes from the next page: its rows,
+    /// `#{table}-rows > tr`.
+    pub select: String,
+    /// The next page: `after=` the last row's cursor. `None` on the last
+    /// page.
+    pub next: Option<String>,
+    /// The previous page: `before=` the first row's cursor. `None` on the
+    /// first page.
+    pub previous: Option<String>,
+    /// `Showing 21–40 of 312 rows`: the rows this page added.
+    pub range: String,
+    /// The cells the row spans: the visible columns, and the checkbox
+    /// column when the table has actions.
+    pub colspan: usize,
+}
+
+impl MoreView {
+    /// The attributes that make the row fetch the next page with dp-swap
+    /// when it is revealed, and replace itself with that page's rows:
+    /// `dp-get`, `dp-trigger="revealed"`, `dp-target="this"`,
+    /// `dp-swap="outerHTML"`, `dp-select` and `dp-push-url="false"`. Empty
+    /// on the last page.
+    pub fn attrs(&self) -> Vec<(&'static str, String)> {
+        let Some(next) = &self.next else {
+            return Vec::new();
+        };
+        vec![
+            ("dp-get", next.clone()),
+            ("dp-trigger", "revealed".to_string()),
+            ("dp-target", "this".to_string()),
+            ("dp-swap", "outerHTML".to_string()),
+            ("dp-select", self.select.clone()),
+            ("dp-push-url", "false".to_string()),
+        ]
+    }
+}
+
+/// A window over the whole count (T20): what `dpwindow.js` reads from the
+/// `<table>` to size the spacers and fetch the windows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowView {
+    /// Rows a window holds: the page size.
+    pub rows: u64,
+    /// The height of one row, in CSS pixels.
+    pub row_height: u32,
+    /// Every matching row: `aria-rowcount` counts them, and the header row.
+    pub count: u64,
+    /// The rows a window can reach: those on the pages before the deepest
+    /// offset. The scrollable height is this many rows.
+    pub reachable: u64,
+    /// The first page's link: a window is the same link with `page` set.
+    pub href: String,
 }
 
 /// One column header.
@@ -92,6 +160,23 @@ pub struct RowView {
     pub cells: Vec<CellView>,
     /// The checkbox's label: `Select "Hello world"`.
     pub select_label: String,
+    /// The row's place in the whole list, counting the header row as one:
+    /// `aria-rowindex`. Set in a window, where the rows on the page are a
+    /// slice of the list.
+    pub index: Option<u64>,
+}
+
+impl RowView {
+    /// The row's attributes: its `id` (T22), and `aria-rowindex` in a
+    /// window. Spread them on a `<tr>` drawn by hand, so a morph and the
+    /// window find the row.
+    pub fn attrs(&self) -> Vec<(&'static str, String)> {
+        let mut attrs = vec![("id", self.id.clone())];
+        if let Some(index) = self.index {
+            attrs.push(("aria-rowindex", index.to_string()));
+        }
+        attrs
+    }
 }
 
 /// One cell.
@@ -111,12 +196,31 @@ pub struct CellView {
     /// The inline `style` of `position: sticky` at the column's offset, in a
     /// pinned column.
     pub style: Option<String>,
+    /// The full text, as a `title`, where the cell may be cut: in a
+    /// window, whose rows have a fixed height.
+    pub title: Option<String>,
 }
 
 impl CellView {
     /// The attributes of the pin, for a spread: `<td { ...cell.layout() }>`.
     pub fn layout(&self) -> [(&'static str, Option<&str>); 2] {
         [("data-pin", self.pin), ("style", self.style.as_deref())]
+    }
+
+    /// Every attribute of the cell, for a spread: `data-align`, the pin's
+    /// (`data-pin`, `style`) in a pinned column, and `title` where it is
+    /// set.
+    pub fn attrs(&self) -> Vec<(&'static str, String)> {
+        let mut attrs = vec![("data-align", self.align.to_string())];
+        for (name, value) in self.layout() {
+            if let Some(value) = value {
+                attrs.push((name, value.to_string()));
+            }
+        }
+        if let Some(title) = &self.title {
+            attrs.push(("title", title.clone()));
+        }
+        attrs
     }
 }
 
@@ -256,6 +360,49 @@ impl TableView {
     pub fn actions_form(&self) -> &str {
         self.actions.as_ref().map_or("", |a| a.id.as_str())
     }
+
+    /// The `<tbody>`'s id: `{table}-rows`. "Load more" and the window take
+    /// the next rows from the same element of the next page.
+    pub fn rows_id(&self) -> String {
+        format!("{}-rows", self.id)
+    }
+
+    /// The `<table>`'s attributes in a window: `aria-rowcount` (every
+    /// matching row, and the header row), `data-table-window`, and what
+    /// `dpwindow.js` reads: `data-window-rows`, `data-window-height`,
+    /// `data-window-reachable`, `data-window-href`. Empty otherwise.
+    pub fn grid_attrs(&self) -> Vec<(&'static str, String)> {
+        let Some(window) = &self.window else {
+            return Vec::new();
+        };
+        vec![
+            ("aria-rowcount", (window.count + 1).to_string()),
+            ("data-table-window", String::new()),
+            ("data-window-rows", window.rows.to_string()),
+            ("data-window-height", window.row_height.to_string()),
+            ("data-window-reachable", window.reachable.to_string()),
+            ("data-window-href", window.href.clone()),
+        ]
+    }
+
+    /// The header row's attributes: `aria-rowindex="1"` in a window, where
+    /// the rows count from it. Empty otherwise.
+    pub fn header_attrs(&self) -> Vec<(&'static str, String)> {
+        if self.window.is_some() {
+            vec![("aria-rowindex", "1".to_string())]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// Where a "load more" page sits: the position of its first row in the
+/// whole list, from one, and the cursors of the pages on either side.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct More {
+    pub(crate) first: u64,
+    pub(crate) next: Option<Cursor>,
+    pub(crate) previous: Option<Cursor>,
 }
 
 impl<E: Entity, R: 'static> TableState<'_, E, R> {
@@ -267,6 +414,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
         page: Page,
         facets: &[(&'static str, Vec<(String, u64)>)],
         estimated: bool,
+        more: Option<&More>,
     ) -> TableView {
         let table = self.table;
         let id = table.id.to_string();
@@ -274,6 +422,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
         let visible = self.visible();
         let sort = self.sort();
         let layout = layout(&visible);
+        let window = table.windowed();
 
         let headers = visible
             .iter()
@@ -296,9 +445,11 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
             })
             .collect();
 
+        let drawn = rows.len() as u64;
         let rows = rows
             .iter()
-            .map(|row| {
+            .zip(0_u64..)
+            .map(|(row, at)| {
                 let key = (table.key)(row);
                 let cells: Vec<CellView> = visible
                     .iter()
@@ -306,6 +457,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                     .map(|(col, place)| {
                         let (text, markup) = col.text_of(row);
                         CellView {
+                            title: (window.is_some() && !text.is_empty()).then(|| text.clone()),
                             text,
                             markup,
                             href: col.link.as_ref().map(|href| href(row)),
@@ -325,16 +477,51 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                     select_label: (labels.select)(&name),
                     key,
                     cells,
+                    // The header row is 1, the first data row 2.
+                    index: window.map(|_| page.offset() + at + 2),
                 }
             })
             .collect();
 
-        let pager = Pager::with(page, Pager::SPAN, |n| self.page_href(n));
-        let summary = match page.range() {
-            Some((first, last)) if estimated => (labels.summary_about)(first, last, page.total()),
-            Some((first, last)) => (labels.summary)(first, last, page.total()),
-            None => labels.empty.clone(),
+        // A window's pager stops before the deepest offset, as the script
+        // does; its summary still counts every row.
+        let pager_page = match window {
+            Some(window) => Page::new(
+                page.number(),
+                page.per_page(),
+                window.reachable(page.total()),
+            ),
+            None => page,
         };
+        let pager = Pager::with(pager_page, Pager::SPAN, |n| self.page_href(n));
+        let summary = match more {
+            Some(more) if drawn > 0 => {
+                (labels.summary)(more.first, more.first + drawn - 1, page.total())
+            }
+            Some(_) => labels.empty.clone(),
+            None => match page.range() {
+                Some((first, last)) if estimated => {
+                    (labels.summary_about)(first, last, page.total())
+                }
+                Some((first, last)) => (labels.summary)(first, last, page.total()),
+                None => labels.empty.clone(),
+            },
+        };
+        let more = more.map(|more| MoreView {
+            id: format!("{id}-more"),
+            select: format!("#{id}-rows > tr"),
+            next: more.next.as_ref().map(|c| self.after_href(c)),
+            previous: more.previous.as_ref().map(|c| self.before_href(c)),
+            range: summary.clone(),
+            colspan: visible.len() + usize::from(!table.actions.is_empty()),
+        });
+        let window = window.map(|window| WindowView {
+            rows: page.per_page(),
+            row_height: window.row_height,
+            count: page.total(),
+            reachable: window.reachable(page.total()),
+            href: self.page_href(1),
+        });
 
         // Every filterable column, shown or not: a hidden column still
         // filters.
@@ -462,11 +649,13 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
             pager,
             summary,
             estimated,
-            empty: page.is_empty(),
+            empty: drawn == 0,
             filters,
             columns,
             actions,
             labels,
+            more,
+            window,
         }
     }
 }
@@ -475,8 +664,13 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
 impl<E: Entity, R: 'static> crate::Loaded<'_, E, R> {
     /// The view of this page, for a template.
     pub fn view(&self) -> TableView {
-        self.state
-            .view_of(&self.rows, self.page, &self.facets, self.estimated)
+        self.state.view_of(
+            &self.rows,
+            self.page,
+            &self.facets,
+            self.estimated,
+            self.more.as_ref(),
+        )
     }
 }
 

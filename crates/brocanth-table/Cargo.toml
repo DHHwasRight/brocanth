@@ -31,6 +31,9 @@ rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version
 # `src/scaffold.rs` is the module `brocanth create` offers under the key
 # `table`. Off: only the CLI asks for `features = ["scaffold"]`.
 brocanth-scaffold = { workspace = true, optional = true }
+# `scaffold` also: with `rsx-htmx`, the module writes `public/dpwindow.js`,
+# the window script, from the copy the dp layer holds beside dp-query.
+brocanth-middleware = { workspace = true, optional = true, features = ["scaffold"] }
 
 [dev-dependencies]
 brocanth-table = { path = ".", features = ["postgres", "rsx", "search", "scaffold"] }
@@ -50,7 +53,7 @@ runtime = ["dep:brocanth-policy", "dep:brocanth-filters", "dep:brocanth-paginati
 postgres = ["runtime", "dep:brocanth-db"]
 rsx = ["runtime", "dep:rsx"]
 search = ["runtime", "dep:brocanth-search"]
-scaffold = ["dep:brocanth-scaffold"]
+scaffold = ["dep:brocanth-scaffold", "dep:brocanth-middleware"]
 
 [lints.rust]
 missing_docs = "warn"

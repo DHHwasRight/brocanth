@@ -84,6 +84,7 @@ pub fn Index(table: &TableView) -> Element {
 | `{column}`, `{column}__{lookup}` | a filter (`brocanth-filters`) |
 | `sort=column`, `sort=-column` | the one sort column; the primary key breaks ties |
 | `page`, `per_page` | the page, and its size under the ceiling |
+| `after`, `before` | a keyset page, on a "load more" table (`Table::more`) |
 | `q` | the search term, when the table has a `brocanth_search::Index` |
 | `cols=title,status` | the visible columns, in order |
 | `move=up:status`, `move=down:status` | the columns form's move buttons: one shown column, one place |
@@ -91,8 +92,8 @@ pub fn Index(table: &TableView) -> Element {
 A refused value is a 400 with a `help:` line. A key the table does not read
 is kept in its links. `cols=` that names an unknown or masked column drops
 that name, and a `move` that cannot apply changes nothing. The links the
-table writes never hold `move`. `after` and `before` are a 400: a numbered
-table has no cursor.
+table writes never hold `move`. `after` and `before` are a 400 on a
+numbered table, and `page` past the first is a 400 on a "load more" table.
 
 ## Widths, pins and big counts
 
@@ -114,6 +115,22 @@ With `estimate_count(n)`, a load asks the planner (`EXPLAIN`) for the rows
 of the same `WHERE`; at `n` or more that guess is the total, and the
 summary says "about". Under `n` it counts. The planner never guesses fewer
 than one row, so keep `n` large.
+
+## Long lists
+
+Three tiers (`docs/tanstack.md` §7, §23):
+
+- **Pages**, the default: `TablePager`'s numbered links.
+- **Load more**, `Table::more()`: keyset pages on the sort and the key.
+  The last row (`TableMore`) fetches the next page with dp-swap when it
+  scrolls into view, and is a "Next" link with no script. For a feed or a
+  log.
+- **A window**, `Table::window(Window::rows(50).row_height(36))`:
+  `dpwindow.js` (`brocanth_middleware::dp::WINDOW`) keeps a few windows of
+  rows in the DOM over the whole count, and the scrollbar means every row.
+  Ask the person first: it breaks find-in-page and reading the list with a
+  screen reader. The pager stays, so every row is reachable with no
+  script.
 
 ## Decisions
 

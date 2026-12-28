@@ -62,9 +62,11 @@ fn view(q: &str, status: &str) -> TableView {
                     align: "start",
                     pin: None,
                     style: None,
+                    title: None,
                 })
                 .collect(),
             select_label: format!("Select “{title}”"),
+            index: None,
         })
         .collect();
     let total = rows.len() as u64;
@@ -142,6 +144,8 @@ fn view(q: &str, status: &str) -> TableView {
         },
         actions: None,
         labels,
+        more: None,
+        window: None,
     }
 }
 

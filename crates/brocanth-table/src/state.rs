@@ -2,11 +2,27 @@
 //! written back from it.
 
 use brocanth_filters::{Applied, Direction, Lookup, Sort, SORT};
-use brocanth_pagination::{query, Params, AFTER, BEFORE, PAGE, PER_PAGE};
-use brocanth_policy::Entity;
+use brocanth_pagination::{query, Cursor, Keyset, Params, AFTER, BEFORE, PAGE, PER_PAGE};
+use brocanth_policy::{Entity, Pred};
 
 use crate::error::TableError;
-use crate::table::{Col, Table};
+use crate::table::{Col, Paging, Table};
+
+/// Which way a keyset page was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Way {
+    /// `after=`: the rows after the cursor.
+    After,
+    /// `before=`: the rows before it, read the other way round.
+    Before,
+}
+
+/// The cursor a "load more" request carried, and the predicate it is.
+pub(crate) struct Read<C: brocanth_policy::Column> {
+    pub(crate) way: Way,
+    pub(crate) cursor: Cursor,
+    pub(crate) pred: Pred<C>,
+}
 
 /// The search term's query key.
 pub const Q: &str = "q";
@@ -36,6 +52,10 @@ pub struct TableState<'t, E: Entity, R> {
     pub(crate) q: String,
     pub(crate) cols: Option<Vec<usize>>,
     pub(crate) extra: Vec<(String, String)>,
+    /// The keyset order of a "load more" table: the sort, then the key.
+    pub(crate) keyset: Option<Keyset<E::Column>>,
+    /// The cursor it was asked with, when it was.
+    pub(crate) cursor: Option<Read<E::Column>>,
 }
 
 impl<E: Entity, R: 'static> Table<E, R> {
@@ -53,7 +73,10 @@ impl<E: Entity, R: 'static> Table<E, R> {
     /// [`TableError`], a 400 with a `help:` line, for a value the table
     /// refuses: a filter of the wrong kind, a sort on a column that is not
     /// sortable, a page that is not a number, or a keyset cursor, which a
-    /// numbered table does not read.
+    /// numbered table does not read. On a "load more" table ([`Table::more`]),
+    /// a page past the first, or a cursor that does not fit the sort; on a
+    /// window ([`Table::window`]), a page that starts past the deepest
+    /// offset.
     pub fn state(
         &self,
         path: &str,
@@ -61,8 +84,49 @@ impl<E: Entity, R: 'static> Table<E, R> {
     ) -> Result<TableState<'_, E, R>, TableError> {
         let applied = self.filters().parse(query_string)?;
         let params = Params::parse(query_string)?;
-        if params.after.is_some() || params.before.is_some() {
-            return Err(TableError::Keyset);
+        let (keyset, cursor) = match &self.paging {
+            Paging::More(fns) => {
+                if params.page > 1 {
+                    return Err(TableError::Paged);
+                }
+                let keyset = applied.keyset(E::PRIMARY_KEY);
+                let cursor = match (&params.after, &params.before) {
+                    (Some(cursor), _) => Some(Read {
+                        way: Way::After,
+                        pred: (fns.after)(&keyset, Some(cursor))?,
+                        cursor: cursor.clone(),
+                    }),
+                    (None, Some(cursor)) => Some(Read {
+                        way: Way::Before,
+                        pred: (fns.before)(&keyset, cursor)?,
+                        cursor: cursor.clone(),
+                    }),
+                    (None, None) => {
+                        // A sort no cursor can carry is refused on the first
+                        // page too, so the mistake shows at once.
+                        (fns.after)(&keyset, None)?;
+                        None
+                    }
+                };
+                (Some(keyset), cursor)
+            }
+            Paging::Numbered | Paging::Window(_) => {
+                if params.after.is_some() || params.before.is_some() {
+                    return Err(TableError::Keyset);
+                }
+                (None, None)
+            }
+        };
+        if let Paging::Window(window) = &self.paging {
+            let offset = params
+                .page
+                .saturating_sub(1)
+                .saturating_mul(self.limits.per_page(params.per_page));
+            if offset >= window.max_offset {
+                return Err(TableError::Deep {
+                    max_offset: window.max_offset,
+                });
+            }
         }
         let searchable = self.searchable();
         let mut q = String::new();
@@ -127,6 +191,8 @@ impl<E: Entity, R: 'static> Table<E, R> {
             q,
             cols,
             extra,
+            keyset,
+            cursor,
         })
     }
 }
@@ -165,12 +231,14 @@ pub(crate) fn move_value(up: bool, id: &str) -> String {
     format!("{}:{id}", if up { "up" } else { "down" })
 }
 
-/// What a link changes in the state it is written from.
+/// What a link changes in the state it is written from. A new page, a new
+/// sort or new columns start from the first rows: no page, no cursor.
 #[derive(Default)]
 struct Change {
     sort: Option<Option<String>>,
     page: Option<u64>,
     cols: Option<Option<Vec<usize>>>,
+    cursor: Option<(&'static str, String)>,
 }
 
 impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
@@ -258,6 +326,26 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
     pub fn page_href(&self, number: u64) -> String {
         self.write(Change {
             page: Some(number),
+            ..Change::default()
+        })
+    }
+
+    /// The keyset page after `cursor`, every other key kept: a "load more"
+    /// table's next link.
+    pub fn after_href(&self, cursor: &Cursor) -> String {
+        self.write(Change {
+            page: Some(1),
+            cursor: Some((AFTER, cursor.token())),
+            ..Change::default()
+        })
+    }
+
+    /// The keyset page before `cursor`, every other key kept: a "load more"
+    /// table's previous link.
+    pub fn before_href(&self, cursor: &Cursor) -> String {
+        self.write(Change {
+            page: Some(1),
+            cursor: Some((BEFORE, cursor.token())),
             ..Change::default()
         })
     }
@@ -388,6 +476,17 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
         let page = change.page.unwrap_or(self.page);
         if page > 1 {
             pairs.push((PAGE.to_string(), page.to_string()));
+        }
+        let cursor = match change.cursor {
+            Some(cursor) => Some(cursor),
+            None if change.page.is_none() => self.cursor.as_ref().map(|read| match read.way {
+                Way::After => (AFTER, read.cursor.token()),
+                Way::Before => (BEFORE, read.cursor.token()),
+            }),
+            None => None,
+        };
+        if let Some((key, token)) = cursor {
+            pairs.push((key.to_string(), token));
         }
         pairs.extend(self.extra.iter().cloned());
         let query = join(&pairs);

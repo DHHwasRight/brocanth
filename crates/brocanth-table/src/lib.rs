@@ -8,8 +8,11 @@
 //!   column enum, each with a cell, and when it is declared, a sort and a
 //!   filter. [`Labels`] holds the words a table writes, for another language.
 //! - [`TableState`]: what one request asked for, read from the URL (T5): the
-//!   filters, `sort`, `page`, `per_page`, `q` and `cols`. It writes every
-//!   link back in one canonical order.
+//!   filters, `sort`, `page`, `per_page`, `q` and `cols`, and on a "load
+//!   more" table (`Table::more`) `after` or `before`. It writes every link
+//!   back in one canonical order.
+//! - [`Window`]: a long table as a window over the whole count, which
+//!   `dpwindow.js` (in `brocanth-middleware`) scrolls (T19, T20).
 //! - With `postgres`: [`TableState::load`], the only way to rows (T4). It
 //!   takes the policy's list rule and puts the rule, the filters, the search
 //!   and the sort into one statement. [`Loaded`] holds the page it read.
@@ -67,7 +70,7 @@ pub mod views {
     rsx::load_dir!("src/views");
 
     pub use self::table::{
-        DataTable, TableActions, TableColumns, TableFilters, TableGrid, TablePager,
+        DataTable, TableActions, TableColumns, TableFilters, TableGrid, TableMore, TablePager,
     };
 }
 
@@ -82,11 +85,11 @@ pub use sql::{Facet, Statements};
 #[cfg(feature = "runtime")]
 pub use state::{TableState, COLS, MOVE, Q};
 #[cfg(feature = "runtime")]
-pub use table::{Align, Col, Labels, Pin, Table, RESERVED};
+pub use table::{Align, Col, Labels, Pin, Table, Window, RESERVED};
 #[cfg(feature = "runtime")]
 pub use view::{
     ActionsView, CellView, ColumnOption, ColumnsView, FieldKind, FieldView, FiltersView,
-    HeaderView, MoveButton, RowView, TableView,
+    HeaderView, MoreView, MoveButton, RowView, TableView, WindowView,
 };
 
 /// The filters a table declares, re-exported so a page names one crate.

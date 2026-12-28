@@ -324,3 +324,99 @@ fn the_estimate_explains_the_same_where() {
         r#"EXPLAIN SELECT 1 FROM "posts" WHERE ("posts"."author_id" = $1) AND ("posts"."status" = $2)"#
     );
 }
+
+#[test]
+fn a_load_more_table_reads_a_cursor_and_refuses_a_page() {
+    let table = posts().more();
+    assert!(table.is_more());
+    let state = table.state("/posts", "status=published&after=i7").unwrap();
+    // Its own address keeps the cursor; a sort or a column change starts
+    // from the first rows again.
+    assert_eq!(state.href(), "/posts?status=published&after=i7");
+    assert_eq!(
+        state.sort_href("score"),
+        "/posts?status=published&sort=score"
+    );
+    assert_eq!(
+        state.cols_href(&["title", "score"]),
+        "/posts?status=published&cols=title,score"
+    );
+    let state = table.state("/posts", "before=i7&utm=x").unwrap();
+    assert_eq!(state.href(), "/posts?before=i7&utm=x");
+    for query in [
+        "page=2",
+        "after=t61",
+        "sort=title&after=i3",
+        "after=nope",
+        "after=i1&before=i2",
+    ] {
+        let Err(error) = table.state("/posts", query) else {
+            panic!("{query} is refused");
+        };
+        assert_eq!(error.status(), 400, "{query}");
+        assert!(error.to_string().contains("help:"), "{query}: {error}");
+    }
+    // A numbered table still refuses a cursor (T32).
+    assert!(matches!(
+        posts().state("/posts", "after=i3"),
+        Err(TableError::Keyset)
+    ));
+}
+
+#[test]
+fn a_keyset_page_reads_its_cursor_columns_in_the_keyset_order() {
+    let table = posts().more();
+    let rule = Pred::eq(PostColumn::AuthorId, 7_i64);
+    let state = table.state("/posts", "sort=-score&after=i2.i9").unwrap();
+    let statements = state.statements(rule.clone()).unwrap();
+    assert_eq!(
+        statements.select,
+        r#"SELECT "posts"."id", "posts"."author_id", "posts"."title", "posts"."status", "posts"."score", "posts"."score"::bigint AS "brocanth_key_0", "posts"."id"::bigint AS "brocanth_key_1" FROM "posts" WHERE ("posts"."author_id" = $1) AND (("posts"."score" < $2) OR (("posts"."score" = $3) AND ("posts"."id" < $4))) ORDER BY "posts"."score" DESC, "posts"."id" DESC LIMIT 4"#
+    );
+    assert_eq!(
+        statements.binds,
+        vec![Value::Int(7), Value::Int(2), Value::Int(2), Value::Int(9)]
+    );
+    // `before` reads the other way round, nearest first.
+    let state = table.state("/posts", "sort=title&before=t61.i3").unwrap();
+    let select = state.statements(rule.clone()).unwrap().select;
+    assert!(
+        select.contains(r#""posts"."title"::text AS "brocanth_key_0""#),
+        "{select}"
+    );
+    assert!(
+        select.ends_with(r#"ORDER BY "posts"."title" DESC, "posts"."id" DESC LIMIT 4"#),
+        "{select}"
+    );
+    // The first page: no cursor, the key alone when the sort is on it.
+    let state = table.state("/posts", "").unwrap();
+    let select = state.statements(rule).unwrap().select;
+    assert!(
+        select.contains(r#""posts"."id"::bigint AS "brocanth_key_0" FROM "posts" WHERE "posts"."author_id" = $1 ORDER BY "posts"."id" DESC LIMIT 4"#),
+        "{select}"
+    );
+}
+
+#[test]
+fn a_window_pages_by_its_rows_and_refuses_a_page_past_its_depth() {
+    use brocanth_table::Window;
+
+    let window = Window::rows(3).row_height(24).max_offset(7);
+    let table = posts().window(window);
+    assert_eq!(table.windowed(), Some(window));
+    // Pages start at 0, 3 and 6: three pages, nine rows reachable.
+    assert_eq!(window.reachable(100), 9);
+    assert_eq!(window.reachable(5), 5);
+    let state = table.state("/posts", "page=3&per_page=50").unwrap();
+    assert_eq!(state.per_page(), 3, "the window's rows, whatever is asked");
+    let Err(error) = table.state("/posts", "page=4") else {
+        panic!("page 4 starts at row 9, past the depth");
+    };
+    assert_eq!(error.status(), 400);
+    assert!(
+        error.to_string().contains("help: narrow the list"),
+        "{error}"
+    );
+    assert!(matches!(error, TableError::Deep { max_offset: 7 }));
+    assert!(table.state("/posts", "after=i3").is_err());
+}

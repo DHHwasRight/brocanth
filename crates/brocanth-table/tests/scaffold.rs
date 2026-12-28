@@ -61,6 +61,10 @@ fn an_rsx_project_gets_ctx_table_and_the_posts_example() {
         pages.contains("\"/tables/posts\""),
         "the route table test: {pages}"
     );
+    assert!(
+        !files.iter().any(|(p, _)| p == "public/dpwindow.js"),
+        "no window script without rsx-htmx"
+    );
     let manifest = file(&files, "Cargo.toml");
     assert!(
         manifest
@@ -71,11 +75,17 @@ fn an_rsx_project_gets_ctx_table_and_the_posts_example() {
 }
 
 /// With rsx-htmx: the same page; the components' links carry `dp-boost`,
-/// which dp-swap now enhances.
+/// which dp-swap now enhances; and `public/dpwindow.js`, for a windowed
+/// table's page to load.
 #[test]
 fn an_htmx_project_gets_the_same_table() {
     let files = shape("table-htmx", &["rsx", "rsx-htmx", "db", "policy", "table"]);
     file(&files, "src/pages/tables/posts.rs");
+    assert_eq!(
+        file(&files, "public/dpwindow.js"),
+        brocanth_middleware::scaffold::DP_WINDOW
+    );
+    assert!(file(&files, "AGENTS.md").contains("crate::assets::url(\"dpwindow.js\")"));
 }
 
 /// With i18n and i18n-routing: the words come from the catalogs, and the

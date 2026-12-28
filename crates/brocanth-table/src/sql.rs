@@ -1,14 +1,19 @@
 //! The statements a table runs: one `WHERE` for the count and the page.
 
 use brocanth_filters::Applied;
-use brocanth_policy::{Column, Dialect, Entity, Pred, Value};
+use brocanth_pagination::Keyset;
+use brocanth_policy::{Column, Dialect, Entity, Pred, SortKind, Value};
 
 use crate::error::TableError;
-use crate::state::TableState;
+use crate::state::{TableState, Way};
 use crate::table::Table;
 
 /// The largest `LIMIT` or `OFFSET` Postgres takes.
 const BIGINT_MAX: u64 = i64::MAX as u64;
+
+/// The alias of a cursor column in a keyset page's `SELECT`, before its
+/// index. Not a column name a table may have: it would be read twice.
+pub(crate) const KEY_ALIAS: &str = "brocanth_key_";
 
 /// The two statements of one load, as text, with their binds: what
 /// [`TableState::load`](crate::TableState) runs. For a test or a log line;
@@ -88,6 +93,10 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
     /// [`TableError::Compile`] for a column name that is not a bare SQL
     /// identifier.
     pub fn statements(&self, rule: Pred<E::Column>) -> Result<Statements, TableError> {
+        if self.keyset.is_some() {
+            let (filter, binds) = self.keyset_condition(rule)?;
+            return self.keyset_statements(&filter, binds);
+        }
         let per_page = self.per_page();
         let offset = self.page.saturating_sub(1).saturating_mul(per_page);
         let (filter, binds) = self.condition(rule)?;
@@ -130,6 +139,74 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
         rule: Pred<E::Column>,
     ) -> Result<(String, Vec<Value>), TableError> {
         condition(self.table, &self.applied, &self.q, rule)
+    }
+
+    /// The `WHERE` of a keyset page under `rule`: the rule AND the cursor,
+    /// then the filters and the search, as any other load.
+    pub(crate) fn keyset_condition(
+        &self,
+        rule: Pred<E::Column>,
+    ) -> Result<(String, Vec<Value>), TableError> {
+        match &self.cursor {
+            Some(read) => self.condition(rule.and(read.pred.clone())),
+            None => self.condition(rule),
+        }
+    }
+
+    /// The columns a cursor holds, in order: the sort column, then the
+    /// key; the key alone when the sort is on it.
+    pub(crate) fn cursor_columns(&self) -> Vec<E::Column> {
+        match self.applied.sort() {
+            Some(sort) if sort.column != E::PRIMARY_KEY => vec![sort.column, E::PRIMARY_KEY],
+            _ => vec![E::PRIMARY_KEY],
+        }
+    }
+
+    /// A keyset page's statements over `filter`: the count of the rows from
+    /// the cursor on, and the page, with each cursor column read again
+    /// under an alias of its own (`brocanth_key_0`, ..) as `bigint` or
+    /// `text`, in the keyset's order (reversed for `before`), one row more
+    /// than the page shows.
+    pub(crate) fn keyset_statements(
+        &self,
+        filter: &str,
+        binds: Vec<Value>,
+    ) -> Result<Statements, TableError> {
+        let table = E::TABLE.as_str();
+        let crate::table::Paging::More(fns) = &self.table.paging else {
+            unreachable!("only a `more` table has a keyset");
+        };
+        let keyset = self.keyset.expect("a `more` table has a keyset");
+        let mut columns = Vec::new();
+        for column in E::Column::ALL {
+            columns.push(format!("\"{table}\".\"{}\"", column.ident()?.as_str()));
+        }
+        for (index, column) in self.cursor_columns().into_iter().enumerate() {
+            let cast = match (fns.kind)(&column) {
+                Some(SortKind::Int) => "bigint",
+                // `Keyset::after` refused a column of no kind in `state`.
+                _ => "text",
+            };
+            columns.push(format!(
+                "\"{table}\".\"{}\"::{cast} AS \"{KEY_ALIAS}{index}\"",
+                column.ident()?.as_str()
+            ));
+        }
+        let order = match self.cursor.as_ref().map(|read| read.way) {
+            Some(Way::Before) => keyset.reversed(),
+            _ => keyset,
+        }
+        .order_by::<E>()?;
+        let limit = Keyset::<E::Column>::fetch(self.per_page()).min(BIGINT_MAX);
+        Ok(Statements {
+            count: format!("SELECT count(*) FROM \"{table}\" WHERE {filter}"),
+            estimate: format!("EXPLAIN SELECT 1 FROM \"{table}\" WHERE {filter}"),
+            select: format!(
+                "SELECT {} FROM \"{table}\" WHERE {filter} ORDER BY {order} LIMIT {limit}",
+                columns.join(", ")
+            ),
+            binds,
+        })
     }
 
     pub(crate) fn statements_at(

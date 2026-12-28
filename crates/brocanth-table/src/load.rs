@@ -1,15 +1,17 @@
 //! The load: the only way to a table's rows (T4). Behind `postgres`.
 
 use brocanth_db::sqlx::postgres::{PgArguments, PgRow};
-use brocanth_db::sqlx::query::{QueryAs, QueryScalar};
-use brocanth_db::sqlx::{self, AssertSqlSafe, FromRow, Postgres};
+use brocanth_db::sqlx::query::{Query, QueryAs, QueryScalar};
+use brocanth_db::sqlx::{self, AssertSqlSafe, FromRow, Postgres, Row as _};
 use brocanth_db::Db;
-use brocanth_pagination::Page;
-use brocanth_policy::{Entity, Pred, Value};
+use brocanth_pagination::{Cursor, Key, KeysetPage, Page};
+use brocanth_policy::{Entity, Pred, SortKind, Value};
 
 use crate::error::TableError;
-use crate::sql::Statements;
-use crate::state::TableState;
+use crate::sql::{Statements, KEY_ALIAS};
+use crate::state::{TableState, Way};
+use crate::table::Paging;
+use crate::view::More;
 
 /// One page of a table, read under a rule: the rows, where the page sits,
 /// and the state that asked for it.
@@ -23,6 +25,7 @@ pub struct Loaded<'t, E: Entity, R> {
     pub(crate) page: Page,
     pub(crate) facets: Vec<(&'static str, Vec<(String, u64)>)>,
     pub(crate) estimated: bool,
+    pub(crate) more: Option<More>,
 }
 
 impl<'t, E: Entity, R: 'static> Loaded<'t, E, R> {
@@ -32,9 +35,22 @@ impl<'t, E: Entity, R: 'static> Loaded<'t, E, R> {
     }
 
     /// The page: its number (clamped to the last page), its size and the
-    /// total under the same `WHERE`.
+    /// total under the same `WHERE`. On a "load more" table the number is
+    /// always one; the total is still every matching row.
     pub fn page(&self) -> Page {
         self.page
+    }
+
+    /// The cursor of the next keyset page, on a "load more" table that has
+    /// one.
+    pub fn next(&self) -> Option<&Cursor> {
+        self.more.as_ref()?.next.as_ref()
+    }
+
+    /// The cursor of the previous keyset page, on a "load more" table read
+    /// with a cursor that has rows before it.
+    pub fn previous(&self) -> Option<&Cursor> {
+        self.more.as_ref()?.previous.as_ref()
     }
 
     /// The state the rows were read for.
@@ -85,6 +101,9 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
     where
         R: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
+        if self.keyset.is_some() {
+            return self.load_more(db, rule).await;
+        }
         let per_page = self.per_page();
         let facets = self.count_facets(db, &rule).await?;
         let (filter, binds) = self.condition(rule)?;
@@ -113,6 +132,7 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
                 page,
                 facets,
                 estimated,
+                more: None,
             });
         }
         let statements = self.statements_at(&filter, binds, page.offset(), page.limit())?;
@@ -128,6 +148,7 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
             page,
             facets,
             estimated,
+            more: None,
         })
     }
 
@@ -154,6 +175,95 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
         }
         Ok(out)
     }
+
+    /// A "load more" table's page: the rows after (or before) the cursor,
+    /// one more than the page shows so the page knows whether there is a
+    /// next one, each with the cursor its own key makes. Two counts under
+    /// the rule give the total and the first row's position: every matching
+    /// row, and those from the cursor on.
+    async fn load_more(self, db: &Db, rule: Pred<E::Column>) -> Result<Loaded<'t, E, R>, TableError>
+    where
+        R: for<'r> FromRow<'r, PgRow> + Send + Unpin,
+    {
+        let per_page = self.per_page();
+        let facets = self.count_facets(db, &rule).await?;
+        let (all, all_binds) = self.condition(rule.clone())?;
+        let table = E::TABLE.as_str();
+        let total = count(
+            db,
+            format!("SELECT count(*) FROM \"{table}\" WHERE {all}"),
+            &all_binds,
+        )
+        .await?;
+        let (filter, binds) = self.keyset_condition(rule)?;
+        let statements = self.keyset_statements(&filter, binds)?;
+        let way = self.cursor.as_ref().map(|read| read.way);
+        let from_cursor = match way {
+            Some(_) => count(db, statements.count.clone(), &statements.binds).await?,
+            None => total,
+        };
+        let mut select: Query<'_, Postgres, PgArguments> =
+            sqlx::query(AssertSqlSafe(statements.select));
+        for value in &statements.binds {
+            select = bind_query(select, value);
+        }
+        let mut keyed = Vec::new();
+        for row in select.fetch_all(db.pool()).await? {
+            keyed.push((R::from_row(&row)?, self.cursor_of(&row)?));
+        }
+        let key = |pair: &(R, Cursor)| pair.1.clone();
+        let page = match way {
+            None => KeysetPage::from_rows(keyed, per_page, key),
+            Some(Way::After) => KeysetPage::after(keyed, per_page, key),
+            Some(Way::Before) => KeysetPage::before(keyed, per_page, key),
+        };
+        let shown = page.items.len() as u64;
+        let first = match way {
+            None => 1,
+            Some(Way::After) => total.saturating_sub(from_cursor) + 1,
+            Some(Way::Before) => from_cursor.saturating_sub(shown) + 1,
+        };
+        Ok(Loaded {
+            state: self,
+            rows: page.items.into_iter().map(|(row, _)| row).collect(),
+            page: Page::new(1, per_page, total),
+            facets,
+            // The range the last row says needs both counts exact (T68).
+            estimated: false,
+            more: Some(More {
+                first,
+                next: page.next,
+                previous: page.previous,
+            }),
+        })
+    }
+
+    /// The cursor a row read by a keyset page makes: its cursor columns,
+    /// read back from their aliases.
+    fn cursor_of(&self, row: &PgRow) -> Result<Cursor, TableError> {
+        let Paging::More(fns) = &self.table.paging else {
+            unreachable!("only a `more` table has a keyset");
+        };
+        let mut keys = Vec::new();
+        for (index, column) in self.cursor_columns().into_iter().enumerate() {
+            let alias = format!("{KEY_ALIAS}{index}");
+            keys.push(match (fns.kind)(&column) {
+                Some(SortKind::Int) => Key::Int(row.try_get::<i64, _>(alias.as_str())?),
+                _ => Key::Text(row.try_get::<String, _>(alias.as_str())?),
+            });
+        }
+        Ok(Cursor::new(keys))
+    }
+}
+
+/// `count(*)` of `sql` with `binds`.
+async fn count(db: &Db, sql: String, binds: &[Value]) -> Result<u64, TableError> {
+    let mut count: QueryScalar<'_, Postgres, i64, PgArguments> =
+        sqlx::query_scalar(AssertSqlSafe(sql));
+    for value in binds {
+        count = bind_scalar(count, value);
+    }
+    Ok(u64::try_from(count.fetch_one(db.pool()).await?).unwrap_or(0))
 }
 
 /// The planner's estimate of the rows `statements.estimate` reads: the
@@ -201,6 +311,13 @@ fn bind_scalar<'q>(
     query: QueryScalar<'q, Postgres, i64, PgArguments>,
     value: &Value,
 ) -> QueryScalar<'q, Postgres, i64, PgArguments> {
+    bind_value!(query, value)
+}
+
+fn bind_query<'q>(
+    query: Query<'q, Postgres, PgArguments>,
+    value: &Value,
+) -> Query<'q, Postgres, PgArguments> {
     bind_value!(query, value)
 }
 

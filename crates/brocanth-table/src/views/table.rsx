@@ -136,10 +136,10 @@ pub fn TableGrid(table: &TableView) -> Element {
     if table.empty {
         <p data-table-empty>{&table.labels.empty}</p>
     } else {
-        <table data-table-grid>
+        <table data-table-grid { ...table.grid_attrs() }>
             <caption>{&table.caption}</caption>
             <thead>
-                <tr>
+                <tr { ...table.header_attrs() }>
                     if table.actions.is_some() {
                         <td></td>
                     }
@@ -156,16 +156,16 @@ pub fn TableGrid(table: &TableView) -> Element {
                     }
                 </tr>
             </thead>
-            <tbody>
+            <tbody id={table.rows_id()}>
                 for row in &table.rows {
-                    <tr id={&row.id}>
+                    <tr { ...row.attrs() }>
                         if let Some(actions) = &table.actions {
                             <td>
                                 <input type="checkbox" name="key" value={&row.key} form={&actions.id} aria-label={&row.select_label} />
                             </td>
                         }
                         for cell in &row.cells {
-                            <td data-align={cell.align} { ...cell.layout() }>
+                            <td { ...cell.attrs() }>
                                 if let Some(href) = &cell.href {
                                     <a href={href}><Cell cell={cell} /></a>
                                 } else {
@@ -175,15 +175,54 @@ pub fn TableGrid(table: &TableView) -> Element {
                         }
                     </tr>
                 }
+                <TableMore table={table} />
             </tbody>
         </table>
     }
 }
 
+/// The last row of a "load more" table, inside its `<tbody>`: the range
+/// this page shows and, when there is a next page, a "Next" link. With
+/// dp-swap the row fetches that page when it scrolls into view and puts
+/// its rows, and its own last row, in its place (T19). Nothing on another
+/// table.
+pub fn TableMore(table: &TableView) -> Element {
+    if let Some(more) = &table.more {
+        <tr id={&more.id} data-table-more { ...more.attrs() }>
+            <td colspan={more.colspan}>
+                <span>{&more.range}</span>
+                if let Some(next) = &more.next {
+                    <a href={next} rel="next">{&table.labels.next}</a>
+                }
+            </td>
+        </tr>
+    }
+}
+
 /// The summary line, a `role="status"` a screen reader announces after a
-/// swap, and the page links when there is more than one page.
+/// swap, and the page links when there is more than one page. On a "load
+/// more" table, whose last row holds the range and the next link, only the
+/// link to the previous page, when the page was read from a cursor.
 pub fn TablePager(table: &TableView) -> Element {
+    if let Some(more) = &table.more {
+        if let Some(href) = &more.previous {
+            <nav aria-label={&table.labels.pages} data-table-pager>
+                <a href={href} rel="prev">{&table.labels.previous}</a>
+            </nav>
+        }
+    } else {
+        <TableSummary table={table} />
+        <TablePages table={table} />
+    }
+}
+
+/// The summary line, `role="status"`.
+fn TableSummary(table: &TableView) -> Element {
     <p role="status" data-table-summary>{&table.summary}</p>
+}
+
+/// The numbered page links, when there is more than one page.
+fn TablePages(table: &TableView) -> Element {
     if table.pager.is_needed() {
         <nav aria-label={&table.labels.pages} data-table-pager>
             if let Some(href) = &table.pager.previous {

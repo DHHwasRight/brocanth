@@ -39,11 +39,14 @@ impl Module for Tables {
         // live (docs/tanstack.md §22).
         // 3: with `i18n`, the example's `labels()` fills the four new
         // `Labels` fields from the catalogs (docs/tanstack.md §25).
-        .revision(3)
+        // 4: AGENTS.md names the three tiers of a long list, and with
+        // `rsx-htmx` `public/dpwindow.js` is new (docs/tanstack.md §23).
+        .revision(4)
         .upgrade(Upgrade::to(
             2,
             "with `rsx-htmx`, `<TableFilters>` updates the table as the user types (brocanth-table's components, and dp-swap 0.2.1 from `rsx-htmx` revision 7); the AGENTS section says so: copy its last bullet from a new project",
         ))
+
         .upgrade(
             Upgrade::to(
                 3,
@@ -55,6 +58,10 @@ impl Module for Tables {
             )
             .only_with("i18n"),
         )
+        .upgrade(Upgrade::to(
+            4,
+            "AGENTS.md's table section names the three tiers of a long list (pages, `.more()`, `.window(..)`); with rsx-htmx, `public/dpwindow.js` is new: copy it from a new project",
+        ))
         .contributes::<AgentsSection>(
             Contribution::new("table", "how a list of rows is drawn as a table"),
             true,
@@ -84,7 +91,7 @@ impl Module for Tables {
         )
         .adapts_to(
             "rsx-htmx",
-            "the AGENTS section says the filter form is live and swaps the table's wrapper",
+            "the AGENTS section says the filter form is live and swaps the table's wrapper; `public/dpwindow.js` is the script a windowed table's page loads",
         )
         .asked_in("pages", "Tables with sort, filters, pages and columns in the URL")
         .krate(
@@ -121,6 +128,12 @@ impl Module for Tables {
         s.file("src/pages/tables/posts.rs", page(project));
         s.file("src/pages/tables/posts.rsx", POSTS_RSX);
         s.at(Slot::PagesRoutes).line("/tables/posts");
+        if project.has("rsx-htmx") {
+            s.file(
+                "public/dpwindow.js",
+                brocanth_middleware::scaffold::DP_WINDOW,
+            );
+        }
         s.at(Slot::AgentsSections).block(agents(project));
     }
 }
@@ -636,6 +649,7 @@ fn agents(project: &Project) -> String {
     } else {
         format!("`{SQL_MIGRATION_PATH}` creates the example's table; `migrate up` applies it.")
     };
+
     let live = if project.has("rsx-htmx") {
         "- With dp-swap, `<TableFilters>` is live: 250 ms after a change it\n\
          \x20 asks for the URL the form loads, morphs the table and pushes that\n\
@@ -643,6 +657,12 @@ fn agents(project: &Project) -> String {
          \x20 the form inside it. Add no script and no fragment route for it.\n"
     } else {
         ""
+    };
+    let script = if project.has("rsx-htmx") {
+        "\x20 Its page loads `public/dpwindow.js` in its markup:\n\
+         \x20 `<script src={crate::assets::url(\"dpwindow.js\")} defer></script>`.\n"
+    } else {
+        "\x20 Its page needs the window script, `brocanth_middleware::dp::WINDOW`.\n"
     };
     format!(
         "\n## Tables\n\
@@ -664,6 +684,13 @@ fn agents(project: &Project) -> String {
          - Keep a list's sort, filters, page and columns in the URL. Do not\n\
          \x20 add client-side state or a JSON endpoint for them.\n\
          - Sort only on a NOT NULL column; the primary key breaks ties.\n\
+         - A long list is pages first. For a feed or a log, `.more()` reads\n\
+         \x20 keyset pages (`after=`): the last row loads the next rows as it\n\
+         \x20 scrolls into view, and is a \"Next\" link with no script. Ask the\n\
+         \x20 person before you use `.window(Window::rows(50).row_height(36))`:\n\
+         \x20 it keeps a few windows of rows in the DOM over the whole count,\n\
+         \x20 and breaks find-in-page and reading the list with a screen reader.\n\
+         {script}\
          - A bulk action posts the selected keys, or `scope=matching` with the\n\
          \x20 filters. Write it with `table.selection(body)?` and\n\
          \x20 `selection.update(db, rule, mask, set)`: the rule runs again in the\n\

@@ -728,3 +728,158 @@ async fn a_pinned_column_sticks_at_the_widths_before_it() {
     );
     scoped.drop_schema().await;
 }
+
+/// The first `<tag>` whose `attr` is `value`.
+fn element(page: &Html, tag: &str, attr: &str, value: &str) -> brocanth_test::Element {
+    page.tags(tag)
+        .into_iter()
+        .find(|e| e.attr(attr) == Some(value))
+        .unwrap_or_else(|| panic!("no <{tag} {attr}=\"{value}\">:\n{}", page.source()))
+}
+
+/// One page of a "load more" table: its rows, its next and previous links,
+/// and the range its last row says.
+async fn more_page(
+    db: &Db,
+    table: &Table<Post, PostRow>,
+    query: &str,
+    rule: Pred<PostColumn>,
+) -> (Vec<i64>, Option<String>, Option<String>, String) {
+    let state = table.state("/posts", query).expect("a valid query");
+    let loaded = state.load(db, rule).await.expect("the load");
+    let view = loaded.view();
+    let more = view.more.expect("a `more` table draws its last row");
+    (
+        loaded.rows().iter().map(|r| r.id).collect(),
+        more.next,
+        more.previous,
+        more.range,
+    )
+}
+
+#[tokio::test]
+async fn load_more_walks_every_row_once_under_the_rule() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts().more();
+    // Published: 9, 8, 6, 5, 3, 2, three a page.
+    let (rows, next, previous, range) = more_page(&scoped.db, &table, "", published()).await;
+    assert_eq!(rows, [9, 8, 6]);
+    assert_eq!(next.as_deref(), Some("/posts?after=i6"));
+    assert_eq!(previous, None);
+    assert_eq!(range, "Showing 1–3 of 6 rows");
+    let (rows, next, previous, range) =
+        more_page(&scoped.db, &table, "after=i6", published()).await;
+    assert_eq!(rows, [5, 3, 2]);
+    assert_eq!(next, None, "the last page");
+    assert_eq!(previous.as_deref(), Some("/posts?before=i5"));
+    assert_eq!(range, "Showing 4–6 of 6 rows");
+    // Back: the same rows as the first page, in the same order.
+    let (rows, next, previous, range) =
+        more_page(&scoped.db, &table, "before=i5", published()).await;
+    assert_eq!(rows, [9, 8, 6]);
+    assert_eq!(next.as_deref(), Some("/posts?after=i6"));
+    assert_eq!(previous, None);
+    assert_eq!(range, "Showing 1–3 of 6 rows");
+
+    // On a sort with ties the cursor carries the key too, and the pages
+    // hold the numbered table's rows, in its order.
+    let mut seen = Vec::new();
+    let mut query = "sort=-score".to_string();
+    loop {
+        let (rows, next, _, _) = more_page(&scoped.db, &table, &query, reader()).await;
+        seen.extend(rows);
+        let Some(next) = next else { break };
+        query = next.trim_start_matches("/posts?").to_string();
+        assert!(query.starts_with("sort=-score&after=i"), "{query}");
+    }
+    let mut numbered = Vec::new();
+    for page in 1..=3 {
+        let query = format!("sort=-score&page={page}");
+        numbered.extend(ids(&scoped.db, &posts(), &query, reader()).await.0);
+    }
+    assert_eq!(seen, numbered);
+    scoped.drop_schema().await;
+}
+
+#[tokio::test]
+async fn the_last_row_fetches_the_next_page_and_is_a_link_with_no_script() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts().more();
+    // The reader's rows by author 1: 10, 8, 6, 4, 2.
+    let page = screen(&scoped.db, &table, "/posts?author=1").await;
+    assert_eq!(page.tags("tbody")[0].attr("id"), Some("posts-rows"));
+    let more = element(&page, "tr", "id", "posts-more");
+    assert_eq!(more.attr("dp-get"), Some("/posts?author=1&after=i6"));
+    assert_eq!(more.attr("dp-trigger"), Some("revealed"));
+    assert_eq!(more.attr("dp-target"), Some("this"));
+    assert_eq!(more.attr("dp-swap"), Some("outerHTML"));
+    assert_eq!(more.attr("dp-select"), Some("#posts-rows > tr"));
+    assert!(
+        more.text().contains("Showing 1–3 of 5 rows"),
+        "{}",
+        page.source()
+    );
+    page.assert_link_to("/posts?author=1&after=i6");
+    // The last row is the body's last, so the next rows go where it was.
+    assert_eq!(
+        row_ids(&page).last().map(String::as_str),
+        Some("posts-more")
+    );
+    // No numbered pager and no summary line: the last row says the range.
+    assert!(page.tags("nav").is_empty(), "{}", page.source());
+    assert!(!page.source().contains("data-table-summary"));
+
+    let page = screen(&scoped.db, &table, "/posts?author=1&after=i6").await;
+    let more = element(&page, "tr", "id", "posts-more");
+    assert_eq!(more.attr("dp-get"), None, "the last page");
+    assert!(
+        more.text().contains("Showing 4–5 of 5 rows"),
+        "{}",
+        page.source()
+    );
+    page.assert_link_to("/posts?author=1&before=i4");
+    scoped.drop_schema().await;
+}
+
+#[tokio::test]
+async fn a_window_draws_its_rows_in_their_place_in_the_whole_count() {
+    use brocanth_table::Window;
+
+    let Some(scoped) = scoped().await else { return };
+    let table = posts().window(Window::rows(2).row_height(30).max_offset(4));
+    // The reader's eight rows, two a window, two windows deep.
+    let page = screen(&scoped.db, &table, "/posts?page=2").await;
+    let grid = element(&page, "table", "data-table-grid", "");
+    assert_eq!(
+        grid.attr("aria-rowcount"),
+        Some("9"),
+        "every row and the header"
+    );
+    assert_eq!(grid.attr("data-table-window"), Some(""));
+    assert_eq!(grid.attr("data-window-rows"), Some("2"));
+    assert_eq!(grid.attr("data-window-height"), Some("30"));
+    assert_eq!(grid.attr("data-window-reachable"), Some("4"));
+    assert_eq!(grid.attr("data-window-href"), Some("/posts"));
+    let rows = page.tags("tr");
+    assert_eq!(rows[0].attr("aria-rowindex"), Some("1"), "the header row");
+    let indexes: Vec<Option<&str>> = rows[1..]
+        .iter()
+        .map(|tr| tr.attr("aria-rowindex"))
+        .collect();
+    assert_eq!(indexes, [Some("4"), Some("5")], "rows 3 and 4 of the list");
+    // A cut cell shows its full text on hover.
+    assert!(
+        page.source().contains("title=\"Post 08\""),
+        "{}",
+        page.source()
+    );
+    // The pager stops before the deepest offset; the summary counts all.
+    assert!(
+        page.text().contains("Showing 3–4 of 8 rows"),
+        "{}",
+        page.text()
+    );
+    page.assert_link_to("/posts");
+    assert!(!page.source().contains("page=3"), "{}", page.source());
+    scoped.drop_schema().await;
+}
