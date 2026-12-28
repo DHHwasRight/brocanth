@@ -57,6 +57,32 @@ fn the_rule_comes_first_and_the_term_is_a_bind() {
     assert_eq!(query.select.binds, query.count.binds, "one WHERE for both");
 }
 
+/// The match alone, for a statement another crate writes (a table's list):
+/// the term binds at the placeholder it is given, and `query` writes the
+/// same text.
+#[test]
+fn the_match_alone_binds_the_term_where_it_is_told() {
+    let index = documents::index();
+    let matches = index.matches(3).unwrap();
+    assert_eq!(
+        matches,
+        "\"search_documents\".\"search\" @@ websearch_to_tsquery('english', $3) \
+         OR \"search_documents\".\"title\" % $3"
+    );
+    let query = index
+        .query(&condition(Pred::Always), "rust", 0, 20)
+        .unwrap();
+    assert!(
+        query.count.sql.contains(&index.matches(1).unwrap()),
+        "{}",
+        query.count.sql
+    );
+    assert_eq!(
+        brocanth_search::Index::<Document>::term("a\0b"),
+        Value::Text("a b".into())
+    );
+}
+
 #[test]
 fn the_count_stops_one_past_the_cap() {
     let query = documents::index()

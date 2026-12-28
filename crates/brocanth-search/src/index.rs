@@ -261,29 +261,19 @@ impl<E: Entity> Index<E> {
         offset: u64,
         limit: u64,
     ) -> Result<SearchQuery, SearchError> {
-        let _ = self.vector()?;
         let table = E::TABLE.as_str();
-        let language = self.language.as_str();
-        let vector = format!("\"{table}\".\"{}\"", self.column.as_str());
         let mut binds = condition.binds().to_vec();
-        // A control character becomes a space. Postgres refuses NUL in a
-        // text value, and `?q=%00` is one keystroke away; the others are
-        // never part of a word.
-        binds.push(Value::Text(
-            term.chars()
-                .take(MAX_TERM)
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect(),
-        ));
-        let term = format!("${}", binds.len());
-        let query = format!("websearch_to_tsquery('{language}', {term})");
-
-        let mut matches = format!("{vector} @@ {query}");
-        let mut rank = format!("ts_rank_cd({vector}, {query})");
+        binds.push(Self::term(term));
+        let placeholder = binds.len();
+        let matches = self.matches(placeholder)?;
+        let mut rank = format!(
+            "ts_rank_cd({}, {})",
+            self.qualified(),
+            self.tsquery(placeholder)
+        );
         for column in &self.trigram {
             let name = format!("\"{table}\".\"{}\"", column.ident()?.as_str());
-            matches.push_str(&format!(" OR {name} % {term}"));
-            rank.push_str(&format!(" + similarity({name}, {term})"));
+            rank.push_str(&format!(" + similarity({name}, ${placeholder})"));
         }
         let filter = format!("({}) AND ({matches})", condition.sql());
 
@@ -313,6 +303,57 @@ impl<E: Entity> Index<E> {
             },
             count: Statement { sql: count, binds },
         })
+    }
+}
+
+impl<E: Entity> Index<E> {
+    /// The search term as a bind: cut to [`MAX_TERM`] characters, with each
+    /// control character turned into a space. Postgres refuses NUL in a text
+    /// value, and `?q=%00` is one keystroke away; the others are never part
+    /// of a word.
+    pub fn term(term: &str) -> Value {
+        Value::Text(
+            term.chars()
+                .take(MAX_TERM)
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect(),
+        )
+    }
+
+    /// The match alone, as a `WHERE` term over `E`'s table, with the term
+    /// bound at `$placeholder`: the column `@@` the query, or a trigram
+    /// column `%` the term.
+    ///
+    /// For a caller that writes its own statement and orders it its own
+    /// way, such as `brocanth-table`. AND it with the policy's condition:
+    /// it narrows the rows the rule admits and never widens them. Bind
+    /// [`Index::term`] at `placeholder`.
+    ///
+    /// # Errors
+    ///
+    /// [`SearchError::NoSource`] and [`SearchError::Compile`].
+    pub fn matches(&self, placeholder: usize) -> Result<String, SearchError> {
+        let _ = self.vector()?;
+        let table = E::TABLE.as_str();
+        let mut matches = format!("{} @@ {}", self.qualified(), self.tsquery(placeholder));
+        for column in &self.trigram {
+            let name = format!("\"{table}\".\"{}\"", column.ident()?.as_str());
+            matches.push_str(&format!(" OR {name} % ${placeholder}"));
+        }
+        Ok(matches)
+    }
+
+    /// The generated column, qualified: `"posts"."search"`.
+    fn qualified(&self) -> String {
+        format!("\"{}\".\"{}\"", E::TABLE.as_str(), self.column.as_str())
+    }
+
+    /// `websearch_to_tsquery('english', $n)`.
+    fn tsquery(&self, placeholder: usize) -> String {
+        format!(
+            "websearch_to_tsquery('{}', ${placeholder})",
+            self.language.as_str()
+        )
     }
 }
 
