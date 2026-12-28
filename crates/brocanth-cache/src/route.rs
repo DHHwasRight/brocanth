@@ -89,7 +89,9 @@
 //! `/?x=<random>` writes one entry per request until the TTLs run out. A
 //! rule whose page reads one or two parameters names them with
 //! [`RouteRule::query_params`], and every other parameter then shares one
-//! entry. The default keeps the whole query string, because a page that
+//! entry. A page with typed search params names its keys with
+//! [`RouteRule::search_keys`] (`routes::<page>::SEARCH_KEYS`), and the
+//! order of the request's keys then makes no new entry either. The default keeps the whole query string, because a page that
 //! paginates with `?page=2` must not serve page 1 from the cache.
 //!
 //! # Order
@@ -247,6 +249,8 @@ enum Query {
     All,
     None,
     Only(Vec<String>),
+    /// The named parameters, in the order of the list, not the request's.
+    Search(Vec<String>),
 }
 
 impl RouteRule {
@@ -313,6 +317,27 @@ impl RouteRule {
     #[must_use]
     pub fn query_params(mut self, names: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.query = Query::Only(names.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Keys on the search params a page declares, and on nothing else of
+    /// the query: `routes::posts::SEARCH_KEYS`, which `pages!` emits for a
+    /// page with `pub type SearchParams = ..;` (`docs/tanstack.md`, T38).
+    ///
+    /// As [`RouteRule::query_params`], and the pairs go into the key in the
+    /// order of `keys`, so `?page=2&tag=x` and `?tag=x&page=2` share one
+    /// entry. Two pairs of one key keep their order: `tag=a&tag=b` is a
+    /// list, and its order is part of the value.
+    ///
+    /// A page that reads more than its struct (a table's own keys) needs
+    /// those keys too, or two different pages share one entry.
+    #[must_use]
+    pub fn search_keys(mut self, keys: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        self.query = Query::Search(
+            keys.into_iter()
+                .map(|key| key.as_ref().to_owned())
+                .collect(),
+        );
         self
     }
 }
@@ -645,8 +670,27 @@ fn key_text(rule: &RouteRule, request: &Request, state: &RequestState) -> String
                 let kept: Vec<&str> = query
                     .split('&')
                     .filter(|pair| {
-                        let name = pair.split('=').next().unwrap_or("");
-                        names.iter().any(|n| n == name)
+                        let name = pair_name(pair);
+                        names.iter().any(|n| *n == name)
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    out.push('?');
+                    escape_into(&mut out, kept.join("&").as_bytes());
+                }
+            }
+            Query::Search(names) => {
+                let pairs: Vec<(String, &str)> = query
+                    .split('&')
+                    .map(|pair| (pair_name(pair), pair))
+                    .collect();
+                let kept: Vec<&str> = names
+                    .iter()
+                    .flat_map(|name| {
+                        pairs
+                            .iter()
+                            .filter(move |(decoded, _)| decoded == name)
+                            .map(|(_, pair)| *pair)
                     })
                     .collect();
                 if !kept.is_empty() {
@@ -721,6 +765,32 @@ fn escape_into(out: &mut String, bytes: &[u8]) {
             out.push(char::from(b));
         }
     }
+}
+
+/// The name of one `name=value` pair, decoded as a page's reader decodes it
+/// (`+` is a space, `%XX` a byte). Compared decoded, so `?pa%67e=5` is the
+/// parameter `page`: kept raw, it would fall out of the key while the page
+/// still read it, and page 5 would be stored as the page with no `page`.
+fn pair_name(pair: &str) -> String {
+    let raw = pair.split('=').next().unwrap_or("").as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let hex = |b: u8| char::from(b).to_digit(16);
+        match raw[i] {
+            b'+' => out.push(b' '),
+            b'%' if i + 2 < raw.len() => match (hex(raw[i + 1]), hex(raw[i + 2])) {
+                (Some(hi), Some(lo)) => {
+                    out.push(u8::try_from(hi * 16 + lo).unwrap_or(b'%'));
+                    i += 2;
+                }
+                _ => out.push(b'%'),
+            },
+            other => out.push(other),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 // ---------------------------------------------------------------------------
@@ -1266,6 +1336,51 @@ mod tests {
             "GET /?page=2 | host="
         );
         assert_eq!(key(&rule, &request("/?x=9", &[])), "GET / | host=");
+    }
+
+    #[test]
+    fn only_the_search_keys_vary_the_key_in_their_declared_order() {
+        // As `routes::posts::SEARCH_KEYS` gives them.
+        const SEARCH_KEYS: &[&str] = &["tag", "page"];
+        let rule = RouteRule::path("/posts", Duration::from_secs(1)).search_keys(SEARCH_KEYS);
+        let canonical = key(&rule, &request("/posts?tag=rust&page=2", &[]));
+        assert_eq!(canonical, "GET /posts?tag=rust&page=2 | host=");
+        // Another order, and keys the page does not read: one entry.
+        for other in [
+            "/posts?page=2&tag=rust",
+            "/posts?utm_source=x&page=2&fbclid=y&tag=rust",
+        ] {
+            assert_eq!(key(&rule, &request(other, &[])), canonical, "{other}");
+        }
+        // A value of a declared key is a new entry.
+        assert_ne!(
+            key(&rule, &request("/posts?tag=rust&page=3", &[])),
+            canonical
+        );
+        // A list keeps its order; only declared keys.
+        assert_eq!(
+            key(&rule, &request("/posts?page=1&tag=b&x=1&tag=a", &[])),
+            "GET /posts?tag=b&tag=a&page=1 | host="
+        );
+        assert_eq!(
+            key(&rule, &request("/posts?x=9", &[])),
+            "GET /posts | host="
+        );
+        // An encoded name is the name the page reads, so it stays in the
+        // key: page 5 is never stored as the page with no `page`.
+        assert_eq!(
+            key(&rule, &request("/posts?pa%67e=5", &[])),
+            "GET /posts?pa%2567e=5 | host="
+        );
+    }
+
+    #[test]
+    fn a_named_query_param_is_matched_by_its_decoded_name() {
+        let rule = RouteRule::path("/", Duration::from_secs(1)).query_params(["page"]);
+        assert_eq!(
+            key(&rule, &request("/?pa%67e=2&x=1", &[])),
+            "GET /?pa%2567e=2 | host="
+        );
     }
 
     #[test]
