@@ -204,7 +204,7 @@ impl Refused {
             .filter(|pair| {
                 let name = pair.split('=').next().unwrap_or("");
                 let name = zod_name(name);
-                !keys.iter().any(|k| *k == name)
+                !keys.contains(&name)
             })
             .collect();
         let mut link = path.to_owned();

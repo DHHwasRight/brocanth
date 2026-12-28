@@ -671,7 +671,7 @@ fn key_text(rule: &RouteRule, request: &Request, state: &RequestState) -> String
                     .split('&')
                     .filter(|pair| {
                         let name = pair_name(pair);
-                        names.iter().any(|n| *n == name)
+                        names.contains(&name)
                     })
                     .collect();
                 if !kept.is_empty() {
