@@ -58,6 +58,13 @@ set -uo pipefail
 # on older commits during a bisect.
 here=$(cd "$(dirname "$0")" && pwd)
 cd "${BROCANTH_ROOT:-$here/..}" || exit 2
+# `git bisect run` passes GIT_DIR and the other repository variables to
+# the probe. A test that runs git in a project of its own (the CLI's
+# upgrade tests run `git init`, `add -A`, `commit`) then wrote into this
+# checkout's index and work tree. Every git below finds the repository
+# from the current directory instead.
+# shellcheck disable=SC2046 # one variable name per word
+unset $(git rev-parse --local-env-vars)
 
 all_steps="shared fmt lint cli workspace doc scaffold database generated linux"
 only=""
