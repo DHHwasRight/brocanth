@@ -24,9 +24,27 @@ pub fn DataTable(table: &TableView) -> Element {
 /// A GET form: a field per filterable column, `q` when the table has a
 /// search, and the rest of the state in hidden fields. Its button stays:
 /// a live filter is an addition, not the only way.
+///
+/// With dp-swap, the form is live (T59–T61): 250 ms after the user stops
+/// typing or changes a field, it asks for its own URL, morphs the whole
+/// table (`#<id>`, so the sort links, the columns form and the actions
+/// form's filter query follow) and pushes that URL. The morph keeps the
+/// focused field, its caret and what the user typed. Without the table's
+/// wrapper on the page, or without dp-swap, it is the plain form.
 pub fn TableFilters(table: &TableView) -> Element {
     if !table.filters.is_empty() {
-        <form id={&table.filters.id} method="get" action={&table.filters.action} data-table-filters>
+        <form
+            id={&table.filters.id}
+            method="get"
+            action={&table.filters.action}
+            data-table-filters
+            dp-get={&table.filters.action}
+            dp-trigger="input changed delay:250ms"
+            dp-target={region(table)}
+            dp-select={region_children(table)}
+            dp-swap="morph"
+            dp-push-url="true"
+        >
             <fieldset>
                 <legend>{&table.labels.filters}</legend>
                 if let Some(q) = &table.filters.search {
@@ -190,6 +208,33 @@ pub fn Cell(cell: &CellView) -> Element {
     } else {
         {&cell.text}
     }
+}
+
+/// The table's wrapper, which the live filter form swaps.
+fn region(table: &TableView) -> String {
+    format!("#{}", css_id(&table.id))
+}
+
+/// What the live filter form takes from the page it gets: the wrapper's
+/// children, as `dp::Region` selects them (T38).
+fn region_children(table: &TableView) -> String {
+    format!("#{} > *", css_id(&table.id))
+}
+
+/// The id in a CSS selector. A table id is lower-case letters, digits,
+/// `_` and `-` (`Table::new`), so only a leading digit, or a `-` before
+/// one, needs an escape: `2024` is `\32 024`.
+fn css_id(id: &str) -> String {
+    let mut out = String::with_capacity(id.len() + 4);
+    for (i, c) in id.chars().enumerate() {
+        let lead = i == 0 || (i == 1 && id.starts_with('-'));
+        if lead && c.is_ascii_digit() {
+            out.push_str(&format!("\\{:x} ", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn search_id(table: &TableView) -> String {

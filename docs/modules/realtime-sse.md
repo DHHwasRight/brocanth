@@ -26,7 +26,7 @@ An option is set at build time in `src/modules/realtime_sse.rs`. A setting is re
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | none |
+| Adapts to | [`rsx-htmx`](rsx-htmx.md): AGENTS.md says how `dp-live` refetches a region when its topic changes |
 | Contributes | `AgentsSection` `realtime-sse`: how a page streams events over server-sent events |
 | Collects | none |
 | Exports | none |
@@ -81,6 +81,14 @@ depends on all three, and the authorisation of a topic is its decision.
 ## Settings
 
 None. Change `HEARTBEAT` in `src/plugins/realtime_sse/mod.rs`.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done realtime-sse@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: `src/pages/realtime/events.rs` authorises and subscribes the topics in a new `follow`, with a test that a topic the gate refuses is never subscribed: copy the file from a new project, or move the loop over `authorise` and `subscribe` into such a function. With `rsx-htmx`, `AGENTS.md` has a section on `dp-live`.
+<!-- end generated: upgrading -->
 
 ## Read more
 

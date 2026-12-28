@@ -414,6 +414,71 @@ async fn the_screen_keeps_its_state_in_every_link_and_form() {
     scoped.drop_schema().await;
 }
 
+/// The live filter form (T59–T61): with dp-swap it asks for the URL the
+/// plain form loads, morphs the whole table from that page and pushes the
+/// URL. The browser half is `tests/live.rs`; this is the server's half: the
+/// attributes, and the page the request gets.
+#[tokio::test]
+async fn the_filter_form_is_live_and_the_page_it_asks_for_holds_the_whole_table() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts();
+    let db = &scoped.db;
+
+    let page = screen(db, &table, "/posts?sort=score&cols=title,score").await;
+    let form = page
+        .forms()
+        .into_iter()
+        .find(|f| f.attr("id") == Some("posts-filters"))
+        .expect("the filter form");
+    // Without script, a plain GET form to the list, with its button.
+    assert_eq!(form.attr("method"), Some("get"));
+    assert_eq!(form.attr("action"), Some("/posts"));
+    form.html().assert_button("Apply");
+    // With dp-swap: its own URL, debounced, into the whole table, morphed,
+    // pushed.
+    assert_eq!(form.attr("dp-get"), Some("/posts"));
+    assert_eq!(form.attr("dp-trigger"), Some("input changed delay:250ms"));
+    assert_eq!(form.attr("dp-target"), Some("#posts"));
+    assert_eq!(form.attr("dp-select"), Some("#posts > *"));
+    assert_eq!(form.attr("dp-swap"), Some("morph"));
+    assert_eq!(form.attr("dp-push-url"), Some("true"));
+    // The target is the table's wrapper, and it holds the form: the morph
+    // keeps the field the user types in.
+    let wrapper = page.within("div", "id", "posts");
+    assert!(wrapper
+        .forms()
+        .iter()
+        .any(|f| f.attr("id") == Some("posts-filters")));
+
+    // dp-swap builds the URL as the plain form does (T41): the request is
+    // the plain form's submission.
+    let sent = Form::from_page(&page, "/posts", "posts-filters")
+        .select("status", "draft")
+        .submit();
+    let asked = sent.target().to_string();
+    assert!(asked.starts_with("/posts?status=draft&"), "{asked}");
+
+    // The page it gets holds the whole table under the new filter: the
+    // rows, and every link and form that carries the filters.
+    let answer = screen(db, &table, &asked).await;
+    let region = answer.within("div", "id", "posts");
+    assert_eq!(row_ids(&region), ["posts-row-4", "posts-row-10"]);
+    region.assert_link_to("/posts?status=draft&sort=-score&cols=title,score");
+    let query = region
+        .fields()
+        .into_iter()
+        .find(|f| f.attr("name") == Some("query"))
+        .expect("the actions form's filter query");
+    assert_eq!(query.attr("value"), Some("status=draft"));
+    let typed = region
+        .fields()
+        .into_iter()
+        .find(|f| f.attr("id") == Some("posts-filter-status"))
+        .expect("the status field keeps its id, so a morph matches it");
+    assert_eq!(typed.attr("name"), Some("status"));
+    scoped.drop_schema().await;
+}
+
 fn row_ids(page: &Html) -> Vec<String> {
     page.tags("tr")
         .iter()

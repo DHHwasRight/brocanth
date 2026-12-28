@@ -218,7 +218,8 @@ impl Module for Htmx {
         // 5: dp-swap 0.2 and dp-query (docs/tanstack.md, phase 2).
         // 6: dp-query tells the other tabs and follows `dp-live`
         // (docs/tanstack.md, phase 6).
-        .revision(6)
+        // 7: dp-swap 0.2.1: `delay:` is a debounce (docs/tanstack.md §22).
+        .revision(7)
         .upgrade(Upgrade::to(
             2,
             "with `i18n-routing`, `<Link>`'s example passes the locale to the route helper",
@@ -238,6 +239,10 @@ impl Module for Htmx {
         .upgrade(Upgrade::to(
             6,
             "`public/dpswap.min.js` carries a dp-query that sends a write's keys to the user's other tabs, refetches a region invalidated while the tab was hidden when it shows, and follows `dp-live=\"/realtime/events\"`: copy the file from a new project. `AGENTS.md`'s section on regions says how to turn on `dp-live`",
+        ))
+        .upgrade(Upgrade::to(
+            7,
+            "`public/dpswap.min.js` carries dp-swap 0.2.1: copy the file from a new project. `delay:` on `dp-trigger` is now a debounce: a new event restarts the wait, so `input changed delay:250ms` asks once when the user stops typing, with the fields the form holds then, and pushes one URL",
         ))
         .adapts_to(
             "i18n-routing",

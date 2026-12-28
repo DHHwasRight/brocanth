@@ -2,9 +2,10 @@
 
 Status: phases 1, 2 and 3 built (2026-12-28): `brocanth-table` and the
 `table` module (§18), Query on dp-swap (§19), and typed search params
-(§20). Phases 4 to 7 are design only. The decisions number T1 on. §16
-has the questions for the owner; the owner answered four of them on
-2026-12-28 (T25–T28).
+(§20). The table's live filter form, left over from phase 2, is built
+on dp-swap 0.2.1 (§22). Phases 4 to 7 are design only. The decisions
+number T1 on. §16 has the questions for the owner; the owner answered
+four of them on 2026-12-28 (T25–T28).
 
 Read first: `docs/middleware.md` §9 (M1–M12, dp-morph and the Chrome
 harness), `crates/brocanth-middleware/src/dp.rs` (`DpRequest`,
@@ -71,6 +72,12 @@ PLAN.md §5 and §9.
 | T48 | `TableState` stays separate and does not implement `SearchParams`. Its keys come from a declaration at run time (each filter and its lookups), and `KEYS` is a const. The table's URLs do not change. A page with a table and a struct of its own declares only its own keys; the table's links keep them (T34). |
 | T49 | The core generator writes `with` and `SEARCH_KEYS` (`RouteHelper::search_params`), as it writes `path`. `pages!` reads `pub type SearchParams = ..;` in the page file (public, no generic parameters). `path` keeps its signature; `with` and `SEARCH_KEYS` are reserved names only on such a route. |
 | T50 | The example is the `input` module's `/greeting` page, with `rsx` (input revision 2; `i18n-routing` revision 3, because its shapes hold `input` and the page's links take the locale). `routes!` has no `search:` form yet, and there is no trybuild case: a struct of another page is a plain `E0308` by construction. |
+| T59 | dp-swap's `delay:` is a debounce (dp-swap 0.2.1): a new event restarts the wait, and the request and `changed` are read when it ends. The fix is in dp-swap, not a second timer in dp-query. |
+| T60 | The live filter form swaps the whole table, `#<id>` with `dp-select="#<id> > *"` and `dp-swap="morph"`, not only the grid: the sort links, the columns form and the actions form's filter query carry the filters too. |
+| T61 | The form pushes its URL (`dp-push-url="true"`), one entry per pause. The URL is the plain form's (T41), so a reload or a back step shows the same rows. |
+| T62 | `TableFilters` writes the dp-swap attributes always, as phase 1 writes `dp-boost`: inert without dp-swap, and a plain form where the table's wrapper is not on the page. A table id that starts with a digit is escaped in the selector. |
+| T63 | The button and Enter keep the plain GET submit, a full load of the same URL: `dp-trigger` takes one event, and `input` already covers typing, a choice and a box. |
+| T64 | No `middleware-security-headers` revision: no project file holds a hash of dp-swap. The `table` module goes to revision 2 for one AGENTS bullet under `rsx-htmx`. |
 | T75 | E11 is in `dpquery.js`, not in dp-swap: dp-query opens the `EventSource` and fires `dp:invalidate`, so dp-swap's release waits for nothing. |
 | T76 | One stream per page, from the first element with `dp-live`. Its topics are the keys of the regions inside that element, so a region outside it is not followed. |
 | T77 | A key is a topic by one rule: `posts` is `posts/*`, `posts:42` is `posts/42`. A row of a collection the page follows whole is not asked for again; a key that is no topic is skipped. |
@@ -1253,6 +1260,129 @@ What waits: `routes!` with `search:`, a trybuild case for a struct of
 another page, `<link rel="canonical">` from `meta`, the table's links
 through `with` (T48 keeps `TableState` apart), and the owner's answer to
 §16 question 4.
+
+## 22. The live filter form, as built (2026-12-28)
+
+The item §18 and §19 left open: the table's filter form updates the
+table as the user types (T59–T64).
+
+```html
+<div id="posts" data-table="posts">
+  <form id="posts-filters" method="get" action="/posts" data-table-filters
+        dp-get="/posts" dp-trigger="input changed delay:250ms"
+        dp-target="#posts" dp-select="#posts > *" dp-swap="morph" dp-push-url="true">
+    <input type="search" id="posts-q" name="q" value=""> ... <button type="submit">Apply</button>
+  </form>
+  ... the columns form, the actions form, the grid, the pager ...
+</div>
+```
+
+What works now:
+
+- **The form is live.** 250 ms after the user stops typing, or changes a
+  choice, the form asks for the URL it loads with no script (T41). The
+  page that answers is the same page; dp-swap takes the wrapper's
+  children from it and dp-morph merges them in. The focused field keeps
+  focus, its caret and what the user typed. The URL is pushed once per
+  pause, so a reload, a shared link or a back step shows the same rows.
+- **Nothing changes on the server.** A handler that draws `<DataTable>`
+  already answers the request: the URL is a plain list URL. There is no
+  fragment route and no JSON.
+- **Without script it is the plain GET form** of phase 1, with its
+  button. Without the `<DataTable>` wrapper on the page (a project that
+  draws `<TableFilters>` alone), the target does not resolve, dp-swap
+  sends nothing, and the form is plain too.
+- **dp-swap 0.2.1.** `delay:` on `dp-trigger` was a fixed wait per event:
+  `input changed delay:250ms` asked once per key, 250 ms after it, and
+  pushed a history entry per answer. 0.2.1 makes it a debounce, as htmx
+  has it. It is vendored in the CLI, the admin and
+  `examples/nested-cards`, and `rsx-htmx` is at revision 7 with its
+  `Upgrade` line.
+- **The `table` module** is at revision 2: with `rsx-htmx`, its AGENTS
+  section says the form is live and must sit inside the wrapper.
+
+**dp-swap 0.2.1 is local.** It is the branch `feat/trigger-debounce` of
+the dp-swap project (`~/Documents/Dev/crystal/htmx`, from 0.2.0 at
+`ccfb024`): the change `df52a67` and the release `f911df9`. It is not
+pushed: the push, and 0.2.0's with it, waits for the owner. Until then
+the vendored build names a commit that only this laptop has.
+
+**Decision T59: the debounce goes in dp-swap.** The form needs one
+request per pause, with the fields of the end of the pause. dp-swap's
+`delay:` set a timer per event and cleared none. Two ways were open: a
+second timer in dp-query that cancels a stale request on
+`dp:beforeRequest`, or the fix in dp-swap. A stale-request check in
+dp-query cannot tell "the fields changed and came back" from "nothing
+changed", so it sent duplicates or dropped a request, and it would have
+been a second meaning of `delay:` beside dp-swap's own. dp-swap's
+`delay:` already claims htmx's word; htmx's word means a debounce. So
+the listener keeps one timer per element, a new event clears it, and
+`changed` and the URL are read when it fires. Either way `rsx-htmx`
+writes a new `public/dpswap.min.js`, so the cost is the same.
+
+**Decision T60: the target is the whole table.** The filters are in
+more places than the rows: each sort link and page link, the columns
+form's hidden fields, and the actions form's hidden `query`, which "apply
+to all matching" posts (T9). A swap of the grid alone would leave a sort
+link that drops the new filter, and a bulk action over the old one. The
+wrapper `#<id>` holds all of them, and the form, so the morph is what
+keeps the field the user types in (M5): every field has an id
+(`posts-q`, `posts-filter-status`), and the morph matches by id.
+
+**Decision T61: push, not replace.** `dp-push-url="true"` pushes the URL
+dp-swap built, after the swap. With the debounce that is one entry per
+pause, which a user can step back through. A replace would need a
+`replace` value in dp-swap or a script that writes dp-swap's history
+state by hand; neither is worth a change now. A failed or cancelled
+request pushes nothing.
+
+**Decision T62: the attributes are always written.** `TableFilters` has
+no knowledge of `rsx-htmx`, as `HeaderLabel` has none when it writes
+`dp-boost`. Without dp-swap the attributes are inert. The selector is
+`#<id>`; `Table::new` allows a leading digit, which CSS does not, so
+`css_id` escapes it (`#\32 024`).
+
+**Decision T63: the button and Enter stay plain.** `dp-trigger` takes one
+event. `input` fires for a key, a choice and a box, so the form listens
+for it. A submit, by the button or by Enter in a field, is the plain GET:
+a full load of the URL the live form would have asked for. The button is
+the path with no script (T3), so it stays.
+
+**Decision T64: no `middleware-security-headers` revision.** The CSP
+allows dp-swap by hash only where it is inlined: the admin, whose hash is
+computed at run time from the file the crate embeds. A generated project
+serves dp-swap as a file under `'self'`. No project file holds a hash of
+it, so the module's output does not change, and a revision with no
+output change would tell an upgrade to do nothing. The `table` module
+does change (one AGENTS bullet under `rsx-htmx`), so it is at revision 2.
+
+Tests:
+
+- `crates/brocanth-table/tests/live.rs` runs `tests/live/live.test.js`
+  in Chrome on M12's harness (brocanth-middleware's
+  `tests/morph/chrome.rs`, included by path), with the script a project
+  serves: the vendored dp-swap, dp-morph and dp-query. The table is the
+  shipped `<DataTable>`, drawn from a `TableView` built in the test, and
+  each page the browser may ask for is drawn the same way; any other URL
+  is a 404 the case sees. Cases: four keys make one request, after the
+  pause, with the last fields, and swap the rows; the table, the form
+  and the field are the same elements after it, with focus, value and
+  caret; one push, with the target and the selection back needs; a
+  choice and then typing make one request each, and the new sort link
+  carries both filters; the form keeps `method`, `action` and its
+  button. Against dp-swap 0.2.0 the first and the fourth fail: one
+  request per key.
+- `tests/postgres.rs` (`the_filter_form_is_live_and_the_page_it_asks_for_holds_the_whole_table`):
+  the form's attributes, its button, the wrapper that holds it, and the
+  page at the URL the form sends: the filtered rows, a sort link and
+  the actions form's `query` with the new filter, the field with its id.
+- dp-swap's node tests: three quick `input` events make one request with
+  the last fields; fields that came back to what the form last sent ask
+  nothing; two elements debounce apart.
+
+What waits: a `replace` for the history (T61), a header select-all box,
+and an equal-HTML skip for a request the user made (dp-query skips it
+for a region only).
 
 ## 24. Phase 6, as built (2026-12-28)
 

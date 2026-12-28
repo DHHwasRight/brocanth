@@ -4,7 +4,9 @@
 columns are declared once over a policy entity's column enum. The state
 (filters, sort, page, search, visible columns) is in the URL. The rows come
 from one SQL query under the policy's rule. Plain rsx components draw it,
-and the page works with no script.
+and the page works with no script. With dp-swap, the filter form is live:
+it updates the table as the user types and pushes the URL
+(`docs/tanstack.md` §22).
 
 It is TanStack Table's idea with the data kept on the server
 (`docs/tanstack.md` §4).

@@ -1,8 +1,8 @@
 # Vendored, not fetched
 
 `dpswap.min.js` is the same build artefact `brocanth-cli/vendor/` carries,
-from <https://github.com/brocanth/htmx> at commit `ccfb024` (release 0.2.0,
-branch `feat/tanstack-bundle`; see `brocanth-cli/vendor/README.md`), copied
+from <https://github.com/brocanth/htmx> at commit `f911df9` (release 0.2.1,
+branch `feat/trigger-debounce`; see `brocanth-cli/vendor/README.md`), copied
 here and embedded in the layout with `include_str!`.
 
 A second copy rather than a shared crate, and the reason is that the two

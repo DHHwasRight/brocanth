@@ -15,7 +15,7 @@ jt = { revision = 1, fingerprint = "aca85612b6d6c7be" }
 logging = { revision = 1, fingerprint = "d6f77c12dbed6d9c" }
 model = { revision = 1, fingerprint = "394e267978794178" }
 rsx = { revision = 2, fingerprint = "332f785a00afd668" }
-rsx-htmx = { revision = 5, fingerprint = "523da6646a8283e5" }
+rsx-htmx = { revision = 7, fingerprint = "de27a3aae56b8ec5" }
 rsx-tailwind = { revision = 1, fingerprint = "7662a0582036e979" }
 sessions = { revision = 1, fingerprint = "9e392fe44740f6fd" }
 static = { revision = 1, fingerprint = "33f2775622ec58c3" }

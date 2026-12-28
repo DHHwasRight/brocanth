@@ -35,6 +35,9 @@ brocanth-scaffold = { workspace = true, optional = true }
 [dev-dependencies]
 brocanth-table = { path = ".", features = ["postgres", "rsx", "search", "scaffold"] }
 brocanth-test.workspace = true
+# `tests/live.rs`: dp-morph and dp-query as a generated project serves them,
+# and the Chrome harness of `tests/morph/chrome.rs`, included by path.
+brocanth-middleware = { workspace = true, features = ["scaffold"] }
 brocanth-db.workspace = true
 rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version = "0.1.0" }
 brocanth-scaffold = { workspace = true, features = ["testing"] }

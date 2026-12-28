@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/table.rs`. A setting is read at r
 | Provides | none |
 | Requires | `PgPool` (a Postgres pool): the rows load from Postgres through the `db` pool; providers: [`db`](db.md) |
 | Uses | none |
-| Adapts to | [`model`](model.md): the posts migration is a SeaORM file that `migrate sync` lists, not a SQL file; [`i18n`](i18n.md): the example's words come from the catalogs' `[table]` keys, in the request's locale; [`i18n-routing`](i18n-routing.md): `ctx.table` writes the links under the page's locale segment |
+| Adapts to | [`model`](model.md): the posts migration is a SeaORM file that `migrate sync` lists, not a SQL file; [`i18n`](i18n.md): the example's words come from the catalogs' `[table]` keys, in the request's locale; [`i18n-routing`](i18n-routing.md): `ctx.table` writes the links under the page's locale segment; [`rsx-htmx`](rsx-htmx.md): the AGENTS section says the filter form is live and swaps the table's wrapper |
 | Contributes | `AgentsSection` `table`: how a list of rows is drawn as a table |
 | Collects | none |
 | Exports | none |
@@ -88,6 +88,14 @@ None.
 ## Module file
 
 `src/modules/table.rs` has no field.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done table@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: with `rsx-htmx`, `<TableFilters>` updates the table as the user types (brocanth-table's components, and dp-swap 0.2.1 from `rsx-htmx` revision 7); the AGENTS section says so: copy its last bullet from a new project.
+<!-- end generated: upgrading -->
 
 ## Decisions
 

@@ -22,6 +22,7 @@
 
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Manifest, Module, PgPool, Project, Scaffold, Slot,
+    Upgrade,
 };
 
 /// Tables, as a choice on the `brocanth create` menu.
@@ -34,6 +35,13 @@ impl Module for Tables {
             "server-rendered tables: sort, filters, pages and columns in the URL, rows under the policy's rule",
         )
         .tables(&["posts"])
+        // 2: with `rsx-htmx`, the AGENTS section says the filter form is
+        // live (docs/tanstack.md §22).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "with `rsx-htmx`, `<TableFilters>` updates the table as the user types (brocanth-table's components, and dp-swap 0.2.1 from `rsx-htmx` revision 7); the AGENTS section says so: copy its last bullet from a new project",
+        ))
         .contributes::<AgentsSection>(
             Contribution::new("table", "how a list of rows is drawn as a table"),
             true,
@@ -60,6 +68,10 @@ impl Module for Tables {
         .adapts_to(
             "i18n-routing",
             "`ctx.table` writes the links under the page's locale segment",
+        )
+        .adapts_to(
+            "rsx-htmx",
+            "the AGENTS section says the filter form is live and swaps the table's wrapper",
         )
         .asked_in("pages", "Tables with sort, filters, pages and columns in the URL")
         .krate(
@@ -599,6 +611,14 @@ fn agents(project: &Project) -> String {
     } else {
         format!("`{SQL_MIGRATION_PATH}` creates the example's table; `migrate up` applies it.")
     };
+    let live = if project.has("rsx-htmx") {
+        "- With dp-swap, `<TableFilters>` is live: 250 ms after a change it\n\
+         \x20 asks for the URL the form loads, morphs the table and pushes that\n\
+         \x20 URL. It swaps the `<DataTable>` wrapper (`#<table id>`), so draw\n\
+         \x20 the form inside it. Add no script and no fragment route for it.\n"
+    } else {
+        ""
+    };
     format!(
         "\n## Tables\n\
          \n\
@@ -625,6 +645,7 @@ fn agents(project: &Project) -> String {
          \x20 write's own `WHERE`.\n\
          - Test a list with `brocanth-test`: read `aria-sort`, follow a sort\n\
          \x20 link, submit the page's own filter form. Assert on rows and links,\n\
-         \x20 not on markup details.\n"
+         \x20 not on markup details.\n\
+         {live}"
     )
 }
