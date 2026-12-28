@@ -2,7 +2,7 @@
 //!
 //! # Decisions
 //!
-//! The design is `docs/attachments.md` (A1 to A15). In short:
+//! The design is `docs/attachments.md` (A1 to A20). In short:
 //!
 //! - **Rows, not a column.** `brocanth_attachments` holds one row per
 //!   attached file, keyed by the record's table, its key, the field name
@@ -17,6 +17,10 @@
 //! - **The sweep purges.** A detach releases the file when no other row
 //!   holds it, and `storage-sweep --apply` deletes it after `sweep_after`.
 //!   The request never deletes bytes (A5, A6).
+//! - **Two roles under row-level security.** The record is checked as the
+//!   request ([`Attachments::as_request`]), then a `SET LOCAL ROLE` switch,
+//!   and the rows are written as the files index's writer, in the same
+//!   transaction (A16, A17).
 
 #[cfg(feature = "scaffold")]
 pub mod scaffold;

@@ -498,6 +498,61 @@ fn a_writer_runs_its_commands_on_any_row_and_nothing_else() {
     assert!(all.contains("name each command"), "{all}");
 }
 
+/// A17 of docs/attachments.md: a table no request touches, which one
+/// writer reads and writes, and a second table that shares the writer.
+#[test]
+fn a_writers_only_table_gives_the_main_role_nothing() {
+    pub struct Files;
+    db_policy!(Files, {
+        let mut rules = Rules::deny_all();
+        rules.list = Rule::new(cmp(AuthorId, Op::Eq, attr("user_id", Missing::Deny)));
+        rules
+    });
+    let all = [
+        Command::Select,
+        Command::Insert,
+        Command::Update,
+        Command::Delete,
+    ];
+    let writer = Role::new("index_writer");
+    let snapshot = schema(Policy::from_rules::<Files>(&app_user()).writer(writer.clone(), all))
+        .policies(
+            Policy::writers_only("attachments", &app_user())
+                .writer(writer, all)
+                .sequence("attachments_id_seq"),
+        )
+        .snapshot()
+        .unwrap();
+    let attachments = &snapshot.tables["attachments"];
+    assert!(attachments.force);
+    assert!(!attachments.grants.contains_key("app_user"));
+    let privileges: Vec<String> = attachments.grants["index_writer"]
+        .iter()
+        .map(|p| p.to_string())
+        .collect();
+    assert_eq!(privileges, ["SELECT", "INSERT", "UPDATE", "DELETE"]);
+    let mut names: Vec<&str> = attachments.policies.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "attachments_index_writer_delete",
+            "attachments_index_writer_insert",
+            "attachments_index_writer_select",
+            "attachments_index_writer_update",
+        ]
+    );
+    let usage: Vec<&str> = attachments
+        .sequence
+        .as_ref()
+        .unwrap()
+        .usage
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(usage, ["index_writer"]);
+}
+
 pub struct AppOnly;
 db_policy!(AppOnly, {
     let mut rules = post_rules();

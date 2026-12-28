@@ -36,6 +36,10 @@ brocanth-scaffold = { workspace = true, features = ["testing"] }
 brocanth-cli = { path = "../brocanth-cli" }
 brocanth-storage = { workspace = true, features = ["index"] }
 brocanth-db.workspace = true
+# tests/rls.rs: the record's `#[db]` policy, the forced tables and the
+# request's identity (`docs/attachments.md` A16 to A20).
+brocanth-policy = { workspace = true, features = ["macro"] }
+brocanth-rls = { workspace = true, features = ["runtime"] }
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 

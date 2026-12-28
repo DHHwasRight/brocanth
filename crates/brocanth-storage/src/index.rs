@@ -426,6 +426,14 @@ impl FileIndex {
         self
     }
 
+    /// The identity every write runs as, when [`FileIndex::as_writer`] set
+    /// one. A store that writes beside the index in one transaction, such
+    /// as the attachments' claim, takes it too (`docs/attachments.md`
+    /// A16).
+    pub fn writer(&self) -> Option<&DbIdentity> {
+        self.writer.as_deref()
+    }
+
     /// `store`, wrapped by [`Indexed`] with the name `name`, as the
     /// application holds it, and remembered with `inventory` for the
     /// reconcile ([`FileIndex::registered`]). The generated storage plugin

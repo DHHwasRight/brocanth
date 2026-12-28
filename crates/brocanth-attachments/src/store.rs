@@ -13,14 +13,22 @@
 //! A file whose last attachment goes is released, `claimed_at = NULL` and
 //! `put_at = now()`, in the same transaction. `storage-sweep --apply`
 //! deletes it once `sweep_after` has passed.
+//!
+//! Under row-level security a call has two roles in its one transaction
+//! (A16): step 1 runs as the request ([`Attachments::as_request`]), or as
+//! the login role without one; then a `SET LOCAL ROLE` switch, and every
+//! statement on `brocanth_attachments` and `brocanth_files` runs as the
+//! files index's writer ([`FileIndex::writer`]). The lock of step 1 stays
+//! to the commit.
 
 use brocanth_db::sqlx::postgres::{PgArguments, PgRow};
 use brocanth_db::sqlx::query::Query;
 use brocanth_db::sqlx::{self, AssertSqlSafe, Postgres, Row as _};
-use brocanth_db::{Db, DbError, Tx};
+use brocanth_db::{Db, DbError, DbIdentity, Tx};
 use brocanth_policy::{Column as _, Condition, Entity, Value, Verified};
 use brocanth_storage::index::FileIndex;
 use brocanth_storage::{ContentType, ObjectInfo, ObjectKey, StorageError};
+use std::sync::Arc;
 
 use crate::field::{Field, Kind, Many};
 
@@ -195,16 +203,27 @@ impl Attachment {
 /// [`Verified`] (the update rule), a read takes its read rule. A caller
 /// that checked the record itself, such as the admin, uses
 /// [`Attachments::trusted`].
+///
+/// Under row-level security, the rows are written as the files index's
+/// writer, and the record is checked as the request: give its identity
+/// with [`Attachments::as_request`] when the record's table has policies
+/// (`docs/attachments.md` A16 to A20).
 #[derive(Clone)]
 pub struct Attachments {
     db: Db,
     index: FileIndex,
+    /// Who the record check runs as: the request, or the login role.
+    request: Option<Arc<DbIdentity>>,
 }
 
 impl std::fmt::Debug for Attachments {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Attachments")
             .field("index", &self.index)
+            .field(
+                "request",
+                &self.request.as_ref().and_then(|r| r.role_name()),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -258,7 +277,47 @@ impl Attachments {
     /// The attachments over `db`, with the files index `index`. The index
     /// wraps each store an upload goes to.
     pub fn new(db: Db, index: FileIndex) -> Attachments {
-        Attachments { db, index }
+        Attachments {
+            db,
+            index,
+            request: None,
+        }
+    }
+
+    /// This store, with the record checks run as `identity`: the
+    /// request's, for a record whose table has row-level security, so the
+    /// record's database policy filters the check too (A16, A19). The rows
+    /// are still written as the files index's writer.
+    ///
+    /// Without it, the record is checked as the login role: right for a
+    /// table with no row-level security, such as the auth accounts (A20).
+    #[must_use]
+    pub fn as_request(&self, identity: DbIdentity) -> Attachments {
+        Attachments {
+            request: Some(Arc::new(identity)),
+            ..self.clone()
+        }
+    }
+
+    /// A transaction for one call, as the request when one is given.
+    async fn begin(&self) -> Result<Tx<'static>, AttachError> {
+        let mut tx = self.db.begin().await?;
+        if let Some(identity) = &self.request {
+            tx.assume(identity).await?;
+        }
+        Ok(tx)
+    }
+
+    /// After the record check: every later statement runs as the files
+    /// index's writer, or as the login role without one (A16). A second
+    /// `assume` replaces the first, settings and all.
+    async fn to_writer(&self, tx: &mut Tx<'static>) -> Result<(), AttachError> {
+        match (self.index.writer(), &self.request) {
+            (Some(writer), _) => tx.assume(writer).await?,
+            (None, Some(_)) => tx.assume(&DbIdentity::new()).await?,
+            (None, None) => {}
+        }
+        Ok(())
     }
 
     /// The files index.
@@ -285,19 +344,24 @@ impl Attachments {
         Ok(())
     }
 
-    /// One read of the table, for a readiness check.
+    /// One read of the table, as the writer, for a readiness check.
     ///
     /// # Errors
-    /// [`AttachError::Database`] when the table is not there.
+    /// [`AttachError::Database`] when the table is not there or the writer
+    /// may not read it.
     pub async fn probe(&self) -> Result<(), AttachError> {
+        let mut tx = self.db.begin().await?;
+        self.to_writer(&mut tx).await?;
         sqlx::query("SELECT 1 FROM brocanth_attachments LIMIT 1")
-            .fetch_optional(self.db.pool())
+            .fetch_optional(tx.connection())
             .await?;
+        tx.commit().await?;
         Ok(())
     }
 
-    /// Asks `rule` about record `id` on this pool, and answers its witness:
-    /// the update check a write consumes. A helper for a page that has no
+    /// Asks `rule` about record `id` on this pool, as the request when
+    /// [`Attachments::as_request`] gave one, and answers its witness: the
+    /// update check a write consumes. A helper for a page that has no
     /// other way to run the admission; any [`Verified`] does.
     ///
     /// # Errors
@@ -313,7 +377,9 @@ impl Attachments {
         for value in admission.query().binds() {
             query = bind(query, value)?;
         }
-        let rows = query.fetch_all(self.db.pool()).await?;
+        let mut tx = self.begin().await?;
+        let rows = query.fetch_all(tx.connection()).await?;
+        tx.commit().await?;
         admission
             .resolve(rows.len())
             .map_err(|_| AttachError::Denied)
@@ -468,8 +534,9 @@ impl Attachments {
         name: &str,
     ) -> Result<Vec<Attachment>, AttachError> {
         let record_id = key_text(id)?;
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.begin().await?;
         admit(&mut tx, &check, false).await?;
+        self.to_writer(&mut tx).await?;
         let rows = sqlx::query(AssertSqlSafe(format!(
             "{SELECT} WHERE a.record_type = $1 AND a.record_id = $2 AND a.name = $3 \
              ORDER BY a.position"
@@ -498,8 +565,9 @@ impl Attachments {
             Op::Attach(source) | Op::Replace(_, source) => Some(self.put(field, source).await?),
             Op::Detach(_) | Op::DetachAll => None,
         };
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.begin().await?;
         admit(&mut tx, &check, true).await?;
+        self.to_writer(&mut tx).await?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             // The key last: the table and the field are identifiers, so the
             // text names one field of one record.

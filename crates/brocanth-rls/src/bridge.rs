@@ -636,6 +636,32 @@ impl Policy {
             problems: Vec::new(),
         }
     }
+
+    /// A table that `role` neither reads nor writes: no policy and no
+    /// grant for it, and the table forced. Add the roles that do with
+    /// [`RulePolicies::writer`].
+    ///
+    /// For a table that no request reads in SQL of its own, because one
+    /// store reads and writes it after it checks another table's rule:
+    /// `brocanth_attachments`, which the attachments write as the files
+    /// index's writer after the record's check (`docs/attachments.md`
+    /// A17). A `DbPolicy` there would copy the record's rule.
+    pub fn writers_only(table: &str, role: &Role) -> RulePolicies {
+        RulePolicies {
+            table: Table::named(table),
+            role: role.clone(),
+            slots: [
+                (Command::Select, Slot::Never),
+                (Command::Insert, Slot::Never),
+                (Command::Update, Slot::Never),
+                (Command::Delete, Slot::Never),
+            ],
+            insert: Write::Table,
+            update: Write::Table,
+            writers: Vec::new(),
+            problems: Vec::new(),
+        }
+    }
 }
 
 /// One command's slot: refused when a rule it reads is app-only or cannot
