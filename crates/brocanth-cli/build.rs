@@ -8,7 +8,10 @@
 //! The script reruns when `HEAD` moves, and on nothing else.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+// The git of `src/git.rs`: none of the caller's repository variables.
+#[path = "src/git.rs"]
+mod clean_git;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
@@ -38,9 +41,8 @@ fn main() {
 /// when git is missing or fails.
 fn git(args: &[&str]) -> Option<String> {
     let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
-    let out = Command::new("git")
+    let out = clean_git::command(Path::new(&dir))
         .args(args)
-        .current_dir(&dir)
         .output()
         .ok()?;
     if !out.status.success() {

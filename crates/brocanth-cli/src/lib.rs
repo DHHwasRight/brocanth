@@ -16,6 +16,7 @@
 mod choices;
 mod commands;
 mod explain;
+mod git;
 mod lock;
 mod modules;
 mod owned;

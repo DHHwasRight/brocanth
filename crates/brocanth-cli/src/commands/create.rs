@@ -29,7 +29,9 @@
 //!    absent" is a sentence in §8; here it is two scaffolds.
 
 use std::path::Path;
-use std::process::{Command, ExitCode, Stdio};
+#[cfg(test)]
+use std::process::Command;
+use std::process::{ExitCode, Stdio};
 
 use brocanth_scaffold::{Dep, DepKind, Kind, Scaffold as Built, Setting, Slot, Source};
 use clap::Args;
@@ -398,10 +400,9 @@ pub fn run(ui: &Ui, dir: Option<&Path>, args: CreateArgs) -> Outcome {
     ui.table_note(&table);
 
     if answers.git {
-        let ok = Command::new("git")
+        let ok = crate::git::command(&root)
             .arg("init")
             .arg("--quiet")
-            .current_dir(&root)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

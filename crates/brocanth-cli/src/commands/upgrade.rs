@@ -1426,9 +1426,7 @@ fn cargo_lock_warning(root: &Path, cli: Option<&str>) -> Option<Warning> {
 /// first: each is a run of brocanth that may hold a base. `None` outside a
 /// git repository, or where git is missing.
 fn record_history(root: &Path) -> Option<Vec<String>> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let out = crate::git::command(root)
         .args(["log", "--format=%H", "--", "brocanth.lock", "brocanth.toml"])
         .output()
         .ok()?;
@@ -1453,9 +1451,7 @@ fn base_in_git(
     hash: &str,
 ) -> Option<(String, String)> {
     history.iter().find_map(|commit| {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(root)
+        let out = crate::git::command(root)
             .arg("show")
             .arg(format!("{commit}:./{path}"))
             .output()
@@ -1484,8 +1480,7 @@ fn merge_file(yours: &str, base: &str, brocanth: &str) -> Option<(String, usize)
             return None;
         }
     }
-    let out = std::process::Command::new("git")
-        .current_dir(&dir)
+    let out = crate::git::command(&dir)
         .args([
             "merge-file",
             "-p",
@@ -2854,11 +2849,10 @@ mod tests {
     }
 
     /// `git` in `root`, with an identity and no hooks or signing of the
-    /// person running the tests.
+    /// person running the tests, and none of the caller's repository
+    /// variables (`crate::git`).
     fn git(root: &Path, args: &[&str]) {
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(root)
+        let out = crate::git::command(root)
             .args([
                 "-c",
                 "user.name=brocanth",
