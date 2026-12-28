@@ -5,7 +5,7 @@ mod common;
 
 use brocanth_policy::{FieldMask, Pred, Value};
 use brocanth_table::{Col, Table, TableError};
-use common::{posts, Post, PostColumn, PostRow};
+use common::{faceted, posts, Post, PostColumn, PostRow};
 
 #[test]
 fn a_request_reads_its_filters_sort_page_and_columns() {
@@ -196,4 +196,31 @@ fn a_selection_names_declared_actions_and_typed_keys() {
         sql,
         r#"("posts"."author_id" = $1) AND ("posts"."status" = $2)"#
     );
+}
+
+#[test]
+fn a_facet_counts_under_the_rule_and_the_other_filters_but_not_its_own() {
+    let table = faceted();
+    let state = table.state("/posts", "status=draft&author=2").unwrap();
+    let rule = Pred::eq(PostColumn::AuthorId, 7_i64);
+    let facets = state.facets(&rule).unwrap();
+    assert_eq!(facets.len(), 1);
+    assert_eq!(facets[0].column, "status");
+    assert_eq!(
+        facets[0].select,
+        r#"SELECT "posts"."status"::text, count(*) FROM "posts" WHERE ("posts"."author_id" = $1) AND ("posts"."author_id" = $2) GROUP BY 1"#
+    );
+    assert_eq!(facets[0].binds, vec![Value::Int(7), Value::Int(2)]);
+    // A table with no facet counts nothing.
+    let plain = posts();
+    let state = plain.state("/posts", "status=draft").unwrap();
+    assert!(state.facets(&rule).unwrap().is_empty());
+}
+
+#[test]
+#[should_panic(expected = "help: call `.facet()` after `.filter_choice(..)`")]
+fn a_facet_needs_a_choice_to_count() {
+    let _ = Col::<Post, PostRow>::new("score", "Score")
+        .filter_int(PostColumn::Score)
+        .facet();
 }

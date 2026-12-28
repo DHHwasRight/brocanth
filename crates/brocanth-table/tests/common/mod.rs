@@ -105,3 +105,24 @@ pub fn posts() -> Table<Post, PostRow> {
         .per_page(Limits::new(3, 10))
         .action("publish", "Publish")
 }
+
+/// The posts table with a count on each status: "draft (3)".
+#[allow(dead_code)]
+pub fn faceted() -> Table<Post, PostRow> {
+    Table::new("posts", "Posts")
+        .key(|row: &PostRow| row.id)
+        .column(Col::new("title", "Title").text(|row: &PostRow| row.title.clone()))
+        .column(
+            Col::new("status", "Status")
+                .text(|row: &PostRow| row.status.clone())
+                .filter_choice(PostColumn::Status, &["draft", "published"])
+                .facet(),
+        )
+        .column(
+            Col::new("author", "Author")
+                .number(|row: &PostRow| row.author_id)
+                .filter_int(PostColumn::AuthorId),
+        )
+        .default_sort("id", PostColumn::Id, Direction::Descending)
+        .per_page(Limits::new(3, 10))
+}

@@ -101,3 +101,9 @@ that name. `after` and `before` are a 400: a numbered table has no cursor.
   matching" reads the filters again.
 - **Headless.** `TableView` holds the state, links and attributes; the
   components add no class.
+- **A facet counts under the rule.** `.facet()` on a choice or yes-or-no
+  filter makes the filter form say "draft (3)". The count is one `GROUP BY`
+  in the load, under the rule, `q` and every other filter, without the
+  column's own: it says what choosing the value would show. A count outside
+  the rule would tell the size of rows the viewer cannot see.
+  `Loaded::facet` and `FieldView::counts` hold the numbers.

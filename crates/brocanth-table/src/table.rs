@@ -67,6 +67,7 @@ pub struct Col<E: Entity, R> {
     pub(crate) reads: Vec<E::Column>,
     pub(crate) hidden: bool,
     pub(crate) align: Align,
+    pub(crate) facet: bool,
 }
 
 impl<E: Entity, R> Clone for Col<E, R> {
@@ -81,6 +82,7 @@ impl<E: Entity, R> Clone for Col<E, R> {
             reads: self.reads.clone(),
             hidden: self.hidden,
             align: self.align,
+            facet: self.facet,
         }
     }
 }
@@ -116,6 +118,7 @@ impl<E: Entity, R: 'static> Col<E, R> {
             reads: Vec::new(),
             hidden: false,
             align: Align::Start,
+            facet: false,
         }
     }
 
@@ -196,6 +199,29 @@ impl<E: Entity, R: 'static> Col<E, R> {
         if !self.reads.contains(&column) {
             self.reads.push(column);
         }
+        self
+    }
+
+    /// The filter form counts the rows of each choice: "draft (3)".
+    ///
+    /// The count runs under the rule, the other filters and `q`, without
+    /// this column's own filter, so it says what choosing the value would
+    /// show. One `GROUP BY` per faceted column, in the load. A count outside
+    /// the rule would tell the size of rows the viewer cannot see, so there
+    /// is no count without it.
+    ///
+    /// # Panics
+    ///
+    /// When the column has no choice or yes-or-no filter yet: a facet counts
+    /// the values the filter offers.
+    pub fn facet(mut self) -> Self {
+        assert!(
+            matches!(self.filter, Some((_, Kind::Choice(_) | Kind::Bool))),
+            "the column `{}` has no choice to count\n\
+             help: call `.facet()` after `.filter_choice(..)` or `.filter_bool(..)`",
+            self.id
+        );
+        self.facet = true;
         self
     }
 

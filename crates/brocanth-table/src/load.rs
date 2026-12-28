@@ -20,6 +20,7 @@ pub struct Loaded<'t, E: Entity, R> {
     pub(crate) state: TableState<'t, E, R>,
     pub(crate) rows: Vec<R>,
     pub(crate) page: Page,
+    pub(crate) facets: Vec<(&'static str, Vec<(String, u64)>)>,
 }
 
 impl<'t, E: Entity, R: 'static> Loaded<'t, E, R> {
@@ -37,6 +38,15 @@ impl<'t, E: Entity, R: 'static> Loaded<'t, E, R> {
     /// The state the rows were read for.
     pub fn state(&self) -> &TableState<'t, E, R> {
         &self.state
+    }
+
+    /// The rows of each value of a faceted column (`Col::facet`), under the
+    /// rule and the other filters. A value with no row is not listed.
+    pub fn facet(&self, column: &str) -> Option<&[(String, u64)]> {
+        self.facets
+            .iter()
+            .find(|(id, _)| *id == column)
+            .map(|(_, counts)| counts.as_slice())
     }
 }
 
@@ -63,6 +73,7 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
         R: for<'r> FromRow<'r, PgRow> + Send + Unpin,
     {
         let per_page = self.per_page();
+        let facets = self.count_facets(db, &rule).await?;
         let (filter, binds) = self.condition(rule)?;
         let probe = self.statements_at(&filter, binds.clone(), 0, per_page)?;
         let mut count: QueryScalar<'_, Postgres, i64, PgArguments> =
@@ -77,6 +88,7 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
                 state: self,
                 rows: Vec::new(),
                 page,
+                facets,
             });
         }
         let statements = self.statements_at(&filter, binds, page.offset(), page.limit())?;
@@ -90,7 +102,32 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
             state: self,
             rows,
             page,
+            facets,
         })
+    }
+
+    /// One `GROUP BY` per faceted column (§4.8).
+    async fn count_facets(
+        &self,
+        db: &Db,
+        rule: &Pred<E::Column>,
+    ) -> Result<Vec<(&'static str, Vec<(String, u64)>)>, TableError> {
+        let mut out = Vec::new();
+        for facet in self.facets(rule)? {
+            let mut select: QueryAs<'_, Postgres, (Option<String>, i64), PgArguments> =
+                sqlx::query_as(AssertSqlSafe(facet.select));
+            for value in &facet.binds {
+                select = bind_as(select, value);
+            }
+            let counts = select
+                .fetch_all(db.pool())
+                .await?
+                .into_iter()
+                .filter_map(|(value, n)| Some((value?, u64::try_from(n).unwrap_or(0))))
+                .collect();
+            out.push((facet.column, counts));
+        }
+        Ok(out)
     }
 }
 

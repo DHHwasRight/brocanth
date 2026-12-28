@@ -233,6 +233,17 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
         join(&pairs)
     }
 
+    /// The filters without those of column `id`: what a facet of `id`
+    /// counts under (§4.8).
+    pub(crate) fn applied_without(&self, id: &str) -> Result<Applied<E::Column>, TableError> {
+        let pairs: Vec<(String, String)> = self
+            .filter_pairs()
+            .into_iter()
+            .filter(|(key, _)| key.split_once("__").map_or(key.as_str(), |(n, _)| n) != id)
+            .collect();
+        Ok(self.table.filters().parse(&join(&pairs))?)
+    }
+
     fn filter_pairs(&self) -> Vec<(String, String)> {
         self.applied
             .active()

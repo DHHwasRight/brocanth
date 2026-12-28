@@ -130,6 +130,10 @@ pub struct FieldView {
     pub kind: FieldKind,
     /// The value the request set, or empty.
     pub value: String,
+    /// With `Col::facet`, the rows of each choice, in the order of the
+    /// choices; the choice's label already ends with it: "draft (3)".
+    /// Empty without a facet.
+    pub counts: Vec<u64>,
 }
 
 /// How a filter field is drawn.
@@ -210,7 +214,12 @@ impl TableView {
 impl<E: Entity, R: 'static> TableState<'_, E, R> {
     /// The view of `rows` on `page`: what [`Loaded::view`](crate::Loaded)
     /// gives. Private, so a view is only ever drawn from loaded rows (T4).
-    pub(crate) fn view_of(&self, rows: &[R], page: Page) -> TableView {
+    pub(crate) fn view_of(
+        &self,
+        rows: &[R],
+        page: Page,
+        facets: &[(&'static str, Vec<(String, u64)>)],
+    ) -> TableView {
         let table = self.table;
         let id = table.id.to_string();
         let labels = table.labels.clone();
@@ -277,7 +286,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
             .iter()
             .filter_map(|col| {
                 let (_, kind) = col.filter?;
-                let kind = match kind {
+                let mut kind = match kind {
                     Kind::Int | Kind::Float => FieldKind::Number,
                     Kind::Text => FieldKind::Text,
                     Kind::Choice(words) => FieldKind::Choice(
@@ -291,11 +300,25 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                         ("false".into(), labels.no.clone()),
                     ]),
                 };
+                let mut counts = Vec::new();
+                if let (FieldKind::Choice(options), Some((_, found))) =
+                    (&mut kind, facets.iter().find(|(c, _)| *c == col.id))
+                {
+                    for (value, label) in options.iter_mut() {
+                        let n = found
+                            .iter()
+                            .find(|(v, _)| v == value)
+                            .map_or(0, |(_, n)| *n);
+                        label.push_str(&format!(" ({n})"));
+                        counts.push(n);
+                    }
+                }
                 Some(FieldView {
                     name: col.id.to_string(),
                     id: format!("{id}-filter-{}", col.id),
                     label: col.label.clone(),
                     kind,
+                    counts,
                     value: self
                         .applied
                         .value(col.id, Lookup::Eq)
@@ -371,6 +394,6 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
 impl<E: Entity, R: 'static> crate::Loaded<'_, E, R> {
     /// The view of this page, for a template.
     pub fn view(&self) -> TableView {
-        self.state.view_of(&self.rows, self.page)
+        self.state.view_of(&self.rows, self.page, &self.facets)
     }
 }

@@ -78,7 +78,7 @@ pub use load::Loaded;
 #[cfg(feature = "runtime")]
 pub use select::{Action, Scope, Selection, MAX_SELECTED};
 #[cfg(feature = "runtime")]
-pub use sql::Statements;
+pub use sql::{Facet, Statements};
 #[cfg(feature = "runtime")]
 pub use state::{TableState, COLS, Q};
 #[cfg(feature = "runtime")]

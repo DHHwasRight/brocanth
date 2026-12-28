@@ -16,7 +16,7 @@ use brocanth_db::Db;
 use brocanth_policy::{FieldMask, Pred, Value};
 use brocanth_table::{Table, TableError};
 use brocanth_test::{Form, Html};
-use common::{posts, Post, PostColumn, PostRow};
+use common::{faceted, posts, Post, PostColumn, PostRow};
 use rsx::Template as _;
 
 struct Scoped {
@@ -430,5 +430,58 @@ async fn an_empty_list_says_so_and_draws_no_table() {
     let page = screen(&scoped.db, &table, "/posts?author=99").await;
     assert!(page.tags("table").is_empty());
     assert!(page.text().contains("Nothing to show."));
+    scoped.drop_schema().await;
+}
+
+#[tokio::test]
+async fn a_facet_counts_only_the_rows_the_rule_lets_the_viewer_see() {
+    let Some(scoped) = scoped().await else { return };
+    let table = faceted();
+    let db = &scoped.db;
+    // Drafts are 1, 4, 7, 10; author 1 wrote the even ids. Under the
+    // published rule no draft is counted, whatever the filter on status.
+    let state = table
+        .state("/posts", "status=draft")
+        .expect("a valid query");
+    let loaded = state.load(db, published()).await.expect("the load");
+    assert!(loaded.rows().is_empty());
+    assert_eq!(
+        loaded.facet("status"),
+        Some(&[("published".to_string(), 6)][..])
+    );
+
+    // Under the reader's rule (published, and author 1's own) with author 1:
+    // drafts 4 and 10, published 2, 6, 8.
+    let state = table
+        .state("/posts", "status=draft&author=1")
+        .expect("a valid query");
+    let loaded = state.load(db, reader()).await.expect("the load");
+    let mut counts = loaded.facet("status").expect("a facet").to_vec();
+    counts.sort();
+    assert_eq!(
+        counts,
+        [("draft".to_string(), 2), ("published".to_string(), 3)]
+    );
+
+    // The filter form shows the counts, and a value with no row shows 0.
+    let page = screen(db, &table, "/posts?author=1").await;
+    let options: Vec<String> = page
+        .tags("option")
+        .iter()
+        .map(|o| o.text().trim().to_string())
+        .collect();
+    assert!(options.contains(&"draft (2)".to_string()), "{options:?}");
+    assert!(
+        options.contains(&"published (3)".to_string()),
+        "{options:?}"
+    );
+    let page = screen(db, &table, "/posts?author=3").await;
+    assert!(
+        page.tags("option")
+            .iter()
+            .any(|o| o.text().trim() == "draft (0)"),
+        "{}",
+        page.source()
+    );
     scoped.drop_schema().await;
 }
