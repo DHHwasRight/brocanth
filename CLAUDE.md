@@ -65,7 +65,11 @@ brocanth-scaffold: those bless the shared outputs in the change.
 
 **After a merge, the integration suite runs on main:** `mise run
 integrate-watch` in a terminal of its own runs it on each new commit of
-main, in the test slot, in `.claude/worktrees/integration`. It blesses
+main, in `.claude/worktrees/integration`. Each step but `generated` takes
+the test slot; `generated` (one warm unit at a time) runs beside an
+agent's gate. The last green commit is in
+`.git/brocanth-integration-last-green`, so deleting the target keeps it.
+It blesses
 the shared outputs first (`mise run bless-shared`: the CLI goldens with
 `everything.txt`, the CLI's `revisions.toml`, the tables of
 `docs/modules/`) and lands that bless on main as a fast-forward commit.

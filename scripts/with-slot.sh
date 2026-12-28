@@ -38,6 +38,10 @@ mkdir -p "$base" || exit 2
   echo "help: bash scripts/with-slot.sh <command...>" >&2
   exit 2
 }
+# Inside a slot already (a gate or an integration round that takes the slot
+# per step, called from a command that holds one): run, do not wait for a
+# second slot that the caller itself blocks.
+[ -z "${BROCANTH_SLOT_HELD:-}" ] || exec "$@"
 
 load() {
   if [ -r /proc/loadavg ]; then
@@ -65,6 +69,7 @@ while :; do
       # threads beside other work took the load past 14.
       threads=${BROCANTH_TEST_THREADS:-$([ "$(load)" -le 6 ] && echo 4 || echo 2)}
       export NEXTEST_TEST_THREADS=$threads RUST_TEST_THREADS=$threads BROCANTH_TEST_WORKERS=2
+      export BROCANTH_SLOT_HELD=1
       echo "with-slot: $threads test threads" >&2
       "$@"
       exit $?

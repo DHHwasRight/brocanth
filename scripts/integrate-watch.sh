@@ -22,8 +22,8 @@
 #    checked is skipped.
 # 2. In its own worktree (BROCANTH_INTEGRATION_WORKTREE, default
 #    .claude/worktrees/integration beside the agents' worktrees), detached
-#    at that commit, it runs the suite in the laptop's test slot
-#    (scripts/with-slot.sh), with --commit-shared. The first round seeds
+#    at that commit, it runs the suite with --commit-shared; each step
+#    but `generated` takes the laptop's test slot (scripts/with-slot.sh). The first round seeds
 #    the worktree's target/ with a copy-on-write clone of main's, through
 #    scripts/with-io.sh.
 # 3. Green: the commit becomes the last green one. When the `shared` step
@@ -41,7 +41,8 @@
 #    target/integration/<sha>.bisect in the worktree.
 #
 # It never pushes, and never kills a process. The state is in the
-# worktree's target/integration/: last-green, checked/<sha>, <sha>.json.
+# worktree's target/integration/ (checked/<sha>, <sha>.json) and, for the
+# last green commit, in <git common dir>/brocanth-integration-last-green.
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -82,6 +83,9 @@ done
 
 say() { echo "integrate-watch: $*" >&2; }
 state="$wt/target/integration"
+# The last green commit lives beside the git directory, not in the target,
+# so a deletion of the target for disk keeps the bisect's anchor.
+green_file="$common/brocanth-integration-last-green"
 
 # The worktree, made once, and its target seeded from main's.
 prepare() {
@@ -99,11 +103,11 @@ prepare() {
   mkdir -p "$state/checked" "$state/bin"
   # The scripts a bisect runs on older commits: this version, outside the
   # tree, so a checkout does not change them.
-  cp "$here/integration.sh" "$here/bless-shared.sh" "$here/generated.sh" "$state/bin/"
+  cp "$here/integration.sh" "$here/bless-shared.sh" "$here/generated.sh" "$here/with-slot.sh" "$state/bin/"
 }
 
-# One round on one commit, inside the test slot (the watcher calls itself
-# through with-slot.sh with --round).
+# One round on one commit (the watcher calls itself with --round; the
+# steps take the test slot one at a time).
 run_round() {
   local sha=$1 args=() json rc
   cd "$wt" || return 2
@@ -117,14 +121,14 @@ run_round() {
   touch "$state/checked/$sha"
 
   if [ "$rc" -eq 0 ]; then
-    echo "$sha" >"$state/last-green"
+    echo "$sha" >"$green_file"
     say "$(git log -1 --format='%h %s' "$sha"): green"
     land_shared "$sha" "$json"
     return 0
   fi
 
   local last_green failed step units
-  last_green=${last_green_arg:-$(cat "$state/last-green" 2>/dev/null)}
+  last_green=${last_green_arg:-$(cat "$green_file" 2>/dev/null)}
   failed=$(python3 -I -c 'import json,sys; print(" ".join(s["name"] for s in json.load(open(sys.argv[1]))["steps"] if s["result"] != "ok"))' "$json")
   say "$(git log -1 --format='%h %s' "$sha"): failed steps: $failed"
   # Leave the bless commit out of the bisect: probe the merged commits.
@@ -196,11 +200,11 @@ land_shared() {
     say "main moved past $(git rev-parse --short "$sha"); the bless stays on $name and the next round blesses again"
   elif [ -n "$main_wt" ] && git -C "$main_wt" merge --ff-only -q "$commit"; then
     say "landed the shared bless $(git rev-parse --short "$commit") on main (fast-forward in $main_wt)"
-    echo "$commit" >"$state/last-green"
+    echo "$commit" >"$green_file"
     touch "$state/checked/$commit"
   elif [ -z "$main_wt" ] && git update-ref refs/heads/main "$commit" "$sha"; then
     say "landed the shared bless $(git rev-parse --short "$commit") on main"
-    echo "$commit" >"$state/last-green"
+    echo "$commit" >"$green_file"
     touch "$state/checked/$commit"
   else
     say "the fast-forward of main was refused; the bless stays on $name"
@@ -233,7 +237,9 @@ while :; do
   [ -n "$only" ] && pass+=(--only "$only")
   [ "$linux" = 1 ] && pass+=(--linux)
   [ "$land" = 0 ] && pass+=(--no-land)
-  bash "$here/with-slot.sh" bash "$0" "${pass[@]}"
+  # The round takes the test slot per step (scripts/integration.sh), not
+  # for its whole length: its `generated` step runs beside an agent's gate.
+  bash "$0" "${pass[@]}"
   rc=$?
   [ "$once" = 1 ] && exit "$rc"
   # A given --last-green is for the first round; the record follows.

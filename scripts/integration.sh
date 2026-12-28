@@ -157,6 +157,10 @@ step_generated() {
 step_linux() { mise run linux; }
 
 export NEXTEST_PROFILE=ci
+# with-slot.sh runs a step as `bash -c step_<name>`, so the steps and what
+# they read go to the child shell.
+export here commit_shared units
+for f in $all_steps; do export -f "step_$f"; done
 started=$(date +%s)
 rows=()
 failed=0
@@ -165,7 +169,16 @@ for step in $all_steps; do
   wanted "$step" || continue
   echo "==> integration: $step" >&2
   start=$(date +%s)
-  if "step_$step" >"$logs/$step.log" 2>&1; then
+  # Each step but `generated` takes the test slot for itself; `generated`
+  # runs one warm unit at a time on two workers and barely loads the
+  # machine, so it runs beside an agent's gate. Inside a slot already
+  # (`with-slot.sh mise run integration`), with-slot.sh runs at once.
+  if [ "$step" = generated ]; then
+    run=("step_$step")
+  else
+    run=(bash "$here/with-slot.sh" bash -c "step_$step")
+  fi
+  if "${run[@]}" >"$logs/$step.log" 2>&1; then
     result=ok
   else
     result=failed
