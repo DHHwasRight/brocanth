@@ -67,6 +67,7 @@ brocanth-content = { git = "https://github.com/DHHwasRight/brocanth.git" }
 brocanth-pagination = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["policy"] }  # pages, cursors and the links between them
 brocanth-filters = { git = "https://github.com/DHHwasRight/brocanth.git" }  # filters compiled into the policy's WHERE
 brocanth-search = { git = "https://github.com/DHHwasRight/brocanth.git" }  # full-text search in Postgres, and the site index
+brocanth-table = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["postgres", "rsx"] }  # tables over a policy entity, loaded under its rule
 brocanth-i18n = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["plugin", "config"] }
 brocanth-humanize = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["i18n"] }  # readable times, sizes, ordinals and numbers
 brocanth-meta = { git = "https://github.com/DHHwasRight/brocanth.git" }
@@ -2088,6 +2089,25 @@ impl Ctx {
     }
 }
 
+/// The state a table was asked for.
+///
+/// `allow(dead_code)`: `/tables/posts` calls it; a project that deletes that page
+/// keeps it for its own first table.
+#[allow(dead_code)]
+impl Ctx {
+    /// Reads `declared`'s state from the query string: the filters, `sort`,
+    /// `page`, `per_page`, `q` and `cols`. A value the table refuses is a
+    /// 400 with a `help:` line. Load the rows with `state.load(db, rule)`.
+    pub fn table<'t, E: brocanth_policy::Entity, R: 'static>(
+        &self,
+        declared: &'t brocanth_table::Table<E, R>,
+    ) -> Result<brocanth_table::TableState<'t, E, R>, Error> {
+        declared
+            .state(&self.href(&self.path), &self.query)
+            .map_err(|e| Error::new(e.status(), e.to_string()))
+    }
+}
+
 /// What `pages!("src/pages", errors)` expands to: every page goes through
 /// `catching`, and a failure through `caught`. See `src/plugins/errors/mod.rs`.
 pub use crate::plugins::errors::{catching, caught, caught_panic, Caught, ErrorPage};
@@ -2154,6 +2174,7 @@ mod tests {
             "/search".to_string(),
             "/sitemap.xml".to_string(),
             "/status".to_string(),
+            "/tables/posts".to_string(),
             "/users/{id}".to_string(),
             crate::modules::admin::MODULE.mount_at.to_string(),
             format!("{}/{{*rest}}", crate::modules::admin::MODULE.mount_at),
@@ -10416,6 +10437,17 @@ pub mod search {
     }
 }
 
+/// The shape of src/modules/table.rs.
+pub mod table {
+    /// What src/modules/table.rs holds.
+    pub struct Module {}
+
+    impl Module {
+        /// The value of each field the file does not name.
+        pub const DEFAULT: Self = Self {};
+    }
+}
+
 /// The shape of src/modules/i18n.rs.
 pub mod i18n {
     pub use super::{Flag, Flags};
@@ -10907,7 +10939,7 @@ pub mod ci_security {
     }
 }
 
-// brocanth-digest: 70c3c636908a5a7f
+// brocanth-digest: 8dfd515481ac3469
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -11014,6 +11046,7 @@ pub mod storage_index;
 pub mod storage_routes;
 pub mod storage_thumbnails;
 pub mod superuser;
+pub mod table;
 pub mod validation;
 pub mod webhooks;
 pub mod webhooks_in;
@@ -11101,6 +11134,7 @@ pub const ALL: &[&str] = &[
     "pagination",
     "filters",
     "search",
+    "table",
     "i18n",
     "i18n-routing",
     "humanize",
@@ -11117,7 +11151,7 @@ pub const ALL: &[&str] = &[
     "ci-security",
 ];
 
-// brocanth-digest: 829388a1bceb0436
+// brocanth-digest: f871d39dec20f57a
 ===== src/modules/brocanth.rs =====
 //! The framework itself: `[server]`.
 //!
@@ -13356,6 +13390,20 @@ pub const MODULE: Module = Module {
 
     ..Module::DEFAULT
 };
+===== src/modules/table.rs =====
+//! `table`: server-rendered tables: sort, filters, pages and columns in the
+//! URL, rows under the policy's rule.
+//!
+//! Written once by `brocanth`. This file is yours: no command rewrites it.
+//! A change here takes effect on the next `cargo build`.
+//!
+//! Nothing to choose yet. When a later version of the module adds a
+//! choice, this file takes its default.
+
+use crate::plugins::shape::table::Module;
+
+#[allow(clippy::needless_update)]
+pub const MODULE: Module = Module { ..Module::DEFAULT };
 ===== src/modules/i18n.rs =====
 //! `i18n`: translations checked at build time; a locale per request from the
 //! query, a cookie or Accept-Language.
@@ -15239,6 +15287,42 @@ accept = "Accept"
 refuse = "Refuse"
 manage = "Cookie settings"
 policy = "Privacy policy"
+
+# The words of the `table` module's tables. /posts reads them in the
+# request's locale; a table of your own takes them with `Labels`.
+[table]
+filters = "Filters"
+apply = "Apply"
+search = "Search"
+any = "Any"
+yes = "Yes"
+no = "No"
+columns = "Columns"
+show = "Show"
+empty = "Nothing to show."
+pages = "Pages"
+previous = "Previous"
+next = "Next"
+action = "Action"
+apply_selected = "Apply to the selected rows"
+select = "Select “{row}”"
+showing = "Showing {first}–{last} of {rows}"
+
+[table.rows]
+one = "{count} row"
+other = "{count} rows"
+
+[table.matching]
+one = "Apply to the {count} matching row"
+other = "Apply to all {count} matching rows"
+
+# The /posts example's caption and column names.
+[table.posts]
+caption = "Posts"
+body = "Post"
+status = "Status"
+author = "Author"
+id = "Number"
 ===== locales/fr.toml =====
 # French. A key left out here shows the English text, and the build
 # says which.
@@ -15257,6 +15341,39 @@ accept = "Accepter"
 refuse = "Refuser"
 manage = "Gérer les cookies"
 policy = "Politique de confidentialité"
+
+[table]
+filters = "Filtres"
+apply = "Appliquer"
+search = "Rechercher"
+any = "Tous"
+yes = "Oui"
+no = "Non"
+columns = "Colonnes"
+show = "Afficher"
+empty = "Rien à afficher."
+pages = "Pages"
+previous = "Précédente"
+next = "Suivante"
+action = "Action"
+apply_selected = "Appliquer aux lignes choisies"
+select = "Choisir « {row} »"
+showing = "{first}–{last} sur {rows}"
+
+[table.rows]
+one = "{count} ligne"
+other = "{count} lignes"
+
+[table.matching]
+one = "Appliquer à {count} ligne trouvée"
+other = "Appliquer aux {count} lignes trouvées"
+
+[table.posts]
+caption = "Articles"
+body = "Article"
+status = "Statut"
+author = "Auteur"
+id = "Numéro"
 ===== migrations/m20260101_000000_search_documents.rs =====
 //! The site index of the `search` module: one row per thing a visitor can
 //! find. `brocanth_search::documents::upsert` writes a row; /search reads
@@ -15309,6 +15426,48 @@ CREATE INDEX "search_documents_title_trgm_idx" ON "search_documents" USING gin (
 "#;
 
 const DOWN: &str = r#"DROP TABLE "search_documents";
+"#;
+===== migrations/m20260101_000001_posts.rs =====
+//! The example table of the `table` module: the `Post` that
+//! src/plugins/policy/mod.rs declares, which /tables/posts lists.
+//!
+//! Written by `brocanth create`, not by `migrate make`. Run `migrate sync`
+//! once, so migrations/mod.rs lists this file.
+
+use brocanth_model::sea_orm_migration::prelude::*;
+
+pub struct Migration;
+
+impl MigrationName for Migration {
+    fn name(&self) -> &str {
+        "m20260101_000001_posts"
+    }
+}
+
+#[async_trait::async_trait]
+impl MigrationTrait for Migration {
+    async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager.get_connection().execute_unprepared(UP).await?;
+        Ok(())
+    }
+
+    async fn down(&self, manager: &SchemaManager) -> Result<(), DbErr> {
+        manager.get_connection().execute_unprepared(DOWN).await?;
+        Ok(())
+    }
+}
+
+const UP: &str = r#"CREATE TABLE "posts" (
+    "id" bigserial PRIMARY KEY,
+    "author_id" bigint NOT NULL,
+    "status" text NOT NULL,
+    "body" text NOT NULL
+);
+CREATE INDEX "posts_author_id_idx" ON "posts" ("author_id");
+
+"#;
+
+const DOWN: &str = r#"DROP TABLE "posts";
 "#;
 ===== migrations/mod.rs =====
 //! Written by `brocanth`. Do not edit -- the `migrate` tool rewrites this file.
@@ -21048,6 +21207,347 @@ mod tests {
             .iter()
             .any(|(name, value)| name == "content-type" && value == "application/json"));
     }
+}
+===== src/pages/tables/posts.rs =====
+//! `/tables/posts` -- the posts a visitor may read, as a table. Written by the
+//! `table` module as this project's first list: copy it for the next one.
+//!
+//! `?status=published&sort=-author&page=2&cols=body,author`. The state is in
+//! the URL, so a link shares it, and every link the table writes keeps the
+//! rest of it. The rows load under `PostPolicy`'s list rule, in the `WHERE`
+//! of the count and of the page: a row the rule refuses is never read. The
+//! markup is `posts.rsx`, beside this file.
+//!
+//! The words are the `[table]` keys of `locales/*.toml`, in the
+//! request's locale.
+
+use std::sync::Arc;
+
+use brocanth_policy::Policy as _;
+use brocanth_table::{Col, Direction, Labels, Limits, Table};
+
+use crate::pages::{html, views, Ctx, Error, IntoResponse};
+use crate::plugins::i18n::t::table as t;
+use crate::plugins::i18n::Locale;
+use crate::plugins::policy::{Post, PostColumn, PostPolicy, Visitor};
+
+/// One row of `posts`: every column, read by name.
+pub struct PostRow {
+    pub id: i64,
+    pub author_id: i64,
+    pub status: String,
+    pub body: String,
+}
+
+impl<'r> brocanth_db::sqlx::FromRow<'r, brocanth_db::sqlx::postgres::PgRow> for PostRow {
+    fn from_row(
+        row: &'r brocanth_db::sqlx::postgres::PgRow,
+    ) -> Result<Self, brocanth_db::sqlx::Error> {
+        use brocanth_db::sqlx::Row as _;
+        Ok(Self {
+            id: row.try_get("id")?,
+            author_id: row.try_get("author_id")?,
+            status: row.try_get("status")?,
+            body: row.try_get("body")?,
+        })
+    }
+}
+
+/// The table: its columns, what each one sorts and filters on, its pages.
+/// A column's id is its name in the URL.
+pub fn table(locale: Locale) -> Table<Post, PostRow> {
+    Table::new("posts", t::posts::caption(locale))
+        .key(|row: &PostRow| row.id)
+        .column(
+            Col::new("body", t::posts::body(locale))
+                .text(|row: &PostRow| row.body.clone())
+                .sort(PostColumn::Body),
+        )
+        .column(
+            Col::new("status", t::posts::status(locale))
+                .text(|row: &PostRow| row.status.clone())
+                .filter_choice(PostColumn::Status, &["draft", "published"]),
+        )
+        .column(
+            Col::new("author", t::posts::author(locale))
+                .number(|row: &PostRow| row.author_id)
+                .sort(PostColumn::AuthorId)
+                .filter_int(PostColumn::AuthorId),
+        )
+        .column(
+            Col::new("id", t::posts::id(locale))
+                .number(|row: &PostRow| row.id)
+                .sort(PostColumn::Id)
+                .hidden(),
+        )
+        .default_sort("id", PostColumn::Id, Direction::Descending)
+        .per_page(Limits::new(20, 100))
+        .labels(labels(locale))
+}
+
+/// The words the table writes, from the catalogs.
+fn labels(locale: Locale) -> Labels {
+    Labels {
+        filters: t::filters(locale),
+        apply: t::apply(locale),
+        search: t::search(locale),
+        any: t::any(locale),
+        yes: t::yes(locale),
+        no: t::no(locale),
+        columns: t::columns(locale),
+        show: t::show(locale),
+        empty: t::empty(locale),
+        pages: t::pages(locale),
+        previous: t::previous(locale),
+        next: t::next(locale),
+        action: t::action(locale),
+        apply_selected: t::apply_selected(locale),
+        select: Arc::new(move |row| t::select(locale, row)),
+        summary: Arc::new(move |first, last, total| {
+            let rows = t::rows(locale, total);
+            let args = t::Showing {
+                first: &first,
+                last: &last,
+                rows: &rows,
+            };
+            t::showing(locale, args)
+        }),
+        apply_matching: Arc::new(move |total| t::matching(locale, total)),
+    }
+}
+
+/// GET. A refused value in the query string is a 400 with a `help:` line.
+pub async fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let posts = table(crate::plugins::i18n::locale(ctx));
+    let state = ctx.table(&posts)?;
+    // The rule. A visitor with no session reads the published posts. Put
+    // the signed-in visitor here when the project has one: the rule goes
+    // into the `WHERE`, never after the load.
+    let rule = PostPolicy.list(&Visitor::anonymous());
+    let loaded = state
+        .load(ctx.db(), rule)
+        .await
+        .map_err(|e| Error::new(e.status(), e.to_string()))?;
+    let view = loaded.view();
+    html!(ctx, views::tables::posts::Index { table: &view })
+}
+
+/// The page, walked through the application against the database of
+/// `[db] url`, as a browser would: each form is the page's own
+/// (`brocanth_test::Form`).
+///
+/// `posts` is shared with whatever else uses that database, so each test
+/// writes rows under an author id of its own, filters on it, and truncates
+/// nothing. With nothing answering at `[db] url`, each test prints
+/// `!! SKIPPED` and passes.
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::Arc;
+
+    use brocanth::routing::Verb;
+    use brocanth_server::{Body, Request};
+    use brocanth_test::{Form, Html};
+
+    const PATH: &str = "/en/tables/posts";
+
+    /// The table, as `migrations/` creates it, for a database that has not
+    /// run `migrate up`.
+    const POSTS: &str = r#"BEGIN;
+SELECT pg_advisory_xact_lock(7340401);
+CREATE TABLE IF NOT EXISTS "posts" (
+    "id" bigserial PRIMARY KEY,
+    "author_id" bigint NOT NULL,
+    "status" text NOT NULL,
+    "body" text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "posts_author_id_idx" ON "posts" ("author_id");
+COMMIT;"#;
+
+    /// `[db] url`, when something answers there. `None` prints `!! SKIPPED`.
+    fn database() -> Option<String> {
+        use std::net::{TcpStream, ToSocketAddrs as _};
+        use std::str::FromStr as _;
+
+        let layers = crate::plugins::layers().unwrap_or_else(|e| panic!("{e}"));
+        let url = crate::plugins::db_settings(&layers)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .url;
+        let answers = !url.trim().is_empty()
+            && brocanth_db::sqlx::postgres::PgConnectOptions::from_str(&url).is_ok_and(|options| {
+                let (host, port) = (options.get_host().to_string(), options.get_port());
+                host.starts_with('/')
+                    || (host.as_str(), port)
+                        .to_socket_addrs()
+                        .into_iter()
+                        .flatten()
+                        .any(|addr| {
+                            TcpStream::connect_timeout(&addr, std::time::Duration::from_secs(1))
+                                .is_ok()
+                        })
+            });
+        if !answers {
+            let name = std::thread::current().name().unwrap_or("a test").to_owned();
+            eprintln!("!! SKIPPED {name}: nothing answers at [db] url");
+            return None;
+        }
+        Some(url)
+    }
+
+    /// An author id no other test and no other run uses.
+    fn author() -> i64 {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos());
+        (i64::from(std::process::id()) << 32)
+            | (i64::from(nanos & 0xffff) << 16)
+            | i64::from(N.fetch_add(1, Ordering::Relaxed) & 0xffff)
+    }
+
+    /// The application, with `posts` made and `rows` written by `author`,
+    /// or `None` without a database.
+    async fn app(author: i64, rows: &[(&str, &str)]) -> Option<Arc<crate::app::App>> {
+        let url = database()?;
+        let db = brocanth_db::Db::connect(&brocanth_db::DbConfig::new(&url))
+            .await
+            .expect("connect to [db] url");
+        // Tests run side by side, and two `CREATE TABLE IF NOT EXISTS` at
+        // once collide on the catalog: a lock takes turns.
+        brocanth_db::sqlx::raw_sql(POSTS)
+            .execute(db.pool())
+            .await
+            .expect("make posts");
+        for (status, body) in rows {
+            brocanth_db::sqlx::query(
+                "INSERT INTO posts (author_id, status, body) VALUES ($1, $2, $3)",
+            )
+            .bind(author)
+            .bind(*status)
+            .bind(*body)
+            .execute(db.pool())
+            .await
+            .expect("write a post");
+        }
+        db.close().await;
+        let app = crate::app::build().expect("the application builds");
+        if let Err(e) = app.core.readiness().check_all().await {
+            panic!("the application is not ready on [db] url: {e}");
+        }
+        Some(Arc::new(app))
+    }
+
+    /// The page at `target`: its status and its HTML.
+    async fn get(app: &crate::app::App, target: &str) -> (u16, Html) {
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        let mut request = Request::new(Verb::Get, path);
+        request.query = query.to_string();
+        let response = crate::app::handle(app, request).await;
+        let text = match &response.body {
+            Body::Bytes(bytes) => String::from_utf8_lossy(bytes).into_owned(),
+            Body::Stream(_) => panic!("a page, not a stream"),
+        };
+        (response.status, Html::new(text))
+    }
+
+    fn rows(page: &Html) -> Vec<String> {
+        page.tags("tr")
+            .iter()
+            .filter(|tr| tr.attr("id").is_some())
+            .map(|tr| tr.text())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_sorted_filtered_list_keeps_its_state_in_every_link() {
+        let author = author();
+        let written = [
+            ("published", "Cora"),
+            ("published", "Ada"),
+            ("draft", "Dora"),
+            ("published", "Brian"),
+        ];
+        let Some(app) = app(author, &written).await else {
+            return;
+        };
+        let list = format!("{PATH}?author={author}&sort=body&per_page=2");
+        let (status, page) = get(&app, &list).await;
+        assert_eq!(status, 200, "{}", page.source());
+        let header = page.within("th", "aria-sort", "ascending");
+        assert!(header.text().contains("Post"), "{}", header.source());
+        let shown = rows(&page);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        assert!(
+            shown[0].contains("Ada") && shown[1].contains("Brian"),
+            "{shown:?}"
+        );
+
+        // The sort link flips the direction and keeps the filter.
+        page.assert_link_to(&format!("{PATH}?author={author}&sort=-body&per_page=2"));
+        // The page link keeps the sort; the draft is never on a page.
+        let next = format!("{PATH}?author={author}&sort=body&per_page=2&page=2");
+        page.assert_link_to(&next);
+        let (_, page) = get(&app, &next).await;
+        let shown = rows(&page);
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert!(shown[0].contains("Cora"), "{shown:?}");
+        assert!(!page.text().contains("Dora"), "the rule refuses a draft");
+    }
+
+    #[tokio::test]
+    async fn the_page_s_own_forms_filter_and_toggle_columns() {
+        let author = author();
+        let written = [("published", "Ada"), ("draft", "Dora")];
+        let Some(app) = app(author, &written).await else {
+            return;
+        };
+        let (_, page) = get(&app, &format!("{PATH}?author={author}")).await;
+        assert_eq!(rows(&page).len(), 1);
+
+        // The filter form, as a person submits it: drafts of this author.
+        // The rule refuses them, so the list is empty.
+        let sent = Form::from_page(&page, PATH, "posts-filters")
+            .select("status", "draft")
+            .submit();
+        let (status, drafts) = get(&app, sent.target()).await;
+        assert_eq!(status, 200, "{}", drafts.source());
+        assert!(rows(&drafts).is_empty(), "{}", drafts.source());
+        assert!(drafts.tags("table").is_empty());
+
+        // The columns menu: the hidden number column, ticked.
+        let sent = Form::from_page(&page, PATH, "posts-columns")
+            .select("cols", "id")
+            .submit();
+        let (_, wider) = get(&app, sent.target()).await;
+        let headers: Vec<String> = wider.tags("th").iter().map(|th| th.text()).collect();
+        assert_eq!(headers.len(), 4, "{headers:?}");
+        assert!(headers[3].contains("Number"), "{headers:?}");
+        assert!(rows(&wider)[0].contains("Ada"));
+    }
+
+    #[tokio::test]
+    async fn a_value_the_table_refuses_is_a_400() {
+        let Some(app) = app(author(), &[]).await else {
+            return;
+        };
+        for query in ["status=archived", "sort=nope", "page=two", "after=i1"] {
+            let (status, _) = get(&app, &format!("{PATH}?{query}")).await;
+            assert_eq!(status, 400, "{query}");
+        }
+    }
+}
+===== src/pages/tables/posts.rsx =====
+// The posts table. `DataTable` draws the filter form, the columns menu,
+// the table and the pager from the view, with plain markup and `data-`
+// hooks to style. To place the parts yourself, draw them one by one:
+// `TableFilters`, `TableColumns`, `TableGrid` and `TablePager`.
+
+use brocanth_table::views::DataTable;
+use brocanth_table::TableView;
+
+pub fn Index(table: &TableView) -> Element {
+    <h1>{&table.caption}</h1>
+    <DataTable table={table} />
 }
 ===== src/pages/users/[id].rsx =====
 // Two layouts wrap this one: the root, and users/layout.rsx beside it.
@@ -34616,6 +35116,7 @@ request.
 - `pagination`  offset and keyset pages, with links that keep the query; no dependency
 - `filters`  typed filters and a sort from the query string, ANDed with the policy's rule in the WHERE
 - `search`  Postgres full-text and trigram search: a site index, its migration, a page at /search
+- `table`  server-rendered tables: sort, filters, pages and columns in the URL, rows under the policy's rule
 - `i18n`  translations checked at build time; a locale per request from the query, a cookie or Accept-Language
 - `i18n-routing`  a locale segment in the path (/fr/about), a redirect from a path without one
 - `humanize`  readable values for a page: "3 minutes ago", 1.5 MB, 2nd, 1,234; no dependency
@@ -35494,6 +35995,34 @@ once so `migrations/mod.rs` lists it, then `migrate up`.
 - To search one table instead, declare a `brocanth_search::Index`
   over its entity and write `index.migration()` into a migration.
 
+## Tables
+
+`/tables/posts` is the example: `src/pages/tables/posts.rs` declares a
+`brocanth_table::Table` and `posts.rsx` draws it. `migrations/m20260101_000001_posts.rs` creates the example's table. Run `migrate sync`
+once so `migrations/mod.rs` lists it, then `migrate up`.
+
+- A list of rows from the database is a `Table`. Declare it once,
+  read the state with `ctx.table(&declared)?`, and load with
+  `state.load(ctx.db(), rule)`. Never load rows and then filter or
+  sort them in Rust or in a template: the total and the pages then
+  disagree.
+- Pass the policy's list rule to `load`. There is no other way to the
+  rows; if you look for one, you are writing the bug the rule is
+  there to prevent.
+- Build every link to a list from the state (`state.sort_href`,
+  `state.page_href`) or the view. Never format a query string by
+  hand.
+- Keep a list's sort, filters, page and columns in the URL. Do not
+  add client-side state or a JSON endpoint for them.
+- Sort only on a NOT NULL column; the primary key breaks ties.
+- A bulk action posts the selected keys, or `scope=matching` with the
+  filters. Write it with `table.selection(body)?` and
+  `selection.update(db, rule, mask, set)`: the rule runs again in the
+  write's own `WHERE`.
+- Test a list with `brocanth-test`: read `aria-sort`, follow a sort
+  link, submit the page's own filter form. Assert on rows and links,
+  not on markup details.
+
 ## Errors
 
 A page fails with `Err(Error::new(status, message))` or `?`, and
@@ -35975,7 +36504,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 701294c32805131e -->
+<!-- brocanth-digest: 106875bfadc27e45 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -35988,7 +36517,7 @@ title = "My Blog"
 revision = 3
 
 [modules]
-enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "analytics", "config", "db", "db-embedded", "model", "cache", "cache-redis", "jobs", "jobs-memory", "flags", "audit", "mail", "auth", "auth-oauth", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa", "superuser", "roles", "impersonate", "auth-api-tokens", "policy", "rls", "storage", "storage-db", "storage-routes", "storage-thumbnails", "image", "image-avif", "storage-index", "input", "client", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash", "gtag", "openapi", "validation", "resource", "admin", "admin-model", "admin-actions", "backoffice", "webhooks", "webhooks-in", "webhooks-out", "oauth", "oauth-client", "oauth-client-memory", "realtime", "realtime-sse", "realtime-websocket", "notifications", "attachments", "orgs", "commands", "rsx", "jt", "rsx-tailwind", "rsx-htmx", "sanitize", "markdown", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "humanize", "meta", "errors", "errors-tracking", "debug", "debug-toolbar", "debug-reload", "docker", "docker-kubernetes", "ci", "ci-github", "ci-security"]
+enabled = ["observability", "observability-logs", "observability-health", "observability-metrics", "observability-tracing", "analytics", "config", "db", "db-embedded", "model", "cache", "cache-redis", "jobs", "jobs-memory", "flags", "audit", "mail", "auth", "auth-oauth", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa", "superuser", "roles", "impersonate", "auth-api-tokens", "policy", "rls", "storage", "storage-db", "storage-routes", "storage-thumbnails", "image", "image-avif", "storage-index", "input", "client", "middleware", "middleware-csrf", "middleware-security-headers", "middleware-rate-limit", "middleware-conditional-get", "middleware-compression", "flash", "gtag", "openapi", "validation", "resource", "admin", "admin-model", "admin-actions", "backoffice", "webhooks", "webhooks-in", "webhooks-out", "oauth", "oauth-client", "oauth-client-memory", "realtime", "realtime-sse", "realtime-websocket", "notifications", "attachments", "orgs", "commands", "rsx", "jt", "rsx-tailwind", "rsx-htmx", "sanitize", "markdown", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "table", "i18n", "i18n-routing", "humanize", "meta", "errors", "errors-tracking", "debug", "debug-toolbar", "debug-reload", "docker", "docker-kubernetes", "ci", "ci-github", "ci-security"]
 
 [bindings]
 ConfigSource = { provider = "config", why = "chosen" }
@@ -36709,14 +37238,23 @@ config = []
 crates = ["brocanth-search"]
 adapted_to = ["model", "rsx"]
 
+[modules.table]
+version = "0.1.0"
+revision = 1
+kind = ["routes", "renderer"]
+files = ["src/modules/table.rs", "migrations/m20260101_000001_posts.rs", "src/pages/tables/posts.rs", "src/pages/tables/posts.rsx"]
+config = []
+crates = ["brocanth-table", "brocanth-test"]
+adapted_to = ["model", "i18n", "i18n-routing"]
+
 [modules.i18n]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "content/posts/hello.fr.md", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/"]
 config = ["i18n"]
 crates = ["brocanth-i18n"]
-adapted_to = ["gtag", "rsx", "jt", "i18n-routing"]
+adapted_to = ["gtag", "table", "rsx", "jt", "i18n-routing"]
 
 [modules.i18n-routing]
 version = "0.1.0"
@@ -36835,7 +37373,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: a82e018c909ea654
+# brocanth-digest: 75585008266eff35
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -36855,9 +37393,10 @@ generator = "0.1.0"
 "content/posts/hello.md" = { hash = "3c996861876101c9", by = ["content"] }
 "deny.toml" = { hash = "2f25a748be9d29df", by = ["ci-security"] }
 "deploy/kubernetes.yaml" = { hash = "cd805fec020ae00f", by = ["observability-metrics", "backoffice", "docker-kubernetes"] }
-"locales/en.toml" = { hash = "ba3292cc14a25cb9", by = ["gtag", "i18n"] }
-"locales/fr.toml" = { hash = "daf94fc3c9deff43", by = ["gtag", "i18n"] }
+"locales/en.toml" = { hash = "12db75ad7f4f59eb", by = ["gtag", "table", "i18n"] }
+"locales/fr.toml" = { hash = "d4f29feb795febca", by = ["gtag", "table", "i18n"] }
 "migrations/m20260101_000000_search_documents.rs" = { hash = "de478c4cf2dc6284", by = ["model", "search"] }
+"migrations/m20260101_000001_posts.rs" = { hash = "7d42eda37d49147c", by = ["model", "table"] }
 "mise.toml" = { hash = "867ee043ddce6173", by = ["brocanth", "backoffice", "commands", "rsx-tailwind"] }
 "package.json" = { hash = "e0ac82cee7a383b5", by = ["rsx-tailwind"] }
 "public/dpswap.min.js" = { hash = "d64eae314d027447", by = ["rsx-htmx"] }
@@ -36970,6 +37509,7 @@ generator = "0.1.0"
 "src/modules/storage_routes.rs" = { hash = "bfc39fe3d10865d2", by = ["storage-routes"] }
 "src/modules/storage_thumbnails.rs" = { hash = "b6841869d38ef591", by = ["storage-thumbnails"] }
 "src/modules/superuser.rs" = { hash = "639f14178c9e5a6e", by = ["superuser"] }
+"src/modules/table.rs" = { hash = "3955eaaee90ae999", by = ["table"] }
 "src/modules/validation.rs" = { hash = "7f00311a99e4fefa", by = ["validation"] }
 "src/modules/webhooks.rs" = { hash = "d5d64e240e5bb7b0", by = ["webhooks"] }
 "src/modules/webhooks_in.rs" = { hash = "75de033a3665f866", by = ["webhooks-in"] }
@@ -37019,7 +37559,7 @@ generator = "0.1.0"
 "src/pages/index.rsx" = { hash = "84363cc1c84b8262", by = ["rsx", "rsx-htmx", "i18n-routing"] }
 "src/pages/layout.rsx" = { hash = "50704cedfa560199", by = ["flash", "rsx", "rsx-tailwind", "rsx-htmx", "feed", "i18n-routing", "meta"] }
 "src/pages/link.rsx" = { hash = "7d2802384bbc8744", by = ["rsx-htmx", "i18n-routing"] }
-"src/pages/mod.rs" = { hash = "34c748f7f61e759c", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "middleware-csrf", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "attachments", "orgs", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "i18n", "i18n-routing", "meta", "errors"] }
+"src/pages/mod.rs" = { hash = "8b1d935d89ebdbaa", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "middleware-csrf", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "attachments", "orgs", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "table", "i18n", "i18n-routing", "meta", "errors"] }
 "src/pages/not-found.rsx" = { hash = "c3208bf737b9d486", by = ["rsx", "i18n-routing", "errors"] }
 "src/pages/notifications.rs" = { hash = "f9134412756c34c0", by = ["policy", "rls", "notifications"] }
 "src/pages/openapi.json.rs" = { hash = "bc7c96783bc39672", by = ["openapi"] }
@@ -37042,6 +37582,8 @@ generator = "0.1.0"
 "src/pages/sitemap.xml.rs" = { hash = "71fe63b5af572f52", by = ["admin", "sitemap", "content", "i18n-routing"] }
 "src/pages/status.jt" = { hash = "22e1f49d056fc7af", by = ["jt"] }
 "src/pages/status.rs" = { hash = "257d7ff85765cac2", by = ["jt"] }
+"src/pages/tables/posts.rs" = { hash = "6a3a235144b19e4b", by = ["table", "i18n", "i18n-routing"] }
+"src/pages/tables/posts.rsx" = { hash = "e67b7a26e7034c87", by = ["table"] }
 "src/pages/users/[id].rs" = { hash = "1a12a602da01af4c", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
 "src/pages/users/layout.rsx" = { hash = "7c569bda31f7b4cd", by = ["rsx", "rsx-htmx", "i18n-routing"] }
@@ -37106,4 +37648,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: fff2f0e147a077f3
+# brocanth-digest: 20938cb7622f30a1
