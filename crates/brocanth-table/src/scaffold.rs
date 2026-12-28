@@ -67,11 +67,11 @@ impl Module for Tables {
         .upgrade(
             Upgrade::to(
                 5,
-                "with rsx-htmx, the window script is in `public/dpswap.min.js` (rsx-htmx revision 8), so a windowed table also works after a `dp-boost` visit; the module no longer writes `public/dpwindow.js`, and AGENTS.md's window bullet says the page loads nothing more: copy that bullet from a new project",
+                "with rsx-htmx, the window script is in `public/dpswap.min.js` (rsx-htmx revision 8), so a windowed table also works after a `dp-boost` visit; the module no longer writes `public/dpwindow.js` (the upgrade deletes it when unedited), and AGENTS.md's window bullet says the page loads nothing more: copy that bullet from a new project",
             )
             .manual(
-                "delete `public/dpwindow.js`, and the `<script src={crate::assets::url(\"dpwindow.js\")} defer></script>` line from any page that loads it",
-                "an upgrade deletes no file, and the script now comes with `public/dpswap.min.js`",
+                "remove the `<script src={crate::assets::url(\"dpwindow.js\")} defer></script>` line from any page you wrote that loads it",
+                "the file it loads is gone, the script now comes with `public/dpswap.min.js`, and the upgrade does not edit a page you wrote",
             )
             .only_with("rsx-htmx"),
         )

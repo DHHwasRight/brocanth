@@ -108,7 +108,7 @@ PLAN.md §5 and §9.
 | T91 | The show button comes first in the columns form, so it is the default button: Enter and `brocanth_test::Form::submit` press it, not a move. A move button's text is an arrow with `aria-hidden`; its `aria-label` names the column and the way. The first column of a group has no up button and the last no down button. |
 | T92 | The four new words are `Labels` fields: `move_up`, `move_down`, `summary_about`, `apply_all`. The `i18n` module writes their keys (revision 4), and the table example's `labels()` fills them (`table` revision 3). Both upgrades are manual: `Labels` is a struct literal in a project's `labels()`, which does not build without the new fields. |
 | T99 | dp-window ships in `public/dpswap.min.js`, after dp-query (`rsx-htmx` revision 8). A `dp-boost` visit runs no `<script>` of the page it swaps in; the layout's file stays loaded across visits, and dp-window already picks up a table on `dp:afterSwap`. Not chosen: re-initialising on the swap event (the script does that already; it was never loaded), a loader that runs a swapped page's scripts (dp-swap's work, and a swap that runs code is a wider surface), a second `<script>` in the layout's head (one more request on every page, and a layout edit per module). |
-| T100 | The `table` module, revision 5, writes no `public/dpwindow.js`. Its `Upgrade` line has a manual step, with `rsx-htmx` only: delete the file and any `<script>` that loads it (an upgrade deletes no file). `brocanth-table`'s `scaffold` feature no longer needs `brocanth-middleware`. Supersedes §10's "`dpwindow.js` in `public/`" and §23's revision 4 file. |
+| T100 | The `table` module, revision 5, writes no `public/dpwindow.js`. `brocanth upgrade` deletes the file when unedited; its `Upgrade` line has a manual step, with `rsx-htmx` only: remove any `<script>` a page of the project's own wrote for it. `brocanth-table`'s `scaffold` feature no longer needs `brocanth-middleware`. Supersedes §10's "`dpwindow.js` in `public/`" and §23's revision 4 file. |
 | T101 | dp-window is in the file with or without `table`: `rsx-htmx` writes one file per revision, and a project that adds `table` later copies nothing. It costs 10 KB (3.7 KB gzipped) on every page; on a page with no window table a scroll or a resize schedules no work. |
 | T102 | No `middleware-security-headers` revision. `Csp::dp_scripts` hashes `dp::WINDOW` at run time, for a page that inlines it; a generated project serves the file under `'self'`, and no generated file holds a hash or names dp-window. The Chrome case `a_browser_runs_a_window_reached_by_a_boosted_click` (`brocanth-middleware/tests/window.rs`) runs the file as `rsx-htmx` writes it; without dp-window in it, the case fails. |
 
@@ -1520,8 +1520,9 @@ load (T99–T102).
   in its head, and it stays loaded across boosted visits. dp-window picks
   up a table that a swap brings in on `dp:afterSwap`, as it did before.
 - **`table`** (revision 5) writes no `public/dpwindow.js`. Its AGENTS
-  bullet says the page loads nothing more. A project at revision 4
-  deletes the file and the `<script>` line by hand.
+  bullet says the page loads nothing more. On a project at revision 4,
+  `brocanth upgrade` deletes the file when it is unedited; the developer
+  removes the `<script>` line from a page they wrote.
 - **On a page with no window table** dp-window does nothing: a scroll or
   a resize schedules no work.
 - **The CSP** does not change. A generated project serves the file under
