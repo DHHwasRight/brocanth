@@ -3,7 +3,8 @@
 Status: phases 1, 2 and 3 built (2026-12-28): `brocanth-table` and the
 `table` module (§18), Query on dp-swap (§19), and typed search params
 (§20). The table's live filter form, left over from phase 2, is built
-on dp-swap 0.2.1 (§22). Phases 4 to 7 are design only. The decisions
+on dp-swap 0.2.1 (§22). Phases 5, Virtual (§23), and 6, Push (§24), are
+built too; phases 4 and 7 are design only. The decisions
 number T1 on. §16 has the questions for the owner; the owner answered
 four of them on 2026-12-28 (T25–T28).
 
@@ -78,6 +79,16 @@ PLAN.md §5 and §9.
 | T62 | `TableFilters` writes the dp-swap attributes always, as phase 1 writes `dp-boost`: inert without dp-swap, and a plain form where the table's wrapper is not on the page. A table id that starts with a digit is escaped in the selector. |
 | T63 | The button and Enter keep the plain GET submit, a full load of the same URL: `dp-trigger` takes one event, and `input` already covers typing, a choice and a box. |
 | T64 | No `middleware-security-headers` revision: no project file holds a hash of dp-swap. The `table` module goes to revision 2 for one AGENTS bullet under `rsx-htmx`. |
+| T65 | No `content-visibility` on a table's rows. Measured in Chrome: CSS containment has no effect on a `<tr>` or a `<tbody>` (internal table boxes), so the content of an off-screen row is laid out anyway. T19's script-free tier does not exist for a `<table>`; "load more" and the window are the answers. |
+| T66 | "Load more" is `Table::more()`: keyset pages on the table's one sort, the key last. Such a table reads `after` and `before` (T32 lifted for it), and a `page` past the first is a 400 (`TableError::Paged`). The cursor is checked against the sort in `state`: a key of the wrong kind or number is a 400. |
+| T67 | The last row is the sentinel, `TableMore` inside the `<tbody id="{id}-rows">`: `dp-get` the next page, `dp-trigger="revealed"`, `dp-target="this"`, `dp-swap="outerHTML"`, `dp-select="#{id}-rows > tr"`, `dp-push-url="false"`. It holds the range and a plain "Next" link. dp-swap 0.2 does all of it; no dp-swap change. |
+| T68 | A "load more" table counts: every matching row, and the rows from the cursor on, so the last row says an exact range ("Showing 21–40 of 312 rows") for the rows it added. The summary paragraph and the numbered pager are not drawn; the pager's place holds "Previous" (`before=`) on a page read from a cursor. |
+| T69 | The load reads the cursor columns back in SQL, under aliases cast to `bigint` or `text` (`brocanth_key_0`, ..), so the row type needs no accessor for its sort column. `Sortable` is taken by `more()` as function pointers, so `load` keeps its bounds. |
+| T70 | A window is a page. There is no `window=` key: `dpwindow.js` fetches the pager's own link with `page` set (`data-window-href`) and takes `#{id}-rows > tr[aria-rowindex]`. The page size is the window's rows. Supersedes §7.3's `?window=1200`. |
+| T71 | A window page that starts at `max_offset` or past it is a 400 with a `help:` line (`TableError::Deep`). The reachable rows are those of the pages that start before it; the pager and the script stop there, while `aria-rowcount` and the summary count every row. |
+| T72 | The script draws the spacers, not the server: with no script a window table is one page and its pager (T3). It never moves a row, only the spacers around them, so focus survives; it keeps three windows and never drops the one that holds focus. It sets `table-layout: fixed`, the row height and the ellipsis; the server writes each cell's full text in `title`. |
+| T73 | `dpwindow.js` lives beside `dpquery.js` in `brocanth-middleware/assets`, as `dp::WINDOW`, with its hash in `Csp::dp_scripts` (`middleware-security-headers` revision 4). The CSP's list and the Chrome harness are there, and the middleware names no capability crate. Supersedes §3 and §9's `brocanth-table/assets`. With `rsx-htmx` the `table` module writes it to `public/dpwindow.js` (revision 4); a page with a window loads it in its own markup. |
+| T74 | Tests: `brocanth-table` for the server half (state, statements, Postgres, the drawn HTML); Chrome (`brocanth-middleware/tests/window.rs`) for the script and for the "load more" row driven by the vendored dp-swap. |
 | T75 | E11 is in `dpquery.js`, not in dp-swap: dp-query opens the `EventSource` and fires `dp:invalidate`, so dp-swap's release waits for nothing. |
 | T76 | One stream per page, from the first element with `dp-live`. Its topics are the keys of the regions inside that element, so a region outside it is not followed. |
 | T77 | A key is a topic by one rule: `posts` is `posts/*`, `posts:42` is `posts/42`. A row of a collection the page follows whole is not asked for again; a key that is no topic is skipped. |
@@ -1391,6 +1402,109 @@ Tests:
 What waits: a `replace` for the history (T61), a header select-all box,
 and an equal-HTML skip for a request the user made (dp-query skips it
 for a region only).
+
+## 23. Phase 5, as built (2026-12-28)
+
+Virtual (§7, T19, T20, T65–T74). A long list has three tiers: pages (the
+default), "load more" over keyset pages, and a window over the whole
+count.
+
+```rust
+// A feed: keyset pages, and a last row that loads the next ones.
+let feed = posts_table().more();                 // `after=`, `before=`; `page=2` is a 400
+
+// A large list read by scrolling: ask the person first (§13).
+let log = events_table().window(Window::rows(50).row_height(36).max_offset(50_000));
+
+let state = ctx.table(&feed)?;                   // a cursor that does not fit the sort: 400
+let loaded = state.load(ctx.db(), rule).await?;  // the same call for the three tiers
+html!(ctx, views::Index { table: &loaded.view() })  // <DataTable table={table} />
+```
+
+What works now:
+
+- **`Table::more()`** (T66–T69). The state reads `after` or `before`,
+  checks the cursor against the sort, and writes it back in its own
+  `href`; a sort, a page or a column change drops it. The load reads
+  `per_page + 1` rows after (or before) the cursor in the keyset order,
+  under the rule, the filters and `q`, with the cursor columns read back
+  under aliases. `Loaded::next` and `Loaded::previous` are the cursors;
+  `TableState::after_href` and `before_href` the links.
+- **`TableMore`** (T67, T68): the last row of the `<tbody>`, drawn by
+  `TableGrid`. With dp-swap it fetches the next page when it scrolls into
+  view and puts that page's rows, and its own last row, in its place; with
+  no script its "Next" link opens the next keyset page. It says the range
+  of the rows it added. On a "load more" table `TablePager` draws only
+  "Previous", on a page read from a cursor.
+- **`Table::window(Window)`** (T70–T72). A window is a page of the
+  window's rows. The `<table>` carries `aria-rowcount`,
+  `data-table-window` and the `data-window-*` values the script reads;
+  each row `aria-rowindex`; each cell its text as `title`. A page past
+  `max_offset` is a 400 with `help:`; the pager stops before it.
+- **`dpwindow.js`** (`dp::WINDOW`, T72, T73): spacer rows for the rows not
+  in the DOM, so the table is as tall as the reachable rows; on scroll the
+  windows in view are fetched from the pager's own links; at most three
+  windows stay, the farthest goes first, and the one that holds focus
+  stays. A table a swap brings in is picked up on `dp:afterSwap`.
+  `Csp::dp_scripts` holds its hash (`middleware-security-headers`
+  revision 4).
+- **The `table` module**, revision 4: its AGENTS section names the three
+  tiers, and with `rsx-htmx` it writes `public/dpwindow.js`. The example
+  page stays numbered: a window is the person's decision (§13).
+- `TableView` gains `more` and `window`; `RowView` gains `index` and
+  `attrs()`, `CellView` gains `title` and `attrs()`; `TableView::rows_id`,
+  `grid_attrs` and `header_attrs` give the attributes for markup drawn by
+  hand.
+
+**Measured: content-visibility and a table (T65).** A page of 2000 rows
+in headless Chrome, `content-visibility: auto` with
+`contain-intrinsic-size` on each row, then `checkVisibility({
+contentVisibilityAuto: true })` on a cell's content 1500 rows below the
+fold: not skipped on a `<tr>`, not skipped in a `<tbody>` of 50 rows,
+skipped in a `<div>`. CSS Containment gives size and layout containment
+no effect on internal table boxes, so a table cannot skip its rows' layout
+this way. The components write nothing for it.
+
+**Count (T68).** A keyset page costs one index seek, and the two counts
+beside it cost a scan under the rule. That is the cost §15 already names
+for every page of a numbered table. `.estimate_count()` (§25) serves a
+numbered table and a window; a "load more" table keeps both counts exact,
+because the range its last row says is the difference of the two.
+
+Tests: `brocanth-table`'s `tests/state.rs` (a cursor read and written
+back, `page` refused, the keyset statements, a window's depth) and
+`tests/postgres.rs` (every row once across "load more" pages under the
+rule, `before` back to the same rows, the drawn last row and its
+attributes, a window's `aria-rowcount`, `aria-rowindex` and capped pager).
+`brocanth-middleware/tests/window.rs` runs `tests/window/window.test.js`
+in Chrome: the table as tall as its reachable rows, a jump to the middle
+fetches its window into its place, a far window goes, the focused row
+stays through a long scroll, nothing past the reachable rows, and a page
+past the first starts in place. In `more.test.js`, with the vendored
+dp-swap, each revealed last row puts the next page's rows in its place,
+in order in one `<tbody>`, to the last page, whose last row asks for
+nothing more. Under virtual time a script's scroll sends no `scroll`
+event (the cases send it, as `query.test.js` does), and when dp-swap's
+IntersectionObserver reports depends on when Chrome draws a frame; so
+the "load more" case runs without it, and dp-swap reveals each row as it
+processes it. That a row out of view waits is dp-swap's observer, held by
+dp-swap's own tests. The script
+also sets `overflow-anchor: none` on the table: it keeps each row where
+its index says, and the browser's scroll anchoring would move the view
+when a spacer is replaced.
+
+What waits:
+
+- A page reached by a `dp-boost` navigation does not run a `<script>`
+  in its body, so a window page loads `dpwindow.js` on a full load only;
+  after a boosted visit the table works as one page and its pager until
+  the next full load. The layout is the CLI's (`rsx-htmx`); appending the
+  script to `public/dpswap.min.js` there, as dp-query is, removes this.
+- The live region: the range a "load more" row says is not announced
+  after a swap. A `role="status"` outside the table that the next page
+  updates needs an out-of-band element the boost swap would drop (§15).
+- An estimate for a "load more" table, and a window over a keyset (a
+  scrollbar cannot jump a cursor; offset stays, T20).
 
 ## 24. Phase 6, as built (2026-12-28)
 
