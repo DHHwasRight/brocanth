@@ -2795,7 +2795,7 @@ adapted_to = []
 
 [modules.i18n]
 version = "0.1.0"
-revision = 3
+revision = 4
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
@@ -2811,7 +2811,7 @@ config = []
 crates = ["brocanth-humanize"]
 adapted_to = ["i18n"]
 
-# brocanth-digest: 87017379fca5160e
+# brocanth-digest: db8c88579c717947
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
