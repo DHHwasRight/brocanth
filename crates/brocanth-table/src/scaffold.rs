@@ -41,7 +41,9 @@ impl Module for Tables {
         // `Labels` fields from the catalogs (docs/tanstack.md §25).
         // 4: AGENTS.md names the three tiers of a long list, and with
         // `rsx-htmx` `public/dpwindow.js` is new (docs/tanstack.md §23).
-        .revision(4)
+        // 5: no `public/dpwindow.js`: `rsx-htmx` 8 serves dp-window in
+        // `public/dpswap.min.js`, so a boosted visit has it (T99, T100).
+        .revision(5)
         .upgrade(Upgrade::to(
             2,
             "with `rsx-htmx`, `<TableFilters>` updates the table as the user types (brocanth-table's components, and dp-swap 0.2.1 from `rsx-htmx` revision 7); the AGENTS section says so: copy its last bullet from a new project",
@@ -62,6 +64,17 @@ impl Module for Tables {
             4,
             "AGENTS.md's table section names the three tiers of a long list (pages, `.more()`, `.window(..)`); with rsx-htmx, `public/dpwindow.js` is new: copy it from a new project",
         ))
+        .upgrade(
+            Upgrade::to(
+                5,
+                "with rsx-htmx, the window script is in `public/dpswap.min.js` (rsx-htmx revision 8), so a windowed table also works after a `dp-boost` visit; the module no longer writes `public/dpwindow.js`, and AGENTS.md's window bullet says the page loads nothing more: copy that bullet from a new project",
+            )
+            .manual(
+                "delete `public/dpwindow.js`, and the `<script src={crate::assets::url(\"dpwindow.js\")} defer></script>` line from any page that loads it",
+                "an upgrade deletes no file, and the script now comes with `public/dpswap.min.js`",
+            )
+            .only_with("rsx-htmx"),
+        )
         .contributes::<AgentsSection>(
             Contribution::new("table", "how a list of rows is drawn as a table"),
             true,
@@ -91,7 +104,7 @@ impl Module for Tables {
         )
         .adapts_to(
             "rsx-htmx",
-            "the AGENTS section says the filter form is live and swaps the table's wrapper; `public/dpwindow.js` is the script a windowed table's page loads",
+            "the AGENTS section says the filter form is live and swaps the table's wrapper, and that a windowed table's script comes with `public/dpswap.min.js`",
         )
         .asked_in("pages", "Tables with sort, filters, pages and columns in the URL")
         .krate(
@@ -128,12 +141,6 @@ impl Module for Tables {
         s.file("src/pages/tables/posts.rs", page(project));
         s.file("src/pages/tables/posts.rsx", POSTS_RSX);
         s.at(Slot::PagesRoutes).line("/tables/posts");
-        if project.has("rsx-htmx") {
-            s.file(
-                "public/dpwindow.js",
-                brocanth_middleware::scaffold::DP_WINDOW,
-            );
-        }
         s.at(Slot::AgentsSections).block(agents(project));
     }
 }
@@ -659,8 +666,8 @@ fn agents(project: &Project) -> String {
         ""
     };
     let script = if project.has("rsx-htmx") {
-        "\x20 Its page loads `public/dpwindow.js` in its markup:\n\
-         \x20 `<script src={crate::assets::url(\"dpwindow.js\")} defer></script>`.\n"
+        "\x20 Its script comes with `public/dpswap.min.js`, so the page loads\n\
+         \x20 nothing more, and a `dp-boost` visit to it works too.\n"
     } else {
         "\x20 Its page needs the window script, `brocanth_middleware::dp::WINDOW`.\n"
     };

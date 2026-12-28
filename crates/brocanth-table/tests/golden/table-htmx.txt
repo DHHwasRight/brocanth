@@ -3787,7 +3787,6 @@ dpswap.configure({fragmentMode:"header"});
 
   g.dpquery = { config, options, track, invalidate, refetch, live };
 })();
-===== public/dpwindow.js =====
 // dp-window: a long table that keeps a few windows of rows in the DOM.
 //
 // The server draws one page of a table declared with `Window`
@@ -3817,7 +3816,12 @@ dpswap.configure({fragmentMode:"header"});
 // - The script sets `table-layout: fixed` and `border-spacing: 0` on the
 //   table, the height on each row, and cuts a cell that would wrap with an
 //   ellipsis. The server puts each cell's full text in its `title`.
-// - A table that a swap brings in is picked up on `dp:afterSwap`.
+// - A table that a swap brings in is picked up on `dp:afterSwap`. A
+//   generated project serves this script in `public/dpswap.min.js`, after
+//   dp-query, so a page reached by a `dp-boost` click, whose `<script>`s
+//   do not run, has it (`docs/tanstack.md` §23).
+// - A page with no such table costs nothing: a scroll or a resize
+//   schedules no work.
 //
 // Without this script the table is one page and its pager: every row is
 // still reachable, by page.
@@ -3950,7 +3954,7 @@ dpswap.configure({fragmentMode:"header"});
   }
 
   function schedule() {
-    if (scheduled) return;
+    if (scheduled || tables.size === 0) return;
     scheduled = true;
     setTimeout(() => {
       scheduled = false;
@@ -5438,8 +5442,8 @@ log, never to the client.
   person before you use `.window(Window::rows(50).row_height(36))`:
   it keeps a few windows of rows in the DOM over the whole count,
   and breaks find-in-page and reading the list with a screen reader.
-  Its page loads `public/dpwindow.js` in its markup:
-  `<script src={crate::assets::url("dpwindow.js")} defer></script>`.
+  Its script comes with `public/dpswap.min.js`, so the page loads
+  nothing more, and a `dp-boost` visit to it works too.
 - A bulk action posts the selected keys, or `scope=matching` with the
   filters. Write it with `table.selection(body)?` and
   `selection.update(db, rule, mask, set)`: the rule runs again in the
@@ -5521,9 +5525,9 @@ adapted_to = ["rsx-htmx"]
 
 [modules.rsx-htmx]
 version = "0.1.0"
-revision = 7
+revision = 8
 kind = ["renderer"]
-files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "public/dpwindow.js", "src/assets.rs", "src/pages/link.rsx", "src/plugins/static_files/"]
+files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "src/assets.rs", "src/pages/link.rsx", "src/plugins/static_files/"]
 config = []
 crates = ["brocanth-assets"]
 adapted_to = []
@@ -5548,14 +5552,14 @@ adapted_to = []
 
 [modules.table]
 version = "0.1.0"
-revision = 4
+revision = 5
 kind = ["routes", "renderer"]
-files = ["src/modules/table.rs", "migrations/20260101_000001_posts.sql", "public/dpwindow.js", "src/pages/tables/posts.rs", "src/pages/tables/posts.rsx"]
+files = ["src/modules/table.rs", "migrations/20260101_000001_posts.sql", "src/pages/tables/posts.rs", "src/pages/tables/posts.rsx"]
 config = []
 crates = ["brocanth-table", "brocanth-test"]
 adapted_to = ["rsx-htmx"]
 
-# brocanth-digest: 21d0a64e31bba5b0
+# brocanth-digest: 6c8e6390426bb254
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -5567,8 +5571,7 @@ generator = "0.1.0"
 ".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
 "migrations/20260101_000001_posts.sql" = { hash = "b2ed090452ec6c90", by = ["table"] }
 "mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
-"public/dpswap.min.js" = { hash = "b1dcaa200b5912c9", by = ["rsx-htmx"] }
-"public/dpwindow.js" = { hash = "a482e3c750830636", by = ["rsx-htmx", "table"] }
+"public/dpswap.min.js" = { hash = "6437e36e634d455e", by = ["rsx-htmx"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
 "src/assets.rs" = { hash = "8f2d2771fc1976a2", by = ["rsx", "rsx-htmx"] }
@@ -5596,4 +5599,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 1f83c94461b87e7d
+# brocanth-digest: 635e9e00c65be75d

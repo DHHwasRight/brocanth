@@ -27,7 +27,12 @@
 // - The script sets `table-layout: fixed` and `border-spacing: 0` on the
 //   table, the height on each row, and cuts a cell that would wrap with an
 //   ellipsis. The server puts each cell's full text in its `title`.
-// - A table that a swap brings in is picked up on `dp:afterSwap`.
+// - A table that a swap brings in is picked up on `dp:afterSwap`. A
+//   generated project serves this script in `public/dpswap.min.js`, after
+//   dp-query, so a page reached by a `dp-boost` click, whose `<script>`s
+//   do not run, has it (`docs/tanstack.md` §23).
+// - A page with no such table costs nothing: a scroll or a resize
+//   schedules no work.
 //
 // Without this script the table is one page and its pager: every row is
 // still reachable, by page.
@@ -160,7 +165,7 @@
   }
 
   function schedule() {
-    if (scheduled) return;
+    if (scheduled || tables.size === 0) return;
     scheduled = true;
     setTimeout(() => {
       scheduled = false;

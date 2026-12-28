@@ -70,9 +70,9 @@ pub const DP_MORPH: &str = include_str!("../assets/dpmorph.js");
 /// `rsx-htmx` writes it after dp-morph in `public/dpswap.min.js`.
 pub const DP_QUERY: &str = include_str!("../assets/dpquery.js");
 
-/// dp-window's script, the file `dp::WINDOW` holds in a runtime build: the
-/// `table` module writes it to `public/dpwindow.js` in a project with
-/// `rsx-htmx`, for a page with a windowed table to load.
+/// dp-window's script, the file `dp::WINDOW` holds in a runtime build:
+/// `rsx-htmx` writes it after dp-query in `public/dpswap.min.js`, so a
+/// page reached by a `dp-boost` click has it (`docs/tanstack.md` §23).
 pub const DP_WINDOW: &str = include_str!("../assets/dpwindow.js");
 
 /// The edge hooks, as a choice on the `brocanth create` menu.

@@ -31,17 +31,13 @@ rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version
 # `src/scaffold.rs` is the module `brocanth create` offers under the key
 # `table`. Off: only the CLI asks for `features = ["scaffold"]`.
 brocanth-scaffold = { workspace = true, optional = true }
-# `scaffold` also: with `rsx-htmx`, the module writes `public/dpwindow.js`,
-# the window script, from the copy the dp layer holds beside dp-query.
-# Without its default `runtime` (the core): the CLI links this crate's
-# scaffold side, and the CLI must not link the framework (tests/lean.rs).
-brocanth-middleware = { path = "../brocanth-middleware", version = "0.1.0", optional = true, default-features = false, features = ["scaffold"] }
 
 [dev-dependencies]
 brocanth-table = { path = ".", features = ["postgres", "rsx", "search", "scaffold"] }
 brocanth-test.workspace = true
 # `tests/live.rs`: dp-morph and dp-query as a generated project serves them,
-# and the Chrome harness of `tests/morph/chrome.rs`, included by path.
+# and the Chrome harness of `tests/morph/chrome.rs`, included by path;
+# `tests/scaffold.rs`: dp-window, which `rsx-htmx` serves in the same file.
 brocanth-middleware = { workspace = true, features = ["scaffold"] }
 brocanth-db.workspace = true
 rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version = "0.1.0" }
@@ -55,7 +51,7 @@ runtime = ["dep:brocanth-policy", "dep:brocanth-filters", "dep:brocanth-paginati
 postgres = ["runtime", "dep:brocanth-db"]
 rsx = ["runtime", "dep:rsx"]
 search = ["runtime", "dep:brocanth-search"]
-scaffold = ["dep:brocanth-scaffold", "dep:brocanth-middleware"]
+scaffold = ["dep:brocanth-scaffold"]
 
 [lints.rust]
 missing_docs = "warn"

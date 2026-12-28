@@ -219,7 +219,9 @@ impl Module for Htmx {
         // 6: dp-query tells the other tabs and follows `dp-live`
         // (docs/tanstack.md, phase 6).
         // 7: dp-swap 0.2.1: `delay:` is a debounce (docs/tanstack.md §22).
-        .revision(7)
+        // 8: dp-window joins the file, so a windowed table works after a
+        // `dp-boost` visit (docs/tanstack.md §23).
+        .revision(8)
         .upgrade(Upgrade::to(
             2,
             "with `i18n-routing`, `<Link>`'s example passes the locale to the route helper",
@@ -243,6 +245,10 @@ impl Module for Htmx {
         .upgrade(Upgrade::to(
             7,
             "`public/dpswap.min.js` carries dp-swap 0.2.1: copy the file from a new project. `delay:` on `dp-trigger` is now a debounce: a new event restarts the wait, so `input changed delay:250ms` asks once when the user stops typing, with the fields the form holds then, and pushes one URL",
+        ))
+        .upgrade(Upgrade::to(
+            8,
+            "`public/dpswap.min.js` carries dp-window after dp-query: copy the file from a new project. A table declared with `.window(..)` now keeps its windows after a `dp-boost` visit, not only after a full load; a page that loads `dpwindow.js` itself can drop that `<script>`",
         ))
         .adapts_to(
             "i18n-routing",
@@ -315,9 +321,16 @@ mod query_tests {
 
 /// The script as the project serves it: dp-swap, then one line that sets
 /// header mode, then dp-morph, the merge `dp-swap="morph"` asks for, then
-/// dp-query, which refetches a region when it may be stale. One file, so
+/// dp-query, which refetches a region when it may be stale, then
+/// dp-window, which scrolls a `<table data-table-window>`. One file, so
 /// the layout loads one script and a project that copies the file gets
-/// all four.
+/// all five.
+///
+/// dp-window is here and not in a page's own `<script>`: a page reached by
+/// a `dp-boost` click runs no `<script>` of its body, and the layout's
+/// script stays loaded across visits and picks up a table a swap brings
+/// in (docs/tanstack.md §23, T99). On a page with no such table it does
+/// nothing.
 ///
 /// dp-swap's default asks for `<url>/_fragment.html`, a prerendered file a
 /// static site has and this server does not: every boosted click got a 404
@@ -326,9 +339,10 @@ mod query_tests {
 /// sets the same mode for the same reason.
 fn dpswap_js() -> String {
     format!(
-        "{DPSWAP_JS}{DPSWAP_HEADER_MODE}{}{}",
+        "{DPSWAP_JS}{DPSWAP_HEADER_MODE}{}{}{}",
         brocanth_middleware::scaffold::DP_MORPH,
-        brocanth_middleware::scaffold::DP_QUERY
+        brocanth_middleware::scaffold::DP_QUERY,
+        brocanth_middleware::scaffold::DP_WINDOW
     )
 }
 
@@ -1366,9 +1380,15 @@ mod tests {
             morph.starts_with(brocanth_middleware::scaffold::DP_MORPH),
             "dp-morph, after dp-swap"
         );
+        let query = &morph[brocanth_middleware::scaffold::DP_MORPH.len()..];
         assert!(
-            served.ends_with(brocanth_middleware::scaffold::DP_QUERY),
+            query.starts_with(brocanth_middleware::scaffold::DP_QUERY),
             "dp-query, after dp-morph"
+        );
+        assert_eq!(
+            &query[brocanth_middleware::scaffold::DP_QUERY.len()..],
+            brocanth_middleware::scaffold::DP_WINDOW,
+            "dp-window last, after dp-query"
         );
         // And the server reads it, and says the answer varies on it.
         assert!(PARTIAL_DEPTH_HEADER.contains(r#"self.header("dp-partial")"#));

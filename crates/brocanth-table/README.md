@@ -128,6 +128,8 @@ Three tiers (`docs/tanstack.md` §7, §23):
 - **A window**, `Table::window(Window::rows(50).row_height(36))`:
   `dpwindow.js` (`brocanth_middleware::dp::WINDOW`) keeps a few windows of
   rows in the DOM over the whole count, and the scrollbar means every row.
+  A generated project serves it in `public/dpswap.min.js`, so it also runs
+  after a `dp-boost` visit.
   Ask the person first: it breaks find-in-page and reading the list with a
   screen reader. The pager stays, so every row is reachable with no
   script.

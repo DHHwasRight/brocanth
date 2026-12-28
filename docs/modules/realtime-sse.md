@@ -85,8 +85,9 @@ None. Change `HEARTBEAT` in `src/plugins/realtime_sse/mod.rs`.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done realtime-sse@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done realtime-sse@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: in `src/pages/realtime/events.rs`, the test `a_topic_the_gate_refuses_is_never_subscribed` reads the refusal with `let Err(refused) = follow(..) else { panic!(..) };`: `cargo clippy -- -D warnings` refused `.err().expect(..)`.
 - **Revision 2**: `src/pages/realtime/events.rs` authorises and subscribes the topics in a new `follow`, with a test that a topic the gate refuses is never subscribed: copy the file from a new project, or move the loop over `authorise` and `subscribe` into such a function. With `rsx-htmx`, `AGENTS.md` has a section on `dp-live`.
 <!-- end generated: upgrading -->
 

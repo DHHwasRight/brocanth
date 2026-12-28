@@ -83,9 +83,11 @@ pub const QUERY: &str = include_str!("../assets/dpquery.js");
 /// windows of rows in the DOM as it scrolls, with spacer rows for the rest,
 /// so the scrollbar means the whole count (`docs/tanstack.md` §7).
 ///
-/// Serve it, or inline it, on a page with such a table, after dp-swap's
-/// script. It works without dp-swap, and processes the rows it brings in
-/// when dp-swap is there. It holds no `</script>`, and it guards against a
+/// Serve it, or inline it, after dp-swap's script; a generated project
+/// serves it in `public/dpswap.min.js`, after [`QUERY`], so a page reached
+/// by a `dp-boost` click has it too. It does nothing on a page with no
+/// such table. It works without dp-swap, and processes the rows it brings
+/// in when dp-swap is there. It holds no `</script>`, and it guards against a
 /// second copy on the page as [`SCRIPT`] does. The rules are in the file's
 /// header.
 pub const WINDOW: &str = include_str!("../assets/dpwindow.js");

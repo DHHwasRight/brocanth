@@ -75,17 +75,27 @@ fn an_rsx_project_gets_ctx_table_and_the_posts_example() {
 }
 
 /// With rsx-htmx: the same page; the components' links carry `dp-boost`,
-/// which dp-swap now enhances; and `public/dpwindow.js`, for a windowed
-/// table's page to load.
+/// which dp-swap now enhances; and the window script comes with
+/// `public/dpswap.min.js`, which the layout loads on every page, so a
+/// boosted visit has it too (T99, T100). No file of its own.
 #[test]
 fn an_htmx_project_gets_the_same_table() {
     let files = shape("table-htmx", &["rsx", "rsx-htmx", "db", "policy", "table"]);
     file(&files, "src/pages/tables/posts.rs");
-    assert_eq!(
-        file(&files, "public/dpwindow.js"),
-        brocanth_middleware::scaffold::DP_WINDOW
+    assert!(
+        file(&files, "public/dpswap.min.js").ends_with(brocanth_middleware::scaffold::DP_WINDOW),
+        "dp-window in the layout's script"
     );
-    assert!(file(&files, "AGENTS.md").contains("crate::assets::url(\"dpwindow.js\")"));
+    assert!(
+        !files.iter().any(|(p, _)| p == "public/dpwindow.js"),
+        "no window script of its own"
+    );
+    let agents = file(&files, "AGENTS.md");
+    assert!(!agents.contains("dpwindow.js"), "{agents}");
+    assert!(
+        agents.contains("comes with `public/dpswap.min.js`"),
+        "{agents}"
+    );
 }
 
 /// With i18n and i18n-routing: the words come from the catalogs, and the

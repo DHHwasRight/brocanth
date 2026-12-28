@@ -9,6 +9,9 @@
 //! sends no `scroll` event, so the cases send it, as `query.test.js` does;
 //! and when dp-swap's observer reports depends on when Chrome draws a
 //! frame, so "load more" runs without it (dp-swap then reveals at once).
+//! A third page holds the script a generated project serves, dp-window
+//! last in it, and `tests/window/boost.test.js`: a window table reached by
+//! a `dp-boost` click (T99).
 //! The harness is
 //! `tests/morph/chrome.rs`, which skips the cases without Chrome (M8, M12).
 
@@ -17,10 +20,11 @@ mod chrome;
 
 use std::path::Path;
 
-use brocanth_middleware::dp::WINDOW;
+use brocanth_middleware::dp::{MORPH, QUERY, WINDOW};
 
 const CASES: &str = include_str!("window/window.test.js");
 const MORE: &str = include_str!("window/more.test.js");
+const BOOST: &str = include_str!("window/boost.test.js");
 
 /// The vendored dp-swap build the generator writes. Read, not linked: the
 /// file belongs to the CLI.
@@ -68,4 +72,32 @@ fn a_browser_loads_the_next_rows_into_the_table() {
         dpswap()
     );
     chrome::run_cases(&chrome, "window-more", &page, 1);
+}
+
+/// `public/dpswap.min.js` as `rsx-htmx` writes it: dp-swap, header mode,
+/// dp-morph, dp-query, then dp-window. The CLI's own test holds that order
+/// (`a_boosted_click_asks_the_page_itself_with_dp_partial`).
+fn served() -> String {
+    format!(
+        "{}dpswap.configure({{fragmentMode:\"header\"}});\n{MORPH}{QUERY}{WINDOW}",
+        dpswap()
+    )
+}
+
+/// A `dp-boost` click to a page with a window table: that page's own
+/// `<script>` does not run, and the table works from the layout's script
+/// (`tests/window/boost.test.js`, T99).
+#[test]
+fn a_browser_runs_a_window_reached_by_a_boosted_click() {
+    let Some(chrome) = chrome::find() else { return };
+    let page = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\">\
+         <style>td, th {{ padding: 0; border: 0; line-height: 16px; font-size: 12px; }}</style>\
+         </head><body><main dp-layout=\"app\" id=\"outlet\">\
+         <a id=\"go\" href=\"/events\" dp-boost>Events</a></main>\
+         <pre id=\"results\"></pre>\
+         <script>{}</script><script>{BOOST}</script></body></html>",
+        served()
+    );
+    chrome::run_cases(&chrome, "window-boost", &page, 1);
 }

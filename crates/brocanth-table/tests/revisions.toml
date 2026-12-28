@@ -3,4 +3,4 @@
 # After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
 # then run the test with BROCANTH_BLESS=1, which records the fingerprint.
 
-table = { revision = 4, fingerprint = "69215aca3f0fd914" }
+table = { revision = 5, fingerprint = "4d5d02e8c3e68fd3" }

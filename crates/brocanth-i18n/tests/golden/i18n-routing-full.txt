@@ -6279,6 +6279,286 @@ dpswap.configure({fragmentMode:"header"});
 
   g.dpquery = { config, options, track, invalidate, refetch, live };
 })();
+// dp-window: a long table that keeps a few windows of rows in the DOM.
+//
+// The server draws one page of a table declared with `Window`
+// (`brocanth-table`), and marks the `<table>`:
+//
+//   <table data-table-window aria-rowcount="100001" data-window-rows="50"
+//          data-window-height="36" data-window-reachable="50000"
+//          data-window-href="/events?sort=-id">
+//     <thead><tr aria-rowindex="1">..</tr></thead>
+//     <tbody id="events-rows"><tr aria-rowindex="2">..</tr>..</tbody>
+//
+// The rules:
+//
+// - A window is a page: `data-window-rows` rows, fetched from
+//   `data-window-href` with `page` set, the pager's own link. The rows are
+//   `#<tbody id> > tr[aria-rowindex]` of that page; `aria-rowindex` says
+//   where each one sits (the header row is 1).
+// - Every row is `data-window-height` pixels high. A spacer row stands for
+//   each run of rows not in the DOM, so the table is as tall as
+//   `data-window-reachable` rows and the scrollbar means the whole list.
+// - On scroll and on resize, the windows that cover the visible rows are
+//   fetched, at most once at a time each. Past `data-window-reachable`
+//   nothing is fetched: the server refuses a page that deep.
+// - At most `config.keep` windows stay (3 by default, at least the ones in
+//   view); the one farthest from the view goes first, and its height goes
+//   back into a spacer. A window that holds the focused element stays.
+// - The script sets `table-layout: fixed` and `border-spacing: 0` on the
+//   table, the height on each row, and cuts a cell that would wrap with an
+//   ellipsis. The server puts each cell's full text in its `title`.
+// - A table that a swap brings in is picked up on `dp:afterSwap`. A
+//   generated project serves this script in `public/dpswap.min.js`, after
+//   dp-query, so a page reached by a `dp-boost` click, whose `<script>`s
+//   do not run, has it (`docs/tanstack.md` §23).
+// - A page with no such table costs nothing: a scroll or a resize
+//   schedules no work.
+//
+// Without this script the table is one page and its pager: every row is
+// still reachable, by page.
+(() => {
+  "use strict";
+  const g = globalThis;
+  const doc = g.document;
+  if (!doc || g.dpwindow) return;
+
+  const config = {
+    // How many windows stay in the DOM, besides the focused one.
+    keep: 3,
+    // What a window fetch calls.
+    fetch: (...args) => g.fetch(...args),
+  };
+  const SELECTOR = "table[data-table-window]";
+  const tables = new Map();
+  let scheduled = false;
+
+  const number = (el, name) => Math.max(0, Number(el.getAttribute(name)) || 0);
+
+  function track(root = doc) {
+    const found = root.matches?.(SELECTOR) ? [root] : [];
+    found.push(...root.querySelectorAll(SELECTOR));
+    for (const table of found) {
+      if (!tables.has(table)) start(table);
+    }
+    schedule();
+  }
+
+  function start(table) {
+    const body = table.tBodies[0];
+    if (!body || !body.id) return;
+    const head = table.tHead?.rows[0];
+    const s = {
+      table,
+      body,
+      rows: Math.max(1, number(table, "data-window-rows")),
+      height: Math.max(1, number(table, "data-window-height")),
+      count: number(table, "data-window-reachable"),
+      href: table.getAttribute("data-window-href") ?? "",
+      columns: head ? Array.from(head.cells).reduce((n, c) => n + (c.colSpan || 1), 0) : 1,
+      windows: new Map(),
+      pending: new Set(),
+    };
+    table.style.tableLayout = "fixed";
+    table.style.borderSpacing = "0";
+    // The script keeps each row where its index says. The browser's scroll
+    // anchoring would move the view when a spacer is replaced.
+    table.style.overflowAnchor = "none";
+    for (const row of Array.from(body.rows)) {
+      const at = index(row);
+      if (at === null) {
+        row.remove();
+        continue;
+      }
+      const w = Math.floor(at / s.rows);
+      if (!s.windows.has(w)) s.windows.set(w, []);
+      s.windows.get(w).push(row);
+      fit(s, row);
+    }
+    tables.set(table, s);
+    respace(s);
+    // A page past the first (a link, or the pager with no script before)
+    // starts where its rows are.
+    const first = Math.min(...s.windows.keys());
+    if (first > 0 && Number.isFinite(first)) reveal(s.windows.get(first)[0]);
+  }
+
+  // Scrolls the table's own scroller, or the window, so `row` is at the top.
+  function reveal(row) {
+    const scroller = scrolling(row);
+    const top = row.getBoundingClientRect().top;
+    if (scroller) scroller.scrollTop += top - scroller.getBoundingClientRect().top;
+    else g.scrollBy(0, top);
+  }
+
+  // The nearest scrolling ancestor, or null for the window.
+  function scrolling(el) {
+    for (let p = el.parentElement; p && p !== doc.body; p = p.parentElement) {
+      const overflow = g.getComputedStyle(p).overflowY;
+      if (overflow === "auto" || overflow === "scroll") return p;
+    }
+    return null;
+  }
+
+  // The row's place in the list, from 0, or null for a row of no place.
+  function index(row) {
+    const raw = row.getAttribute("aria-rowindex");
+    if (raw === null || row.hasAttribute("data-table-spacer")) return null;
+    const at = Number(raw) - 2;
+    return Number.isInteger(at) && at >= 0 ? at : null;
+  }
+
+  // A row of the declared height, its cells cut rather than wrapped.
+  function fit(s, row) {
+    row.style.height = `${s.height}px`;
+    for (const cell of Array.from(row.cells)) {
+      cell.style.whiteSpace = "nowrap";
+      cell.style.overflow = "hidden";
+      cell.style.textOverflow = "ellipsis";
+    }
+  }
+
+  function spacer(s, rows) {
+    const row = doc.createElement("tr");
+    row.setAttribute("data-table-spacer", "");
+    row.setAttribute("aria-hidden", "true");
+    const cell = doc.createElement("td");
+    cell.colSpan = s.columns;
+    cell.style.height = `${rows * s.height}px`;
+    cell.style.padding = "0";
+    cell.style.border = "0";
+    row.append(cell);
+    return row;
+  }
+
+  // Puts a spacer in each run of rows the DOM does not hold. Rows are never
+  // moved, so focus and a selection in them survive.
+  function respace(s) {
+    for (const old of Array.from(s.body.querySelectorAll(":scope > tr[data-table-spacer]"))) old.remove();
+    let next = 0;
+    for (const w of [...s.windows.keys()].sort((a, b) => a - b)) {
+      const rows = s.windows.get(w);
+      const first = w * s.rows;
+      if (first > next) s.body.insertBefore(spacer(s, first - next), rows[0]);
+      next = first + rows.length;
+    }
+    if (s.count > next) s.body.append(spacer(s, s.count - next));
+  }
+
+  function schedule() {
+    if (scheduled || tables.size === 0) return;
+    scheduled = true;
+    setTimeout(() => {
+      scheduled = false;
+      for (const s of Array.from(tables.values())) check(s);
+    }, 16);
+  }
+
+  // The nearest scrolling ancestor's box, or the viewport's.
+  function viewport(el) {
+    const scroller = scrolling(el);
+    if (!scroller) return { top: 0, bottom: g.innerHeight };
+    const box = scroller.getBoundingClientRect();
+    return { top: Math.max(0, box.top), bottom: Math.min(g.innerHeight, box.bottom) };
+  }
+
+  function check(s) {
+    if (!s.table.isConnected) {
+      tables.delete(s.table);
+      return;
+    }
+    if (s.count === 0) return;
+    const box = s.body.getBoundingClientRect();
+    const view = viewport(s.table);
+    const from = Math.floor((view.top - box.top) / s.height);
+    const to = Math.floor((view.bottom - box.top) / s.height);
+    if (to < 0 || from > s.count - 1) return;
+    const lo = Math.floor(Math.max(0, from) / s.rows);
+    const hi = Math.floor(Math.min(s.count - 1, to) / s.rows);
+    for (let w = lo; w <= hi; w++) {
+      if (!s.windows.has(w) && !s.pending.has(w)) void load(s, w);
+    }
+    evict(s, lo, hi);
+  }
+
+  function evict(s, lo, hi) {
+    const focused = doc.activeElement;
+    const far = [...s.windows.keys()]
+      .filter((w) => w < lo || w > hi)
+      .filter((w) => !s.windows.get(w).some((row) => row.contains(focused)))
+      .sort((a, b) => distance(b, lo, hi) - distance(a, lo, hi));
+    let extra = s.windows.size - Math.max(config.keep, hi - lo + 1);
+    let changed = false;
+    for (const w of far) {
+      if (extra <= 0) break;
+      for (const row of s.windows.get(w)) row.remove();
+      s.windows.delete(w);
+      extra -= 1;
+      changed = true;
+    }
+    if (changed) respace(s);
+  }
+
+  const distance = (w, lo, hi) => (w < lo ? lo - w : w - hi);
+
+  // The URL of window `w`: the table's link, with `page` set.
+  function url(s, w) {
+    const target = new URL(s.href, doc.baseURI);
+    if (w > 0) target.searchParams.set("page", String(w + 1));
+    else target.searchParams.delete("page");
+    return target.pathname + target.search;
+  }
+
+  async function load(s, w) {
+    s.pending.add(w);
+    try {
+      const response = await config.fetch(url(s, w), {
+        headers: { "DP-Request": "true" },
+        credentials: "same-origin",
+      });
+      if (!response.ok) return;
+      const page = new DOMParser().parseFromString(await response.text(), "text/html");
+      const first = w * s.rows;
+      const rows = Array.from(page.querySelectorAll(`#${CSS.escape(s.body.id)} > tr[aria-rowindex]`))
+        .filter((row) => {
+          const at = index(row);
+          return at !== null && at >= first && at < first + s.rows && at < s.count;
+        })
+        .map((row) => doc.adoptNode(row));
+      if (rows.length === 0 || s.windows.has(w) || !s.table.isConnected) return;
+      place(s, w, rows);
+      s.table.dispatchEvent(new CustomEvent("dp:window", { detail: { window: w } }));
+    } catch (error) {
+      // A failed fetch leaves the spacer; the next scroll asks again.
+    } finally {
+      s.pending.delete(w);
+    }
+    schedule();
+  }
+
+  // Inserts window `w`'s rows before the first window after it, so the
+  // rows stay in order.
+  function place(s, w, rows) {
+    const after = [...s.windows.keys()].filter((k) => k > w).sort((a, b) => a - b)[0];
+    const before = after === undefined ? null : s.windows.get(after)[0];
+    for (const row of rows) {
+      fit(s, row);
+      s.body.insertBefore(row, before);
+    }
+    s.windows.set(w, rows);
+    respace(s);
+    if (g.dpswap?.process) for (const row of rows) g.dpswap.process(row);
+  }
+
+  doc.addEventListener("scroll", schedule, { capture: true, passive: true });
+  g.addEventListener("resize", schedule, { passive: true });
+  doc.addEventListener("dp:afterSwap", () => track(doc));
+
+  if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", () => track(doc), { once: true });
+  else track(doc);
+
+  g.dpwindow = { config, track };
+})();
 ===== src/assets.rs =====
 //! Every static file this binary serves.
 //!
@@ -12806,7 +13086,7 @@ adapted_to = ["i18n", "i18n-routing", "rsx-htmx", "meta", "flash"]
 
 [modules.rsx-htmx]
 version = "0.1.0"
-revision = 7
+revision = 8
 kind = ["renderer"]
 files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "src/assets.rs", "src/pages/link.rsx", "src/plugins/static_files/"]
 config = []
@@ -12957,7 +13237,7 @@ config = ["cache"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: 05a0ac6efa71c815
+# brocanth-digest: 3d00ba88fb6b27bc
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -12970,7 +13250,7 @@ generator = "0.1.0"
 "locales/en.toml" = { hash = "aabf434d95188964", by = ["i18n"] }
 "locales/fr.toml" = { hash = "c11958dc6c2731ff", by = ["i18n"] }
 "mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
-"public/dpswap.min.js" = { hash = "b1dcaa200b5912c9", by = ["rsx-htmx"] }
+"public/dpswap.min.js" = { hash = "6437e36e634d455e", by = ["rsx-htmx"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
 "src/assets.rs" = { hash = "8f2d2771fc1976a2", by = ["rsx", "rsx-htmx"] }
@@ -13044,4 +13324,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 75b1251b54c7f166
+# brocanth-digest: 86110eefb2972346
