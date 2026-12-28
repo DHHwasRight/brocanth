@@ -41,6 +41,16 @@ fn server_sent_events_without_a_config_file() {
     shape("realtime-sse-flags", &["realtime", "realtime-sse"]);
 }
 
+/// Server-sent events with partial navigation: AGENTS.md says how
+/// `dp-live` refetches a region on an event (docs/tanstack.md, phase 6).
+#[test]
+fn server_sent_events_with_partial_navigation() {
+    shape(
+        "realtime-sse-htmx",
+        &["realtime", "realtime-sse", "rsx", "rsx-htmx"],
+    );
+}
+
 /// Each module of this crate holds its revision to its output
 /// (`docs/module-versions.md`, MV3). `tests/revisions.toml` records the
 /// revision and a fingerprint of what each one writes. After an output

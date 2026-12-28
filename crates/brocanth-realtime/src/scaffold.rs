@@ -30,6 +30,7 @@
 use brocanth_scaffold::snippet::{configurable, settings_derive};
 use brocanth_scaffold::{
     AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Setting, Slot,
+    Upgrade,
 };
 
 /// The broker, as a choice on the `brocanth create` menu.
@@ -125,18 +126,33 @@ impl Module for Sse {
         .asked_in("behaviour", "")
         .part_of_but_off("realtime")
         .because("it writes the frames the broker makes, and the broker is realtime")
+        // 2: the route authorises every topic in `follow`, whose test shows
+        // a refused topic is never subscribed; with `rsx-htmx`, AGENTS.md
+        // says how `dp-live` refetches regions (docs/tanstack.md, phase 6).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "`src/pages/realtime/events.rs` authorises and subscribes the topics in a new `follow`, with a test that a topic the gate refuses is never subscribed: copy the file from a new project, or move the loop over `authorise` and `subscribe` into such a function. With `rsx-htmx`, `AGENTS.md` has a section on `dp-live`",
+        ))
+        .adapts_to(
+            "rsx-htmx",
+            "AGENTS.md says how `dp-live` refetches a region when its topic changes",
+        )
         // `RowChange` is what a page publishes, and the transport's own test
         // publishes one.
         .krate(Dep::brocanth("brocanth-events"))
     }
 
-    fn contribute(&self, _project: &Project, s: &mut Scaffold) {
+    fn contribute(&self, project: &Project, s: &mut Scaffold) {
         s.file("src/plugins/realtime_sse/mod.rs", FRAMES_RS.to_string());
         s.at(Slot::PluginsMod).line("pub mod realtime_sse;");
         s.file("src/pages/realtime/events.rs", EVENTS_RS.to_string());
         // The table's own test lists every route.
         s.at(Slot::PagesRoutes).line("/realtime/events");
         s.at(Slot::AgentsSections).block(AGENTS.to_string());
+        if project.has("rsx-htmx") {
+            s.at(Slot::AgentsSections).block(AGENTS_LIVE.to_string());
+        }
     }
 }
 
@@ -387,6 +403,10 @@ const EVENTS_RS: &str = r#"//! `GET /realtime/events?topics=posts/*,posts/42` --
 //!
 //! The transport is `crate::plugins::realtime_sse`.
 
+use std::sync::Arc;
+
+use brocanth_realtime::{Broker, Client, Subscription, Topic};
+
 use crate::pages::{Ctx, Error, IntoResponse, Response};
 use crate::plugins::realtime::authorise::{authorise, topics, value, viewer};
 use crate::plugins::realtime::Broadcast;
@@ -402,25 +422,11 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
              help: add ?topics=posts/* for a collection, or posts/42 for a row",
         ));
     }
-    let mut subscriptions = Vec::new();
-    for topic in asked {
-        subscriptions.push(authorise(&viewer, topic).map_err(|why| Error::new(403, why))?);
-    }
     let broker = &ctx
         .provided::<Broadcast, _>()
         .ok_or_else(|| Error::internal("the realtime plugin put no broker on the context"))?
         .broker;
-
-    // At the cap the broker refuses rather than evicting somebody. The
-    // browser retries on its own; `retry-after` says when.
-    let client = broker
-        .connect()
-        .map_err(|e| Error::new(503, e.to_string()).with_header("retry-after", "5"))?;
-    for subscription in subscriptions {
-        client
-            .subscribe(subscription)
-            .map_err(|e| Error::new(400, e.to_string()))?;
-    }
+    let client = follow(broker, asked, |topic| authorise(&viewer, topic))?;
 
     // A browser that reconnects sends the id of the last frame it read: the
     // `Last-Event-ID` header, or `?last=` from a page that reconnects by
@@ -437,10 +443,41 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
     Ok(Response::events(Frames::new(client, missed)))
 }
 
+/// A client of `broker` that follows `asked`, each topic passed by `gate`.
+///
+/// Every topic passes the gate before the broker sees the client, so a
+/// refused topic is never subscribed, not even for a moment, and one
+/// refusal refuses the request (403).
+pub fn follow(
+    broker: &Arc<Broker>,
+    asked: Vec<Topic>,
+    gate: impl Fn(Topic) -> Result<Subscription, String>,
+) -> Result<Client, Error> {
+    let mut subscriptions = Vec::new();
+    for topic in asked {
+        subscriptions.push(gate(topic).map_err(|why| Error::new(403, why))?);
+    }
+    // At the cap the broker refuses rather than evicting somebody. The
+    // browser retries on its own; `retry-after` says when.
+    let client = broker
+        .connect()
+        .map_err(|e| Error::new(503, e.to_string()).with_header("retry-after", "5"))?;
+    for subscription in subscriptions {
+        client
+            .subscribe(subscription)
+            .map_err(|e| Error::new(400, e.to_string()))?;
+    }
+    Ok(client)
+}
+
 #[cfg(test)]
 mod tests {
     use brocanth::routing::Verb;
+    use brocanth_events::RowChange;
+    use brocanth_realtime::{Broker, Gate, Subscription, Topic};
     use brocanth_server::Request;
+
+    use super::follow;
 
     async fn status(target: &str) -> u16 {
         let app = crate::app::build().expect("the application builds");
@@ -459,6 +496,33 @@ mod tests {
     #[tokio::test]
     async fn a_topic_no_rule_allows_is_refused() {
         assert_eq!(status("/realtime/events?topics=posts/*").await, 403);
+    }
+
+    /// The gate of a test: `posts` is public, nothing else is.
+    fn posts_only(topic: Topic) -> Result<Subscription, String> {
+        if topic.collection_name() == "posts" {
+            Ok(Subscription::new(topic, Gate::everyone()))
+        } else {
+            Err(format!("no rule lets this request follow {topic}"))
+        }
+    }
+
+    #[test]
+    fn a_topic_the_gate_refuses_is_never_subscribed() {
+        let broker = Broker::new();
+        let asked = ["posts/*", "secrets/*"].map(|t| Topic::parse(t).expect("a topic"));
+        let refused = follow(&broker, asked.to_vec(), posts_only)
+            .err()
+            .expect("one refusal refuses the request");
+        assert_eq!(refused.status, 403);
+        assert_eq!(broker.clients(), 0, "a client was connected");
+        assert_eq!(broker.stats().topics, 0, "a topic was filed");
+        let secret = broker.publish_change(&RowChange::created("secrets", 1i64));
+        assert_eq!(secret.delivered, 0, "a refused topic was delivered");
+
+        let _client = follow(&broker, asked[..1].to_vec(), posts_only).expect("posts alone");
+        let post = broker.publish_change(&RowChange::created("posts", 1i64));
+        assert_eq!(post.delivered, 1, "the allowed topic alone is followed");
     }
 }
 "#;
@@ -493,6 +557,26 @@ to a browser. `src/plugins/realtime_sse/mod.rs` is the stream;
   events.addEventListener("posts/*", (e) => console.log(e.data));
   events.addEventListener("lagged", () => location.reload());
   ```
+"#;
+
+/// The `AGENTS.md` section with `rsx-htmx`: regions that refetch on an
+/// event (`docs/tanstack.md` §5.6).
+const AGENTS_LIVE: &str = r#"
+## Regions that refetch on a write elsewhere
+
+dp-query (in `public/dpswap.min.js`) follows this stream for the regions
+of a page. Add `dp-live="/realtime/events"` to `<html>` in
+`src/pages/layout.rsx`, or to the element around the live regions. It opens one stream with the topics of the regions' keys (`posts` is
+`posts/*`, `posts:42` is `posts/42`), and an event refetches each region
+that holds its key. `lagged` refetches them all.
+
+- The keys are the names a write publishes: a region with
+  `dp-key="posts"` refetches on `RowChange::updated("posts", id, ..)`.
+- Each topic must pass `authorise`, or the server refuses the whole
+  stream and the page falls back to its other triggers. A region with a key
+  no rule allows belongs outside the `dp-live` element.
+- The event carries no data the page shows. The refetch is a GET through
+  the page's handler and its policy.
 "#;
 
 /// WebSockets: the broker's frames to a browser, and commands back.
