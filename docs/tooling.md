@@ -760,6 +760,17 @@ The result is `target/integration/<sha>.json`: the commit, the start and
 the end, and per step the result, the time and the log; for a red
 `generated` step, the units that failed; for `shared`, the bless commit.
 
+Measured on 2026-12-28 (the commit that brought the suites, in the test
+slot, `CARGO_BUILD_JOBS=2`, load 4 to 10 with other agents): all green
+in 2345 s. `shared` 22 s (the outputs were current), `fmt` 2 s, `lint`
+214 s, `cli` 76 s, `workspace` 407 s, `doc` 81 s, `scaffold` 177 s,
+`database` 497 s, `generated` 869 s (242 units on 2 workers).
+
+The bisect, tried on a throwaway branch of three commits over a green
+one (a harmless change, a broken `brocanth-humanize` test, a harmless
+change) with `--only workspace`: the red run took 432 s, then two probes
+of `shared` and `workspace` (444 s and 406 s) named the broken commit.
+
 The shared outputs, and who writes them:
 
 | File | Follows from | Written by |
