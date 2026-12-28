@@ -76,6 +76,7 @@ the example builds its `Labels` from them.
 | `page`, `per_page` | the page, and its size under the ceiling |
 | `q` | the search term, when the table has a `brocanth_search::Index` |
 | `cols=body,author` | the visible columns, in order |
+| `move=up:author` | the columns form's move buttons; the links never hold it |
 
 Every link the table writes keeps the rest of the state, in one order: the
 filters, `q`, `sort`, `cols`, `per_page`, `page`, then any key the table

@@ -39,7 +39,9 @@ impl Module for I18n {
         // `LocaleSegment` impl and the page table handed to the hook
         // (docs/i18n-urls.md, phase 3).
         // 3: with `table`, the catalogs carry the `[table]` keys.
-        .revision(3)
+        // 4: with `table`, four more `[table]` keys: the move buttons and an
+        // estimated count (docs/tanstack.md §25).
+        .revision(4)
         .upgrade(Upgrade::to(
             2,
             "`ctx.lang()` for `<html lang>`, and with `i18n-routing` the `LocaleSegment` impl for `Locale` and the page tables handed to the hook",
@@ -51,6 +53,15 @@ impl Module for I18n {
         .manual(
             "copy the `[table]` sections of a new project's `locales/en.toml` and `locales/fr.toml` into yours",
             "the catalogs are yours once written, and /tables/posts calls those keys",
+        )
+        .only_with("table"))
+        .upgrade(Upgrade::to(
+            4,
+            "with `table`, the catalogs carry the words of the columns' move buttons and of an estimated count (`[table]` `move_up`, `move_down`, `showing_about`, `apply_all`)",
+        )
+        .manual(
+            "copy the `move_up`, `move_down`, `showing_about` and `apply_all` keys of the `[table]` sections of a new project's `locales/en.toml` and `locales/fr.toml` into yours",
+            "the catalogs are yours once written, and the `labels()` of /tables/posts calls those keys",
         )
         .only_with("table"))
         .adapts_to(
@@ -669,6 +680,10 @@ action = "Action"
 apply_selected = "Apply to the selected rows"
 select = "Select “{row}”"
 showing = "Showing {first}–{last} of {rows}"
+showing_about = "Showing {first}–{last} of about {rows}"
+apply_all = "Apply to all matching rows"
+move_up = "Move “{column}” up"
+move_down = "Move “{column}” down"
 
 [table.rows]
 one = "{count} row"
@@ -705,6 +720,10 @@ action = "Action"
 apply_selected = "Appliquer aux lignes choisies"
 select = "Choisir « {row} »"
 showing = "{first}–{last} sur {rows}"
+showing_about = "{first}–{last} sur environ {rows}"
+apply_all = "Appliquer à toutes les lignes trouvées"
+move_up = "Monter « {column} »"
+move_down = "Descendre « {column} »"
 
 [table.rows]
 one = "{count} ligne"

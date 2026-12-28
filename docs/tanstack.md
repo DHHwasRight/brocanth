@@ -88,6 +88,14 @@ PLAN.md §5 and §9.
 | T82 | A region invalidated while the tab is hidden refetches when the tab shows, whatever its `dp-refetch`. Before, only a `focus` region woke. |
 | T83 | `rsx-htmx` revision 6 and `realtime-sse` revision 2, each with its `Upgrade` line. No `security-headers` revision: the CSP hash comes from `dp::QUERY` at run time and the file it writes does not change; `connect-src 'self'` admits the stream. |
 | T84 | `Col::facet` counts a choice or yes-or-no filter: one `GROUP BY` in the load under the rule, `q` and the other filters, also on an empty page. The option reads "draft (3)", a value with no row "(0)"; `FieldView::counts` holds the numbers. |
+| T85 | `.estimate_count(n)` reads the planner's guess for the load's own `WHERE` (the rule, the filters, `q`) from `EXPLAIN`, not `pg_class.reltuples`. `reltuples` ignores the rule, so it would tell a viewer how many rows they cannot see (§4.10). It replaces §15's "when no filter is set". |
+| T86 | The guess is the total only at `n` or more; under `n` the load runs `count(*)`. That costs one `EXPLAIN` more per load. The planner never guesses fewer than one row, so `n` must be large: `n = 1` says "about 1 row" over an empty list. |
+| T87 | With a guessed total the summary says "about" (`Labels::summary_about`), and the "every matching row" button names no number (`Labels::apply_all`). The pager follows the guess: a page past the real end is empty, not an error. |
+| T88 | A pin is `Table::pin_start(id)` or `pin_end(id)`, in the declaration only, not in the URL (§4.7). A pinned column needs `Col::width(rem)`; without one, or for an unknown id, the build panics with `help:`. A pinned column is drawn in its group (start, the others, end) whatever `cols=` says. |
+| T89 | The width hint and the pin are inline `style` on the header and the cells: `position:sticky; inset-inline-<side>: <the widths before it>rem`, and on the header `border-box` with `width` and `min-width`, plus a `data-pin` hook. No class (T27). Under a CSP with no `'unsafe-inline'` in `style-src`, nothing sticks and the table still reads. No `resize`: a browser does not resize a table cell, and a dragged width is not kept (T26). |
+| T90 | A move button is a submit button of the columns form, `name="move" value="up:<id>"`: the form sends the ticked boxes and the move, and the state applies the move to them. `move` is a reserved key, and the links never hold it. A move swaps two shown columns of one pin group; a move that cannot apply changes nothing and is not a 400, as `cols=` is presentation (T23). |
+| T91 | The show button comes first in the columns form, so it is the default button: Enter and `brocanth_test::Form::submit` press it, not a move. A move button's text is an arrow with `aria-hidden`; its `aria-label` names the column and the way. The first column of a group has no up button and the last no down button. |
+| T92 | The four new words are `Labels` fields: `move_up`, `move_down`, `summary_about`, `apply_all`. The `i18n` module writes their keys (revision 4), and the table example's `labels()` fills them (`table` revision 3). Both upgrades are manual: `Labels` is a struct literal in a project's `labels()`, which does not build without the new fields. |
 
 ## 1. The model in one paragraph
 
@@ -1092,10 +1100,10 @@ What is in it:
   checkbox per row, a `role="status"` summary.
 - `Selection` (T9, T35): `update` and `delete` under the rule.
 
-What waits: facets (§4.8), pinning and width hints (§4.7), the move-up and
-move-down buttons, the header's select-all box (it needs a script; "apply
-to all matching" covers it with none), `.estimate_count()` (§15), and the
-live filter form (phase 2).
+What waits: the header's select-all box (it needs a script; "apply to all
+matching" covers it with none). The live filter form is built (§22), and
+facets (§24). Pinning and width hints (§4.7), the move-up and
+move-down buttons and `.estimate_count()` (§15) are built: §25.
 
 
 ## 19. Phase 2, as built (2026-12-28)
@@ -1447,3 +1455,54 @@ output stays at its revision), a stream per region or per element group
 (one per page now), a cap on the topics in the browser (the server's
 `max_subscriptions_per_client` refuses more), and the WebSocket transport
 for `dp-live`.
+## 25. Table leftovers of phase 1, as built (2026-12-28)
+
+Three items §18 left waiting: big counts (§15), pins and widths (§4.7),
+and the move buttons (T85–T92).
+
+```rust
+Table::new("posts", "Posts")
+    .key(|row: &PostRow| row.id)
+    .column(Col::new("body", "Post").text(|r: &PostRow| r.body.clone()).width(20))
+    .column(Col::new("author", "Author").number(|r: &PostRow| r.author_id).width(6))
+    .column(Col::new("status", "Status").text(|r: &PostRow| r.status.clone()))
+    .pin_start("body")             // drawn first, sticky at 0rem
+    .pin_end("author")             // drawn last, sticky at the end
+    .estimate_count(100_000)       // the planner's guess from 100 000 rows on
+```
+
+What is in it:
+
+- **`Table::estimate_count(n)`** (T85–T87). The load runs `EXPLAIN SELECT
+  1 FROM <table> WHERE <the same condition>` first, with the same binds
+  (`Statements::estimate`), and reads `rows=` of the plan's top node. At
+  `n` or more that is the total and no `count(*)` runs; `Loaded::estimated`
+  and `TableView::estimated` say so. The summary is "Showing 1–20 of about
+  1200000 rows", and the actions form's second button is "Apply to all
+  matching rows". Under `n` the load counts as before.
+- **`Col::width(rem)`, `Table::pin_start(id)`, `Table::pin_end(id)`**
+  (T88, T89). `HeaderView` has `pin`, `width` and `style`; `CellView` has
+  `pin` and `style`; `header.layout()` and `cell.layout()` give the two
+  attributes for a spread (`<th { ...header.layout() }>`), and the shipped
+  `TableGrid` uses them. A project's stylesheet gives `[data-pin]` a
+  background, so the rows do not show through a stuck column.
+- **The move buttons** (T90, T91). `ColumnOption::up` and `down` hold a
+  `MoveButton` (its `value` and its `label`), and `ColumnsView::move_name`
+  is `move`. `TableColumns` draws an arrow button after each shown
+  column's label where the column can move.
+- **The words** (T92): `Labels::move_up`, `move_down`, `summary_about`,
+  `apply_all`, in English by default. With `i18n`, the catalogs carry
+  `[table]` `move_up`, `move_down`, `showing_about` and `apply_all` (`i18n`
+  revision 4), and the example's `labels()` reads them (`table` revision
+  3).
+
+Tests: `tests/state.rs` (a move on the ticked boxes and on the defaults,
+the moves that change nothing, the pin groups against `cols=`, the
+panics, the `EXPLAIN` text) and `tests/postgres.rs` in a schema of its
+own (a guessed total after `ANALYZE` says "about" and the button names no
+number, a large `n` counts; the move buttons, their labels, and one
+pressed through the page's own form with `brocanth-test`; the sticky
+offsets of two start pins and one end pin).
+
+What waits: the header's select-all box, and a sticky header row
+(`<thead>` with `top: 0`), which no item asked for.

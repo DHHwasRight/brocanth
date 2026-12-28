@@ -126,3 +126,40 @@ pub fn faceted() -> Table<Post, PostRow> {
         .default_sort("id", PostColumn::Id, Direction::Descending)
         .per_page(Limits::new(3, 10))
 }
+
+/// The same columns, with width hints, title and status pinned to the
+/// start and author pinned to the end (§4.7). Score is shown.
+#[allow(dead_code)]
+pub fn pinned() -> Table<Post, PostRow> {
+    Table::new("posts", "Posts")
+        .key(|row: &PostRow| row.id)
+        .column(
+            Col::new("title", "Title")
+                .text(|row: &PostRow| row.title.clone())
+                .sort(PostColumn::Title)
+                .width(12),
+        )
+        .column(
+            Col::new("status", "Status")
+                .text(|row: &PostRow| row.status.clone())
+                .filter_choice(PostColumn::Status, &["draft", "published"])
+                .width(8),
+        )
+        .column(
+            Col::new("score", "Score")
+                .number(|row: &PostRow| row.score)
+                .sort(PostColumn::Score)
+                .width(5),
+        )
+        .column(
+            Col::new("author", "Author")
+                .number(|row: &PostRow| row.author_id)
+                .filter_int(PostColumn::AuthorId)
+                .width(6),
+        )
+        .pin_start("title")
+        .pin_start("status")
+        .pin_end("author")
+        .default_sort("id", PostColumn::Id, Direction::Ascending)
+        .per_page(Limits::new(3, 10))
+}

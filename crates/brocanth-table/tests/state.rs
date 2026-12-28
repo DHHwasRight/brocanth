@@ -224,3 +224,103 @@ fn a_facet_needs_a_choice_to_count() {
         .filter_int(PostColumn::Score)
         .facet();
 }
+
+#[test]
+fn a_move_button_swaps_a_shown_column_with_its_neighbour() {
+    let table = posts();
+    // The form sends the ticked boxes and the move: author one place up.
+    let state = table
+        .state(
+            "/posts",
+            "cols=title&cols=status&cols=author&move=up:author",
+        )
+        .unwrap();
+    let visible: Vec<&str> = state.visible().iter().map(|c| c.id()).collect();
+    assert_eq!(visible, ["title", "author", "status"]);
+    // The links hold the new order, and never the move.
+    assert_eq!(state.href(), "/posts?cols=title,author,status");
+    // On the default columns, with no `cols`.
+    let state = table.state("/posts", "move=down:title").unwrap();
+    assert_eq!(state.href(), "/posts?cols=status,title,author");
+    // Back to the default order: no `cols` at all.
+    let state = table
+        .state("/posts", "cols=status,title,author&move=up:title")
+        .unwrap();
+    assert_eq!(state.href(), "/posts");
+    // Past an end, a hidden column, an unknown one, a bad way: no change,
+    // and no 400 (`cols` is presentation, T23).
+    for moved in [
+        "up:title",
+        "down:author",
+        "up:score",
+        "up:nope",
+        "left:status",
+        "status",
+    ] {
+        let state = table.state("/posts", &format!("move={moved}")).unwrap();
+        assert_eq!(state.href(), "/posts", "{moved}");
+    }
+}
+
+#[test]
+fn a_column_named_move_is_refused_at_build() {
+    let made = std::panic::catch_unwind(|| {
+        Table::<Post, PostRow>::new("posts", "Posts").column(Col::new("move", "Move"))
+    });
+    assert!(made.is_err(), "`move` is the move buttons' key");
+}
+
+#[test]
+fn pinned_columns_are_drawn_in_their_group_whatever_cols_says() {
+    let table = common::pinned();
+    let state = table.state("/posts", "").unwrap();
+    let visible: Vec<&str> = state.visible().iter().map(|c| c.id()).collect();
+    assert_eq!(visible, ["title", "status", "score", "author"]);
+    // Author first and title last in `cols`: each goes back to its group,
+    // and the start group keeps the order `cols` gave it.
+    let state = table
+        .state("/posts", "cols=author,score,status,title")
+        .unwrap();
+    let visible: Vec<&str> = state.visible().iter().map(|c| c.id()).collect();
+    assert_eq!(visible, ["status", "title", "score", "author"]);
+    assert_eq!(state.href(), "/posts?cols=status,title,score,author");
+    assert_eq!(
+        state.cols_href(&["author", "title", "score"]),
+        "/posts?cols=title,score,author"
+    );
+    // A move does not cross a group: score is the first of its own.
+    let state = table.state("/posts", "move=up:score").unwrap();
+    assert_eq!(state.href(), "/posts");
+    let state = table.state("/posts", "move=up:status").unwrap();
+    assert_eq!(state.href(), "/posts?cols=status,title,score,author");
+}
+
+#[test]
+fn a_pin_without_a_width_or_a_column_is_refused_at_build() {
+    for (id, needs) in [("title", "no width"), ("nope", "not declared")] {
+        let made = std::panic::catch_unwind(|| {
+            Table::<Post, PostRow>::new("posts", "Posts")
+                .column(Col::new("title", "Title").text(|row: &PostRow| row.title.clone()))
+                .pin_start(id)
+        });
+        let message = made
+            .err()
+            .and_then(|e| e.downcast_ref::<String>().cloned())
+            .unwrap();
+        assert!(message.contains(needs), "{message}");
+        assert!(message.contains("help:"), "{message}");
+    }
+}
+
+#[test]
+fn the_estimate_explains_the_same_where() {
+    let table = posts().estimate_count(100_000);
+    let state = table.state("/posts", "status=published").unwrap();
+    let statements = state
+        .statements(Pred::eq(PostColumn::AuthorId, 7_i64))
+        .unwrap();
+    assert_eq!(
+        statements.estimate,
+        r#"EXPLAIN SELECT 1 FROM "posts" WHERE ("posts"."author_id" = $1) AND ("posts"."status" = $2)"#
+    );
+}

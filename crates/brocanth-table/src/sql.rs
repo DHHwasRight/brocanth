@@ -17,6 +17,9 @@ const BIGINT_MAX: u64 = i64::MAX as u64;
 pub struct Statements {
     /// `count(*)` over the `WHERE`.
     pub count: String,
+    /// `EXPLAIN` of a read of the same `WHERE`: the planner's guess of its
+    /// rows, which a table with [`Table::estimate_count`] reads first.
+    pub estimate: String,
     /// The page: every column of the entity, the same `WHERE`, the sort with
     /// the primary key last, `LIMIT` and `OFFSET`.
     pub select: String,
@@ -145,6 +148,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
         let (limit, offset) = (limit.min(BIGINT_MAX), offset.min(BIGINT_MAX));
         Ok(Statements {
             count: format!("SELECT count(*) FROM \"{table}\" WHERE {filter}"),
+            estimate: format!("EXPLAIN SELECT 1 FROM \"{table}\" WHERE {filter}"),
             select: format!(
                 "SELECT {} FROM \"{table}\" WHERE {filter} ORDER BY {order} LIMIT {limit} OFFSET {offset}",
                 columns.join(", ")

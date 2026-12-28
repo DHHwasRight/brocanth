@@ -12,7 +12,9 @@ use crate::select::Action;
 
 /// The query keys a table reads for itself (T5). A column whose id is one of
 /// them is refused when the table is built: its filter would never be read.
-pub const RESERVED: &[&str] = &["q", "cols", "sort", "page", "per_page", "after", "before"];
+pub const RESERVED: &[&str] = &[
+    "q", "cols", "move", "sort", "page", "per_page", "after", "before",
+];
 
 type Text<R> = Arc<dyn Fn(&R) -> String + Send + Sync>;
 
@@ -32,6 +34,26 @@ impl Align {
         match self {
             Align::Start => "start",
             Align::End => "end",
+        }
+    }
+}
+
+/// The side a column is pinned to (§4.7): it stays in view while the rest
+/// of the table scrolls under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pin {
+    /// The start of the line: the left in a left-to-right page.
+    Start,
+    /// The end of the line.
+    End,
+}
+
+impl Pin {
+    /// The value of the `data-pin` hook: `start` or `end`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Pin::Start => "start",
+            Pin::End => "end",
         }
     }
 }
@@ -68,6 +90,8 @@ pub struct Col<E: Entity, R> {
     pub(crate) hidden: bool,
     pub(crate) align: Align,
     pub(crate) facet: bool,
+    pub(crate) width: Option<u16>,
+    pub(crate) pin: Option<Pin>,
 }
 
 impl<E: Entity, R> Clone for Col<E, R> {
@@ -83,6 +107,8 @@ impl<E: Entity, R> Clone for Col<E, R> {
             hidden: self.hidden,
             align: self.align,
             facet: self.facet,
+            width: self.width,
+            pin: self.pin,
         }
     }
 }
@@ -119,6 +145,8 @@ impl<E: Entity, R: 'static> Col<E, R> {
             hidden: false,
             align: Align::Start,
             facet: false,
+            width: None,
+            pin: None,
         }
     }
 
@@ -237,6 +265,24 @@ impl<E: Entity, R: 'static> Col<E, R> {
         self
     }
 
+    /// The width hint, in `rem`: the header and the cells start this wide.
+    /// A pinned column needs one, because the next pinned column sits at
+    /// the sum of the widths before it (§4.7).
+    ///
+    /// # Panics
+    ///
+    /// When `rem` is zero.
+    pub fn width(mut self, rem: u16) -> Self {
+        assert!(
+            rem > 0,
+            "the column `{}` has a width of 0 rem\n\
+             help: give it the width its content needs: `.width(12)`",
+            self.id
+        );
+        self.width = Some(rem);
+        self
+    }
+
     /// The id: the column's name in the URL.
     pub fn id(&self) -> &'static str {
         self.id
@@ -245,6 +291,16 @@ impl<E: Entity, R: 'static> Col<E, R> {
     /// The label on the page.
     pub fn label(&self) -> &str {
         &self.label
+    }
+
+    /// The width hint, in `rem`, when the column declares one.
+    pub fn width_hint(&self) -> Option<u16> {
+        self.width
+    }
+
+    /// The side the column is pinned to, when it is pinned.
+    pub fn pinned(&self) -> Option<Pin> {
+        self.pin
     }
 
     pub(crate) fn text_of(&self, row: &R) -> (String, Option<String>) {
@@ -295,6 +351,19 @@ pub struct Labels {
     /// The button that applies the action to every matching row: `Apply to
     /// all 312 matching rows`.
     pub apply_matching: Arc<dyn Fn(u64) -> String + Send + Sync>,
+    /// The columns form's button that moves a column one place up, from
+    /// its label: `Move “Status” up`.
+    pub move_up: Arc<dyn Fn(&str) -> String + Send + Sync>,
+    /// The button that moves a column one place down: `Move “Status”
+    /// down`.
+    pub move_down: Arc<dyn Fn(&str) -> String + Send + Sync>,
+    /// The line under the table when the total is the planner's estimate
+    /// ([`Table::estimate_count`]): `Showing 1–20 of about 1200000 rows`.
+    /// `first`, `last`, `total`.
+    pub summary_about: Arc<dyn Fn(u64, u64, u64) -> String + Send + Sync>,
+    /// The "every matching row" button when the total is an estimate. It
+    /// names no number: the number is a guess.
+    pub apply_all: String,
 }
 
 impl Default for Labels {
@@ -330,6 +399,12 @@ impl Default for Labels {
                     format!("Apply to all {total} matching rows")
                 }
             }),
+            move_up: Arc::new(|column| format!("Move “{column}” up")),
+            move_down: Arc::new(|column| format!("Move “{column}” down")),
+            summary_about: Arc::new(|first, last, total| {
+                format!("Showing {first}–{last} of about {total} rows")
+            }),
+            apply_all: "Apply to all matching rows".into(),
         }
     }
 }
@@ -398,6 +473,7 @@ pub struct Table<E: Entity, R> {
     pub(crate) key: Text<R>,
     pub(crate) labels: Labels,
     pub(crate) actions: Vec<Action>,
+    pub(crate) estimate: Option<u64>,
     #[cfg(feature = "search")]
     pub(crate) search: Option<brocanth_search::Index<E>>,
 }
@@ -429,6 +505,7 @@ impl<E: Entity, R: 'static> Table<E, R> {
             key: Arc::new(|_| String::new()),
             labels: Labels::default(),
             actions: Vec::new(),
+            estimate: None,
             #[cfg(feature = "search")]
             search: None,
         }
@@ -502,6 +579,70 @@ impl<E: Entity, R: 'static> Table<E, R> {
         self
     }
 
+    /// Pins the column `id` to the start of the line (§4.7). It is drawn
+    /// before the columns that are not pinned, whatever the order in
+    /// `cols=`, and stays in view while the table scrolls sideways. Pinning
+    /// is in the declaration, not in the URL.
+    ///
+    /// # Panics
+    ///
+    /// When no column `id` is declared yet, or it has no [`Col::width`]:
+    /// the next pinned column sits at the sum of the widths before it.
+    pub fn pin_start(self, id: &str) -> Self {
+        self.pin(id, Pin::Start)
+    }
+
+    /// Pins the column `id` to the end of the line: it is drawn after the
+    /// columns that are not pinned, and stays in view while the table
+    /// scrolls sideways.
+    ///
+    /// # Panics
+    ///
+    /// As [`Table::pin_start`].
+    pub fn pin_end(self, id: &str) -> Self {
+        self.pin(id, Pin::End)
+    }
+
+    fn pin(mut self, id: &str, side: Pin) -> Self {
+        let Some(col) = self.columns.iter_mut().find(|c| c.id == id) else {
+            panic!(
+                "the pinned column `{id}` is not declared\n\
+                 help: declare it with `.column(..)` before `.pin_{}(\"{id}\")`",
+                side.as_str()
+            );
+        };
+        assert!(
+            col.width.is_some(),
+            "the pinned column `{id}` has no width\n\
+             help: give it one: `Col::new(\"{id}\", ..).width(12)`"
+        );
+        col.pin = Some(side);
+        self
+    }
+
+    /// The count is the planner's estimate when that estimate is `above`
+    /// rows or more, and an exact `count(*)` below (§15). An exact count of
+    /// a big table reads all of it at each page; the estimate reads none.
+    ///
+    /// The estimate is Postgres' guess for the same `WHERE` (the rule, the
+    /// filters and `q`), from `EXPLAIN`, so it never counts a row the rule
+    /// refuses. The summary then says "about", and the "every matching
+    /// row" button names no number ([`Labels::summary_about`],
+    /// [`Labels::apply_all`]). A page past the real end is empty.
+    ///
+    /// # Panics
+    ///
+    /// When `above` is zero: an empty list would be "about 0 rows".
+    pub fn estimate_count(mut self, above: u64) -> Self {
+        assert!(
+            above > 0,
+            "`estimate_count(0)` estimates every count, an empty one too\n\
+             help: estimate only big counts: `.estimate_count(100_000)`"
+        );
+        self.estimate = Some(above);
+        self
+    }
+
     /// The table without each column that reads a column the mask does not
     /// permit (T23). What the viewer may not read is not drawn, not sorted
     /// on and not filtered on, and `cols=` cannot name it back.
@@ -553,10 +694,30 @@ impl<E: Entity, R: 'static> Table<E, R> {
         self.columns.iter().position(|c| c.id == id)
     }
 
-    /// The columns shown when `cols=` is absent.
+    /// The columns shown when `cols=` is absent, in drawn order.
     pub(crate) fn default_cols(&self) -> Vec<usize> {
-        (0..self.columns.len())
-            .filter(|i| !self.columns[*i].hidden)
-            .collect()
+        self.grouped(
+            (0..self.columns.len())
+                .filter(|i| !self.columns[*i].hidden)
+                .collect(),
+        )
+    }
+
+    /// `cols` in drawn order: the columns pinned to the start, then the
+    /// others, then the columns pinned to the end. Each group keeps the
+    /// order it had in `cols`.
+    pub(crate) fn grouped(&self, mut cols: Vec<usize>) -> Vec<usize> {
+        cols.sort_by_key(|i| self.group(*i));
+        cols
+    }
+
+    /// 0 for a column pinned to the start, 1 for one not pinned, 2 for one
+    /// pinned to the end. A move swaps two columns of one group only.
+    pub(crate) fn group(&self, index: usize) -> u8 {
+        match self.columns[index].pin {
+            Some(Pin::Start) => 0,
+            None => 1,
+            Some(Pin::End) => 2,
+        }
     }
 }

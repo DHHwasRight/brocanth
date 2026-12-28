@@ -14,6 +14,11 @@ pub const Q: &str = "q";
 /// The visible columns' query key: `cols=title,status`, in order.
 pub const COLS: &str = "cols";
 
+/// The columns form's move key: `move=up:status` or `move=down:status`
+/// moves that shown column one place in `cols` (§4.7). The move buttons
+/// send it with the ticked boxes; the links the table writes never hold it.
+pub const MOVE: &str = "move";
+
 /// What one request asked for: the filters and the sort, the page, `q`
 /// and the visible columns.
 ///
@@ -63,6 +68,7 @@ impl<E: Entity, R: 'static> Table<E, R> {
         let mut q = String::new();
         let mut cols: Vec<usize> = Vec::new();
         let mut named_cols = false;
+        let mut moved: Option<String> = None;
         let mut extra = Vec::new();
         for (key, value) in query::pairs(query_string) {
             let name = key.split_once("__").map_or(key.as_str(), |(n, _)| n);
@@ -95,9 +101,23 @@ impl<E: Entity, R: 'static> Table<E, R> {
                 }
                 continue;
             }
+            if key == MOVE {
+                if moved.is_none() {
+                    moved = Some(value);
+                }
+                continue;
+            }
             extra.push((key, value));
         }
-        let cols = (named_cols && !cols.is_empty() && cols != self.default_cols()).then_some(cols);
+        let mut shown = if named_cols && !cols.is_empty() {
+            self.grouped(cols)
+        } else {
+            self.default_cols()
+        };
+        if let Some(moved) = moved {
+            self.move_col(&mut shown, &moved);
+        }
+        let cols = (shown != self.default_cols()).then_some(shown);
         Ok(TableState {
             table: self,
             path: path.to_string(),
@@ -109,6 +129,40 @@ impl<E: Entity, R: 'static> Table<E, R> {
             extra,
         })
     }
+}
+
+impl<E: Entity, R: 'static> Table<E, R> {
+    /// Applies `move=up:<id>` or `move=down:<id>` to `shown`, in drawn
+    /// order: the column swaps with its neighbour of the same pin group. A
+    /// value that names no shown column, or a move past the end of its
+    /// group, changes nothing: `cols` is presentation, as an unknown name in
+    /// it is (T23).
+    fn move_col(&self, shown: &mut [usize], moved: &str) {
+        let Some((way, id)) = moved.split_once(':') else {
+            return;
+        };
+        let Some(at) = self
+            .index_of(id.trim())
+            .and_then(|index| shown.iter().position(|i| *i == index))
+        else {
+            return;
+        };
+        let other = match way {
+            "up" => at.checked_sub(1),
+            "down" => Some(at + 1).filter(|next| *next < shown.len()),
+            _ => None,
+        };
+        if let Some(other) = other {
+            if self.group(shown[at]) == self.group(shown[other]) {
+                shown.swap(at, other);
+            }
+        }
+    }
+}
+
+/// The value of a move button: `up:status` or `down:status`.
+pub(crate) fn move_value(up: bool, id: &str) -> String {
+    format!("{}:{id}", if up { "up" } else { "down" })
 }
 
 /// What a link changes in the state it is written from.
@@ -209,12 +263,16 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
     }
 
     /// The columns form's target: these columns, in this order, from the
-    /// first page.
+    /// first page. A pinned column is drawn in its group (§4.7), so the
+    /// link writes it there.
     pub fn cols_href(&self, ids: &[&str]) -> String {
-        let cols: Vec<usize> = ids
-            .iter()
-            .filter_map(|id| self.table.index_of(id))
-            .collect();
+        let mut cols: Vec<usize> = Vec::new();
+        for index in ids.iter().filter_map(|id| self.table.index_of(id)) {
+            if !cols.contains(&index) {
+                cols.push(index);
+            }
+        }
+        let cols = self.table.grouped(cols);
         let cols = (!cols.is_empty() && cols != self.table.default_cols()).then_some(cols);
         self.write(Change {
             cols: Some(cols),

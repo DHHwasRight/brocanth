@@ -37,11 +37,24 @@ impl Module for Tables {
         .tables(&["posts"])
         // 2: with `rsx-htmx`, the AGENTS section says the filter form is
         // live (docs/tanstack.md §22).
-        .revision(2)
+        // 3: with `i18n`, the example's `labels()` fills the four new
+        // `Labels` fields from the catalogs (docs/tanstack.md §25).
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "with `rsx-htmx`, `<TableFilters>` updates the table as the user types (brocanth-table's components, and dp-swap 0.2.1 from `rsx-htmx` revision 7); the AGENTS section says so: copy its last bullet from a new project",
         ))
+        .upgrade(
+            Upgrade::to(
+                3,
+                "`Labels` has four more words: `move_up` and `move_down` for the columns' move buttons, `summary_about` and `apply_all` for an estimated count",
+            )
+            .manual(
+                "in the `labels()` of src/pages/tables/posts.rs, fill `move_up`, `move_down`, `summary_about` and `apply_all` from the catalogs, as a new project's file does",
+                "`Labels` is a struct literal there, and it does not build without the new fields",
+            )
+            .only_with("i18n"),
+        )
         .contributes::<AgentsSection>(
             Contribution::new("table", "how a list of rows is drawn as a table"),
             true,
@@ -584,6 +597,18 @@ fn labels(locale: Locale) -> Labels {
             t::showing(locale, args)
         }),
         apply_matching: Arc::new(move |total| t::matching(locale, total)),
+        move_up: Arc::new(move |column| t::move_up(locale, column)),
+        move_down: Arc::new(move |column| t::move_down(locale, column)),
+        summary_about: Arc::new(move |first, last, total| {
+            let rows = t::rows(locale, total);
+            let args = t::ShowingAbout {
+                first: &first,
+                last: &last,
+                rows: &rows,
+            };
+            t::showing_about(locale, args)
+        }),
+        apply_all: t::apply_all(locale),
     }
 }
 "#;

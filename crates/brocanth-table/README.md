@@ -86,10 +86,34 @@ pub fn Index(table: &TableView) -> Element {
 | `page`, `per_page` | the page, and its size under the ceiling |
 | `q` | the search term, when the table has a `brocanth_search::Index` |
 | `cols=title,status` | the visible columns, in order |
+| `move=up:status`, `move=down:status` | the columns form's move buttons: one shown column, one place |
 
 A refused value is a 400 with a `help:` line. A key the table does not read
 is kept in its links. `cols=` that names an unknown or masked column drops
-that name. `after` and `before` are a 400: a numbered table has no cursor.
+that name, and a `move` that cannot apply changes nothing. The links the
+table writes never hold `move`. `after` and `before` are a 400: a numbered
+table has no cursor.
+
+## Widths, pins and big counts
+
+```rust,ignore
+Table::new("posts", "Posts")
+    .column(Col::new("title", "Title").text(..).width(16))  // a width hint, in rem
+    .column(Col::new("score", "Score").number(..).width(6))
+    .pin_start("title")            // drawn first, sticky; it needs a width
+    .estimate_count(100_000)       // the planner's guess from 100 000 rows on
+```
+
+A pinned column is drawn in its group (start, the others, end) whatever
+`cols=` says, with `data-pin` and an inline `position: sticky` at the sum
+of the widths before it. Give `[data-pin]` a background in your
+stylesheet, or the rows show through it. With a CSP that refuses inline
+styles, the columns are not sticky and the table still reads.
+
+With `estimate_count(n)`, a load asks the planner (`EXPLAIN`) for the rows
+of the same `WHERE`; at `n` or more that guess is the total, and the
+summary says "about". Under `n` it counts. The planner never guesses fewer
+than one row, so keep `n` large.
 
 ## Decisions
 

@@ -60,6 +60,8 @@ fn view(q: &str, status: &str) -> TableView {
                     markup: None,
                     href: None,
                     align: "start",
+                    pin: None,
+                    style: None,
                 })
                 .collect(),
             select_label: format!("Select “{title}”"),
@@ -79,6 +81,9 @@ fn view(q: &str, status: &str) -> TableView {
                 aria_sort: Some("ascending"),
                 sort_href: Some(format!("/posts?{filtered}sort=-title")),
                 align: "start",
+                pin: None,
+                width: None,
+                style: None,
             },
             HeaderView {
                 id: "status".into(),
@@ -86,6 +91,9 @@ fn view(q: &str, status: &str) -> TableView {
                 aria_sort: None,
                 sort_href: None,
                 align: "start",
+                pin: None,
+                width: None,
+                style: None,
             },
         ],
         rows,
@@ -94,6 +102,7 @@ fn view(q: &str, status: &str) -> TableView {
             Some((first, last)) => (labels.summary)(first, last, total),
             None => labels.empty.clone(),
         },
+        estimated: false,
         empty: page.is_empty(),
         filters: FiltersView {
             id: "posts-filters".into(),
@@ -117,6 +126,7 @@ fn view(q: &str, status: &str) -> TableView {
             id: "posts-columns".into(),
             action: "/posts".into(),
             name: "cols",
+            move_name: "move",
             options: ["title", "status"]
                 .iter()
                 .map(|c| ColumnOption {
@@ -124,6 +134,8 @@ fn view(q: &str, status: &str) -> TableView {
                     id: format!("posts-col-{c}"),
                     label: (*c).into(),
                     checked: true,
+                    up: None,
+                    down: None,
                 })
                 .collect(),
             hidden: vec![("sort".into(), "title".into())],

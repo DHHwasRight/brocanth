@@ -550,3 +550,158 @@ async fn a_facet_counts_only_the_rows_the_rule_lets_the_viewer_see() {
     );
     scoped.drop_schema().await;
 }
+
+/// `estimate_count`: at or over its size, the total is the planner's guess
+/// for the same `WHERE`, and the screen says "about"; under it, the load
+/// counts.
+#[tokio::test]
+async fn a_big_count_is_the_planner_s_estimate_and_says_about() {
+    let Some(scoped) = scoped().await else { return };
+    let db = &scoped.db;
+    // Statistics, so the guess for six published rows of ten is near six.
+    sqlx::query("ANALYZE posts")
+        .execute(db.pool())
+        .await
+        .expect("analyze");
+
+    let table = posts().estimate_count(2);
+    let state = table.state("/posts", "per_page=10").unwrap();
+    let loaded = state.load(db, published()).await.unwrap();
+    assert!(loaded.estimated());
+    let guess = loaded.page().total();
+    assert!((2..=10).contains(&guess), "the guess: {guess}");
+    // The rows are read as they always are, under the rule.
+    assert_eq!(
+        loaded.rows().iter().map(|r| r.id).collect::<Vec<_>>(),
+        [9, 8, 6, 5, 3, 2]
+    );
+    let view = loaded.view();
+    assert!(view.estimated);
+    let html = Html::new(
+        brocanth_table::views::DataTable { table: &view }
+            .render_to_string()
+            .unwrap(),
+    );
+    assert!(
+        html.text().contains(&format!("of about {guess} rows")),
+        "{}",
+        html.text()
+    );
+    // The "every matching row" button names no guessed number.
+    assert!(
+        html.tags("button")
+            .iter()
+            .any(|b| b.attr("value") == Some("matching")
+                && b.text() == "Apply to all matching rows"),
+        "{}",
+        html.source()
+    );
+
+    // Under the declared size, the count is exact.
+    let table = posts().estimate_count(1_000);
+    let state = table.state("/posts", "per_page=10").unwrap();
+    let loaded = state.load(db, published()).await.unwrap();
+    assert!(!loaded.estimated());
+    assert_eq!(loaded.page().total(), 6);
+    assert_eq!(loaded.view().summary, "Showing 1–6 of 6 rows");
+    scoped.drop_schema().await;
+}
+
+/// The columns form's move buttons: one per shown column and way it can
+/// move, each named for a screen reader, and pressed as a person does.
+#[tokio::test]
+async fn a_move_button_reorders_the_columns_with_no_script() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts();
+    let db = &scoped.db;
+    let page = screen(db, &table, "/posts").await;
+    let moves: Vec<(String, String)> = page
+        .tags("button")
+        .iter()
+        .filter(|b| b.attr("name") == Some("move"))
+        .map(|b| {
+            (
+                b.attr("value").unwrap_or_default().to_string(),
+                b.attr("aria-label").unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            ("down:title".into(), "Move “Title” down".into()),
+            ("up:status".into(), "Move “Status” up".into()),
+            ("down:status".into(), "Move “Status” down".into()),
+            ("up:author".into(), "Move “Author” up".into()),
+        ],
+        "none for the hidden score, none past an end"
+    );
+
+    // Pressed: author moves above status; the ticked boxes go with it.
+    let sent = Form::from_page(&page, "/posts", "posts-columns")
+        .select("cols", "score")
+        .submit_with("up:author");
+    let moved = screen(db, &table, sent.target()).await;
+    let headers: Vec<String> = moved
+        .tags("th")
+        .iter()
+        .map(|th| th.text().trim().to_string())
+        .collect();
+    assert_eq!(headers, ["Title", "Author", "Status", "Score"]);
+    // Its links write the order, never the move.
+    moved.assert_link_to("/posts?sort=title&cols=title,author,status,score");
+    assert!(!moved.source().contains("move=up"), "{}", moved.source());
+
+    // Enter, or `submit()`, presses the show button, not a move.
+    let sent = Form::from_page(&page, "/posts", "posts-columns").submit();
+    assert!(!sent.target().contains("move="), "{}", sent.target());
+    scoped.drop_schema().await;
+}
+
+/// Pinned columns: drawn in their group, each header and cell `sticky` at
+/// the sum of the widths before it on its side.
+#[tokio::test]
+async fn a_pinned_column_sticks_at_the_widths_before_it() {
+    let Some(scoped) = scoped().await else { return };
+    let table = common::pinned();
+    let page = screen(&scoped.db, &table, "/posts?cols=author,score,status,title").await;
+    let headers = page.tags("th");
+    let read: Vec<(String, Option<&str>, Option<&str>)> = headers
+        .iter()
+        .map(|th| (th.text().trim().to_string(), th.attr("data-pin"), th.attr("style")))
+        .collect();
+    let sticky = |side: &str, at: u16, width: u16| {
+        format!(
+            "position:sticky;inset-inline-{side}:{at}rem;box-sizing:border-box;width:{width}rem;min-width:{width}rem"
+        )
+    };
+    assert_eq!(
+        read,
+        [
+            ("Status".to_string(), Some("start"), Some(sticky("start", 0, 8).as_str())),
+            ("Title".to_string(), Some("start"), Some(sticky("start", 8, 12).as_str())),
+            ("Score".to_string(), None, Some("width:5rem")),
+            ("Author".to_string(), Some("end"), Some(sticky("end", 0, 6).as_str())),
+        ]
+    );
+    let row = page
+        .tags("tr")
+        .into_iter()
+        .find(|tr| tr.attr("id").is_some())
+        .expect("a row");
+    let tds = row.html().tags("td");
+    let cells: Vec<(Option<&str>, Option<&str>)> = tds
+        .iter()
+        .map(|td| (td.attr("data-pin"), td.attr("style")))
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            (Some("start"), Some("position:sticky;inset-inline-start:0rem")),
+            (Some("start"), Some("position:sticky;inset-inline-start:8rem")),
+            (None, None),
+            (Some("end"), Some("position:sticky;inset-inline-end:0rem")),
+        ]
+    );
+    scoped.drop_schema().await;
+}

@@ -76,20 +76,32 @@ pub fn TableFilters(table: &TableView) -> Element {
 }
 
 /// A `<details>` with a GET form of column checkboxes, shown ones first.
+/// Each shown column has a "move up" and a "move down" submit button where
+/// it can move: the form sends the boxes and `move=up:<id>`, so the order
+/// changes with no script. An arrow is the button's text, hidden from a
+/// screen reader, which reads the label: `Move “Status” up`. The show
+/// button comes first, so it is the form's default button: Enter presses
+/// it, not a move.
 pub fn TableColumns(table: &TableView) -> Element {
     <details data-table-columns>
         <summary>{&table.labels.columns}</summary>
         <form id={&table.columns.id} method="get" action={&table.columns.action}>
             <fieldset>
                 <legend>{&table.labels.columns}</legend>
+                <button type="submit">{&table.labels.show}</button>
                 for option in &table.columns.options {
                     <input type="checkbox" id={&option.id} name={table.columns.name} value={&option.value} checked?={option.checked} />
                     <label for={&option.id}>{&option.label}</label>
+                    if let Some(up) = &option.up {
+                        <button type="submit" name={table.columns.move_name} value={&up.value} aria-label={&up.label} data-table-move="up"><span aria-hidden="true">↑</span></button>
+                    }
+                    if let Some(down) = &option.down {
+                        <button type="submit" name={table.columns.move_name} value={&down.value} aria-label={&down.label} data-table-move="down"><span aria-hidden="true">↓</span></button>
+                    }
                 }
                 for (name, value) in &table.columns.hidden {
                     <input type="hidden" name={name} value={value} />
                 }
-                <button type="submit">{&table.labels.show}</button>
             </fieldset>
         </form>
     </details>
@@ -133,11 +145,11 @@ pub fn TableGrid(table: &TableView) -> Element {
                     }
                     for header in &table.headers {
                         if let Some(sort) = header.aria_sort {
-                            <th scope="col" aria-sort={sort} data-align={header.align}>
+                            <th scope="col" aria-sort={sort} data-align={header.align} { ...header.layout() }>
                                 <HeaderLabel header={header} />
                             </th>
                         } else {
-                            <th scope="col" data-align={header.align}>
+                            <th scope="col" data-align={header.align} { ...header.layout() }>
                                 <HeaderLabel header={header} />
                             </th>
                         }
@@ -153,7 +165,7 @@ pub fn TableGrid(table: &TableView) -> Element {
                             </td>
                         }
                         for cell in &row.cells {
-                            <td data-align={cell.align}>
+                            <td data-align={cell.align} { ...cell.layout() }>
                                 if let Some(href) = &cell.href {
                                     <a href={href}><Cell cell={cell} /></a>
                                 } else {

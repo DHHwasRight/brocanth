@@ -5,8 +5,8 @@ use brocanth_filters::{Direction, Kind, Lookup};
 use brocanth_pagination::{Page, Pager};
 use brocanth_policy::Entity;
 
-use crate::state::{TableState, Q};
-use crate::table::Labels;
+use crate::state::{move_value, TableState, MOVE, Q};
+use crate::table::{Col, Labels, Pin};
 
 /// Everything a template needs to draw one table, as plain values.
 ///
@@ -26,6 +26,9 @@ pub struct TableView {
     pub pager: Pager,
     /// `Showing 21–40 of 312 rows`, or the empty text.
     pub summary: String,
+    /// Whether the total is the planner's estimate (`Table::estimate_count`):
+    /// the summary then says "about".
+    pub estimated: bool,
     /// Whether the list is empty: draw [`Labels::empty`] instead of a body.
     pub empty: bool,
     /// The filter form.
@@ -52,9 +55,22 @@ pub struct HeaderView {
     pub sort_href: Option<String>,
     /// `start` or `end`: the `data-align` hook.
     pub align: &'static str,
+    /// `start` or `end` on a pinned column: the `data-pin` hook.
+    pub pin: Option<&'static str>,
+    /// The declared width hint, in `rem`.
+    pub width: Option<u16>,
+    /// The inline `style` of the width hint and, on a pinned column, of
+    /// `position: sticky` at its offset (§4.7).
+    pub style: Option<String>,
 }
 
 impl HeaderView {
+    /// The attributes of the width and the pin, for a spread:
+    /// `<th { ...header.layout() }>`. Each one that is `None` is left out.
+    pub fn layout(&self) -> [(&'static str, Option<&str>); 2] {
+        [("data-pin", self.pin), ("style", self.style.as_deref())]
+    }
+
     /// The arrow after the label, `aria-hidden`: `▲`, `▼`, or nothing.
     pub fn arrow(&self) -> &'static str {
         match self.aria_sort {
@@ -90,6 +106,18 @@ pub struct CellView {
     pub href: Option<String>,
     /// `start` or `end`: the `data-align` hook.
     pub align: &'static str,
+    /// `start` or `end` in a pinned column: the `data-pin` hook.
+    pub pin: Option<&'static str>,
+    /// The inline `style` of `position: sticky` at the column's offset, in a
+    /// pinned column.
+    pub style: Option<String>,
+}
+
+impl CellView {
+    /// The attributes of the pin, for a spread: `<td { ...cell.layout() }>`.
+    pub fn layout(&self) -> [(&'static str, Option<&str>); 2] {
+        [("data-pin", self.pin), ("style", self.style.as_deref())]
+    }
 }
 
 /// The filter form: a GET form to the list's own path.
@@ -157,6 +185,8 @@ pub struct ColumnsView {
     pub action: String,
     /// The field name: `cols`.
     pub name: &'static str,
+    /// The move buttons' name: `move`.
+    pub move_name: &'static str,
     /// Every column, shown ones first in their order, then the others.
     pub options: Vec<ColumnOption>,
     /// The rest of the state, as hidden fields.
@@ -174,6 +204,23 @@ pub struct ColumnOption {
     pub label: String,
     /// Whether it is shown now: the box is ticked.
     pub checked: bool,
+    /// The button that moves it one place up, on a shown column with a
+    /// shown neighbour above it in its pin group.
+    pub up: Option<MoveButton>,
+    /// The button that moves it one place down.
+    pub down: Option<MoveButton>,
+}
+
+/// A submit button of the columns form that moves one column (§4.7). The
+/// form sends the ticked boxes and `move=<value>`; the state applies the
+/// move to them. No script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MoveButton {
+    /// `up:status` or `down:status`.
+    pub value: String,
+    /// The button's name to a screen reader: `Move “Status” up`. Its
+    /// visible text is an arrow, `aria-hidden`.
+    pub label: String,
 }
 
 /// The actions form: a POST form the rows' checkboxes join by `form=`.
@@ -219,16 +266,19 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
         rows: &[R],
         page: Page,
         facets: &[(&'static str, Vec<(String, u64)>)],
+        estimated: bool,
     ) -> TableView {
         let table = self.table;
         let id = table.id.to_string();
         let labels = table.labels.clone();
         let visible = self.visible();
         let sort = self.sort();
+        let layout = layout(&visible);
 
         let headers = visible
             .iter()
-            .map(|col| {
+            .zip(&layout)
+            .map(|(col, place)| {
                 let sorted = sort.filter(|s| col.sort.is_some() && s.name == col.id);
                 HeaderView {
                     id: col.id.to_string(),
@@ -239,6 +289,9 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                     }),
                     sort_href: col.sort.map(|_| self.sort_href(col.id)),
                     align: col.align.as_str(),
+                    pin: col.pin.map(Pin::as_str),
+                    width: col.width,
+                    style: place.header.clone(),
                 }
             })
             .collect();
@@ -249,13 +302,16 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                 let key = (table.key)(row);
                 let cells: Vec<CellView> = visible
                     .iter()
-                    .map(|col| {
+                    .zip(&layout)
+                    .map(|(col, place)| {
                         let (text, markup) = col.text_of(row);
                         CellView {
                             text,
                             markup,
                             href: col.link.as_ref().map(|href| href(row)),
                             align: col.align.as_str(),
+                            pin: col.pin.map(Pin::as_str),
+                            style: place.cell.clone(),
                         }
                     })
                     .collect();
@@ -275,6 +331,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
 
         let pager = Pager::with(page, Pager::SPAN, |n| self.page_href(n));
         let summary = match page.range() {
+            Some((first, last)) if estimated => (labels.summary_about)(first, last, page.total()),
             Some((first, last)) => (labels.summary)(first, last, page.total()),
             None => labels.empty.clone(),
         };
@@ -338,17 +395,35 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
 
         let shown = self.visible_indexes();
         let others = (0..table.columns.len()).filter(|i| !shown.contains(i));
+        // A shown column moves within its pin group only: a pinned column is
+        // drawn in its group whatever `cols=` says.
+        let neighbour = |at: usize, other: Option<usize>| {
+            other
+                .and_then(|o| shown.get(o))
+                .is_some_and(|o| table.group(*o) == table.group(shown[at]))
+        };
         let options = shown
             .iter()
             .copied()
             .chain(others)
             .map(|i| {
                 let col = &table.columns[i];
+                let at = shown.iter().position(|s| *s == i);
+                let button = |up: bool, label: &dyn Fn(&str) -> String| MoveButton {
+                    value: move_value(up, col.id),
+                    label: label(&col.label),
+                };
                 ColumnOption {
                     value: col.id.to_string(),
                     id: format!("{id}-col-{}", col.id),
                     label: col.label.clone(),
-                    checked: shown.contains(&i),
+                    checked: at.is_some(),
+                    up: at
+                        .filter(|at| neighbour(*at, at.checked_sub(1)))
+                        .map(|_| button(true, &*labels.move_up)),
+                    down: at
+                        .filter(|at| neighbour(*at, Some(at + 1)))
+                        .map(|_| button(false, &*labels.move_down)),
                 }
             })
             .collect();
@@ -356,6 +431,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
             id: format!("{id}-columns"),
             action: self.path.clone(),
             name: crate::state::COLS,
+            move_name: MOVE,
             options,
             hidden: self.kept_by_columns_form(),
         };
@@ -370,7 +446,11 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                 .collect(),
             query: self.filter_query(),
             total: page.total(),
-            matching_label: (labels.apply_matching)(page.total()),
+            matching_label: if estimated {
+                labels.apply_all.clone()
+            } else {
+                (labels.apply_matching)(page.total())
+            },
             hidden: Vec::new(),
         });
 
@@ -381,6 +461,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
             rows,
             pager,
             summary,
+            estimated,
             empty: page.is_empty(),
             filters,
             columns,
@@ -394,6 +475,59 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
 impl<E: Entity, R: 'static> crate::Loaded<'_, E, R> {
     /// The view of this page, for a template.
     pub fn view(&self) -> TableView {
-        self.state.view_of(&self.rows, self.page, &self.facets)
+        self.state.view_of(&self.rows, self.page, &self.facets, self.estimated)
     }
+}
+
+/// The inline styles of one visible column: its header's and its cells'.
+struct Place {
+    header: Option<String>,
+    cell: Option<String>,
+}
+
+/// The styles of the visible columns, in drawn order (§4.7). A width hint
+/// sets the header's `width`. A pinned column is `position: sticky` at the
+/// sum of the widths of the pinned columns before it on its side; its
+/// header keeps its width with `min-width` and `border-box`, so the sum is
+/// where the next one starts.
+fn layout<E: Entity, R>(visible: &[&Col<E, R>]) -> Vec<Place> {
+    let mut offsets = vec![0_u32; visible.len()];
+    let mut start = 0_u32;
+    for (i, col) in visible.iter().enumerate() {
+        if col.pin == Some(Pin::Start) {
+            offsets[i] = start;
+            start += u32::from(col.width.unwrap_or(0));
+        }
+    }
+    let mut end = 0_u32;
+    for (i, col) in visible.iter().enumerate().rev() {
+        if col.pin == Some(Pin::End) {
+            offsets[i] = end;
+            end += u32::from(col.width.unwrap_or(0));
+        }
+    }
+    visible
+        .iter()
+        .zip(offsets)
+        .map(|(col, offset)| {
+            let side = match col.pin {
+                Some(Pin::Start) => "start",
+                Some(Pin::End) => "end",
+                None => {
+                    return Place {
+                        header: col.width.map(|w| format!("width:{w}rem")),
+                        cell: None,
+                    }
+                }
+            };
+            let sticky = format!("position:sticky;inset-inline-{side}:{offset}rem");
+            let width = col.width.unwrap_or(0);
+            Place {
+                header: Some(format!(
+                    "{sticky};box-sizing:border-box;width:{width}rem;min-width:{width}rem"
+                )),
+                cell: Some(sticky),
+            }
+        })
+        .collect()
 }

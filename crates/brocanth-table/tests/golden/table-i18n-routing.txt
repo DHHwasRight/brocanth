@@ -3214,6 +3214,10 @@ action = "Action"
 apply_selected = "Apply to the selected rows"
 select = "Select “{row}”"
 showing = "Showing {first}–{last} of {rows}"
+showing_about = "Showing {first}–{last} of about {rows}"
+apply_all = "Apply to all matching rows"
+move_up = "Move “{column}” up"
+move_down = "Move “{column}” down"
 
 [table.rows]
 one = "{count} row"
@@ -3259,6 +3263,10 @@ action = "Action"
 apply_selected = "Appliquer aux lignes choisies"
 select = "Choisir « {row} »"
 showing = "{first}–{last} sur {rows}"
+showing_about = "{first}–{last} sur environ {rows}"
+apply_all = "Appliquer à toutes les lignes trouvées"
+move_up = "Monter « {column} »"
+move_down = "Descendre « {column} »"
 
 [table.rows]
 one = "{count} ligne"
@@ -3470,6 +3478,18 @@ fn labels(locale: Locale) -> Labels {
             t::showing(locale, args)
         }),
         apply_matching: Arc::new(move |total| t::matching(locale, total)),
+        move_up: Arc::new(move |column| t::move_up(locale, column)),
+        move_down: Arc::new(move |column| t::move_down(locale, column)),
+        summary_about: Arc::new(move |first, last, total| {
+            let rows = t::rows(locale, total);
+            let args = t::ShowingAbout {
+                first: &first,
+                last: &last,
+                rows: &rows,
+            };
+            t::showing_about(locale, args)
+        }),
+        apply_all: t::apply_all(locale),
     }
 }
 
@@ -4814,7 +4834,7 @@ adapted_to = []
 
 [modules.i18n]
 version = "0.1.0"
-revision = 3
+revision = 4
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
@@ -4832,14 +4852,14 @@ adapted_to = ["rsx"]
 
 [modules.table]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["routes", "renderer"]
 files = ["src/modules/table.rs", "migrations/20260101_000001_posts.sql", "src/pages/tables/posts.rs", "src/pages/tables/posts.rsx"]
 config = []
 crates = ["brocanth-table", "brocanth-test"]
 adapted_to = ["i18n", "i18n-routing"]
 
-# brocanth-digest: 4f82b49c822cc3e1
+# brocanth-digest: c18810aaceb5e5e5
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -4849,8 +4869,8 @@ generator = "0.1.0"
 
 [files]
 ".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
-"locales/en.toml" = { hash = "576d0c7c1429ab3e", by = ["i18n", "table"] }
-"locales/fr.toml" = { hash = "2b63bac7905f1d7e", by = ["i18n", "table"] }
+"locales/en.toml" = { hash = "6e1f7ed5997642c8", by = ["i18n", "table"] }
+"locales/fr.toml" = { hash = "8a539ccdbd4783dd", by = ["i18n", "table"] }
 "migrations/20260101_000001_posts.sql" = { hash = "b2ed090452ec6c90", by = ["table"] }
 "mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
@@ -4868,7 +4888,7 @@ generator = "0.1.0"
 "src/pages/index.rsx" = { hash = "754abe2240206ed3", by = ["rsx", "i18n-routing"] }
 "src/pages/layout.rsx" = { hash = "ba472d20fd9274a2", by = ["rsx", "i18n", "i18n-routing"] }
 "src/pages/mod.rs" = { hash = "65fb369ea8d0cbd1", by = ["brocanth", "rsx", "db", "i18n-routing", "table"] }
-"src/pages/tables/posts.rs" = { hash = "6a3a235144b19e4b", by = ["i18n", "i18n-routing", "table"] }
+"src/pages/tables/posts.rs" = { hash = "d08350920b481567", by = ["i18n", "i18n-routing", "table"] }
 "src/pages/tables/posts.rsx" = { hash = "e67b7a26e7034c87", by = ["table"] }
 "src/pages/users/[id].rs" = { hash = "1a12a602da01af4c", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
@@ -4879,4 +4899,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 3798a2ba5ec2d04a
+# brocanth-digest: 98a7e60abbb23e95

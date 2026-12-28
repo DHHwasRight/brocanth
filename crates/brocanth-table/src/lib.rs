@@ -80,13 +80,13 @@ pub use select::{Action, Scope, Selection, MAX_SELECTED};
 #[cfg(feature = "runtime")]
 pub use sql::{Facet, Statements};
 #[cfg(feature = "runtime")]
-pub use state::{TableState, COLS, Q};
+pub use state::{TableState, COLS, MOVE, Q};
 #[cfg(feature = "runtime")]
-pub use table::{Align, Col, Labels, Table, RESERVED};
+pub use table::{Align, Col, Labels, Pin, Table, RESERVED};
 #[cfg(feature = "runtime")]
 pub use view::{
     ActionsView, CellView, ColumnOption, ColumnsView, FieldKind, FieldView, FiltersView,
-    HeaderView, RowView, TableView,
+    HeaderView, MoveButton, RowView, TableView,
 };
 
 /// The filters a table declares, re-exported so a page names one crate.
