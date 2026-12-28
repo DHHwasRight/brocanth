@@ -107,6 +107,10 @@ PLAN.md §5 and §9.
 | T90 | A move button is a submit button of the columns form, `name="move" value="up:<id>"`: the form sends the ticked boxes and the move, and the state applies the move to them. `move` is a reserved key, and the links never hold it. A move swaps two shown columns of one pin group; a move that cannot apply changes nothing and is not a 400, as `cols=` is presentation (T23). |
 | T91 | The show button comes first in the columns form, so it is the default button: Enter and `brocanth_test::Form::submit` press it, not a move. A move button's text is an arrow with `aria-hidden`; its `aria-label` names the column and the way. The first column of a group has no up button and the last no down button. |
 | T92 | The four new words are `Labels` fields: `move_up`, `move_down`, `summary_about`, `apply_all`. The `i18n` module writes their keys (revision 4), and the table example's `labels()` fills them (`table` revision 3). Both upgrades are manual: `Labels` is a struct literal in a project's `labels()`, which does not build without the new fields. |
+| T99 | dp-window ships in `public/dpswap.min.js`, after dp-query (`rsx-htmx` revision 8). A `dp-boost` visit runs no `<script>` of the page it swaps in; the layout's file stays loaded across visits, and dp-window already picks up a table on `dp:afterSwap`. Not chosen: re-initialising on the swap event (the script does that already; it was never loaded), a loader that runs a swapped page's scripts (dp-swap's work, and a swap that runs code is a wider surface), a second `<script>` in the layout's head (one more request on every page, and a layout edit per module). |
+| T100 | The `table` module, revision 5, writes no `public/dpwindow.js`. Its `Upgrade` line has a manual step, with `rsx-htmx` only: delete the file and any `<script>` that loads it (an upgrade deletes no file). `brocanth-table`'s `scaffold` feature no longer needs `brocanth-middleware`. Supersedes §10's "`dpwindow.js` in `public/`" and §23's revision 4 file. |
+| T101 | dp-window is in the file with or without `table`: `rsx-htmx` writes one file per revision, and a project that adds `table` later copies nothing. It costs 10 KB (3.7 KB gzipped) on every page; on a page with no window table a scroll or a resize schedules no work. |
+| T102 | No `middleware-security-headers` revision. `Csp::dp_scripts` hashes `dp::WINDOW` at run time, for a page that inlines it; a generated project serves the file under `'self'`, and no generated file holds a hash or names dp-window. The Chrome case `a_browser_runs_a_window_reached_by_a_boosted_click` (`brocanth-middleware/tests/window.rs`) runs the file as `rsx-htmx` writes it; without dp-window in it, the case fails. |
 
 ## 1. The model in one paragraph
 
@@ -1495,16 +1499,43 @@ when a spacer is replaced.
 
 What waits:
 
-- A page reached by a `dp-boost` navigation does not run a `<script>`
-  in its body, so a window page loads `dpwindow.js` on a full load only;
-  after a boosted visit the table works as one page and its pager until
-  the next full load. The layout is the CLI's (`rsx-htmx`); appending the
-  script to `public/dpswap.min.js` there, as dp-query is, removes this.
 - The live region: the range a "load more" row says is not announced
   after a swap. A `role="status"` outside the table that the next page
   updates needs an out-of-band element the boost swap would drop (§15).
 - An estimate for a "load more" table, and a window over a keyset (a
   scrollbar cannot jump a cursor; offset stays, T20).
+
+### Boosted navigation, as built (2026-12-29)
+
+A window table now works after a `dp-boost` visit, not only after a full
+load (T99–T102).
+
+- **Before.** `table` (revision 4) wrote `public/dpwindow.js`, and a
+  windowed page loaded it with a `<script>` in its markup. A boosted click
+  swaps the new page's children into the layout's `<main dp-layout>` and
+  runs none of its scripts. So the table worked as one page and its pager
+  until the next full load.
+- **Now.** `rsx-htmx` (revision 8) appends dp-window to
+  `public/dpswap.min.js`, after dp-query. The layout loads that file once,
+  in its head, and it stays loaded across boosted visits. dp-window picks
+  up a table that a swap brings in on `dp:afterSwap`, as it did before.
+- **`table`** (revision 5) writes no `public/dpwindow.js`. Its AGENTS
+  bullet says the page loads nothing more. A project at revision 4
+  deletes the file and the `<script>` line by hand.
+- **On a page with no window table** dp-window does nothing: a scroll or
+  a resize schedules no work.
+- **The CSP** does not change. A generated project serves the file under
+  `'self'`; `Csp::dp_scripts` keeps `dp::WINDOW`'s hash for a page that
+  inlines it.
+
+Test: `a_browser_runs_a_window_reached_by_a_boosted_click` in
+`brocanth-middleware/tests/window.rs` runs `tests/window/boost.test.js`
+in Chrome. The page holds the file as `rsx-htmx` writes it and a layout
+with a boosted link. The click swaps in a window table and a `<script>`.
+The case checks that the script did not run, that the table is as tall as
+its rows, and that a scroll to the middle fetches that window into its
+place. With dp-window taken out of the file, the case fails: the table
+gets no spacer.
 
 ## 24. Phase 6, as built (2026-12-28)
 
