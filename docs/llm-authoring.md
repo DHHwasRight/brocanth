@@ -201,6 +201,51 @@ let verified = admission.resolve(rows)?;
 let write = verified.update(dialect, &policy.writable(&user), changes)?;
 ```
 
+### A page's query string is a struct
+
+A page that reads `?tag=rust&page=2` declares what it reads, once, and the
+route helper writes links from the same struct (`docs/tanstack.md`, T16,
+T37 on). In a project with the `input` module:
+
+```rust
+// src/pages/posts/index.rs
+#[derive(zod::Entry, brocanth_input::SearchParams, Clone, Default, PartialEq)]
+pub struct PostsParams {
+    #[text(max = 64)]
+    pub tag: Option<String>,
+    #[int(min = 1, max = 10_000)]
+    pub page: Option<u64>,
+}
+
+pub type SearchParams = PostsParams;   // `pages!` reads this line
+
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let params: PostsParams = ctx.search_params()?;   // a bad value is a 400
+    let next = PostsParams { page: Some(params.page.unwrap_or(1) + 1), ..params.clone() };
+    let next = routes::posts::with(&next);            // "/posts?tag=rust&page=2"
+    ..
+}
+```
+
+- **Never format a query string by hand.** `routes::<page>::with(..,
+  &params)` takes the route's arguments (the locale first, under
+  `i18n-routing`), then the struct. It writes the keys in declaration
+  order and leaves a field equal to its default out, so two equal values
+  give one URL. A struct of another page is a type error.
+- **A bad value is a 400 with a `help:` line.** Do not catch it and use the
+  default. An unknown key is ignored; a missing or empty key takes the
+  default.
+- **Give every field a bound** in its zod rule. A query string is input from
+  anyone.
+- **Do not use `#[entry(strict)]`** on a search params struct: campaign keys
+  (`utm_source`, `fbclid`) arrive on any URL.
+- **A route cache rule names the keys**: `.search_keys(routes::posts::SEARCH_KEYS)`,
+  so a random key cannot make a new entry. A page that also reads keys of
+  its own (a table's `sort`, `page`, filters) adds them, or keeps the whole
+  query in the key.
+- `src/pages/greeting.rs` in a project with `input` and `rsx` is the
+  worked example, with its tests.
+
 ## What can still go wrong
 
 The honest other half. **These need a human or a test, because the compiler

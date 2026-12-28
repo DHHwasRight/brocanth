@@ -1,9 +1,10 @@
 # TanStack's ideas, rendered on the server
 
-Status: phases 1 and 2 built (2026-12-28): `brocanth-table` and the
-`table` module (§18), and Query on dp-swap (§19). Phases 3 to 7 are
-design only. The decisions number T1 on. §16 has the questions for the
-owner; the owner answered four of them on 2026-12-28 (T25–T28).
+Status: phases 1, 2 and 3 built (2026-12-28): `brocanth-table` and the
+`table` module (§18), Query on dp-swap (§19), and typed search params
+(§20). Phases 4 to 7 are design only. The decisions number T1 on. §16
+has the questions for the owner; the owner answered four of them on
+2026-12-28 (T25–T28).
 
 Read first: `docs/middleware.md` §9 (M1–M12, dp-morph and the Chrome
 harness), `crates/brocanth-middleware/src/dp.rs` (`DpRequest`,
@@ -62,6 +63,14 @@ PLAN.md §5 and §9.
 | T40 | The background-refetch guard holds while focus is in the region **or** a field in it differs from its default. |
 | T41 | A `dp-get` form's fields replace its URL's query, as the same form does with no script. |
 | T42 | E5 is in dp-swap; `dpquery.js` has no interim. The `BroadcastChannel` waits for phase 6. |
+| T43 | `brocanth::routing::SearchParams` has `const KEYS` and `fn write(&self, out)` (plus `query()`). A const, not `fn keys()`, so `SEARCH_KEYS` is a `const` a route cache rule names. |
+| T44 | The route cache keys a page on its declared keys only, `RouteRule::search_keys(SEARCH_KEYS)`, in declared order, so the order of the request's keys makes no new entry. A name is compared decoded, in `query_params` too: an encoded name (`pa%67e`) fell out of the key while the page still read it. |
+| T45 | The derive is in a new crate, `brocanth-input-macros`, re-exported as `brocanth_input::SearchParams`. Its code names `brocanth_input::search`, which a pages macro crate should not own. It writes `KEYS` (with zod's `#[name]`) and `write` through `zod::Give`, against `Default::default()`. |
+| T46 | Reading is zod's `Entry`: `brocanth_input::search::read`. A missing key, or one with no value (`page=`, as an empty GET form field sends), takes the field of `Default::default()`, so reading and writing agree about defaults. An unknown key is ignored. The defaults are the struct's `Default`, not a field attribute. |
+| T47 | A refused value is a 400 (T17): one line per key, then `help: open <the same page without those keys>`. §16 question 4 stays open; the owner can still choose the silent default. |
+| T48 | `TableState` stays separate and does not implement `SearchParams`. Its keys come from a declaration at run time (each filter and its lookups), and `KEYS` is a const. The table's URLs do not change. A page with a table and a struct of its own declares only its own keys; the table's links keep them (T34). |
+| T49 | The core generator writes `with` and `SEARCH_KEYS` (`RouteHelper::search_params`), as it writes `path`. `pages!` reads `pub type SearchParams = ..;` in the page file (public, no generic parameters). `path` keeps its signature; `with` and `SEARCH_KEYS` are reserved names only on such a route. |
+| T50 | The example is the `input` module's `/greeting` page, with `rsx` (input revision 2). `routes!` has no `search:` form yet, and there is no trybuild case: a struct of another page is a plain `E0308` by construction. |
 
 ## 1. The model in one paragraph
 
@@ -653,9 +662,9 @@ the helpers are typed. What is missing is the other half of a URL.
 // src/pages/posts/index.rs
 #[derive(zod::Entry, brocanth_input::SearchParams, Clone, Default, PartialEq)]
 pub struct PostsParams {
-    #[check(zod::Text::new().max(64))]
+    #[text(max = 64)]
     pub tag: Option<String>,
-    #[check(zod::Int::new().from(1).to(10_000))]
+    #[int(min = 1, max = 10_000)]
     pub page: Option<u64>,
 }
 
@@ -990,7 +999,9 @@ The `table` AGENTS section, and the additions to the `rsx-htmx` and
 3. **The admin's sort URL.** Move the admin from `sort=x&dir=desc` to
    `sort=-x`, with a 308 from the old form for one release (§4.9)?
 4. **Faulty search params.** A 400 with a `help:` line (T17), or the
-   default in silence, as the admin's `ListQuery` does today?
+   default in silence, as the admin's `ListQuery` does today? Phase 3
+   built the 400 (T41); the answer can still change it in one place,
+   `ctx.search_params`.
 5. ~~**The dp-swap release.**~~ Answered 2026-12-28: approved, for phase 2
    (T28).
 6. **Optimistic updates.** Build `dp-optimistic` (phase 7), or drop it?
@@ -1179,3 +1190,56 @@ morph that keeps focus, prefetch expiry). The morph cases pass unchanged.
 page before it returns, so the next GET is a miss. The dp-swap project
 has node tests for E1, E4, E5 and E7. A generated project with `rsx-htmx`
 and `middleware` holds a test that a region and a write name one key.
+
+## 20. Phase 3, as built (2026-12-28)
+
+Typed search params (§6, T16–T18, T43–T50).
+
+```rust
+// src/pages/greeting.rs, written by the `input` module with `rsx`
+#[derive(zod::Entry, brocanth_input::SearchParams, Clone, Debug, PartialEq)]
+pub struct Greeting {
+    #[text(min = 1, max = 40)]
+    pub name: Option<String>,
+    #[int(min = 1, max = 5)]
+    pub times: u8,
+}
+
+impl Default for Greeting {
+    fn default() -> Self {
+        Self { name: None, times: 1 }
+    }
+}
+
+pub type SearchParams = Greeting;                       // `pages!` reads it
+
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let asked: Greeting = ctx.search_params()?;         // 400 + help:
+    let again = Greeting { times: (asked.times + 1).min(5), ..asked.clone() };
+    let again = routes::greeting::with(&again);         // "/greeting?name=Ada&times=3"
+    ..
+}
+
+// the route cache: only the declared keys vary the key, in declared order
+RouteRule::path("/greeting", ttl).search_keys(pages::routes::greeting::SEARCH_KEYS)
+```
+
+What is in it:
+
+- `brocanth::routing::SearchParams` (T43) and `RouteHelper::search_params`
+  (T49): the generated `with(.., search: &T)` and `SEARCH_KEYS`. Under
+  `localized`, `with(locale, .., &params)`.
+- `brocanth-input-macros` (T45): `#[derive(SearchParams)]`, re-exported by
+  `brocanth-input`.
+- `brocanth_input::search` (T46, T47): `read`, `write`, `Refused`.
+- `RouteRule::search_keys` in `brocanth-cache` (T44).
+- The `input` module, revision 2: `ctx.search_params::<T>()`, the AGENTS
+  section "Reading a query string", and with `rsx` the `/greeting` page
+  with its own tests (good params, defaults, a bad value is a 400 with
+  `help:`). Under `i18n-routing` its links and the `help:` link keep the
+  locale segment.
+
+What waits: `routes!` with `search:`, a trybuild case for a struct of
+another page, `<link rel="canonical">` from `meta`, the table's links
+through `with` (T48 keeps `TableState` apart), and the owner's answer to
+§16 question 4.
