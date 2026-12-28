@@ -3,4 +3,4 @@
 # After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
 # then run the test with BROCANTH_BLESS=1, which records the fingerprint.
 
-meta = { revision = 2, fingerprint = "47d241c06512cd92" }
+meta = { revision = 3, fingerprint = "084871d7bda4d623" }

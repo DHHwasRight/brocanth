@@ -37,10 +37,16 @@ impl Module for PageMeta {
         // 2: with `i18n-routing`, the root layout it shares with `rsx`
         // takes `locale` and `switch` beside `meta`, one parameter a line
         // (docs/i18n-urls.md, phase 3; MV46).
-        .revision(2)
+        // 3: the AGENTS section says how a page with search params keeps
+        // them in its canonical URL (docs/tanstack.md, T95).
+        .revision(3)
         .upgrade(Upgrade::to(
             2,
             "with `i18n-routing`, the root layout takes `locale` and `switch` beside `meta: &Head`, one parameter a line",
+        ))
+        .upgrade(Upgrade::to(
+            3,
+            "AGENTS.md: a page that reads search params calls `ctx.meta().search_params(&params)`, so its canonical URL keeps the declared keys",
         ))
         .adapts_to("i18n", "`<html lang>` and `og:locale` follow the request's locale")
         .adapts_to(
@@ -409,6 +415,12 @@ const AGENTS: &str = "\n\
     write a `<title>` or a `<meta>` tag in a page: the root layout writes\n\
     them from `ctx.head()`. Set `base_url` in production, or no page has a\n\
     canonical URL.\n\
+    \n\
+    The canonical URL has no query. A page that reads search params\n\
+    (`ctx.search_params()?`) hands them over:\n\
+    `ctx.meta().search_params(&params)`. Its canonical URL then keeps the\n\
+    declared keys only, in declared order, with each default left out.\n\
+    Do not build a canonical URL with a query by hand.\n\
     \n\
     A page that builds its own HTML writes `ctx.head()` in its `<head>`:\n\
     its `Display` is the tags, escaped. A JSON answer (`.jt`) takes\n\

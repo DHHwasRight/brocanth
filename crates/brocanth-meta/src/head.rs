@@ -154,6 +154,10 @@ pub struct Meta {
     pub kind: Option<String>,
     /// `<meta name="robots">`: `noindex`.
     pub robots: Option<String>,
+    /// The canonical query of the page's search params, with no `?`:
+    /// [`Meta::search_params`] sets it. `None`: the canonical URL has no
+    /// query.
+    pub query: Option<String>,
 }
 
 impl Meta {
@@ -176,6 +180,49 @@ impl Meta {
 
     pub fn image(&mut self, url: impl Into<String>) -> &mut Self {
         self.image = Some(url.into());
+        self
+    }
+
+    /// The search params this page read: its canonical URL and its
+    /// alternates keep their query (`docs/tanstack.md`, T95 and T96).
+    ///
+    /// The query is the struct's own writing, [`SearchParams::write`]: only
+    /// the keys it declares, in declared order, a field equal to its default
+    /// left out. So `?utm_source=x&page=2&tag=rust` has the canonical URL
+    /// `/posts?tag=rust&page=2`, and `?page=1`, a default, has `/posts`.
+    /// An explicit [`Meta::canonical`] is the whole URL and keeps no query
+    /// of this.
+    ///
+    /// ```
+    /// use brocanth::routing::SearchParams;
+    /// use brocanth_meta::{Head, Meta, Site};
+    ///
+    /// // What `#[derive(brocanth_input::SearchParams)]` writes.
+    /// struct Posts { tag: Option<String>, page: u64 }
+    /// impl SearchParams for Posts {
+    ///     const KEYS: &'static [&'static str] = &["tag", "page"];
+    ///     fn write(&self, out: &mut String) {
+    ///         let mut keys = Vec::new();
+    ///         if let Some(tag) = &self.tag { keys.push(format!("tag={tag}")); }
+    ///         if self.page != 1 { keys.push(format!("page={}", self.page)); }
+    ///         out.push_str(&keys.join("&"));
+    ///     }
+    /// }
+    ///
+    /// let site = Site::new("My Blog").base_url("https://blog.example");
+    /// let mut page = Meta::default();
+    /// page.search_params(&Posts { tag: Some("rust".into()), page: 2 });
+    /// let head = Head::new(&site, Some(&page)).path("/posts");
+    /// assert_eq!(
+    ///     head.canonical().as_deref(),
+    ///     Some("https://blog.example/posts?tag=rust&page=2"),
+    /// );
+    /// ```
+    ///
+    /// [`SearchParams::write`]: brocanth::routing::SearchParams::write
+    pub fn search_params(&mut self, params: &impl brocanth::routing::SearchParams) -> &mut Self {
+        let query = params.query();
+        self.query = (!query.is_empty()).then_some(query);
         self
     }
 
@@ -294,9 +341,24 @@ impl Head {
 
     /// The page's canonical URL. `None` without a base URL: a canonical URL
     /// must be absolute.
+    ///
+    /// The request's path, with the query of [`Meta::search_params`]; or
+    /// the page's own [`Meta::canonical`], as it gave it.
     pub fn canonical(&self) -> Option<String> {
-        let path = self.page.canonical.as_deref().unwrap_or(&self.path);
-        self.absolute(path)
+        match &self.page.canonical {
+            Some(url) => self.absolute(url),
+            None => self.absolute(&self.with_query(&self.path)),
+        }
+    }
+
+    /// `path`, then `?` and the page's search params, when it has some
+    /// that are not all defaults. A path that already has a query keeps
+    /// it as it is.
+    fn with_query(&self, path: &str) -> String {
+        match &self.page.query {
+            Some(query) if !path.contains('?') => format!("{path}?{query}"),
+            _ => path.to_string(),
+        }
     }
 
     fn description(&self) -> Option<&str> {
@@ -352,9 +414,10 @@ impl Head {
             out.push(("name", "robots".into(), r.clone()));
         }
         for alternate in &self.alternates {
-            let href = self
-                .absolute(&alternate.href)
-                .unwrap_or_else(|| alternate.href.clone());
+            // The same page in another language reads the same params, so
+            // the alternates and the canonical URL name one set of pages.
+            let href = self.with_query(&alternate.href);
+            let href = self.absolute(&href).unwrap_or(href);
             out.push(("alternate", alternate.hreflang.clone(), href));
         }
         out.push(("property", "og:title".into(), own_title.clone()));
@@ -563,6 +626,89 @@ mod tests {
         assert!(
             tags.contains(r#"<meta property="og:type" content="article">"#),
             "{tags}"
+        );
+    }
+
+    /// What `#[derive(brocanth_input::SearchParams)]` writes for
+    /// `{ tag: Option<String>, page: u64 }` with `page` 1 by default.
+    struct Posts {
+        tag: Option<String>,
+        page: u64,
+    }
+
+    impl brocanth::routing::SearchParams for Posts {
+        const KEYS: &'static [&'static str] = &["tag", "page"];
+        fn write(&self, out: &mut String) {
+            let mut keys = Vec::new();
+            if let Some(tag) = &self.tag {
+                keys.push(format!("tag={tag}"));
+            }
+            if self.page != 1 {
+                keys.push(format!("page={}", self.page));
+            }
+            out.push_str(&keys.join("&"));
+        }
+    }
+
+    fn canonical_of(params: &Posts) -> Option<String> {
+        let mut page = Meta::default();
+        page.search_params(params);
+        Head::new(&site(), Some(&page)).path("/posts").canonical()
+    }
+
+    #[test]
+    fn the_canonical_url_keeps_the_declared_keys_in_order_without_defaults() {
+        let both = Posts {
+            tag: Some("rust".into()),
+            page: 2,
+        };
+        assert_eq!(
+            canonical_of(&both).as_deref(),
+            Some("https://blog.example/posts?tag=rust&page=2")
+        );
+        let default_page = Posts {
+            tag: Some("rust".into()),
+            page: 1,
+        };
+        assert_eq!(
+            canonical_of(&default_page).as_deref(),
+            Some("https://blog.example/posts?tag=rust")
+        );
+        // Every field at its default: no `?`.
+        let none = Posts { tag: None, page: 1 };
+        assert_eq!(
+            canonical_of(&none).as_deref(),
+            Some("https://blog.example/posts")
+        );
+    }
+
+    #[test]
+    fn the_alternates_and_og_url_keep_the_query_and_an_explicit_canonical_wins() {
+        let mut page = Meta::default();
+        page.search_params(&Posts { tag: None, page: 3 });
+        let tags = Head::new(&site(), Some(&page))
+            .path("/fr/posts")
+            .alternate("en", "/en/posts")
+            .to_string();
+        assert!(
+            tags.contains(r#"<link rel="canonical" href="https://blog.example/fr/posts?page=3">"#),
+            "{tags}"
+        );
+        assert!(
+            tags.contains(r#"hreflang="en" href="https://blog.example/en/posts?page=3">"#),
+            "{tags}"
+        );
+        assert!(
+            tags.contains(
+                r#"<meta property="og:url" content="https://blog.example/fr/posts?page=3">"#
+            ),
+            "{tags}"
+        );
+        page.canonical("/posts");
+        let head = Head::new(&site(), Some(&page)).path("/fr/posts");
+        assert_eq!(
+            head.canonical().as_deref(),
+            Some("https://blog.example/posts")
         );
     }
 

@@ -102,6 +102,20 @@ assert!(!tags.contains("<script>"));
 A JSON answer takes `Head::to_json`, which a `.jt` template writes with
 `jt::Raw`.
 
+## A page with search params
+
+The canonical URL is the request's path, with no query. A page that reads
+its query string into a search params struct (`docs/tanstack.md`, §6)
+hands the struct to `Meta::search_params`. The canonical URL, `og:url`
+and the alternates then keep the declared keys only, in declared order,
+with each default left out. `?utm_source=x&page=2&tag=rust` gives
+`/posts?tag=rust&page=2`:
+
+```rust,ignore
+let params: PostsParams = ctx.search_params()?;
+ctx.meta().title("Posts").search_params(&params);
+```
+
 ## Languages
 
 With `i18n`, `<html lang>` and `og:locale` follow the request's locale.
