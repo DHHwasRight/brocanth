@@ -17,6 +17,25 @@ cargo-nextest = "0.9.152"
 # Mac the tests on Linux (`linux`).
 [tasks.ci]
 run = "bash scripts/ci.sh"
+
+# The two suites (docs/tooling.md, "Two suites"). `gate` is the merge gate
+# of one change: fmt, clippy, nextest, doctests, scaffold, database and
+# generated, over the crates the change touches and their dependents,
+# never brocanth-cli. `-- --list` prints the set. `integration` runs after
+# the merges, on main: the shared bless, the CLI, the whole workspace,
+# every generated unit. `integrate-watch` runs it on each new commit of
+# main and bisects a failure. `bless-shared` writes again the outputs that
+# follow from the whole registry (the CLI goldens, revisions.toml, the
+# docs/modules tables). Run each in the test slot:
+# `bash scripts/with-slot.sh mise run gate`.
+[tasks.gate]
+run = "bash scripts/gate.sh"
+[tasks.integration]
+run = "bash scripts/integration.sh"
+[tasks.integrate-watch]
+run = "bash scripts/integrate-watch.sh"
+[tasks.bless-shared]
+run = "bash scripts/bless-shared.sh"
 [tasks.ci-full]
 run = "bash scripts/ci.sh --full"
 
