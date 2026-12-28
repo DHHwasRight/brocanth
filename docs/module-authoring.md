@@ -1378,24 +1378,29 @@ not the checkout.
 
 Each change to what a module writes moves its revision, so `brocanth
 upgrade` can tell an old project from a current one
-(`docs/module-versions.md`). A test holds it:
-`crates/brocanth-cli/tests/revisions.toml` has a fingerprint of each
-module's output. When the output changes at the same revision, the test
-fails with `help: bump .revision() and add Upgrade::to(n, ..)`.
+(`docs/module-versions.md`). A test holds it: the module crate's
+`tests/revisions.toml` has a fingerprint of each of its modules' output
+(the CLI's own file holds the core and the modules that live in the
+CLI). When the output changes at the same revision, the test fails with
+`help: bump .revision() and add Upgrade::to(n, ..)`.
 
 1. Bump `.revision(n)` on the manifest.
 2. Add `.upgrade(Upgrade::to(n, "<what changed, in one line>"))`. Add a
    step only for what a regeneration cannot find: a command to run, a
    changed config default, a moved file, a change by hand. Files and new
    config keys need no step: `brocanth upgrade` computes them.
-3. Run `BROCANTH_BLESS=1 cargo test -p brocanth-cli --bin brocanth --
-   generator_writes`. It writes the new fingerprint with the goldens. A
-   bless never records a changed output at the same revision.
-4. When the module has steps, its page's "Upgrading" section changes:
+3. Run `BROCANTH_BLESS=1 cargo test -p <crate>`. It writes the new
+   fingerprint with the crate's goldens. A bless never records a changed
+   output at the same revision. For a module in the CLI, run
    `BROCANTH_BLESS=1 cargo test -p brocanth-cli --bin brocanth --
-   docs_check` writes it.
+   generator_writes`.
+4. When the module has steps, its page's "Upgrading" section changes.
+   The integration suite writes it on main (`mise run bless-shared`, which
+   runs `docs_check`); docs/tooling.md "Two suites" says why.
 
-A module crate outside this repository keeps its own `tests/revisions.toml`:
+Each module crate, in this repository or outside it, keeps its own
+`tests/revisions.toml` (in this repository the test is
+`each_module_holds_its_revision_to_its_output` in `tests/scaffold.rs`):
 
 ```rust
 #[test]

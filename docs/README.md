@@ -62,7 +62,7 @@ map.
 
 | Page | What it covers |
 |---|---|
-| [tooling.md](tooling.md) | Fixtures, `dbshell`, `check --deploy`, `dp-prefetch`, and how to keep `target/` small. |
+| [tooling.md](tooling.md) | Fixtures, `dbshell`, `check --deploy`, `dp-prefetch`, how to keep `target/` small, and the two test suites (`mise run gate`, `mise run integration`). |
 
 ## Design records
 

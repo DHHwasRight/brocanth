@@ -955,9 +955,11 @@ design; this is the summary:
   generator wrote into each file of the developer's, so a later run can
   tell an edit from a change of brocanth. `create`, `add`, `remove` and
   `upgrade` write both. Neither is edited by hand.
-- **A bump is forced.** `crates/brocanth-cli/tests/revisions.toml` holds a
-  fingerprint of each module's output. An output that changes at the same
-  revision fails the test, with `help: bump .revision() and add
+- **A bump is forced.** Each module crate's `tests/revisions.toml` holds
+  a fingerprint of each of its modules' output, and
+  `crates/brocanth-cli/tests/revisions.toml` those of the core and of the
+  modules without a crate test of their own. An output that changes at
+  the same revision fails the test, with `help: bump .revision() and add
   Upgrade::to(n, ..)`. A module crate outside this repository gets the
   same test through `brocanth_scaffold::testing::revisions`.
 - **What a regeneration cannot find is declared.**

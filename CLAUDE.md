@@ -20,7 +20,12 @@ the crates under `crates/`, two examples under `examples/`. `Cargo.toml`
 Toolchain is pinned by `mise.toml` (Rust 1.98). Run through mise:
 
 ```
-mise run ci        # the merge gate: fmt, lint, test, scaffold, database
+mise run gate      # the merge gate of one change: only the crates it touches
+mise run gate -- --list          # print the set of crates and why, run nothing
+mise run integration             # after a merge, on main: the CLI and the rest
+mise run integrate-watch         # run integration on each new main, bisect a red
+mise run bless-shared            # bless the outputs that follow from the registry
+mise run ci        # every gate over the whole workspace: fmt, lint, test, scaffold, database
 mise run ci-full   # the same, then generated, embedded and (Mac) linux
 mise run fmt       # cargo fmt --all --check
 mise run lint      # clippy -D warnings, default features, then --all-features
@@ -34,10 +39,52 @@ mise run golden    # the golden shapes alone
 mise run disk      # where the disk goes, and how many agents fit (reports only)
 ```
 
-The local gate is the merge gate. Run `mise run ci` and merge when it
-passes; do not wait for remote CI. `scripts/ci.sh` runs the gates one
-after another and prints a table (gate, result, time) at the end;
-`--fail-fast` stops at the first failure.
+### Two suites: the module gate and the integration suite
+
+docs/tooling.md "Two suites" has the measurements and the decisions.
+
+**Before a merge, run the module gate:** `bash scripts/with-slot.sh mise
+run gate`. Merge when it passes; do not wait for remote CI. It takes the
+change since the merge-base with main (`--base <ref>` for another base),
+and finds the set of crates: the changed crates, their dependents in the
+workspace, and the golden neighbours (a crate whose golden holds a
+project with a changed crate). brocanth-cli is never in the set. Over
+the set only it runs fmt, clippy (default and `--all-features`),
+nextest (the crate's own goldens and fingerprints too), the doctests,
+the scaffold side, `mise run database` and `mise run generated`. It
+prints the set and a table of steps and times.
+
+A change to brocanth, brocanth-scaffold, brocanth-cli, Cargo.toml,
+Cargo.lock, mise.toml, mise.lock, scripts/ or .config/ widens the set to
+every package, brocanth-cli included. The gate says which file widened
+it. Such a change also needs `mise run integration` before the merge.
+
+**After a merge, the integration suite runs on main:** `mise run
+integrate-watch` in a terminal of its own runs it on each new commit of
+main, in the test slot, in `.claude/worktrees/integration`. It blesses
+the shared outputs first (`mise run bless-shared`: the CLI goldens with
+`everything.txt`, the CLI's `revisions.toml`, the tables of
+`docs/modules/`) and lands that bless on main as a fast-forward commit.
+Then it runs fmt, lint, the CLI's tests, the whole workspace, the
+doctests, scaffold, database and every generated unit (the golden shapes
+and the CLI's e2e units too). The result is
+`target/integration/<sha>.json`. On a red run it bisects each failed
+step over the commits since the last green one and prints the first bad
+commit. It never pushes and never kills a process. Fix a red main with a
+normal change through the gate.
+
+Do not bless the shared outputs on a module branch: they are the
+integration suite's, so two module branches do not conflict on them.
+
+`mise run ci` still runs every gate over the whole workspace, one after
+another, and prints a table (gate, result, time); `--fail-fast` stops at
+the first failure.
+
+The lock scripts are in the repository: `scripts/with-slot.sh` (one
+laptop-wide test slot; 4 test threads, `BROCANTH_TEST_WORKERS=2`) and
+`scripts/with-io.sh` (one big copy or deletion at a time). They use the
+lock directory of the copies in `/tmp/claude-<uid>/brocanth-test-slots`
+(`BROCANTH_LOCK_DIR` changes it), so both sets share one slot.
 
 `mise run test` uses cargo-nextest: it runs the tests in parallel, each in
 its own process (about 3 minutes, against 9 with `cargo test`). nextest
@@ -279,12 +326,22 @@ decisions. In short:
   test of the process builds (`e2e-life`).
 - The trybuild tests share one target directory (`target/tests/trybuild`)
   and run in the nextest group `trybuild`, one at a time.
-- CLI golden files live in `crates/brocanth-cli/tests/golden/`. When the
-  generator changes, run
-  `BROCANTH_BLESS=1 cargo test -p brocanth-cli --bin brocanth -- generator_writes`
-  and read the diff before you commit it. A module crate can keep its own
-  goldens through `brocanth_scaffold::testing` (`brocanth-robots` does):
-  bless them with `BROCANTH_BLESS=1 cargo test -p <crate>`.
+- CLI golden files live in `crates/brocanth-cli/tests/golden/`. They
+  follow from the whole registry, so they are the integration suite's:
+  `mise run bless-shared` writes them on main. A change to the generator
+  itself (brocanth-cli, brocanth-scaffold) blesses them in the change:
+  `BROCANTH_BLESS=1 cargo test -p brocanth-cli --bin brocanth -- generator_writes docs_check`,
+  and read the diff before you commit it.
+- A module crate keeps its own goldens and fingerprints through
+  `brocanth_scaffold::testing`: `tests/golden/*.txt` and
+  `tests/revisions.toml`, both checked by `tests/scaffold.rs`. Bless them
+  with `BROCANTH_BLESS=1 cargo test -p <crate>`; a bless records a
+  fingerprint only after a bump of `.revision()`. Its goldens leave out
+  what follows from the registry (the `**Absent:**` line, the digest of
+  `AGENTS.md`, the Cargo.toml receipt of the modules not chosen), so a
+  new module elsewhere does not change them. The CLI's
+  `revisions.toml` holds only the core and the modules that live in the
+  CLI, `model`, `static` and `validation`.
 - Use `brocanth-test` (`TestClient`, HTML reader) to test a screen. Assert on
   behaviour, not on CSS class names.
 
