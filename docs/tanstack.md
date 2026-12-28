@@ -71,6 +71,16 @@ PLAN.md §5 and §9.
 | T48 | `TableState` stays separate and does not implement `SearchParams`. Its keys come from a declaration at run time (each filter and its lookups), and `KEYS` is a const. The table's URLs do not change. A page with a table and a struct of its own declares only its own keys; the table's links keep them (T34). |
 | T49 | The core generator writes `with` and `SEARCH_KEYS` (`RouteHelper::search_params`), as it writes `path`. `pages!` reads `pub type SearchParams = ..;` in the page file (public, no generic parameters). `path` keeps its signature; `with` and `SEARCH_KEYS` are reserved names only on such a route. |
 | T50 | The example is the `input` module's `/greeting` page, with `rsx` (input revision 2; `i18n-routing` revision 3, because its shapes hold `input` and the page's links take the locale). `routes!` has no `search:` form yet, and there is no trybuild case: a struct of another page is a plain `E0308` by construction. |
+| T75 | E11 is in `dpquery.js`, not in dp-swap: dp-query opens the `EventSource` and fires `dp:invalidate`, so dp-swap's release waits for nothing. |
+| T76 | One stream per page, from the first element with `dp-live`. Its topics are the keys of the regions inside that element, so a region outside it is not followed. |
+| T77 | A key is a topic by one rule: `posts` is `posts/*`, `posts:42` is `posts/42`. A row of a collection the page follows whole is not asked for again; a key that is no topic is skipped. |
+| T78 | An event names keys, never data: a collection's event invalidates `posts` and the row its `id=` line names, a row's event invalidates `posts:42`, and `lagged` invalidates every live key. The refetch goes through the page's handler and its policy. |
+| T79 | A refused stream stays closed until the topics change. A stream that replaces an open one sends `last=`, so the server says `lagged` when a frame fell between them. |
+| T80 | The server keeps "one refusal refuses the request". `follow` authorises every topic before the broker sees the client, and its generated test shows a refused topic is never subscribed. |
+| T81 | Other tabs hear a write on the `BroadcastChannel` `dp-query`: key names only, and only for a write of this tab. A received key fires `dp:invalidate` with `from: "tab"` (`"live"` from the stream) and is never sent again. |
+| T82 | A region invalidated while the tab is hidden refetches when the tab shows, whatever its `dp-refetch`. Before, only a `focus` region woke. |
+| T83 | `rsx-htmx` revision 6 and `realtime-sse` revision 2, each with its `Upgrade` line. No `security-headers` revision: the CSP hash comes from `dp::QUERY` at run time and the file it writes does not change; `connect-src 'self'` admits the stream. |
+| T84 | `Col::facet` counts a choice or yes-or-no filter: one `GROUP BY` in the load under the rule, `q` and the other filters, also on an empty page. The option reads "draft (3)", a value with no row "(0)"; `FieldView::counts` holds the numbers. |
 
 ## 1. The model in one paragraph
 
@@ -1243,3 +1253,67 @@ What waits: `routes!` with `search:`, a trybuild case for a struct of
 another page, `<link rel="canonical">` from `meta`, the table's links
 through `with` (T48 keeps `TableState` apart), and the owner's answer to
 §16 question 4.
+
+## 24. Phase 6, as built (2026-12-28)
+
+Push (§5.6, E11), the other tabs (§5.4, T42), and facet counts (§4.8),
+which phase 1 left. Decisions T75–T84.
+
+```html
+<html lang="en" dp-live="/realtime/events">
+  <section id="inbox" dp-get="/inbox" dp-select="#inbox > *" dp-trigger="dp:refetch"
+           dp-key="messages users:7">
+```
+
+dp-query opens `GET /realtime/events?topics=messages%2F*%2Cusers%2F7`. A
+write elsewhere publishes `RowChange::updated("messages", 3, ..)`; the
+stream says `event:messages/*` with `data:id=3`; dp-query fires
+`dp:invalidate` with `messages` and `messages:3`, and the region refetches
+as for a `DP-Invalidate`.
+
+What works now:
+
+- **`dpquery.js`**: `dp-live` (T75–T79), the `BroadcastChannel` (T81),
+  and the refetch of a region invalidated while hidden (T82). The stream
+  opens at start and after each swap when the topics changed.
+  `dpquery.config.eventSource` opens it; a test replaces it.
+- **`realtime-sse`**, revision 2: `follow` in `src/pages/realtime/events.rs`
+  (T80); with `rsx-htmx`, an `AGENTS.md` section on `dp-live`, and the
+  golden `realtime-sse-htmx`.
+- **`rsx-htmx`**, revision 6: the new `public/dpswap.min.js`, and two lines
+  in the regions section of `AGENTS.md`.
+- **`brocanth-table`**: `Col::facet`, `TableState::facets` (the
+  statements), `Loaded::facet`, `FieldView::counts` (T84).
+
+The CSP is unchanged (T83). A key is a name, not authority: the stream
+asks for topics that `authorise` gates, and a refetch is a GET under the
+page's policy. A tab hears only key names, and only from its own origin.
+
+Tests:
+
+- Chrome (`crates/brocanth-middleware/tests/query.rs`, 23 cases): a
+  stream with the topics of the regions inside `dp-live` and none outside;
+  an event refetches its region and no other; a collection's event names
+  its row; `lagged` refetches every live region; a refused stream is not
+  opened again for the same topics, and a new topic set reopens with
+  `last=`; a page with no live region closes its stream; a write's keys go
+  to the other tabs; another tab's write refetches the region with the
+  key, and is not sent back; a tab hidden at the write refetches when it
+  shows.
+- The stream in the browser is a stand-in for `EventSource`: Chrome's
+  virtual time waits for each open fetch, and a stream never ends. The
+  other tab is a second end of the `BroadcastChannel`: on a file page a
+  frame has an opaque origin, and dp-swap does not start in a `srcdoc`
+  frame.
+- Server: the generated `a_topic_the_gate_refuses_is_never_subscribed`
+  (no client, no topic, no frame after a refusal; the allowed topic alone
+  is delivered), and the existing 403 on the route.
+- `brocanth-table`: the facet statement under the rule without its own
+  filter, a facet on a column with no choice panics with `help:`, and on
+  Postgres the counts under two rules and the form's "(n)".
+
+What waits: the table example page has no facet (the `table` module's
+output stays at its revision), a stream per region or per element group
+(one per page now), a cap on the topics in the browser (the server's
+`max_subscriptions_per_client` refuses more), and the WebSocket transport
+for `dp-live`.
