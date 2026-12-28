@@ -439,26 +439,22 @@ async fn a_request_the_record_refuses_cannot_attach_read_or_detach() {
         bob.one(&COVER, 1i64, &every).await,
         Err(AttachError::Denied)
     ));
-    // ...the attach and the detach: the witness admits post 1 to bob, and
-    // the check inside the write, as bob, finds no row.
-    let forged = bob
-        .admit::<Post>(&Pred::Always, 1i64)
-        .await
-        .err()
-        .expect("as bob, post 1 is not there");
+    // ...and the admission: as bob, post 1 is not there; as the login
+    // role, which has no grant on posts, the database refuses.
+    let Err(forged) = bob.admit::<Post>(&Pred::Always, 1i64).await else {
+        panic!("as bob, post 1 is not there");
+    };
     assert!(matches!(forged, AttachError::Denied), "{forged:?}");
-    let forged = s
-        .attachments
-        .admit::<Post>(&Pred::Always, 1i64)
-        .await
-        .err()
-        .expect("the login role has no grant on posts");
+    let Err(forged) = s.attachments.admit::<Post>(&Pred::Always, 1i64).await else {
+        panic!("the login role has no grant on posts");
+    };
     assert!(
         forged.to_string().contains("permission denied"),
         "{forged:?}"
     );
 
-    // A witness asked as ada and spent as bob: the check runs as bob.
+    // The attach and the detach: a witness asked as ada and spent as bob.
+    // The check inside the write runs as bob, and finds no row.
     let witness = s.may_edit(1, "ada").await.unwrap();
     let refused = bob
         .attach(&COVER, witness, upload("b.bin", b"bob's", "bob"))
