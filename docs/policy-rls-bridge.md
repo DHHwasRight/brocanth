@@ -437,7 +437,10 @@ Reasons:
 admits every row per command, and the privileges. The files index uses
 it (`docs/object-storage.md` D45): `storage_index` reads, inserts and
 deletes any row of `brocanth_files`, because a `DELETE … WHERE` reads the
-rows it matches and the reconcile reads every row.
+rows it matches and the reconcile reads every row. The attachments
+share that role (`docs/attachments.md` A17): `Policy::writers_only`
+gives `brocanth_attachments` to `storage_index` alone, and the request
+role gets no grant there.
 
 The agreement test (decision 10) checks the request role's rules only:
 the writer has no rule to agree with. `tests/rls.rs` of

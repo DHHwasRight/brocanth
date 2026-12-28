@@ -50,6 +50,7 @@ let schema = Schema::new()
 | `.using(expr)`, `.with_check(expr)` | `USING (…)`, `WITH CHECK (…)` | none |
 | `crud(&table, &role, read, modify)` | four policies, as Drizzle's `crudPolicy` | |
 | `Policy::from_rules::<P>(&role)` | the table, its grants and up to four policies from a `DbPolicy`'s rules (§5) | |
+| `Policy::writers_only(table, &role)` | the table, forced, with no policy and no grant for `role`; add its writers with `.writer` (§5) | |
 | `Setting::new(key, type)` | `CAST(NULLIF(current_setting('brocanth.key', TRUE), '') AS type)` | |
 | `Function::new(name, returns)` | `CREATE OR REPLACE FUNCTION … LANGUAGE sql STABLE` | `SECURITY INVOKER` |
 
@@ -450,6 +451,12 @@ Schema::new()
   on the sequence, and `<table>_<role>_insert`, `WITH CHECK (TRUE)`. No
   `SELECT`, so `RETURNING` fails for it. `Schema::policies` adds the role
   to the schema. With `create: never`, the main role cannot insert.
+- `Policy::writers_only(table, &role)`: a table no request reads or
+  writes in SQL of its own, because one store does, after it checks
+  another table's rule. `role` gets nothing; the table is forced; the
+  `.writer(…)` roles get their commands. `brocanth_attachments` is one:
+  the files index's writer runs every statement of the attachments
+  (`docs/attachments.md` A17).
 - Link tables (bridge decision 15). The role gets `SELECT` on each link
   table an `exists` reads, because the subquery runs as the role. When
   `schema()` adds that table too, the grant joins its grants; else the
