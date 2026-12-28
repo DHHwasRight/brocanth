@@ -589,10 +589,9 @@ async fn a_big_count_is_the_planner_s_estimate_and_says_about() {
     );
     // The "every matching row" button names no guessed number.
     assert!(
-        html.tags("button")
-            .iter()
-            .any(|b| b.attr("value") == Some("matching")
-                && b.text() == "Apply to all matching rows"),
+        html.tags("button").iter().any(
+            |b| b.attr("value") == Some("matching") && b.text() == "Apply to all matching rows"
+        ),
         "{}",
         html.source()
     );
@@ -668,7 +667,13 @@ async fn a_pinned_column_sticks_at_the_widths_before_it() {
     let headers = page.tags("th");
     let read: Vec<(String, Option<&str>, Option<&str>)> = headers
         .iter()
-        .map(|th| (th.text().trim().to_string(), th.attr("data-pin"), th.attr("style")))
+        .map(|th| {
+            (
+                th.text().trim().to_string(),
+                th.attr("data-pin"),
+                th.attr("style"),
+            )
+        })
         .collect();
     let sticky = |side: &str, at: u16, width: u16| {
         format!(
@@ -678,10 +683,22 @@ async fn a_pinned_column_sticks_at_the_widths_before_it() {
     assert_eq!(
         read,
         [
-            ("Status".to_string(), Some("start"), Some(sticky("start", 0, 8).as_str())),
-            ("Title".to_string(), Some("start"), Some(sticky("start", 8, 12).as_str())),
+            (
+                "Status".to_string(),
+                Some("start"),
+                Some(sticky("start", 0, 8).as_str())
+            ),
+            (
+                "Title".to_string(),
+                Some("start"),
+                Some(sticky("start", 8, 12).as_str())
+            ),
             ("Score".to_string(), None, Some("width:5rem")),
-            ("Author".to_string(), Some("end"), Some(sticky("end", 0, 6).as_str())),
+            (
+                "Author".to_string(),
+                Some("end"),
+                Some(sticky("end", 0, 6).as_str())
+            ),
         ]
     );
     let row = page
@@ -697,8 +714,14 @@ async fn a_pinned_column_sticks_at_the_widths_before_it() {
     assert_eq!(
         cells,
         [
-            (Some("start"), Some("position:sticky;inset-inline-start:0rem")),
-            (Some("start"), Some("position:sticky;inset-inline-start:8rem")),
+            (
+                Some("start"),
+                Some("position:sticky;inset-inline-start:0rem")
+            ),
+            (
+                Some("start"),
+                Some("position:sticky;inset-inline-start:8rem")
+            ),
             (None, None),
             (Some("end"), Some("position:sticky;inset-inline-end:0rem")),
         ]

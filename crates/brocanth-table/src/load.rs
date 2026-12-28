@@ -90,9 +90,7 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
         let (filter, binds) = self.condition(rule)?;
         let probe = self.statements_at(&filter, binds.clone(), 0, per_page)?;
         let estimate = match self.table.estimate {
-            Some(above) => estimate(db, &probe)
-                .await?
-                .filter(|rows| *rows >= above),
+            Some(above) => estimate(db, &probe).await?.filter(|rows| *rows >= above),
             None => None,
         };
         let estimated = estimate.is_some();
@@ -179,24 +177,6 @@ pub(crate) fn plan_rows(line: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::plan_rows;
-
-    #[test]
-    fn the_estimate_is_the_rows_of_the_top_node() {
-        assert_eq!(
-            plan_rows("Seq Scan on posts  (cost=0.00..35.50 rows=1234 width=4)"),
-            Some(1234)
-        );
-        assert_eq!(
-            plan_rows("Gather  (cost=1000.00..9.99 rows=7 width=4)"),
-            Some(7)
-        );
-        assert_eq!(plan_rows("Result"), None);
-    }
-}
-
 macro_rules! bind_value {
     ($query:expr, $value:expr) => {
         match $value {
@@ -236,4 +216,22 @@ fn bind_text<'q>(
     value: &Value,
 ) -> QueryScalar<'q, Postgres, String, PgArguments> {
     bind_value!(query, value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::plan_rows;
+
+    #[test]
+    fn the_estimate_is_the_rows_of_the_top_node() {
+        assert_eq!(
+            plan_rows("Seq Scan on posts  (cost=0.00..35.50 rows=1234 width=4)"),
+            Some(1234)
+        );
+        assert_eq!(
+            plan_rows("Gather  (cost=1000.00..9.99 rows=7 width=4)"),
+            Some(7)
+        );
+        assert_eq!(plan_rows("Result"), None);
+    }
 }

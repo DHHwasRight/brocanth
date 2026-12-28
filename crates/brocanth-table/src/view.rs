@@ -475,7 +475,8 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
 impl<E: Entity, R: 'static> crate::Loaded<'_, E, R> {
     /// The view of this page, for a template.
     pub fn view(&self) -> TableView {
-        self.state.view_of(&self.rows, self.page, &self.facets, self.estimated)
+        self.state
+            .view_of(&self.rows, self.page, &self.facets, self.estimated)
     }
 }
 
