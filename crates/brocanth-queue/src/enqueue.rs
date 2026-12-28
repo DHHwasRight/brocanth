@@ -291,8 +291,11 @@ impl<'a, J: Job> IntoFuture for Enqueue<'a, J> {
             }
             let new = self.build()?;
             self.check_bulk(&new)?;
-            let mut out = self.client.backend.push(vec![new]).await?;
-            Ok(out.pop().unwrap_or(Pushed::Duplicate))
+            match self.client.backend.push(vec![new]).await?.pop() {
+                Some(Pushed::Rejected(e)) => Err(e.into()),
+                Some(p) => Ok(p),
+                None => Ok(Pushed::Duplicate),
+            }
         })
     }
 }
@@ -353,6 +356,11 @@ mod tests {
         async fn push(&self, batch: Vec<NewJob>) -> Result<Vec<Pushed>, BackendError> {
             let mut out = Vec::new();
             for (i, j) in batch.into_iter().enumerate() {
+                // Refuses this one job, as a backend that answers per row.
+                if String::from_utf8_lossy(&j.payload).contains("refuse") {
+                    out.push(Pushed::Rejected(BackendError::Rejected("too big".into())));
+                    continue;
+                }
                 out.push(Pushed::Enqueued(JobId(i.to_string())));
                 self.pushed.lock().unwrap().push(j);
             }
@@ -446,5 +454,20 @@ mod tests {
         .after(Duration::from_secs(60))
         .await
         .expect("inside the ceiling");
+    }
+
+    #[tokio::test]
+    async fn a_job_the_backend_refuses_is_an_error_not_a_pushed() {
+        let c = client(Capabilities::unbounded());
+        let err = c
+            .enqueue(Bulky {
+                blob: "refuse".into(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, EnqueueError::Backend(BackendError::Rejected(_))),
+            "{err}"
+        );
     }
 }

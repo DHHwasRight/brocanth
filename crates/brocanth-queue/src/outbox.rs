@@ -34,15 +34,18 @@
 //! # When one row will never be accepted
 //!
 //! A payload over the backend's limit is rejected every time. That row must
-//! not hold back the rows batched with it, so the relay splits a refused
-//! batch and pushes each row alone. Then each row has its own outcome:
+//! not hold back the rows batched with it. A backend that answers per row
+//! names it with [`Pushed::Rejected`]: the relay settles that row alone and
+//! deletes the others. A backend that refuses the whole batch does not say
+//! which row, so the relay splits the batch and pushes each row alone.
+//! Either way each row has its own outcome:
 //!
-//! | The backend answers | The relay |
+//! | The backend answers, for the batch or in `Pushed::Rejected` | The relay |
 //! | --- | --- |
 //! | accepted, or a duplicate | deletes the row |
 //! | [`BackendError::Rejected`] | moves the row to the dead letter at once |
 //! | any other error | defers the row on its own backoff, and moves it to the dead letter after [`RelayConfig::max_attempts`] |
-//! | [`BackendError::Unavailable`] | releases the row and every row after it |
+//! | [`BackendError::Unavailable`] | releases the row with no attempt spent (for the batch: every row after it too) |
 //!
 //! The dead letter is [`OutboxInspect`]. A person can read a row there, put
 //! it back in the outbox with a fresh budget, or delete it. It is not the
@@ -385,15 +388,33 @@ impl<O: Outbox> Relay<O> {
         match self.backend.push(jobs).await {
             Ok(results) => {
                 self.failures = 0;
-                // `push` answers in order, one entry per input. A backend
-                // that returns a short vector is broken; treat the missing
-                // tail as a failed delivery rather than deleting it.
+                // `push` answers in order, one entry per input. A row the
+                // backend names as refused takes its own outcome, and the
+                // rest of the batch is done: no split.
                 let acked = results.len().min(rows.len());
-                for r in &results[..acked] {
-                    count(&mut tick, r);
+                let mut done = Vec::new();
+                let mut down = Vec::new();
+                let mut outage = None;
+                for (r, p) in rows.iter().zip(results) {
+                    match p {
+                        Pushed::Rejected(e @ BackendError::Unavailable(_)) => {
+                            down.push(r.clone());
+                            outage.get_or_insert(e);
+                        }
+                        Pushed::Rejected(e) => tick.add(self.settle_error(r, &e).await?),
+                        p => {
+                            count(&mut tick, &p);
+                            done.push(r.id.clone());
+                        }
+                    }
                 }
-                let ids: Vec<String> = rows[..acked].iter().map(|r| r.id.clone()).collect();
-                self.outbox.delete(&ids).await?;
+                self.outbox.delete(&done).await?;
+                if let Some(e) = outage {
+                    // Not the rows' fault, as for a whole batch.
+                    tick.add(self.outage(&down, &e).await?);
+                }
+                // A backend that returns a short vector is broken; treat the
+                // missing tail as a failed delivery rather than deleting it.
                 for r in &rows[acked..] {
                     let t = self
                         .fail(r, "backend answered fewer rows than it was given")
@@ -429,9 +450,14 @@ impl<O: Outbox> Relay<O> {
         let mut done = Vec::new();
         for (i, r) in rows.iter().enumerate() {
             match self.backend.push(vec![r.job.clone()]).await {
-                Ok(res) => match res.first() {
+                Ok(res) => match res.into_iter().next() {
+                    Some(Pushed::Rejected(e @ BackendError::Unavailable(_))) => {
+                        tick.add(self.outage(&rows[i..], &e).await?);
+                        break;
+                    }
+                    Some(Pushed::Rejected(e)) => tick.add(self.settle_error(r, &e).await?),
                     Some(p) => {
-                        count(&mut tick, p);
+                        count(&mut tick, &p);
                         done.push(r.id.clone());
                     }
                     None => tick.add(self.fail(r, "backend answered no row for one job").await?),
@@ -565,10 +591,12 @@ impl<O: Outbox> Relay<O> {
     }
 }
 
+/// Count a row the backend took. The callers settle a refused row instead.
 fn count(tick: &mut Tick, p: &Pushed) {
     match p {
         Pushed::Enqueued(_) => tick.delivered += 1,
         Pushed::Duplicate => tick.duplicates += 1,
+        Pushed::Rejected(_) => {}
     }
 }
 
@@ -587,6 +615,7 @@ mod tests {
         rows: Mutex<Vec<OutboxRow>>,
         released: Mutex<Vec<String>>,
         buried: Mutex<Vec<String>>,
+        deferred: Mutex<Vec<String>>,
     }
 
     impl Outbox for Mem {
@@ -601,7 +630,8 @@ mod tests {
             self.rows.lock().unwrap().retain(|r| !ids.contains(&r.id));
             Ok(())
         }
-        async fn defer(&self, _i: &[String], _n: Duration, _e: &str) -> Result<(), OutboxError> {
+        async fn defer(&self, ids: &[String], _n: Duration, _e: &str) -> Result<(), OutboxError> {
+            self.deferred.lock().unwrap().extend_from_slice(ids);
             Ok(())
         }
         async fn release(&self, ids: &[String], _n: Duration, _e: &str) -> Result<(), OutboxError> {
@@ -624,8 +654,15 @@ mod tests {
     }
 
     /// Unreachable, or up and refusing any batch that holds a `bad` payload.
+    /// With `per_row`, it answers per entry as SQS `SendMessageBatch` does:
+    /// a `bad` row is refused for good, a `flaky` row may pass later, a
+    /// `gone` row met an outage, and the other rows are written.
+    #[derive(Default)]
     struct Sink {
         down: bool,
+        per_row: bool,
+        /// The size of each batch pushed, in order.
+        pushes: Mutex<Vec<usize>>,
     }
 
     impl Backend for Sink {
@@ -636,8 +673,21 @@ mod tests {
             Capabilities::unbounded()
         }
         async fn push(&self, b: Vec<NewJob>) -> Result<Vec<Pushed>, BackendError> {
+            self.pushes.lock().unwrap().push(b.len());
             if self.down {
                 return Err(BackendError::Unavailable("connection refused".into()));
+            }
+            if self.per_row {
+                return Ok(b
+                    .iter()
+                    .enumerate()
+                    .map(|(i, j)| match j.payload.as_slice() {
+                        b"bad" => Pushed::Rejected(BackendError::Rejected("too big".into())),
+                        b"flaky" => Pushed::Rejected(BackendError::Other("throttled".into())),
+                        b"gone" => Pushed::Rejected(BackendError::Unavailable("timeout".into())),
+                        _ => Pushed::Enqueued(JobId(i.to_string())),
+                    })
+                    .collect());
             }
             if b.iter().any(|j| j.payload == b"bad") {
                 return Err(BackendError::Rejected("payload over the limit".into()));
@@ -682,7 +732,10 @@ mod tests {
             .extend([row("a", b"{}"), row("b", b"{}")]);
         let mut relay = Relay::new(
             mem.clone(),
-            Arc::new(Sink { down: true }),
+            Arc::new(Sink {
+                down: true,
+                ..Sink::default()
+            }),
             RelayConfig::default(),
         );
         let t = relay.tick().await.unwrap();
@@ -702,7 +755,7 @@ mod tests {
             .extend([row("a", b"{}"), row("b", b"{}")]);
         let mut relay = Relay::new(
             mem.clone(),
-            Arc::new(Sink { down: false }),
+            Arc::new(Sink::default()),
             RelayConfig::default(),
         );
         let t = relay.tick().await.unwrap();
@@ -718,23 +771,99 @@ mod tests {
             .lock()
             .unwrap()
             .extend([row("a", b"{}"), row("b", b"bad"), row("c", b"{}")]);
-        let mut relay = Relay::new(
-            mem.clone(),
-            Arc::new(Sink { down: false }),
-            RelayConfig::default(),
-        );
+        let sink = Arc::new(Sink::default());
+        let mut relay = Relay::new(mem.clone(), sink.clone(), RelayConfig::default());
         let t = relay.tick().await.unwrap();
         assert_eq!(t.delivered, 2, "{t:?}");
         assert_eq!(t.dead, 1, "{t:?}");
         assert_eq!(*mem.buried.lock().unwrap(), vec!["b".to_string()]);
         assert_eq!(relay.pending().await.unwrap(), 0);
+        // The batch, then one push per row: the split.
+        assert_eq!(*sink.pushes.lock().unwrap(), vec![3, 1, 1, 1]);
+    }
+
+    fn per_row() -> Arc<Sink> {
+        Arc::new(Sink {
+            per_row: true,
+            ..Sink::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn a_row_the_backend_names_is_buried_alone_with_no_split() {
+        let mem = Arc::new(Mem::default());
+        mem.rows
+            .lock()
+            .unwrap()
+            .extend([row("a", b"{}"), row("b", b"bad"), row("c", b"{}")]);
+        let sink = per_row();
+        let mut relay = Relay::new(mem.clone(), sink.clone(), RelayConfig::default());
+        let t = relay.tick().await.unwrap();
+        assert_eq!(t.delivered, 2, "{t:?}");
+        assert_eq!(t.dead, 1, "{t:?}");
+        assert_eq!(*mem.buried.lock().unwrap(), vec!["b".to_string()]);
+        assert_eq!(relay.pending().await.unwrap(), 0);
+        assert_eq!(*sink.pushes.lock().unwrap(), vec![3], "no split");
+    }
+
+    #[tokio::test]
+    async fn a_row_named_with_a_retryable_error_spends_its_attempts_to_the_dead_letter() {
+        let mem = Arc::new(Mem::default());
+        mem.rows
+            .lock()
+            .unwrap()
+            .extend([row("a", b"{}"), row("f", b"flaky")]);
+        let sink = per_row();
+        let config = RelayConfig {
+            max_attempts: 3,
+            ..RelayConfig::default()
+        };
+        let mut relay = Relay::new(mem.clone(), sink.clone(), config);
+
+        let t = relay.tick().await.unwrap();
+        assert_eq!((t.delivered, t.deferred, t.dead), (1, 1, 0), "{t:?}");
+        assert_eq!(*mem.deferred.lock().unwrap(), vec!["f".to_string()]);
+        assert_eq!(relay.failures, 0, "a row's failure does not slow the relay");
+
+        let t = relay.tick().await.unwrap();
+        assert_eq!((t.deferred, t.dead), (1, 0), "{t:?}");
+        let t = relay.tick().await.unwrap();
+        assert_eq!((t.deferred, t.dead), (0, 1), "{t:?}");
+        assert_eq!(*mem.buried.lock().unwrap(), vec!["f".to_string()]);
+        assert_eq!(relay.pending().await.unwrap(), 0);
+        assert_eq!(*sink.pushes.lock().unwrap(), vec![2, 1, 1], "no split");
+    }
+
+    #[tokio::test]
+    async fn a_row_named_unavailable_spends_no_attempt() {
+        let mem = Arc::new(Mem::default());
+        mem.rows
+            .lock()
+            .unwrap()
+            .extend([row("a", b"{}"), row("g", b"gone")]);
+        let sink = per_row();
+        let mut relay = Relay::new(mem.clone(), sink.clone(), RelayConfig::default());
+        let t = relay.tick().await.unwrap();
+        assert_eq!((t.delivered, t.deferred, t.dead), (1, 1, 0), "{t:?}");
+        assert_eq!(*mem.released.lock().unwrap(), vec!["g".to_string()]);
+        assert!(mem.deferred.lock().unwrap().is_empty());
+        assert!(mem.rows.lock().unwrap().iter().all(|r| r.attempts == 0));
+        assert_eq!(relay.failures, 1, "an outage slows the relay");
+        assert_eq!(*sink.pushes.lock().unwrap(), vec![2], "no split");
     }
 
     #[tokio::test]
     async fn the_backoff_grows_and_stops_growing() {
         let mem = Arc::new(Mem::default());
         mem.rows.lock().unwrap().push(row("a", b"{}"));
-        let mut relay = Relay::new(mem, Arc::new(Sink { down: true }), RelayConfig::default());
+        let mut relay = Relay::new(
+            mem,
+            Arc::new(Sink {
+                down: true,
+                ..Sink::default()
+            }),
+            RelayConfig::default(),
+        );
         let mut last = Duration::ZERO;
         for _ in 0..20 {
             relay.tick().await.unwrap();

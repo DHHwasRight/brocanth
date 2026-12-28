@@ -20,7 +20,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// What an adapter can fail with.
 ///
 /// The split is the one a worker acts on, not the one a driver reports.
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BackendError {
     /// The store could not be reached. The worker backs off and retries the
     /// same call; nothing is lost.
@@ -213,6 +213,16 @@ pub enum Pushed {
     /// A job with the same unique key was already present, so nothing was
     /// written. Not an error: the caller asked for one copy and there is one.
     Duplicate,
+    /// The backend refused this job and accepted the others of the batch,
+    /// for a backend that answers per entry, such as SQS
+    /// `SendMessageBatch`. The error says what a retry can do, as it does
+    /// for a whole batch: [`BackendError::Rejected`] means never,
+    /// [`BackendError::Other`] means maybe, [`BackendError::Unavailable`]
+    /// means the job was not its own cause.
+    ///
+    /// Only [`Backend::push`] answers it. The enqueue calls of this crate
+    /// turn it into an error, so a caller of one job never sees it.
+    Rejected(BackendError),
 }
 
 /// What a worker asks for when it claims.
@@ -389,7 +399,10 @@ pub trait Backend: Send + Sync + 'static {
     ///
     /// The result has one entry per input, in the same order. A write that
     /// collides with a live unique key reports [`Pushed::Duplicate`] rather
-    /// than an error.
+    /// than an error. A backend that knows which job of the batch it refused
+    /// reports [`Pushed::Rejected`] for that job and writes the others. A
+    /// backend that does not know returns `Err` for the batch; the outbox
+    /// relay then pushes each job alone to find the bad one.
     ///
     /// The batch is not atomic. A partial failure returns `Err`, and the
     /// caller must assume any prefix may have been written: every push is

@@ -400,15 +400,59 @@ mounts `JobsPanel::late`, so it gets the tab with no change to its code.
 > `the outbox buttons need staff` — `brocanth-jobs` `tests/panel.rs`, on
 > memory (no tab, a 404) and Postgres.
 
+### 4.5 A backend can name the row it refused
+
+SQS `SendMessageBatch` answers per entry: it writes the good messages and
+lists the bad ones. Before this, an adapter had no way to say that, so it
+had to fail the whole batch, and the relay then pushed each row again
+alone (§4.1). That is one round trip per row to learn what the backend had
+already said.
+
+`Pushed::Rejected(BackendError)` is the answer for one row. The relay
+reads it from the batch's answer and does not split:
+
+| The row's answer | The relay |
+| --- | --- |
+| `Enqueued` or `Duplicate` | deletes the row with the rest of the batch |
+| `Rejected(Rejected(_))` | buries the row at once |
+| `Rejected(Other(_))`, or any other error | defers the row on its own backoff, buries it at `max_attempts` |
+| `Rejected(Unavailable(_))` | releases the row with no attempt spent, and backs the relay off (§4.2) |
+
+It carries a `BackendError` and not a new type, so the §4.1 table holds
+for one row as for a batch, and one function settles both. SQS maps onto
+it: `SenderFault` true is `Rejected`, false is `Other`.
+`BackendError` now derives `Clone`, `PartialEq` and `Eq`, because
+`Pushed` does.
+
+The split stays. A backend that refuses a whole batch with `Err` does not
+say which row, and the split is still how the relay finds it. The split
+also reads `Pushed::Rejected` in a one-row answer.
+
+Only `Backend::push` answers `Rejected`. The two enqueue calls of one job
+(`Enqueue`, and `brocanth-jobs` `Queue`) turn it into an error, so their
+callers never see it. `TxEnqueue` never returns it. The memory and
+Postgres backends do not return it: a batch there succeeds or fails
+whole.
+
+`Pushed` stays exhaustive. A new variant breaks a `match` outside the
+workspace; inside it, the compiler found each one (`count` in the relay,
+and `send` in `brocanth-jobs`). An exhaustive match is what makes a
+caller decide what a refused row means.
+
+> `a_row_the_backend_names_is_buried_alone_with_no_split`,
+> `a_row_named_with_a_retryable_error_spends_its_attempts_to_the_dead_letter`,
+> `a_row_named_unavailable_spends_no_attempt`,
+> `a_rejected_row_is_split_out_of_its_batch` — the relay's unit tests in
+> `src/outbox.rs`.
+
 ---
 
 ## Part 5 — What is still open
 
 - **Where the relay lives when no worker runs.** See §2.2.
-- **A backend cannot reject one row of a batch.** `Pushed` has no
-  per-row failure, so the relay splits a refused batch to find the bad row
-  (§4.1). SQS `SendMessageBatch` answers per entry. An SQS adapter wants
-  `Pushed::Rejected`, and then the split is only the fallback.
+- ~~**A backend cannot reject one row of a batch.**~~ **Settled** (§4.5).
+  `Pushed::Rejected(BackendError)` names the refused row; the split is the
+  fallback for a backend that refuses the whole batch.
 - ~~**The outbox dead letter has no screen.**~~ **Settled** (§4.4).
   `JobsPanel` mounts `DynOutboxInspect` as an Outbox tab.
 - **`max_claim_batch = 64` is still a guess**, now a defensible one. The

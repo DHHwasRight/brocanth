@@ -831,8 +831,11 @@ impl Queue {
 
     /// One job into the backend.
     async fn push(&self, new: NewJob) -> Result<Pushed> {
-        let mut out = self.inner.backend.push(vec![new]).await?;
-        Ok(out.pop().unwrap_or(Pushed::Duplicate))
+        match self.inner.backend.push(vec![new]).await?.pop() {
+            Some(Pushed::Rejected(e)) => Err(e.into()),
+            Some(p) => Ok(p),
+            None => Ok(Pushed::Duplicate),
+        }
     }
 
     pub(crate) fn event_sink(&self) -> Arc<dyn JobEvents> {
@@ -1091,6 +1094,9 @@ impl<'a, J: Job> Enqueue<'a, J> {
                 });
                 Ok(Enqueued::Duplicate)
             }
+            // `push` turns a refusal into an error, so this arm is not
+            // reached; it keeps the match total.
+            Pushed::Rejected(e) => Err(e.into()),
         }
     }
 

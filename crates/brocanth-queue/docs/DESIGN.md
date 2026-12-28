@@ -309,7 +309,9 @@ fn push(&self, batch: Vec<NewJob>) -> .. Result<Vec<Pushed>, BackendError>;
 ```
 One result per input, in order. A collision with a live unique key is
 `Pushed::Duplicate`, not an error: the caller asked for one copy and there is
-one. **The batch is not atomic** — a partial failure returns `Err` and the
+one. A backend that refuses one job of the batch and writes the others answers
+`Pushed::Rejected(BackendError)` for that job (`DECISIONS.md` §4.5).
+**The batch is not atomic** — a partial failure returns `Err` and the
 caller must assume any prefix landed. This is why the only atomic enqueue is
 `TxEnqueue`.
 
