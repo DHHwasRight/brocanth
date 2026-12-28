@@ -13,3 +13,13 @@ fn a_link_that_forgets_the_locale_does_not_compile() {
     // trait's own message says so.
     t.compile_fail("tests/ui/forgot_locale_with_a_parameter.rs");
 }
+
+/// `with` takes the struct its route declared (`docs/tanstack.md`, T94):
+/// a link built from another page's search params is `error[E0308]`, not
+/// a URL with keys the page does not read. `pages!` emits `with` with the
+/// same core generator, so this case covers both macros.
+#[test]
+fn a_link_with_another_pages_search_params_does_not_compile() {
+    let t = trybuild::TestCases::new();
+    t.compile_fail("tests/ui/search_params_of_another_page.rs");
+}

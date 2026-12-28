@@ -1,0 +1,19 @@
+error[E0308]: mismatched types
+  --> tests/ui/search_params_of_another_page.rs:51:37
+   |
+51 |     let wrong = routes::posts::with(&TagsParams::default());
+   |                 ------------------- ^^^^^^^^^^^^^^^^^^^^^^ expected `&PostsParams`, found `&TagsParams`
+   |                 |
+   |                 arguments to this function are incorrect
+   |
+   = note: expected reference `&PostsParams`
+              found reference `&TagsParams`
+note: function defined here
+  --> tests/ui/search_params_of_another_page.rs:44:1
+   |
+44 | / brocanth_routes::routes! {
+45 | |     get "/posts" => posts, search: PostsParams;
+46 | |     get "/tags" => tags, search: TagsParams;
+47 | | }
+   | |_^
+   = note: this error originates in the macro `brocanth_routes::routes` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -9,6 +9,7 @@ use brocanth::routing::Verb;
 use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::Punctuated;
+use syn::spanned::Spanned;
 use syn::{braced, bracketed, Expr, Ident, LitBool, LitStr, Path, Token};
 
 /// The words the grammar reserves. They are keywords only here, so a project
@@ -34,6 +35,7 @@ pub mod kw {
     syn::custom_keyword!(shallow);
     syn::custom_keyword!(localized);
     syn::custom_keyword!(unlocalized);
+    syn::custom_keyword!(search);
 }
 
 /// The whole macro body.
@@ -82,6 +84,39 @@ pub struct Route {
     pub handler: Expr,
     /// `as: name`, the helper module this route gets.
     pub name: Option<Ident>,
+    /// `search: PostsParams`, the struct the page reads its query string
+    /// into: the helper gains `with(.., &PostsParams)` and `SEARCH_KEYS`.
+    pub search: Option<SearchType>,
+}
+
+/// The struct after `search:`, as the call site spells it.
+pub struct SearchType {
+    /// The path, from the module that calls `routes!`.
+    pub path: Path,
+    /// Where it was written, for the errors about it.
+    pub span: Span,
+}
+
+impl SearchType {
+    /// The path as the core generator takes it: from the module that holds
+    /// the helpers, `routes`, one level below the call site. A path from
+    /// the crate root or from an extern crate stays as written.
+    pub fn from_helpers(&self) -> String {
+        let segments: Vec<String> = self
+            .path
+            .segments
+            .iter()
+            .map(|segment| segment.ident.to_string())
+            .collect();
+        if self.path.leading_colon.is_some() {
+            return format!("::{}", segments.join("::"));
+        }
+        match segments.first().map(String::as_str) {
+            Some("crate") => segments.join("::"),
+            Some("self") => format!("super::{}", segments[1..].join("::")),
+            _ => format!("super::{}", segments.join("::")),
+        }
+    }
 }
 
 /// How a group spells its prefix.
@@ -328,6 +363,7 @@ fn route(input: ParseStream<'_>, verb: Verb, path: &str, path_span: Span) -> syn
         path_span,
         handler,
         name: options.name,
+        search: options.search,
     })
 }
 
@@ -348,6 +384,7 @@ fn group(input: ParseStream<'_>, kind: GroupKind) -> syn::Result<Group> {
     };
     let options = options(input)?;
     options.reject_resource_only("a group")?;
+    options.reject_search("a group")?;
     let items = braces(input)?;
     Ok(Group {
         path,
@@ -368,6 +405,7 @@ fn resource(input: ParseStream<'_>, singular: bool) -> syn::Result<Resource> {
         .last()
         .map_or_else(Span::call_site, |segment| segment.ident.span());
     let options = options(input)?;
+    options.reject_search("a resource")?;
     let items = if input.peek(Token![;]) {
         input.parse::<Token![;]>()?;
         Vec::new()
@@ -416,6 +454,7 @@ struct Options {
     param: Option<Ident>,
     name: Option<Ident>,
     shallow: Option<(bool, Span)>,
+    search: Option<SearchType>,
 }
 
 impl Options {
@@ -433,6 +472,23 @@ impl Options {
             Some((word, span)) => Err(syn::Error::new(
                 span,
                 format!("`{word}:` is for `resources` and `resource`, not for {subject}"),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// `search:` names the struct of one page, so it goes on one route.
+    fn reject_search(&self, subject: &str) -> syn::Result<()> {
+        match &self.search {
+            Some(search) => Err(syn::Error::new(
+                search.span,
+                format!(
+                    "`search:` is for a single route, not for {subject}: it names the \
+                     struct one page reads its query string into\n\
+                     help: declare the page on its own line, \
+                     `get \"/posts\" => posts::index, search: PostsParams;`, \
+                     and leave it out of a resource with `except: [index]`"
+                ),
             )),
             None => Ok(()),
         }
@@ -465,11 +521,39 @@ fn options(input: ParseStream<'_>) -> syn::Result<Options> {
             input.parse::<Token![:]>()?;
             let value: LitBool = input.parse()?;
             out.shallow = Some((value.value, token.span));
+        } else if lookahead.peek(kw::search) {
+            input.parse::<kw::search>()?;
+            input.parse::<Token![:]>()?;
+            out.search = Some(search_type(input)?);
         } else {
             return Err(lookahead.error());
         }
     }
     Ok(out)
+}
+
+/// The struct after `search:`: a path with no generic parameters, which is
+/// what `pages!` asks of `pub type SearchParams = ..;` too.
+fn search_type(input: ParseStream<'_>) -> syn::Result<SearchType> {
+    let ty: syn::Type = input.parse()?;
+    let span = ty.span();
+    match ty {
+        syn::Type::Path(syn::TypePath { qself: None, path })
+            if path
+                .segments
+                .iter()
+                .all(|segment| segment.arguments.is_none()) =>
+        {
+            Ok(SearchType { path, span })
+        }
+        _ => Err(syn::Error::new(
+            span,
+            "`search:` takes the path of a struct with no generic parameters, \
+             such as `PostsParams` or `crate::pages::posts::Params`\n\
+             help: name a struct that derives `zod::Entry` and \
+             `brocanth_input::SearchParams`",
+        )),
+    }
 }
 
 fn actions(input: ParseStream<'_>) -> syn::Result<Vec<Action>> {
@@ -529,6 +613,36 @@ mod tests {
     fn a_resource_takes_a_block_or_a_semicolon() {
         assert!(parse("resources \"/p\" => c;").is_ok());
         assert!(parse("resources \"/p\" => c { member { get \"/x\" => h; } }").is_ok());
+    }
+
+    #[test]
+    fn search_names_the_struct_from_the_helpers_module() {
+        let from = |source: &str| {
+            let routes = parse(source).unwrap();
+            let Item::Route(route) = &routes.items[0] else {
+                panic!("expected a route")
+            };
+            route.search.as_ref().unwrap().from_helpers()
+        };
+        assert_eq!(from("get \"/p\" => h, search: P;"), "super::P");
+        assert_eq!(from("get \"/p\" => h, search: self::m::P;"), "super::m::P");
+        assert_eq!(
+            from("get \"/p\" => h, search: super::P;"),
+            "super::super::P"
+        );
+        assert_eq!(from("get \"/p\" => h, search: crate::m::P;"), "crate::m::P");
+        assert_eq!(from("get \"/p\" => h, as: p, search: ::k::P;"), "::k::P");
+    }
+
+    #[test]
+    fn search_with_generics_or_on_a_group_is_refused_with_help() {
+        let message = error("get \"/p\" => h, search: Vec<u8>;");
+        assert!(message.contains("no generic parameters"), "{message}");
+        let message = error("resources \"/p\" => c, search: P;");
+        assert!(message.contains("not for a resource"), "{message}");
+        assert!(message.contains("help:"), "{message}");
+        let message = error("scope \"/v1\", search: P { get \"/\" => h; }");
+        assert!(message.contains("not for a group"), "{message}");
     }
 
     #[test]

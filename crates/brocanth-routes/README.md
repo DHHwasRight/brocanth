@@ -50,6 +50,12 @@ and PUT `/posts/{id}`) and `ctrl::destroy` (DELETE `/posts/{id}`).
 
 Options on a resource: `only: [..]`, `except: [..]`, `param: slug`,
 `shallow: true`. On any route or group: `as: name`, the helper module name.
+On a single route: `search: PostsParams`, the struct the page reads its
+query string into (`docs/tanstack.md`, T93). The helper then also has
+`with(.., &PostsParams)`, which writes the path and the canonical query,
+and `SEARCH_KEYS`, for the route cache's rule. It is the table's form of
+`pub type SearchParams = ..;` in a page file, through the same generator.
+A struct of another page does not compile.
 
 Per-language URLs (`docs/i18n-urls.md`): `localized;` as the first line
 gives every helper a locale argument, `routes::about::path(locale)` for

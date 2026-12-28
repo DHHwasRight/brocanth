@@ -96,6 +96,14 @@
 //! | `param: slug` | resource | the member parameter, `id` by default |
 //! | `shallow: true` | resource | nested member routes hang off the root, not off the parent |
 //! | `as: name` | any route or group | the helper module to use, instead of the path |
+//! | `search: PostsParams` | a single route | the struct the page reads its query string into: the helper gains `with(.., &PostsParams)` and `SEARCH_KEYS` |
+//!
+//! `search:` is the table's form of `pub type SearchParams = ..;` in a page
+//! file (`docs/tanstack.md`, T49 and T93), and the same core generator
+//! writes both: `routes::posts::with(&params)` gives
+//! `/posts?tag=rust&page=2`, the keys in declared order and a default left
+//! out, and a struct of another page is `error[E0308]`. The path is read
+//! from the module that calls the macro.
 //!
 //! # What a group nests, and what it leaves alone
 //!

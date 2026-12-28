@@ -489,3 +489,94 @@ fn a_localized_table_still_registers_the_bare_routes() {
     patterns.sort_unstable();
     assert_eq!(patterns, ["/", "/about", "/healthz", "/posts/{id}"]);
 }
+
+// ---------------------------------------------------------------------------
+// `search:`: the typed query string of a page (docs/tanstack.md, T93).
+// ---------------------------------------------------------------------------
+
+/// What `#[derive(brocanth_input::SearchParams)]` writes, by hand: the keys
+/// in declared order, a default left out.
+#[derive(Default)]
+pub struct PostsParams {
+    pub tag: Option<String>,
+    pub page: Option<u64>,
+}
+
+impl brocanth::routing::SearchParams for PostsParams {
+    const KEYS: &'static [&'static str] = &["tag", "page"];
+
+    fn write(&self, out: &mut String) {
+        let mut pairs = Vec::new();
+        if let Some(tag) = &self.tag {
+            pairs.push(format!("tag={}", tag.replace(' ', "%20")));
+        }
+        if let Some(page) = self.page {
+            pairs.push(format!("page={page}"));
+        }
+        out.push_str(&pairs.join("&"));
+    }
+}
+
+/// `search:` on a plain route, and on a route with a parameter.
+mod searched {
+    use super::{page, pages, Handler};
+
+    brocanth_routes::routes! {
+        get "/posts" => pages::index, search: super::PostsParams;
+        get "/about" => pages::about;
+        scope "/tags" {
+            get "/{tag}" => pages::about, as: tag, search: crate::PostsParams;
+        }
+    }
+}
+
+/// `search:` in a `localized;` table.
+mod searched_localized {
+    use super::{page, pages, Handler, PostsParams};
+
+    brocanth_routes::routes! {
+        localized;
+        get "/posts" => pages::index, search: PostsParams;
+    }
+}
+
+#[test]
+fn search_gives_a_route_with_and_its_keys() {
+    let params = PostsParams {
+        tag: Some("rust lang".into()),
+        page: Some(2),
+    };
+    assert_eq!(
+        searched::routes::posts::with(&params),
+        "/posts?tag=rust%20lang&page=2"
+    );
+    // Every field at its default: no `?`.
+    assert_eq!(
+        searched::routes::posts::with(&PostsParams::default()),
+        "/posts"
+    );
+    assert_eq!(searched::routes::posts::SEARCH_KEYS, &["tag", "page"]);
+    // `path` keeps its signature.
+    assert_eq!(searched::routes::posts::path(), "/posts");
+    // A route parameter comes first, then the struct.
+    let third = PostsParams {
+        page: Some(3),
+        ..PostsParams::default()
+    };
+    assert_eq!(
+        searched::routes::tags::tag::with("go", &third),
+        "/tags/go?page=3"
+    );
+}
+
+#[test]
+fn a_localized_search_route_takes_the_locale_first() {
+    let params = PostsParams {
+        tag: Some("rust".into()),
+        page: None,
+    };
+    assert_eq!(
+        searched_localized::routes::posts::with(Locale::PtBr, &params),
+        "/pt-BR/posts?tag=rust"
+    );
+}

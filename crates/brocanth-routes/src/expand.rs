@@ -31,6 +31,9 @@ struct Emit {
     span: Span,
     /// The helper takes a locale: `path(locale, ..)`.
     localized: bool,
+    /// `search: T`: the struct, as a path from the `routes` module, and
+    /// where it was written. The helper gains `with` and `SEARCH_KEYS`.
+    search: Option<(String, Span)>,
 }
 
 /// Where the walk currently is.
@@ -117,6 +120,10 @@ impl State {
             handler,
             helper,
             span: route.path_span,
+            search: route
+                .search
+                .as_ref()
+                .map(|search| (search.from_helpers(), search.span)),
         });
     }
 
@@ -229,6 +236,7 @@ impl State {
                     helper: helper.clone(),
                     span: resource.span,
                     localized: walk.localized && !is_file(&template),
+                    search: None,
                 });
             }
         }
@@ -485,7 +493,10 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
     let mut parsed: BTreeMap<String, RouteTemplate> = BTreeMap::new();
     // Routes that share a path share one helper, because a helper answers
     // "what is this URL" and the verb does not change the answer.
-    let mut grouped: BTreeMap<Vec<String>, (String, Vec<Verb>, bool)> = BTreeMap::new();
+    // A helper with `search:` on any of its rows gains `with`: one helper,
+    // one URL, so at most one struct.
+    let mut grouped: BTreeMap<Vec<String>, (String, Vec<Verb>, bool, Option<String>)> =
+        BTreeMap::new();
     // One path has one answer to "does it take a locale": the i18n hook
     // decides by the path, whatever the verb.
     let mut localized_by_path: BTreeMap<&str, bool> = BTreeMap::new();
@@ -551,7 +562,21 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
             }
             let entry = grouped
                 .entry(row.helper.clone())
-                .or_insert_with(|| (row.template.clone(), Vec::new(), row.localized));
+                .or_insert_with(|| (row.template.clone(), Vec::new(), row.localized, None));
+            if let Some((search, span)) = &row.search {
+                match &entry.3 {
+                    Some(first) if first != search => complain(
+                        *span,
+                        format!(
+                            "`{}` names two search params structs, `{first}` and \
+                             `{search}`; a URL has one query\n\
+                             help: write `search:` on one line of `{}` only",
+                            row.template, row.template
+                        ),
+                    ),
+                    _ => entry.3 = Some(search.clone()),
+                }
+            }
             if entry.0 != row.template {
                 let module = if row.helper.is_empty() {
                     "root".to_owned()
@@ -576,15 +601,19 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
     }
 
     let mut helpers = Vec::with_capacity(grouped.len());
-    for (module, (template, verbs, localized)) in grouped {
+    for (module, (template, verbs, localized, search)) in grouped {
         let Some(template) = parsed.get(&template) else {
             continue;
         };
-        helpers.push(
-            RouteHelper::new(module, template.clone())
-                .with_verbs(verbs)
-                .localized(localized),
-        );
+        let mut helper = RouteHelper::new(module, template.clone())
+            .with_verbs(verbs)
+            .localized(localized);
+        // The same generator `pages!` uses for `pub type SearchParams`, so
+        // `with` and `SEARCH_KEYS` cannot differ between the two tables.
+        if let Some(search) = search {
+            helper = helper.search_params(search);
+        }
+        helpers.push(helper);
     }
 
     let source = generate_helpers(&helpers)
@@ -1020,6 +1049,49 @@ mod tests {
         assert!(out.contains("pub mod posts"), "{out}");
         assert!(out.contains("pub mod id"), "{out}");
         assert!(out.contains("pub fn path (id : impl"), "{out}");
+    }
+
+    #[test]
+    fn search_gives_the_helper_with_and_its_keys() {
+        let out = table("get \"/posts\" => p, search: PostsParams; get \"/about\" => a;");
+        // The helpers are sorted: `about`, then `posts`.
+        let at = out.find("pub mod posts").expect("a helper");
+        let (about, posts) = out.split_at(at);
+        // A route without `search:` keeps `path` alone.
+        assert!(!about.contains("fn with"), "{out}");
+        assert!(
+            posts.contains(
+                "pub const SEARCH_KEYS : & [& str] = < super :: super :: PostsParams as \
+                 :: brocanth :: routing :: SearchParams >"
+            ),
+            "{out}"
+        );
+        assert!(
+            posts.contains("pub fn with (search : & super :: super :: PostsParams)"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_localized_search_route_takes_the_locale_then_the_struct() {
+        let out = table("localized; get \"/posts/{tag}\" => p, search: crate::P;");
+        assert!(
+            out.contains(
+                "pub fn with (locale : impl :: brocanth :: routing :: LocaleSegment , \
+                 tag : impl :: core :: fmt :: Display , search : & crate :: P)"
+            ),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn one_path_with_two_search_structs_is_an_error() {
+        let out = table("get \"/p\" => a, search: A; head \"/p\" => b, search: B;");
+        assert!(out.contains("compile_error !"), "{out}");
+        assert!(out.contains("two search params structs"), "{out}");
+        // The same struct on two verbs of one path is one helper.
+        let out = table("get \"/p\" => a, search: A; post \"/p\" => b, search: A;");
+        assert!(!out.contains("compile_error !"), "{out}");
     }
 
     #[test]
