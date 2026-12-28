@@ -415,6 +415,25 @@ mounts `JobsPanel::late`, so it gets the tab with no change to its code.
   measurement that would settle it is p99 claim latency and WAL bytes per
   claimed row against batch size and concurrent claimers. A pgbench script
   over the claim CTE produces it in about twenty minutes.
+
+  *How to settle it.* Run `bash scripts/bench-claim.sh` on an idle
+  machine. The script refuses to start when the 1-minute load is over 4.
+  It starts its own Postgres 16, applies `schema.sql`, and reads the claim
+  statement out of `fn claim` in `lib.rs`, so it measures the SQL the
+  crate runs. It measures batch sizes 1 to 256 against 1 to 16 concurrent
+  claimers. Each cell gives p50 and p99 claim latency, claimed rows per
+  second, WAL bytes per claimed row and full-page images per row. The
+  results go to `target/bench-claim/<time>/results.md`, with a CSV beside
+  it. Read the table per claimer count. Find the smallest batch after
+  which rows per second stops growing, and check that its p99 stays well
+  under the lease. That batch is the answer. If 64 is in that range, keep
+  64 and record the table here. WAL bytes per row falls while the cost of
+  one claim (its commit record) spreads over more rows. Where it stops
+  falling, a larger batch saves no WAL. Each cell
+  starts after a checkpoint, so the WAL includes one full-page image per
+  page touched; compare cells with each other, not with a live server.
+  `--quick` runs four cells in a few seconds. It is a smoke check of the
+  script, and its numbers do not count.
 - ~~**Retired job kinds are never cleaned up.**~~ **Settled** (Part 7). A
   worker moves a job of a kind it does not run to the dead letter after
   twenty-four hours with no claim.
