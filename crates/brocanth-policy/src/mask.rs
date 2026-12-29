@@ -37,7 +37,8 @@
 
 use crate::entity::Column;
 
-/// Which columns a subject may write.
+/// Which columns a subject may write ([`crate::Policy::writable`]), or read
+/// ([`crate::Policy::readable`]).
 ///
 /// The default is [`FieldMask::deny_all`], matching `brocanth-admin`'s
 /// `DenyAll`: a mask nobody configured permits nothing, because a default is
@@ -83,7 +84,8 @@ impl<C: Column> FieldMask<C> {
         FieldMask::Except(columns.into_iter().collect())
     }
 
-    /// May this column be written?
+    /// Does the mask permit this column: may it be written, under a write
+    /// mask, or read, under [`crate::Policy::readable`]?
     pub fn permits(&self, column: C) -> bool {
         match self {
             FieldMask::All => true,

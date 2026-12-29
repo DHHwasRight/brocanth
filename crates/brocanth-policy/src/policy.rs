@@ -19,6 +19,12 @@
 //! the same reason it gives: shipping open and asking people to remember to
 //! lock it is a security incident waiting for someone's first deploy.
 //!
+//! One default does not deny: [`Policy::readable`] is [`FieldMask::all`].
+//! It narrows rows that [`Policy::list`] and [`Policy::view`] already
+//! admitted, and those deny by default. A read mask that denied by default
+//! would show every policy written before it an empty row
+//! (docs/tanstack.md T126).
+//!
 //! # What this crate does not know
 //!
 //! What a subject is. `Policy::Subject` is the application's type — a session,
@@ -104,6 +110,8 @@ use crate::pred::{EntityPred, Pred};
 /// let author = Visitor { user_id: Some(7), admin: false };
 /// assert!(PostPolicy.writable_on_create(&author).permits(PostColumn::AuthorId));
 /// assert!(!PostPolicy.writable(&author).permits(PostColumn::AuthorId));
+/// // No `readable`: the author reads every column of a row `list` admits.
+/// assert!(PostPolicy.readable(&author).permits(PostColumn::Status));
 /// ```
 pub trait Policy {
     /// The table these rules are about.
@@ -171,5 +179,26 @@ pub trait Policy {
         subject: &Self::Subject,
     ) -> FieldMask<<Self::Entity as Entity>::Column> {
         self.writable(subject)
+    }
+
+    /// Which columns this subject may read, on a row that [`Policy::list`]
+    /// or [`Policy::view`] admits: the read mask.
+    ///
+    /// A column the mask refuses does not reach the subject: a screen does
+    /// not draw it, and a list does not sort, filter, search or count by
+    /// it, because each of those tells something about its values.
+    /// `brocanth-table` takes it in `Table::mask`, and `brocanth-admin`
+    /// asks it for each screen.
+    ///
+    /// Defaults to [`FieldMask::all`], not to a mask that denies: the row
+    /// rules already deny by default, and this mask only narrows the rows
+    /// they admit (docs/tanstack.md T126). Prefer [`FieldMask::except`]
+    /// here only when a column added later may be shown to everyone.
+    ///
+    /// The primary key is the row's address. A screen that may not read it
+    /// cannot name the row, so `brocanth-admin` treats a mask that refuses
+    /// it as a rule that admits no row.
+    fn readable(&self, _subject: &Self::Subject) -> FieldMask<<Self::Entity as Entity>::Column> {
+        FieldMask::all()
     }
 }
