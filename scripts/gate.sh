@@ -271,7 +271,16 @@ step_test() {
     echo "gate: the CLI's shared-output tests are left to the integration suite"
     filter=(-E 'not (package(brocanth-cli) & (test(the_generator_writes_what_it_wrote_yesterday) | test(each_page_states_the_categories_conflicts_and_capabilities_of_its_manifest)))')
   fi
-  cargo nextest run "${packages[@]}" --locked --no-tests=pass ${filter[@]+"${filter[@]}"}
+  cargo nextest run "${packages[@]}" --locked --no-tests=pass ${filter[@]+"${filter[@]}"} || return 1
+  # A crate's dependencies reach the CLI, which links each module crate's
+  # scaffold side and must not link the framework. Only the CLI's `lean`
+  # test sees that, so a manifest change runs it even when the CLI is not
+  # in the set (a table dependency on middleware's runtime once slipped
+  # through this way).
+  if ! in_set brocanth-cli && grep -qE '(^|/)Cargo\.toml$' "$changed_file"; then
+    echo "gate: a manifest changed, so the CLI's lean test runs too"
+    cargo nextest run -p brocanth-cli --test lean --locked
+  fi
 }
 step_doc() {
   [ ${#packages[@]} -gt 0 ] || { echo "gate: no crate"; return 0; }
