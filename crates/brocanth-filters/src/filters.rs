@@ -28,6 +28,19 @@ pub enum Kind {
     Text,
     /// One of a fixed list of words: a status, a role.
     Choice(&'static [&'static str]),
+    /// A day, `2026-12-29`, read in UTC, over a `timestamptz` column.
+    ///
+    /// The value names the whole day, so each lookup compares with the
+    /// day's span: `__ge` and `__le` keep the day, `__gt` and `__lt` leave
+    /// it out. `at__ge=2026-12-01&at__le=2026-12-31` is all of December.
+    Date,
+    /// A moment, `2026-12-29T14:30` (the value of `<input
+    /// type="datetime-local">`) or `2026-12-29T14:30:15`, read in UTC, over
+    /// a `timestamptz` column.
+    ///
+    /// The value names its whole minute (or second), with the lookups of
+    /// [`Kind::Date`]: `__le=…T14:30` keeps 14:30:59.
+    DateTime,
 }
 
 impl Kind {
@@ -38,7 +51,16 @@ impl Kind {
             Kind::Bool => "true or false".to_string(),
             Kind::Text => "text".to_string(),
             Kind::Choice(words) => format!("one of {}", words.join(", ")),
+            Kind::Date => "a date, `YYYY-MM-DD`".to_string(),
+            Kind::DateTime => {
+                "a date and time in UTC, `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`".to_string()
+            }
         }
+    }
+
+    /// Whether the value names a span of time: a day, a minute, a second.
+    pub fn is_time(&self) -> bool {
+        matches!(self, Kind::Date | Kind::DateTime)
     }
 
     fn parse(&self, raw: &str) -> Option<Value> {
@@ -64,6 +86,46 @@ impl Kind {
                 .iter()
                 .find(|word| **word == raw)
                 .map(|word| Value::Text((*word).to_string())),
+            // The start of the span. Only a declaration that allows `=`,
+            // `ne` or `in` with `only` reads it: the default lookups compare
+            // with the span (`Kind::span`).
+            Kind::Date | Kind::DateTime => {
+                self.span(raw).map(|(start, _)| Value::Timestamptz(start))
+            }
+        }
+    }
+
+    /// The span a time value names, as microseconds since 1970-01-01 UTC:
+    /// its start, and the start of the next day, minute or second.
+    fn span(&self, raw: &str) -> Option<(i64, i64)> {
+        const SECOND: i64 = 1_000_000;
+        let raw = raw.trim();
+        match self {
+            Kind::Date => {
+                let start = day(raw)? * 86_400 * SECOND;
+                Some((start, start + 86_400 * SECOND))
+            }
+            Kind::DateTime => {
+                let (date, time) = raw.split_once('T')?;
+                let (clock, step) = match time.len() {
+                    5 => (format!("{time}:00"), 60),
+                    8 => (time.to_string(), 1),
+                    _ => return None,
+                };
+                let b = clock.as_bytes();
+                if b[2] != b':' || b[5] != b':' {
+                    return None;
+                }
+                let hour = digits(&clock[0..2])?;
+                let minute = digits(&clock[3..5])?;
+                let second = digits(&clock[6..8])?;
+                if hour > 23 || minute > 59 || second > 59 {
+                    return None;
+                }
+                let seconds = day(date)? * 86_400 + hour * 3_600 + minute * 60 + second;
+                Some((seconds * SECOND, (seconds + step) * SECOND))
+            }
+            _ => None,
         }
     }
 
@@ -74,8 +136,54 @@ impl Kind {
             Kind::Int | Kind::Float => &[Eq, Ne, Lt, Le, Gt, Ge, In],
             Kind::Bool => &[Eq],
             Kind::Text | Kind::Choice(_) => &[Eq, Ne, In],
+            // No `=`: a day is a range, and `ge` with `le` of one day says
+            // it. No `in`: a list of days is a list of ranges.
+            Kind::Date | Kind::DateTime => &[Lt, Le, Gt, Ge],
         }
     }
+}
+
+/// `YYYY-MM-DD`, a real day of the years 0001 to 9999, as days since
+/// 1970-01-01.
+fn day(raw: &str) -> Option<i64> {
+    let b = raw.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    let year = digits(&raw[0..4])?;
+    let month = digits(&raw[5..7])?;
+    let day = digits(&raw[8..10])?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if year == 0 || day == 0 || day > days_in_month {
+        return None;
+    }
+    Some(days_from_civil(year, month, day))
+}
+
+/// ASCII digits only: no sign, no space.
+fn digits(raw: &str) -> Option<i64> {
+    raw.bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| raw.parse().ok())
+        .flatten()
+}
+
+/// Days since 1970-01-01 of a day of the proleptic Gregorian calendar
+/// (Howard Hinnant's `days_from_civil`), for a year of 1 or more.
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year / 400;
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
 }
 
 /// How a value is compared: the suffix after `__` in the key.
@@ -236,6 +344,18 @@ impl<C: Column> Filters<C> {
         self.field(name, column, Kind::Bool)
     }
 
+    /// A day filter on a `timestamptz` column, in UTC: `lt`, `le`, `gt`,
+    /// `ge`. See [`Kind::Date`].
+    pub fn date(self, name: &'static str, column: C) -> Self {
+        self.field(name, column, Kind::Date)
+    }
+
+    /// A date-and-time filter on a `timestamptz` column, in UTC, with the
+    /// lookups of [`Filters::date`]. See [`Kind::DateTime`].
+    pub fn datetime(self, name: &'static str, column: C) -> Self {
+        self.field(name, column, Kind::DateTime)
+    }
+
     /// Lets the last declared filter ask for absence: `name__null=true`.
     ///
     /// # Panics
@@ -353,6 +473,21 @@ impl<C: Column> Filters<C> {
                 })
             };
             let pred = match lookup {
+                // A time value names a span: `ge` and `le` keep it, `gt`
+                // and `lt` leave it out (Kind::Date).
+                Lookup::Lt | Lookup::Le | Lookup::Gt | Lookup::Ge if field.kind.is_time() => {
+                    let (start, end) = field.kind.span(&raw).ok_or_else(|| FilterError::Value {
+                        key: key.clone(),
+                        value: raw.clone(),
+                        expected: field.kind.describe(),
+                    })?;
+                    Some(match lookup {
+                        Lookup::Lt => Pred::lt(field.column, Value::Timestamptz(start)),
+                        Lookup::Le => Pred::lt(field.column, Value::Timestamptz(end)),
+                        Lookup::Gt => Pred::ge(field.column, Value::Timestamptz(end)),
+                        _ => Pred::ge(field.column, Value::Timestamptz(start)),
+                    })
+                }
                 Lookup::Eq => {
                     let v = value(&raw)?;
                     match equal.iter_mut().find(|(i, _)| *i == index) {
@@ -656,3 +791,144 @@ impl fmt::Display for FilterError {
 }
 
 impl std::error::Error for FilterError {}
+
+#[cfg(test)]
+mod tests {
+    use super::{day, FilterError, Filters, Kind};
+    use brocanth_policy::{Column, Dialect, Entity, Ident, Value};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    enum EventColumn {
+        Id,
+        At,
+    }
+
+    impl Column for EventColumn {
+        const ALL: &'static [Self] = &[Self::Id, Self::At];
+        fn name(&self) -> &'static str {
+            match self {
+                Self::Id => "id",
+                Self::At => "at",
+            }
+        }
+    }
+
+    struct Event;
+
+    impl Entity for Event {
+        type Column = EventColumn;
+        const TABLE: Ident = Ident::must("events");
+        const PRIMARY_KEY: EventColumn = EventColumn::Id;
+    }
+
+    const DAY: i64 = 86_400_000_000;
+
+    #[test]
+    fn a_date_range_keeps_both_days_and_compares_instants() {
+        let filters = Filters::new().date("at", EventColumn::At);
+        let applied = filters
+            .parse("at__ge=1970-01-02&at__le=1970-01-03")
+            .unwrap();
+        let (sql, binds) = applied
+            .condition::<Event>(brocanth_policy::Pred::Always, Dialect::Postgres)
+            .unwrap()
+            .into_parts();
+        assert_eq!(sql, r#"("events"."at" >= $1) AND ("events"."at" < $2)"#);
+        assert_eq!(
+            binds,
+            [Value::Timestamptz(DAY), Value::Timestamptz(3 * DAY)],
+            "from the 2nd's first instant to before the 4th's"
+        );
+        let applied = filters
+            .parse("at__gt=1970-01-02&at__lt=1970-01-05")
+            .unwrap();
+        let (sql, binds) = applied
+            .condition::<Event>(brocanth_policy::Pred::Always, Dialect::Postgres)
+            .unwrap()
+            .into_parts();
+        assert_eq!(sql, r#"("events"."at" >= $1) AND ("events"."at" < $2)"#);
+        assert_eq!(
+            binds,
+            [Value::Timestamptz(2 * DAY), Value::Timestamptz(4 * DAY)]
+        );
+        assert_eq!(applied.value("at", super::Lookup::Gt), Some("1970-01-02"));
+    }
+
+    #[test]
+    fn a_bad_date_or_an_equal_date_is_refused_with_help() {
+        let filters = Filters::new()
+            .date("at", EventColumn::At)
+            .datetime("seen", EventColumn::At);
+        let error = filters.parse("at__ge=2026-02-30").unwrap_err();
+        assert!(matches!(error, FilterError::Value { .. }), "{error:?}");
+        let text = error.to_string();
+        assert!(
+            text.contains("`at__ge=2026-02-30`: the value is not a date, `YYYY-MM-DD`"),
+            "{text}"
+        );
+        assert!(text.contains("help:"), "{text}");
+        let text = filters
+            .parse("seen__le=2026-01-05T10:00Z")
+            .unwrap_err()
+            .to_string();
+        assert!(text.contains("in UTC"), "{text}");
+        let error = filters.parse("at=2026-01-05").unwrap_err();
+        assert!(matches!(error, FilterError::Lookup { .. }), "{error:?}");
+        assert!(error.to_string().contains("at__ge"), "{error}");
+        assert!(
+            filters.parse("at__ge=&seen__le=").unwrap().is_empty(),
+            "empty is no filter"
+        );
+    }
+
+    #[test]
+    fn a_day_counts_from_1970() {
+        assert_eq!(day("1970-01-01"), Some(0));
+        assert_eq!(day("1969-12-31"), Some(-1));
+        assert_eq!(day("2000-03-01"), Some(11_017));
+        assert_eq!(day("2024-02-29"), Some(19_782));
+        assert_eq!(day("0001-01-01"), Some(-719_162));
+        assert_eq!(day("9999-12-31"), Some(2_932_896));
+    }
+
+    #[test]
+    fn a_day_that_is_not_in_the_calendar_is_refused() {
+        for raw in [
+            "2023-02-29",
+            "1900-02-29",
+            "2026-04-31",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-01-00",
+            "0000-01-01",
+            "2026-1-01",
+            "26-01-01",
+            "2026/01/01",
+            "+026-01-01",
+            "2026-01-01T",
+        ] {
+            assert_eq!(day(raw), None, "{raw}");
+        }
+        assert_eq!(day("2000-02-29"), Some(11_016));
+    }
+
+    #[test]
+    fn a_moment_names_its_minute_or_its_second() {
+        let minute = Kind::DateTime.span("1970-01-02T00:01").unwrap();
+        assert_eq!(minute, (86_460_000_000, 86_520_000_000));
+        let second = Kind::DateTime.span("1970-01-01T00:00:59").unwrap();
+        assert_eq!(second, (59_000_000, 60_000_000));
+        for raw in [
+            "1970-01-01",
+            "1970-01-01T24:00",
+            "1970-01-01T10:60",
+            "1970-01-01T10:00:60",
+            "1970-01-01T10:00Z",
+            "1970-01-01 10:00",
+            "1970-01-01T10:00:00.5",
+            "1970-01-01T1:00",
+        ] {
+            assert_eq!(Kind::DateTime.span(raw), None, "{raw}");
+        }
+    }
+}

@@ -94,10 +94,10 @@ assert!(error.contains("help:"));
 
 | Key | Means | Kinds |
 |---|---|---|
-| `name=v` | equal; repeated, it is `IN` (a group of checkboxes) | all |
-| `name__ne=v` | not equal, null-safe: a row with no value is kept | all but bool |
-| `name__lt`, `__le`, `__gt`, `__ge` | compared | int, float |
-| `name__in=a,b` | one of | all but bool |
+| `name=v` | equal; repeated, it is `IN` (a group of checkboxes) | all but date, datetime |
+| `name__ne=v` | not equal, null-safe: a row with no value is kept | int, float, text, choice |
+| `name__lt`, `__le`, `__gt`, `__ge` | compared | int, float, date, datetime |
+| `name__in=a,b` | one of | int, float, text, choice |
 | `name__null=true` | absent; `false` for present | after `.nullable()` |
 | `sort=name`, `sort=-name` | ordered, smallest or largest first | declared with `.sort()` |
 
@@ -108,6 +108,18 @@ keys share the query string. One filter takes at most 100 values
 (`MAX_VALUES`); more is a 400, because each value is a bind and PostgreSQL
 refuses more than 65535. A text value with a NUL byte is a 400, because
 PostgreSQL refuses it. `sort=+name` is `sort=name`.
+
+### Dates
+
+`.date(name, column)` and `.datetime(name, column)` filter a `timestamptz`
+column. A date is `2026-12-29`; a date-time is `2026-12-29T14:30` (what
+`<input type="datetime-local">` sends) or `2026-12-29T14:30:15`. Both are
+read in UTC. A value names a span (its day, minute or second), and each
+lookup compares with the span: `__ge` and `__le` keep it, `__gt` and `__lt`
+leave it out. So `at__ge=2026-12-01&at__le=2026-12-31` is all of
+December, both days included, and `at__lt=2027-01-01` says the same end.
+Any other value, an offset (`Z`, `+01:00`) or a day not in the calendar
+(`2026-02-30`) is a 400 with a `help:` line, as for the other kinds.
 
 ## Decisions
 
@@ -131,5 +143,10 @@ PostgreSQL refuses it. `sort=+name` is `sort=name`.
 - **A sort column is `NOT NULL`.** A row with a `NULL` sort key matches
   no keyset comparison, so it shows on the first page and on no later one.
   `.sort()` on a column whose filter is `.nullable()` panics.
+- **Dates are read in UTC.** One URL names the same rows for every
+  viewer, and the server needs no time zone database. A date compares
+  with a `timestamptz` instant, so the session's `TimeZone` changes
+  nothing. A SQL `date` column is not a kind `brocanth-policy` binds; give
+  the list a `timestamptz` column.
 - **A filter name has no `__`.** `__` separates the name from the
   lookup, so `created__at` could never match. `.field()` panics.
