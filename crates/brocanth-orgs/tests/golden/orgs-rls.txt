@@ -11077,7 +11077,7 @@ adapted_to = ["policy", "orgs"]
 
 [modules.i18n]
 version = "0.1.0"
-revision = 4
+revision = 5
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
@@ -11093,7 +11093,7 @@ config = []
 crates = ["brocanth-test"]
 adapted_to = ["rsx", "middleware-csrf", "auth-screens"]
 
-# brocanth-digest: 41b5e409b783557e
+# brocanth-digest: 3401d10ecb22e821
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
