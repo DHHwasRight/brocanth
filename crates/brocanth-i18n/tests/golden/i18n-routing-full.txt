@@ -12834,6 +12834,12 @@ write a `<title>` or a `<meta>` tag in a page: the root layout writes
 them from `ctx.head()`. Set `base_url` in production, or no page has a
 canonical URL.
 
+The canonical URL has no query. A page that reads search params
+(`ctx.search_params()?`) hands them over:
+`ctx.meta().search_params(&params)`. Its canonical URL then keeps the
+declared keys only, in declared order, with each default left out.
+Do not build a canonical URL with a query by hand.
+
 A page that builds its own HTML writes `ctx.head()` in its `<head>`:
 its `Display` is the tags, escaped. A JSON answer (`.jt`) takes
 `jt::Raw(&ctx.head().to_json())`.
@@ -13113,7 +13119,7 @@ adapted_to = ["rsx", "middleware-csrf", "auth-screens"]
 
 [modules.meta]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["renderer", "enhancer"]
 files = ["src/modules/meta.rs", "src/plugins/meta/"]
 config = ["meta"]
@@ -13237,7 +13243,7 @@ config = ["cache"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: 3d00ba88fb6b27bc
+# brocanth-digest: fce54947a49c882b
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
