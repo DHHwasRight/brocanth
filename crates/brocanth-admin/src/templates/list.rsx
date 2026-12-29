@@ -41,6 +41,9 @@ pub fn List(ctx: &ListCtx) -> Element {
             <a class={parts::button_primary()} href={&ctx.create_href} dp-boost>{add_label(ctx)}</a>
         }
     </div>
+    if ctx.table.columns.options.len() > 1 {
+        <Columns table={&ctx.table} />
+    }
     if let Some(notice) = &ctx.notice {
         <p class="mt-2 mb-5 text-sm text-ink-soft" role="status">{notice}</p>
     }
@@ -64,6 +67,8 @@ pub fn List(ctx: &ListCtx) -> Element {
     } else {
         <div class={parts::card()}>
             <table class={parts::table()}>
+                // The table's name. The `<h1>` says the same to the eye.
+                <caption class="sr-only">{&ctx.table.caption}</caption>
                 <thead>
                     <tr>
                         if ctx.table.actions.is_some() {
@@ -120,6 +125,37 @@ pub fn FilterField(field: &FieldView, table: &TableView) -> Element {
             <input class={control()} type={range.input} id={&range.to.id} name={&range.to.name} value={&range.to.value} aria-label={format!("{} {}", field.label, range.to.label)} />
         }
     }
+}
+
+/// The columns form (`cols=`): a GET form of checkboxes in a `<details>`,
+/// the shown columns first in their order. The show button comes first, so
+/// Enter presses it; a move button sends the ticked boxes and `move`. No
+/// script.
+pub fn Columns(table: &TableView) -> Element {
+    <details class="mb-4 text-sm">
+        <summary class="cursor-pointer text-ink-soft">{&table.labels.columns}</summary>
+        <form id={&table.columns.id} class="mt-2" method="get" action={&table.columns.action}>
+            <fieldset class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                <legend class="sr-only">{&table.labels.columns}</legend>
+                <button class={parts::button()} type="submit">{&table.labels.show}</button>
+                for option in &table.columns.options {
+                    <span class="inline-flex items-center gap-1">
+                        <input type="checkbox" id={&option.id} name={table.columns.name} value={&option.value} checked?={option.checked} />
+                        <label for={&option.id}>{&option.label}</label>
+                        if let Some(up) = &option.up {
+                            <button class={move_button()} type="submit" name={table.columns.move_name} value={&up.value} aria-label={&up.label}><span aria-hidden="true">↑</span></button>
+                        }
+                        if let Some(down) = &option.down {
+                            <button class={move_button()} type="submit" name={table.columns.move_name} value={&down.value} aria-label={&down.label}><span aria-hidden="true">↓</span></button>
+                        }
+                    </span>
+                }
+                for (name, value) in &table.columns.hidden {
+                    <input type="hidden" name={name} value={value} />
+                }
+            </fieldset>
+        </form>
+    </details>
 }
 
 /// One column header, a sort link when the column may be sorted on.
@@ -215,6 +251,11 @@ fn submit_label(table: &TableView) -> &'static str {
     } else {
         "Apply"
     }
+}
+
+/// A move button of the columns form: a small arrow.
+fn move_button() -> &'static str {
+    "rounded-control border border-line bg-white px-1.5 text-xs text-ink-soft hover:bg-stage"
 }
 
 fn page_link() -> &'static str {

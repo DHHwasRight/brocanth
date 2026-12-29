@@ -5,8 +5,8 @@
 //! column enum, so it cannot use `brocanth_table::TableState`, which is
 //! typed over a policy entity. [`ListState`] is the second reader of the
 //! same keys (T5, T51): a filter per column (`role=editor`,
-//! `views__ge=10`), `q`, `sort`, `per_page` and `page`. [`view`] is the
-//! second producer of the same [`TableView`] (T7).
+//! `views__ge=10`), `q`, `sort`, `cols`, `per_page` and `page`. [`view`]
+//! is the second producer of the same [`TableView`] (T7).
 //!
 //! Two owner questions are open (docs/tanstack.md §16), and each answer
 //! changes one function here:
@@ -21,7 +21,7 @@ use brocanth_pagination::{Page, Pager};
 use brocanth_table::filters::MAX_VALUES;
 use brocanth_table::{
     ActionsView, CellView, ColumnOption, ColumnsView, FieldKind, FieldView, FiltersView,
-    HeaderView, Labels, RowView, TableView,
+    HeaderView, Labels, MoveButton, RowView, TableView,
 };
 
 use crate::data::{Compare, Filter};
@@ -38,6 +38,10 @@ const DIR: &str = "dir";
 const PAGE: &str = "page";
 /// The page size's key.
 const PER_PAGE: &str = "per_page";
+/// The visible columns' key: `cols=title,views`, in order (T5, T34).
+const COLS: &str = brocanth_table::COLS;
+/// The columns form's move key: `move=up:views` (T90). No link holds it.
+const MOVE: &str = brocanth_table::MOVE;
 
 /// The id of the table: the start of its element ids. `admin-actions` is
 /// the form every row's checkbox names, as before the table.
@@ -175,6 +179,9 @@ pub(crate) struct ListState {
     pub(crate) page: u64,
     /// The page size asked for. The model's limits clamp it.
     pub(crate) per_page: Option<u64>,
+    /// The columns shown, in order, when they are not the list's columns
+    /// in their declared order (T109).
+    cols: Option<Vec<String>>,
     active: Vec<Active>,
 }
 
@@ -192,12 +199,16 @@ impl ListState {
     /// A key the list does not read is dropped: the list owns its whole
     /// query, and `done` and `n` (the line after an action) must not follow
     /// the person from link to link.
+    ///
+    /// `cols` names the columns shown, in order, out of `columns` (the
+    /// list's columns); `move` moves one of them one place ([`read_cols`]).
     pub(crate) fn read(
         path: &str,
         query_string: &str,
         fields: &[Field<'_>],
         model: &ModelDescriptor,
         sortable: &[String],
+        columns: &[&ColumnDescriptor],
     ) -> ListState {
         let pairs = query::pairs(query_string);
         let first = |key: &str| {
@@ -216,6 +227,7 @@ impl ListState {
             model.column(&sort.column).is_some()
                 && (sortable.is_empty() || sortable.contains(&sort.column))
         });
+        let cols = read_cols(&pairs, columns, first(MOVE));
 
         let mut active: Vec<Active> = Vec::new();
         for (key, raw) in &pairs {
@@ -262,7 +274,20 @@ impl ListState {
             sort,
             page,
             per_page,
+            cols,
             active,
+        }
+    }
+
+    /// The columns shown, out of `columns` (the list's columns), in the
+    /// order `cols` names them.
+    pub(crate) fn shown<'a>(&self, columns: &[&'a ColumnDescriptor]) -> Vec<&'a ColumnDescriptor> {
+        match &self.cols {
+            None => columns.to_vec(),
+            Some(cols) => cols
+                .iter()
+                .filter_map(|name| columns.iter().find(|c| c.name == *name).copied())
+                .collect(),
         }
     }
 
@@ -335,14 +360,15 @@ impl ListState {
         self.write(self.sort.as_ref(), number)
     }
 
-    /// The address, in one order: the filters, `q`, the sort, `per_page`,
-    /// then `page` past the first.
+    /// The address, in the table's order (T5): the filters, `q`, the sort,
+    /// `cols`, `per_page`, then `page` past the first.
     fn write(&self, sort: Option<&Sort>, page: u64) -> String {
         let mut pairs = self.filter_pairs(|_| true);
         if !self.q.is_empty() {
             pairs.push((Q.to_string(), self.q.clone()));
         }
         pairs.extend(sort.map(sort_pairs).unwrap_or_default());
+        pairs.extend(self.cols_pair());
         if let Some(per_page) = self.per_page {
             pairs.push((PER_PAGE.to_string(), per_page.to_string()));
         }
@@ -354,10 +380,26 @@ impl ListState {
         }
         let query = pairs
             .iter()
-            .map(|(k, v)| format!("{}={}", query::encode(k), query::encode(v)))
+            .map(|(k, v)| {
+                let value = query::encode(v);
+                // `cols=title,views` reads as it was written, as the table
+                // writes it (T34).
+                let value = match k.as_str() {
+                    COLS => value.replace("%2C", ","),
+                    _ => value,
+                };
+                format!("{}={value}", query::encode(k))
+            })
             .collect::<Vec<_>>()
             .join("&");
         format!("{}?{query}", self.path)
+    }
+
+    /// `cols`, when the columns are not the default.
+    fn cols_pair(&self) -> Option<(String, String)> {
+        self.cols
+            .as_ref()
+            .map(|cols| (COLS.to_string(), cols.join(",")))
     }
 
     fn filter_pairs(&self, keep: impl Fn(&Active) -> bool) -> Vec<(String, String)> {
@@ -374,11 +416,69 @@ impl ListState {
     fn kept_by_filter_form(&self) -> Vec<(String, String)> {
         let mut pairs = self.filter_pairs(|a| a.compare != Compare::Eq);
         pairs.extend(self.sort.as_ref().map(sort_pairs).unwrap_or_default());
+        pairs.extend(self.cols_pair());
         if let Some(per_page) = self.per_page {
             pairs.push((PER_PAGE.to_string(), per_page.to_string()));
         }
         pairs
     }
+
+    /// What the columns form carries in hidden fields: every filter, `q`,
+    /// the sort and the page size. Not `cols`, which its boxes send, and
+    /// not the page: new columns start at page one.
+    fn kept_by_columns_form(&self) -> Vec<(String, String)> {
+        let mut pairs = self.filter_pairs(|_| true);
+        if !self.q.is_empty() {
+            pairs.push((Q.to_string(), self.q.clone()));
+        }
+        pairs.extend(self.sort.as_ref().map(sort_pairs).unwrap_or_default());
+        if let Some(per_page) = self.per_page {
+            pairs.push((PER_PAGE.to_string(), per_page.to_string()));
+        }
+        pairs
+    }
+}
+
+/// The columns `cols` shows, out of `columns` (the list's columns), after
+/// the move `moved`. `None` when they are `columns` in their order, so one
+/// state has one address.
+///
+/// Every `cols` key counts, as a form of checkboxes sends one per box, and
+/// each value is split at its commas. A name that is not one of `columns`
+/// is dropped, and a repeated one counts once (T34); `cols` with no known
+/// name is the default. `cols` is presentation, so it is never a 400 (T23).
+/// A move that names no shown column, or goes past an end, changes nothing
+/// (T90).
+fn read_cols(
+    pairs: &[(String, String)],
+    columns: &[&ColumnDescriptor],
+    moved: Option<&str>,
+) -> Option<Vec<String>> {
+    let default: Vec<String> = columns.iter().map(|c| c.name.clone()).collect();
+    let mut shown: Vec<String> = Vec::new();
+    for (_, value) in pairs.iter().filter(|(key, _)| key == COLS) {
+        for name in value.split(',').map(str::trim) {
+            if default.iter().any(|d| d == name) && !shown.iter().any(|s| s == name) {
+                shown.push(name.to_string());
+            }
+        }
+    }
+    if shown.is_empty() {
+        shown = default.clone();
+    }
+    if let Some((way, name)) = moved.and_then(|m| m.split_once(':')) {
+        if let Some(at) = shown.iter().position(|s| s == name.trim()) {
+            let other = match way {
+                "up" => at.checked_sub(1),
+                "down" => Some(at + 1).filter(|next| *next < shown.len()),
+                _ => None,
+            };
+            if let Some(other) = other {
+                shown.swap(at, other);
+            }
+        }
+    }
+    (shown != default).then_some(shown)
 }
 
 /// **The one place the admin writes its sort into a URL** (§16 Q3, open).
@@ -450,8 +550,11 @@ pub(crate) struct Line {
 pub(crate) struct Parts<'a> {
     /// The `<caption>`: the model's plural.
     pub(crate) caption: String,
-    /// The columns shown.
+    /// The columns shown, in their order.
     pub(crate) columns: Vec<Column<'a>>,
+    /// Every column the list may show, in declared order: the boxes of the
+    /// columns form.
+    pub(crate) offered: Vec<&'a ColumnDescriptor>,
     /// The rows of the page.
     pub(crate) lines: Vec<Line>,
     /// The page.
@@ -574,25 +677,51 @@ pub(crate) fn view(state: &ListState, parts: Parts<'_>) -> TableView {
         hidden: state.kept_by_filter_form(),
     };
 
-    // The admin draws no columns menu: its columns are `list_columns`.
+    // The columns form (§4.7, T109): a box per column of the list, the
+    // shown ones first in their order, each with its move buttons, as the
+    // table draws them. The admin pins no column, so a shown column moves
+    // past any shown neighbour.
+    let words = Labels::default();
+    let shown = parts.columns.len();
+    let hidden = parts
+        .offered
+        .iter()
+        .copied()
+        .filter(|o| !parts.columns.iter().any(|c| c.column.name == o.name));
+    let options = parts
+        .columns
+        .iter()
+        .map(|c| c.column)
+        .chain(hidden)
+        .enumerate()
+        .map(|(at, column)| {
+            let label = column.label();
+            let checked = at < shown;
+            let button = |up: bool| MoveButton {
+                value: format!("{}:{}", if up { "up" } else { "down" }, column.name),
+                label: if up {
+                    (words.move_up)(&label)
+                } else {
+                    (words.move_down)(&label)
+                },
+            };
+            ColumnOption {
+                value: column.name.clone(),
+                id: format!("{TABLE_ID}-col-{}", column.name),
+                up: (checked && at > 0).then(|| button(true)),
+                down: (checked && at + 1 < shown).then(|| button(false)),
+                label,
+                checked,
+            }
+        })
+        .collect();
     let columns = ColumnsView {
         id: format!("{TABLE_ID}-columns"),
         action: path.clone(),
-        name: brocanth_table::COLS,
-        move_name: brocanth_table::MOVE,
-        options: parts
-            .columns
-            .iter()
-            .map(|c| ColumnOption {
-                value: c.column.name.clone(),
-                id: format!("{TABLE_ID}-col-{}", c.column.name),
-                label: c.column.label(),
-                checked: true,
-                up: None,
-                down: None,
-            })
-            .collect(),
-        hidden: Vec::new(),
+        name: COLS,
+        move_name: MOVE,
+        options,
+        hidden: state.kept_by_columns_form(),
     };
 
     let mut query = state.filter_pairs(|_| true);

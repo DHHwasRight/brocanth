@@ -610,7 +610,16 @@ impl Admin {
         let admin = &entry.admin;
         let sortable = admin.sort_for(descriptor);
         let fields = admin.filters_for(descriptor);
-        let state = ListState::read(&self.list_url(model), query, &fields, descriptor, &sortable);
+        // `cols=` chooses among the list's columns, in its order (T109).
+        let offered = admin.list_for(descriptor);
+        let state = ListState::read(
+            &self.list_url(model),
+            query,
+            &fields,
+            descriptor,
+            &sortable,
+            &offered,
+        );
         let search_columns = admin.search_for(descriptor);
         let filters = state.filters();
         let search = Search {
@@ -672,7 +681,7 @@ impl Admin {
             faceted.push(Faceted { field, counts });
         }
 
-        let columns = admin.list_for(descriptor);
+        let columns = state.shown(&offered);
         let labels = self
             .foreign_labels(principal, admin, &columns, &rows)
             .await?;
@@ -723,6 +732,7 @@ impl Admin {
                             ),
                     })
                     .collect(),
+                offered,
                 lines,
                 page,
                 fields: faceted,

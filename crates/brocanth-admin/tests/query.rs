@@ -282,6 +282,186 @@ fn an_empty_set_of_filters_draws_no_filter() {
     assert_eq!(titles(&page).len(), 2, "and the key filters nothing");
 }
 
+// ------------------------------------------------------- columns, caption
+
+/// The header texts, in order, without the checkbox and the links column.
+fn headers(page: &Html) -> Vec<String> {
+    page.tags("th")
+        .iter()
+        .map(|th| th.text().trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
+/// `GET` of a form's request: its target, split at the `?`.
+fn follow(admin: &Admin, target: &str) -> Html {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    get(admin, path, query)
+}
+
+#[test]
+fn cols_hides_and_orders_the_columns() {
+    let admin = posts();
+    let page = get(&admin, "/admin/post", "");
+    assert_eq!(headers(&page), ["Id", "Title", "Views", "Published"]);
+
+    let page = get(&admin, "/admin/post", "cols=views,title");
+    assert_eq!(headers(&page), ["Views", "Title"]);
+    // The cells follow their headers.
+    let first = page
+        .tags("tr")
+        .iter()
+        .find(|row| {
+            row.attr("id")
+                .is_some_and(|id| id.starts_with("admin-row-"))
+        })
+        .expect("a row")
+        .html()
+        .tags("td")
+        .iter()
+        .map(|td| td.text().trim().to_string())
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>();
+    assert!(first[0].parse::<u64>().is_ok(), "views first: {first:?}");
+    assert_eq!(titles(&page), ["On the Analytical Engine", "Compilers"]);
+
+    // The form's boxes: the shown ones ticked, first and in their order.
+    let form = Form::from_page(&page, "/admin/post", "admin-columns");
+    assert_eq!(
+        form.values()
+            .iter()
+            .filter(|(k, _)| k == "cols")
+            .map(|(_, v)| v.as_str())
+            .collect::<Vec<_>>(),
+        ["views", "title"]
+    );
+    let boxes: Vec<String> = page
+        .tags("input")
+        .iter()
+        .filter(|i| i.attr("name") == Some("cols") && i.attr("type") == Some("checkbox"))
+        .map(|i| i.attr("value").unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(boxes, ["views", "title", "id", "published"]);
+}
+
+#[test]
+fn the_columns_form_shows_hides_and_moves() {
+    let admin = posts();
+    let page = get(&admin, "/admin/post", "sort=views&dir=desc");
+
+    // Each shown column has a move button for each way it can go, named
+    // for a screen reader.
+    let moves: Vec<(String, String)> = page
+        .tags("button")
+        .iter()
+        .filter(|b| b.attr("name") == Some("move"))
+        .map(|b| {
+            (
+                b.attr("value").unwrap_or_default().to_string(),
+                b.attr("aria-label").unwrap_or_default().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            ("down:id".into(), "Move “Id” down".into()),
+            ("up:title".into(), "Move “Title” up".into()),
+            ("down:title".into(), "Move “Title” down".into()),
+            ("up:views".into(), "Move “Views” up".into()),
+            ("down:views".into(), "Move “Views” down".into()),
+            ("up:published".into(), "Move “Published” up".into()),
+        ]
+    );
+
+    // Unticked and shown: the sort goes with it.
+    let sent = Form::from_page(&page, "/admin/post", "admin-columns")
+        .unselect("cols", "id")
+        .submit();
+    assert!(!sent.target().contains("move="), "{}", sent.target());
+    let hidden = follow(&admin, sent.target());
+    assert_eq!(headers(&hidden), ["Title", "Views ↓", "Published"]);
+    assert_eq!(titles(&hidden), ["On the Analytical Engine", "Compilers"]);
+
+    // A move button sends the ticked boxes and the move.
+    let sent = Form::from_page(&hidden, "/admin/post", "admin-columns").submit_with("up:views");
+    let moved = follow(&admin, sent.target());
+    assert_eq!(headers(&moved), ["Views ↓", "Title", "Published"]);
+    // Its links write the order, never the move.
+    moved.assert_link_to("/admin/post?sort=views&dir=asc&cols=views,title,published");
+    assert!(!moved.source().contains("move=up"));
+
+    // Every box ticked in the declared order is the default: no `cols`.
+    let sent = Form::from_page(&moved, "/admin/post", "admin-columns")
+        .select("cols", "id")
+        .submit_with("down:views");
+    let back = follow(&admin, sent.target());
+    assert_eq!(headers(&back), ["Title", "Views ↓", "Published", "Id"]);
+    let all = get(
+        &admin,
+        "/admin/post",
+        "cols=id,title,views,published&sort=views&dir=desc",
+    );
+    all.assert_link_to("/admin/post?sort=views&dir=asc");
+}
+
+#[test]
+fn an_unknown_column_in_cols_is_dropped() {
+    // T34: a name the list does not show is dropped, not refused; an
+    // excluded column cannot be named back, nor one `list_columns` leaves
+    // out.
+    let admin = blog(AdminConfig::new().model("user", |m| {
+        m.list_columns(["id", "name", "role"]).exclude(["email"])
+    }));
+    let page = get(&admin, "/admin/user", "cols=nope,email,bio,role,name,role");
+    assert_eq!(headers(&page), ["Role", "Name"]);
+    page.assert_link_to("/admin/user?sort=role&dir=asc&cols=role,name");
+    assert!(!page.source().contains("nope"));
+
+    // No known name at all is the default.
+    let page = get(&admin, "/admin/user", "cols=nope,email,bio");
+    assert_eq!(headers(&page), ["Id", "Name", "Role"]);
+}
+
+#[test]
+fn every_link_and_form_keeps_cols() {
+    let admin = posts();
+    let page = get(&admin, "/admin/post", "per_page=1&cols=title,views&q=e");
+    // The pager and a header.
+    page.assert_link_to("/admin/post?q=e&cols=title,views&per_page=1&page=2");
+    page.assert_link_to("/admin/post?q=e&sort=views&dir=asc&cols=title,views&per_page=1");
+    // The filter form carries it in a hidden field.
+    let form = Form::from_page(&page, "/admin/post", "admin-filters").select("published", "true");
+    let filtered = follow(&admin, &format!("/admin/post?{}", query_of(&form)));
+    assert_eq!(headers(&filtered), ["Title", "Views"]);
+    // The columns form carries the rest of the state, not the page.
+    let form = Form::from_page(&page, "/admin/post", "admin-columns");
+    assert_eq!(form.value("q"), Some("e".to_string()));
+    assert_eq!(form.value("per_page"), Some("1".to_string()));
+    assert_eq!(form.value("page"), None);
+}
+
+#[test]
+fn the_table_is_named_by_a_visually_hidden_caption() {
+    let admin = posts();
+    let page = get(&admin, "/admin/post", "");
+    let caption = page.tags("caption");
+    assert_eq!(caption.len(), 1, "{}", page.source());
+    assert_eq!(caption[0].text().trim(), "Posts");
+    assert_eq!(caption[0].attr("class"), Some("sr-only"));
+    // Hidden with the clip pattern, not `display: none`, which would hide
+    // it from a screen reader too.
+    let sheet = brocanth_admin::STYLESHEET;
+    let rule = sheet
+        .split(".sr-only{")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .expect("the stylesheet has .sr-only");
+    assert!(rule.contains("position:absolute"), "{rule}");
+    assert!(rule.contains("width:1px"), "{rule}");
+    assert!(!rule.contains("display:none"), "{rule}");
+}
+
 // ------------------------------------------------------------------- routes
 
 #[test]

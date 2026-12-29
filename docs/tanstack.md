@@ -130,6 +130,10 @@ PLAN.md §5 and §9.
 | T106 | The lookups are `lt`, `le`, `gt` and `ge` (and `null` after `.nullable()`). No `=`, `ne` or `in`: a day is a range, and `ge` with `le` of one day says it. `day=2026-12-01` is a 400 whose `help:` names the lookups. |
 | T107 | A date is `YYYY-MM-DD` (years 1 to 9999, a day of the calendar); a date-time is `YYYY-MM-DDTHH:MM`, as `datetime-local` sends it, or `…:SS`. An offset, a fraction or `2026-02-30` is `FilterError::Value`: the 400 with `help:` of every bad filter value today. §16 question 4 is not touched. |
 | T108 | The view is `FieldKind::Range(RangeView)`: a fieldset with the column's label as its legend, two inputs with a label each (`Labels::from`, `to`), ids `{table}-filter-{column}-from` and `-to`. The form's hidden fields leave out the `__ge` and `__le` it draws, so emptying a field drops it. `i18n` revision 5 writes `range_from` and `range_to`; `table` revision 6 fills them in the example's `labels()` and names the filters in AGENTS.md. |
+| T109 | The admin's `cols=` chooses among the list's columns (`ModelAdmin::list_for`: `list_columns`, or every column not excluded). It hides and orders them; it never adds a column the list leaves out. Reason: a long text, JSON or a column the developer kept off the list stays off, and an excluded column cannot be named back (T23's place, with no read mask). |
+| T110 | `ListState::read` reads `cols` and `move` as `TableState` does (`listing::read_cols`): every `cols` key, split at commas; an unknown or repeated name is dropped (T34); no known name is the default; the default order writes no `cols`. A link writes `cols` after the sort and before `per_page` (T5's order), commas unencoded. T57 holds: no link holds `move`. |
+| T111 | The columns form is the table's `ColumnsView` (T90, T91), drawn in the admin's classes by `Columns` in `list.rsx`: a `<details>` under the bar, the show button first, move buttons named with the table's English words, the rest of the state in hidden fields. It is drawn only for a list of two columns or more. The admin pins nothing, so a move swaps with either shown neighbour. |
+| T112 | The admin's `<caption>` holds the model's plural and is visually hidden with Tailwind's `sr-only` (absolute, a 1px box, `clip-path`), not `display: none`, which hides it from a screen reader too. The `<h1>` says the same to the eye (§4.11). |
 
 ## 1. The model in one paragraph
 
@@ -1386,12 +1390,11 @@ from `listing::sort_pairs`, reads both forms, and adds no redirect; a
 is open.** The admin drops a refused value in `ListState::read`, as it
 always did; a "400" changes that function.
 
-What waits: the columns menu and `cols=` in the admin (its columns are
-`list_columns`), "apply to all matching rows" (the admin's actions take
+What waits: "apply to all matching rows" (the admin's actions take
 keys), a field mask that hides a column from a reader (the admin's row
-policy masks writes only, so T23 has nothing to hide), a date filter, a
-`<caption>` (the admin's stylesheet has no visually hidden class; the
-`<h1>` names the list), and a `GROUP BY` for facets.
+policy masks writes only, so T23 has nothing to hide), a date filter,
+and a `GROUP BY` for facets. The columns menu, `cols=` and the
+`<caption>` are built (below).
 
 Tests: `crates/brocanth-admin/tests/query.rs`, with `brocanth-test`: an
 old sort URL still sorts, and its header turns it round in the same form;
@@ -1401,6 +1404,53 @@ column is ignored; facet counts ignore their own filter and follow the
 search; a nonsense query still shows the list. A unit test in
 `listing.rs` reads both sort forms and writes the old one. The admin's
 other tests pass with `Admin::list` taking a query string.
+
+### Admin columns and caption, as built (2026-12-29)
+
+Two items of "What waits" above: `cols=` with the columns form, and a
+visually hidden `<caption>` (T109–T112).
+
+```rust
+// brocanth-admin, `Admin::list_with`
+let offered = admin.list_for(descriptor);                 // the boxes (T109)
+let state = ListState::read(&path, query, &fields, descriptor, &sortable, &offered);
+let columns = state.shown(&offered);                      // `cols`, in its order
+let table = listing::view(&state, Parts { columns, offered, .. });
+```
+
+What works now:
+
+- `/admin/post?cols=views,title` shows two columns in that order; the
+  cells follow their headers. A name that is not one of the list's
+  columns is dropped, and so is a repeated one; `cols` with no known name
+  is the default (T34, T110). An excluded column, or one
+  `list_columns` leaves out, cannot be named back (T109).
+- The columns form (`admin-columns`): a `<details>` under the bar with a
+  `<fieldset>` and a visually hidden `<legend>`, the show button first, a
+  box per column (the shown ones ticked, first, in their order), and the
+  move buttons `move=up:views` with "Move “Views” up" as their
+  `aria-label` (T111). It works with no script. The default order writes
+  no `cols`.
+- Every link keeps `cols`: the headers and the pager write it after the
+  sort and before `per_page`; the filter form carries it in a hidden
+  field; the columns form carries the filters, `q`, the sort and
+  `per_page`, not the page (T110).
+- `<caption class="sr-only">Posts</caption>` names the table (T112).
+  `src/admin.css` is rebuilt with tailwindcss 4.3.3
+  (`mise x aqua:tailwindlabs/tailwindcss@4.3.3 -- tailwindcss …`, the
+  same command as `npm run css`). The rebuild also adds `mb-2`, which
+  `form.rsx` already used and the committed sheet lacked, and three
+  classes Tailwind finds in comments (`fixed`, `container`, `lowercase`).
+- No module revision: the templates are in the crate, so no generated
+  file changes. `tests/ejected/list.rsx` is blessed.
+
+Tests: `crates/brocanth-admin/tests/query.rs`, with `brocanth-test`:
+`cols=` hides and orders the columns and the form's boxes follow; a box
+unticked and a move button pressed through the page's own form, with the
+sort kept and no `move` in the links; an unknown, an excluded and an
+unlisted name are dropped; the pager, a header, the filter form and the
+columns form keep the state; the caption is in the HTML, named, and its
+class is the clip pattern in the shipped sheet, not `display: none`.
 
 ## 22. The live filter form, as built (2026-12-28)
 
