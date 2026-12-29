@@ -28,7 +28,7 @@ slot_load() {
 }
 
 slot_take() {
-  local lane=${1:-test} names n d p max threads
+  local lane=${1:-test} names n d p max threads workers
   mkdir -p "$slot_base" || return 2
   while :; do
     if [ "$lane" = short ] || [ "$lane" = gen ]; then
@@ -58,7 +58,12 @@ slot_take() {
         else
           threads=${BROCANTH_TEST_THREADS:-$([ "$(slot_load)" -le 6 ] && echo 4 || echo 2)}
         fi
-        export NEXTEST_TEST_THREADS=$threads RUST_TEST_THREADS=$threads BROCANTH_TEST_WORKERS=2
+        # A generated step builds projects: one worker in the gen lane, so
+        # it and a suite's compile stay under the load target (two workers
+        # beside a suite took it to 16).
+        workers=2
+        [ "$lane" = gen ] && workers=1
+        export NEXTEST_TEST_THREADS=$threads RUST_TEST_THREADS=$threads BROCANTH_TEST_WORKERS=$workers
         export BROCANTH_SLOT_HELD=1
         echo "with-slot: $name at $(date +%H:%M), $threads test threads" >&2
         return 0
