@@ -114,7 +114,9 @@ impl Kind {
     /// The span a time value names, as microseconds since 1970-01-01 UTC:
     /// its start, and the start of the next day, minute or second. `None`
     /// for a value that is not of this kind, and for a kind that is not a
-    /// time ([`Kind::is_time`]).
+    /// time ([`Kind::is_time`]). A [`Kind::SqlDate`] names its day here
+    /// as [`Kind::Date`] does, but [`Filters`] binds it as a `date`, not as
+    /// this span.
     ///
     /// Public for a reader of the same keys that is not [`Filters`]: the
     /// admin's list reads `__ge` and `__le` with this calendar and these
@@ -130,7 +132,7 @@ impl Kind {
         const SECOND: i64 = 1_000_000;
         let raw = raw.trim();
         match self {
-            Kind::Date => {
+            Kind::Date | Kind::SqlDate => {
                 let start = day(raw)? * 86_400 * SECOND;
                 Some((start, start + 86_400 * SECOND))
             }
@@ -947,6 +949,7 @@ mod tests {
         assert_eq!(binds, [Value::Date(1), Value::Date(4)]);
         assert_eq!(applied.value("due", super::Lookup::Lt), Some("1970-01-05"));
         assert!(Kind::SqlDate.is_time(), "the form draws it as a range");
+        assert_eq!(Kind::SqlDate.span("1970-01-02"), Some((DAY, 2 * DAY)));
     }
 
     #[test]
