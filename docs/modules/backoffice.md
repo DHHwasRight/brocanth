@@ -111,3 +111,11 @@ first: the backoffice reads the registry at start.
 | `service_secret` | none | `--backoffice.service_secret_file`, `--backoffice.service_secret_env` | The secret both binaries sign the wire with, 32 bytes or more. A secret: no value flag. |
 | `tx_timeout_secs` | `30` | `--backoffice.tx_timeout_secs` | An idle transaction of the wire rolls back after this. |
 | `tx_max` | `32` | `--backoffice.tx_max` | The most transactions the wire holds open. |
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done backoffice@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the plugin's test lists the admin with a query string: `Admin::list` takes one, and `ListQuery` is gone.
+<!-- end generated: upgrading -->

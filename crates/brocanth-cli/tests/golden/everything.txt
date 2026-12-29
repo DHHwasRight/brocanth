@@ -15371,6 +15371,9 @@ showing_about = "Showing {first}–{last} of about {rows}"
 apply_all = "Apply to all matching rows"
 move_up = "Move “{column}” up"
 move_down = "Move “{column}” down"
+range_from = "From"
+range_to = "To"
+select_page = "Select every row on this page"
 
 [table.rows]
 one = "{count} row"
@@ -15427,6 +15430,9 @@ showing_about = "{first}–{last} sur environ {rows}"
 apply_all = "Appliquer à toutes les lignes trouvées"
 move_up = "Monter « {column} »"
 move_down = "Descendre « {column} »"
+range_from = "Du"
+range_to = "Au"
+select_page = "Choisir toutes les lignes de la page"
 
 [table.rows]
 one = "{count} ligne"
@@ -16536,6 +16542,8 @@ dpswap.configure({fragmentMode:"header"});
   g.dpquery = { config, options, track, invalidate, refetch, live };
 })();
 // dp-window: a long table that keeps a few windows of rows in the DOM.
+// The file's second block, dp-select, is the select-all box of a table's
+// header; it is at the end, with its own rules.
 //
 // The server draws one page of a table declared with `Window`
 // (`brocanth-table`), and marks the `<table>`:
@@ -16814,6 +16822,118 @@ dpswap.configure({fragmentMode:"header"});
   else track(doc);
 
   g.dpwindow = { config, track };
+})();
+
+// dp-select: the select-all box in the header of a table with row boxes.
+// It is a second block of this file, with no state in common with the
+// window above (`docs/tanstack.md` §27, T114).
+//
+// `brocanth-table` draws it in the first header cell of a table with
+// actions:
+//
+//   <input type="checkbox" id="posts-select-all" form="posts-actions"
+//          aria-label="Select every row on this page" hidden
+//          data-table-select-all>
+//
+// The rules:
+//
+// - With no script the box is `hidden`: not drawn, not read out. The
+//   actions form's "every matching row" button acts on more than one row
+//   with no script.
+// - The script shows the box. The row boxes it rules are the checkboxes,
+//   not disabled, in its table's `<tbody>`s that join the same form
+//   (`form=`).
+// - A tick on the box ticks every row box it rules; a clear clears them.
+//   The script sets their `checked` and fires no event on them.
+// - The box is ticked when every row box is, mixed (`indeterminate`, "mixed"
+//   to a screen reader) when only some are, and clear when none is. That
+//   state is read from the row boxes each time, never kept: on a `change`
+//   or a `reset` in the page, on `dp:afterSwap` (the live filter form's
+//   morph, a "load more" row), and when rows come or go in a table with a
+//   box (a window that dp-window fetches or drops). A new row comes in
+//   clear, so a ticked box turns mixed.
+// - "The page" is the rows in the DOM: with a window, the windows that
+//   dp-window holds. A row that is not in the DOM is never ticked.
+// - The box has no `name`: the form never posts it. The row boxes post
+//   their keys, as with no script.
+(() => {
+  "use strict";
+  const g = globalThis;
+  const doc = g.document;
+  if (!doc || g.dpselect) return;
+
+  const BOX = "input[type=checkbox][data-table-select-all]";
+  const tables = new Set();
+  const observer = typeof g.MutationObserver === "function" ? new g.MutationObserver(changed) : null;
+
+  // The row boxes that `box` rules.
+  function rows(box) {
+    const table = box.closest("table");
+    const form = box.getAttribute("form");
+    const found = [];
+    if (!table || !form) return found;
+    for (const body of Array.from(table.tBodies)) {
+      for (const input of Array.from(body.querySelectorAll("input[type=checkbox]"))) {
+        if (input.getAttribute("form") === form && !input.disabled) found.push(input);
+      }
+    }
+    return found;
+  }
+
+  // The select-all boxes of `table`, not of a table inside one of its cells.
+  const boxes = (table) => Array.from(table.querySelectorAll(BOX)).filter((box) => box.closest("table") === table);
+
+  // Shows `box`, and reads its state from the row boxes.
+  function sync(box) {
+    const all = rows(box);
+    const ticked = all.filter((input) => input.checked).length;
+    box.hidden = false;
+    box.checked = all.length > 0 && ticked === all.length;
+    box.indeterminate = ticked > 0 && ticked < all.length;
+  }
+
+  function track(root = doc) {
+    const found = root.matches?.(BOX) ? [root] : [];
+    found.push(...root.querySelectorAll(BOX));
+    for (const box of found) {
+      const table = box.closest("table");
+      if (!table) continue;
+      if (!tables.has(table)) {
+        tables.add(table);
+        // Rows that come or go, and a morph that puts `hidden` back.
+        observer?.observe(table, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+      }
+      sync(box);
+    }
+    for (const table of Array.from(tables)) if (!table.isConnected) tables.delete(table);
+  }
+
+  function changed(records) {
+    const touched = new Set();
+    for (const record of records) {
+      const table = record.target.closest?.("table");
+      if (table && tables.has(table)) touched.add(table);
+    }
+    for (const table of touched) for (const box of boxes(table)) sync(box);
+  }
+
+  doc.addEventListener("change", (event) => {
+    const input = event.target;
+    if (!input?.matches?.("input[type=checkbox]")) return;
+    const table = input.closest("table");
+    if (!table) return;
+    const form = input.getAttribute("form");
+    if (input.matches(BOX)) for (const row of rows(input)) row.checked = input.checked;
+    for (const box of boxes(table)) if (box.getAttribute("form") === form) sync(box);
+  });
+  // A reset clears the row boxes after the event, and fires no `change`.
+  doc.addEventListener("reset", () => setTimeout(() => track(doc)), true);
+  doc.addEventListener("dp:afterSwap", () => track(doc));
+
+  if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", () => track(doc), { once: true });
+  else track(doc);
+
+  g.dpselect = { track };
 })();
 ===== src/assets.rs =====
 //! Every static file this binary serves.
@@ -22430,6 +22550,9 @@ fn labels(locale: Locale) -> Labels {
             t::showing_about(locale, args)
         }),
         apply_all: t::apply_all(locale),
+        from: t::range_from(locale),
+        to: t::range_to(locale),
+        select_page: t::select_page(locale),
     }
 }
 
@@ -26125,7 +26248,7 @@ mod tests {
 
     use brocanth::routing::Verb;
     use brocanth_admin::policy::AllowAllUnsafeForDevelopment;
-    use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, ListQuery, Principal};
+    use brocanth_admin::{Admin, AdminConfig, Fixture, LateCells, Principal};
     use brocanth_backoffice::{Gate, Role};
 
     /// The application binary serves the admin while it is embedded: the
@@ -26197,7 +26320,7 @@ mod tests {
             .with_policy(AllowAllUnsafeForDevelopment);
         let admin = Admin::try_new(Arc::new(Fixture::blog()), config).expect("the admin builds");
         let page = admin
-            .list(Principal::anonymous(), "post", ListQuery::new())
+            .list(Principal::anonymous(), "post", "")
             .await
             .expect("a page");
         assert_eq!(page.status(), 200);
@@ -36750,6 +36873,12 @@ write a `<title>` or a `<meta>` tag in a page: the root layout writes
 them from `ctx.head()`. Set `base_url` in production, or no page has a
 canonical URL.
 
+The canonical URL has no query. A page that reads search params
+(`ctx.search_params()?`) hands them over:
+`ctx.meta().search_params(&params)`. Its canonical URL then keeps the
+declared keys only, in declared order, with each default left out.
+Do not build a canonical URL with a query by hand.
+
 A page that builds its own HTML writes `ctx.head()` in its `<head>`:
 its `Display` is the tags, escaped. A JSON answer (`.jt`) takes
 `jt::Raw(&ctx.head().to_json())`.
@@ -37199,6 +37328,9 @@ once so `migrations/mod.rs` lists it, then `migrate up`.
 - Keep a list's sort, filters, page and columns in the URL. Do not
   add client-side state or a JSON endpoint for them.
 - Sort only on a NOT NULL column; the primary key breaks ties.
+- Filter a `timestamptz` column by days with `.filter_date(column)`
+  (`.filter_datetime` to the minute): from and to, both kept, in
+  UTC. Never compare dates as text.
 - A long list is pages first. For a feed or a log, `.more()` reads
   keyset pages (`after=`): the last row loads the next rows as it
   scrolls into view, and is a "Next" link with no script. Ask the
@@ -37218,6 +37350,10 @@ once so `migrations/mod.rs` lists it, then `migrate up`.
   asks for the URL the form loads, morphs the table and pushes that
   URL. It swaps the `<DataTable>` wrapper (`#<table id>`), so draw
   the form inside it. Add no script and no fragment route for it.
+- A table with an action has a select-all box in its header. It
+  ticks the rows on the page; `public/dpswap.min.js` shows it and
+  keeps it right after a swap. With no script it is hidden, and
+  "every matching row" acts on more than one row. Do not write one.
 
 ## Errors
 
@@ -37700,7 +37836,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 1a1030517d2d752b -->
+<!-- brocanth-digest: f80ca4f2f1fa5ff0 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -38193,7 +38329,7 @@ adapted_to = []
 
 [modules.backoffice]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["middleware", "external"]
 files = ["src/modules/backoffice.rs", "src/bin/backoffice.rs", "src/plugins/backoffice/"]
 config = ["backoffice"]
@@ -38346,7 +38482,7 @@ adapted_to = []
 
 [modules.rsx-htmx]
 version = "0.1.0"
-revision = 8
+revision = 9
 kind = ["renderer"]
 files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "src/pages/link.rsx"]
 config = []
@@ -38436,7 +38572,7 @@ adapted_to = ["model", "rsx"]
 
 [modules.table]
 version = "0.1.0"
-revision = 5
+revision = 7
 kind = ["routes", "renderer"]
 files = ["src/modules/table.rs", "migrations/m20260101_000001_posts.rs", "src/pages/tables/posts.rs", "src/pages/tables/posts.rsx"]
 config = []
@@ -38445,7 +38581,7 @@ adapted_to = ["model", "i18n", "i18n-routing", "rsx-htmx"]
 
 [modules.i18n]
 version = "0.1.0"
-revision = 4
+revision = 6
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "content/posts/hello.fr.md", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/"]
 config = ["i18n"]
@@ -38472,7 +38608,7 @@ adapted_to = ["i18n"]
 
 [modules.meta]
 version = "0.1.0"
-revision = 2
+revision = 3
 kind = ["renderer", "enhancer"]
 files = ["src/modules/meta.rs", "src/plugins/meta/"]
 config = ["meta"]
@@ -38569,7 +38705,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 0ae3dcfccea11109
+# brocanth-digest: c37a0c7190513a80
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -38589,13 +38725,13 @@ generator = "0.1.0"
 "content/posts/hello.md" = { hash = "3c996861876101c9", by = ["content"] }
 "deny.toml" = { hash = "2f25a748be9d29df", by = ["ci-security"] }
 "deploy/kubernetes.yaml" = { hash = "cd805fec020ae00f", by = ["observability-metrics", "backoffice", "docker-kubernetes"] }
-"locales/en.toml" = { hash = "a3c015e3719859e5", by = ["gtag", "table", "i18n"] }
-"locales/fr.toml" = { hash = "57b8f2b33b449a19", by = ["gtag", "table", "i18n"] }
+"locales/en.toml" = { hash = "c61a9043492f84eb", by = ["gtag", "table", "i18n"] }
+"locales/fr.toml" = { hash = "8a87d1ddce749ec0", by = ["gtag", "table", "i18n"] }
 "migrations/m20260101_000000_search_documents.rs" = { hash = "de478c4cf2dc6284", by = ["model", "search"] }
 "migrations/m20260101_000001_posts.rs" = { hash = "7d42eda37d49147c", by = ["model", "table"] }
 "mise.toml" = { hash = "867ee043ddce6173", by = ["brocanth", "backoffice", "commands", "rsx-tailwind"] }
 "package.json" = { hash = "e0ac82cee7a383b5", by = ["rsx-tailwind"] }
-"public/dpswap.min.js" = { hash = "6437e36e634d455e", by = ["rsx-htmx"] }
+"public/dpswap.min.js" = { hash = "0d13edd4ddca70d4", by = ["rsx-htmx"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "354d7be17374702b", by = ["brocanth", "errors"] }
 "src/assets.rs" = { hash = "8f2d2771fc1976a2", by = ["rsx"] }
@@ -38780,7 +38916,7 @@ generator = "0.1.0"
 "src/pages/sitemap.xml.rs" = { hash = "71fe63b5af572f52", by = ["admin", "sitemap", "content", "i18n-routing"] }
 "src/pages/status.jt" = { hash = "22e1f49d056fc7af", by = ["jt"] }
 "src/pages/status.rs" = { hash = "257d7ff85765cac2", by = ["jt"] }
-"src/pages/tables/posts.rs" = { hash = "d08350920b481567", by = ["table", "i18n", "i18n-routing"] }
+"src/pages/tables/posts.rs" = { hash = "e343b9f6e6f6e6a4", by = ["table", "i18n", "i18n-routing"] }
 "src/pages/tables/posts.rsx" = { hash = "e67b7a26e7034c87", by = ["table"] }
 "src/pages/users/[id].rs" = { hash = "1a12a602da01af4c", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
@@ -38796,7 +38932,7 @@ generator = "0.1.0"
 "src/plugins/auth_oauth/mod.rs" = { hash = "49baf8df025cec71", by = ["config", "auth-oauth", "middleware-csrf"] }
 "src/plugins/auth_otp/mod.rs" = { hash = "244b230c720589c0", by = ["config", "db", "auth-otp"] }
 "src/plugins/auth_screens/mod.rs" = { hash = "17bea7464a92b3ce", by = ["config", "db", "auth-screens", "auth-lockout", "auth-otp", "auth-mfa"] }
-"src/plugins/backoffice/mod.rs" = { hash = "522aeb144ad46eef", by = ["config", "superuser", "admin-model", "backoffice"] }
+"src/plugins/backoffice/mod.rs" = { hash = "f7f6b43f075afc60", by = ["config", "superuser", "admin-model", "backoffice"] }
 "src/plugins/cache/mod.rs" = { hash = "3a5c402055011436", by = ["config", "cache-redis"] }
 "src/plugins/content/mod.rs" = { hash = "4f4bc39c7a2ad9ac", by = ["config", "content"] }
 "src/plugins/content/posts.rs" = { hash = "e5e4b3ef736a76d7", by = ["content"] }
@@ -38846,4 +38982,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: f1a363892f869261
+# brocanth-digest: 8280f44aa4af15f4

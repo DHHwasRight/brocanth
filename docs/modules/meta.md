@@ -94,8 +94,9 @@ page, a staging host too.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done meta@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done meta@<revision>`. This module writes revision 3; revision 1 covers a project from before revisions.
 
+- **Revision 3**: AGENTS.md: a page that reads search params calls `ctx.meta().search_params(&params)`, so its canonical URL keeps the declared keys.
 - **Revision 2**: with `i18n-routing`, the root layout takes `locale` and `switch` beside `meta: &Head`, one parameter a line.
 <!-- end generated: upgrading -->
 

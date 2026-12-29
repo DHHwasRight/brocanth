@@ -52,8 +52,9 @@ None.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done rsx-htmx@<revision>`. This module writes revision 8; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done rsx-htmx@<revision>`. This module writes revision 9; revision 1 covers a project from before revisions.
 
+- **Revision 9**: `public/dpswap.min.js` carries a dp-window that also runs a table's select-all box: copy the file from a new project. The box in the header of a table with an action shows, ticks every row box on the page, and is mixed when only some are ticked.
 - **Revision 8**: `public/dpswap.min.js` carries dp-window after dp-query: copy the file from a new project. A table declared with `.window(..)` now keeps its windows after a `dp-boost` visit, not only after a full load; a page that loads `dpwindow.js` itself can drop that `<script>`.
 - **Revision 7**: `public/dpswap.min.js` carries dp-swap 0.2.1: copy the file from a new project. `delay:` on `dp-trigger` is now a debounce: a new event restarts the wait, so `input changed delay:250ms` asks once when the user stops typing, with the fields the form holds then, and pushes one URL.
 - **Revision 6**: `public/dpswap.min.js` carries a dp-query that sends a write's keys to the user's other tabs, refetches a region invalidated while the tab was hidden when it shows, and follows `dp-live="/realtime/events"`: copy the file from a new project. `AGENTS.md`'s section on regions says how to turn on `dp-live`.

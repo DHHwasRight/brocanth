@@ -93,8 +93,13 @@ None.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done table@<revision>`. This module writes revision 5; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done table@<revision>`. This module writes revision 7; revision 1 covers a project from before revisions.
 
+- **Revision 7**: a table with an action draws a select-all box in its header, hidden with no script; `Labels` has one more word, `select_page`, its label.
+  - **By hand** (only with [`i18n`](i18n.md)): in the `labels()` of src/pages/tables/posts.rs, fill `select_page` from the catalogs, as a new project's file does. Why: `Labels` is a struct literal there, and it does not build without the new field.
+  - **By hand** (only with [`rsx-htmx`](rsx-htmx.md)): copy the select-all bullet of AGENTS.md's table section from a new project. Why: `public/dpswap.min.js` (rsx-htmx revision 9) shows the box and keeps it right, and the bullet tells an agent not to write one.
+- **Revision 6**: a column filters a `timestamptz` by a range of days or moments (`Col::filter_date`, `Col::filter_datetime`), and AGENTS.md's table section says so: copy that bullet from a new project; `Labels` has two more words, `from` and `to`, the labels of the range's fields.
+  - **By hand** (only with [`i18n`](i18n.md)): in the `labels()` of src/pages/tables/posts.rs, fill `from` and `to` from the catalogs, as a new project's file does. Why: `Labels` is a struct literal there, and it does not build without the new fields.
 - **Revision 5**: with rsx-htmx, the window script is in `public/dpswap.min.js` (rsx-htmx revision 8), so a windowed table also works after a `dp-boost` visit; the module no longer writes `public/dpwindow.js` (the upgrade deletes it when unedited), and AGENTS.md's window bullet says the page loads nothing more: copy that bullet from a new project.
   - **By hand** (only with [`rsx-htmx`](rsx-htmx.md)): remove the `<script src={crate::assets::url("dpwindow.js")} defer></script>` line from any page you wrote that loads it. Why: the file it loads is gone, the script now comes with `public/dpswap.min.js`, and the upgrade does not edit a page you wrote.
 - **Revision 4**: AGENTS.md's table section names the three tiers of a long list (pages, `.more()`, `.window(..)`); with rsx-htmx, `public/dpwindow.js` is new: copy it from a new project.
