@@ -36,6 +36,15 @@ struct Emit {
     search: Option<(String, Span)>,
 }
 
+/// What the rows of one helper share: one URL, its verbs, and at most one
+/// search params struct.
+struct Shared {
+    template: String,
+    verbs: Vec<Verb>,
+    localized: bool,
+    search: Option<String>,
+}
+
 /// Where the walk currently is.
 #[derive(Clone, Default)]
 struct Walk {
@@ -123,7 +132,7 @@ impl State {
             search: route
                 .search
                 .as_ref()
-                .map(|search| (search.from_helpers(), search.span)),
+                .map(|search| (search.relative_to_helpers(), search.span)),
         });
     }
 
@@ -495,8 +504,7 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
     // "what is this URL" and the verb does not change the answer.
     // A helper with `search:` on any of its rows gains `with`: one helper,
     // one URL, so at most one struct.
-    let mut grouped: BTreeMap<Vec<String>, (String, Vec<Verb>, bool, Option<String>)> =
-        BTreeMap::new();
+    let mut grouped: BTreeMap<Vec<String>, Shared> = BTreeMap::new();
     // One path has one answer to "does it take a locale": the i18n hook
     // decides by the path, whatever the verb.
     let mut localized_by_path: BTreeMap<&str, bool> = BTreeMap::new();
@@ -560,11 +568,14 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
                     ),
                 );
             }
-            let entry = grouped
-                .entry(row.helper.clone())
-                .or_insert_with(|| (row.template.clone(), Vec::new(), row.localized, None));
+            let entry = grouped.entry(row.helper.clone()).or_insert_with(|| Shared {
+                template: row.template.clone(),
+                verbs: Vec::new(),
+                localized: row.localized,
+                search: None,
+            });
             if let Some((search, span)) = &row.search {
-                match &entry.3 {
+                match &entry.search {
                     Some(first) if first != search => complain(
                         *span,
                         format!(
@@ -574,10 +585,10 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
                             row.template, row.template
                         ),
                     ),
-                    _ => entry.3 = Some(search.clone()),
+                    _ => entry.search = Some(search.clone()),
                 }
             }
-            if entry.0 != row.template {
+            if entry.template != row.template {
                 let module = if row.helper.is_empty() {
                     "root".to_owned()
                 } else {
@@ -586,12 +597,12 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
                 let message = format!(
                     "`{}` and `{}` both want the helper `routes::{module}`; \
                      give one of them `as: <name>`",
-                    entry.0, row.template
+                    entry.template, row.template
                 );
                 complain(row.span, message);
             }
-            if !entry.1.contains(&row.verb) {
-                entry.1.push(row.verb);
+            if !entry.verbs.contains(&row.verb) {
+                entry.verbs.push(row.verb);
             }
         }
     }
@@ -601,7 +612,16 @@ fn check(rows: &[Emit]) -> Result<TokenStream2, syn::Error> {
     }
 
     let mut helpers = Vec::with_capacity(grouped.len());
-    for (module, (template, verbs, localized, search)) in grouped {
+    for (
+        module,
+        Shared {
+            template,
+            verbs,
+            localized,
+            search,
+        },
+    ) in grouped
+    {
         let Some(template) = parsed.get(&template) else {
             continue;
         };

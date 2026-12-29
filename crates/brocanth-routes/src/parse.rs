@@ -101,7 +101,7 @@ impl SearchType {
     /// The path as the core generator takes it: from the module that holds
     /// the helpers, `routes`, one level below the call site. A path from
     /// the crate root or from an extern crate stays as written.
-    pub fn from_helpers(&self) -> String {
+    pub fn relative_to_helpers(&self) -> String {
         let segments: Vec<String> = self
             .path
             .segments
@@ -622,7 +622,7 @@ mod tests {
             let Item::Route(route) = &routes.items[0] else {
                 panic!("expected a route")
             };
-            route.search.as_ref().unwrap().from_helpers()
+            route.search.as_ref().unwrap().relative_to_helpers()
         };
         assert_eq!(from("get \"/p\" => h, search: P;"), "super::P");
         assert_eq!(from("get \"/p\" => h, search: self::m::P;"), "super::m::P");
