@@ -122,10 +122,7 @@ async fn migrate_moves_the_first_queues_rows_into_the_engine() {
     let t = token("legacy");
 
     create_old_tables(&pool).await;
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as i64;
+    let now_ms = db_now_ms(&pool).await;
     let payload = format!(r#"{{"token":"{t}","n":1}}"#);
     // One waiting job, and one a worker of the old version was running.
     for state in ["pending", "running"] {
@@ -229,6 +226,20 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as i64
+}
+
+/// The database's clock, in epoch milliseconds.
+///
+/// A row that must be ready at once takes its time from here, not from
+/// [`now_ms`]: the engine counts a row as ready when `available_at <= now()`
+/// on the server. The server in a container (a VM on macOS) runs on a clock
+/// of its own, and a host clock a few milliseconds ahead of it made a
+/// "now" row a retry that waits.
+async fn db_now_ms(pool: &sqlx::PgPool) -> i64 {
+    sqlx::query_scalar("SELECT floor(extract(epoch FROM now()) * 1000)::bigint")
+        .fetch_one(pool)
+        .await
+        .expect("the database's clock")
 }
 
 /// One old job row.
@@ -360,8 +371,9 @@ async fn a_later_migrate_moves_what_an_old_worker_wrote_and_folds_a_held_key() {
     // An old worker, still up, writes two jobs to its own table.
     create_old_tables(&pool).await;
     let payload = format!(r#"{{"token":"{t}","n":9}}"#);
-    old_job(&pool, "default", &payload, now_ms(), Some("report:1")).await;
-    old_job(&pool, "default", &payload, now_ms(), None).await;
+    let now = db_now_ms(&pool).await;
+    old_job(&pool, "default", &payload, now, Some("report:1")).await;
+    old_job(&pool, "default", &payload, now, None).await;
 
     queue.migrate().await.expect("migrate");
 
