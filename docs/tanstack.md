@@ -151,7 +151,11 @@ PLAN.md §5 and §9.
 | T127 | A read mask that refuses the primary key shuts every rule of that model for that subject: `Gate::Shut` and no admission, so every screen answers 403 and reads no row, and the wire refuses every scope. The key is the row's address (each link, the row `id`, the checkbox value), so a screen cannot hide it and still name the row. Not chosen: show the key anyway (it ignores the policy), or rows with no link. |
 | T128 | The admin builds each screen from the model without the refused columns (`Admin::seen`): no header, cell, `cols=` box, filter, facet, sort, search column, detail row or form field, on the create form too (a write mask cannot put back what the read mask removed). A URL that names such a column is read as one that names an unknown column (T34; §16 Q3 and Q4 untouched): dropped, the same rows in the same order, no 400, which would say the column exists. An inline found by a refused column is not drawn; a foreign-key label or choice found by a refused column of its target is not read. |
 | T129 | No count, order or row can be made by a refused column. The screens build none (T128); the source each request reads through is wrapped (`masked.rs`), so every row a read returns, the row a locked write read included, loses the refused cells before a screen, a `display` function, a record page or the journal sees it, and a count or a list that searches, filters (a facet is a count with a filter) or sorts by one, or a fetch of many by one, is an error, not an answer. The wire server does the same in the application's process: it takes the refused cells out of each answer and refuses such a call with `Refused`. Wire version 5. |
-| T130 | The mask is over the entity's columns (`rows::Unreadable`). A column the entity does not declare is refused under `only` and `deny_all`, and read under `all` and `except`, as a column added later is. The journal hears a write as its author may read it, in one process or over the wire. Waits: the audit page shows the journal under its own rules, not under each reader's mask. |
+| T130 | The mask is over the entity's columns (`rows::Unreadable`). A column the entity does not declare is refused under `only` and `deny_all`, and read under `all` and `except`, as a column added later is. The journal hears a write as its author may read it, in one process or over the wire. |
+| T131 | The history tab draws the journal under each viewer's read mask (`brocanth_audit::admin::masked`). It asks `PanelRequest::hidden(table)` (`ReadMask`, which `RecordAccess` now extends; every column without an access); a hidden field loses its name and values; a label shows only when the mask hides no column of its table, since a `display` function may build it from one; a model whose key the mask hides (T127) shows no entry. An update whose every field is hidden is left out, not shown with no field list: a bare "updated" line still says when a hidden column changed, and a left-out entry says nothing. A create or a delete stays (the row's life shows on its list). A page the mask thins is filled from older entries, so a short page or an "Older changes" link says nothing about what was left out. Over the wire, `PanelServe::serve_masked` takes the server's own mask (`remote::Masks` over its `RowCheck`) for the member of staff it resolved, never a list the caller sent; `HistoryServe::serve` alone reads under a mask that hides every column, so it fails closed; the backoffice masks the answer again with its own. No wire version: the call and the answer keep their shape. |
+| T132 | The index's "{n} columns" counts the columns of `Admin::seen`: a count of every column says how many the read mask hides. |
+| T133 | An edit that sets a column its author may write but not read (a `BulkAction::set`, `ActionCx::update`) journals it with no value before (`FieldChange::before` `None`): the masked source took the column out of the row the admin read, so the value before is not known, and the admin does not make one up. The history draws an update with no value before as `name: set to v`, not `empty → v`, which claims a before it never saw; a real NULL before reads the same, which is still true. Not chosen: a third state on `FieldChange` and the audit table, a schema change for one rare case. |
+| T134 | Two known limits of the read mask, not built. (a) A unique constraint over a hidden column answers 422 on a clash and 303 otherwise, so a person who may write the column but not read it can test a guess for equality (admin.rs create and edit, `brocanth-model` `errors.rs` unique mapping). Hiding the clash would hide a real form error; the cure is a write mask that does not grant a column the read mask hides. (b) The wire's `Hello` answer lists every column of every model (`Welcome::registry`). It is service to service, sent before any session, and the same for every viewer; the backoffice binary holds the names, never a value, and each screen drops the hidden ones (T128). |
 
 ## 1. The model in one paragraph
 
@@ -1582,6 +1586,32 @@ What works now:
   and a generated project's resources gain a default method.
 - Wire version 5: a backoffice on 4 and an application on 5 refuse each
   other at `Hello`, with the `help:` line of any version mismatch.
+- The history tab (`brocanth-audit`) and its wire answer show each entry
+  under the viewer's mask (T131), and the index counts only the readable
+  columns (T132).
+
+The history, path by path (T131):
+
+| Path | How |
+|---|---|
+| A hidden field of an entry | left out: no name, no value before or after |
+| An update that changed only hidden fields | left out; the page fills from older entries |
+| A create or a delete | shown with its readable fields |
+| The label | shown only when the mask hides no column of the table |
+| A model whose key the mask hides | no entry |
+| A request with no `RecordAccess` | every column hidden: no entry with a field list |
+| The wire `Panel` answer | `HistoryServe::serve_masked` under the server's mask for the resolved staff |
+| A write of a column its author may not read | journaled with no value before; drawn `set to v` (T133) |
+
+Known limits (T134), with the reason:
+
+- A unique constraint over a hidden column: a clash answers 422, no clash
+  303, so a person who may write the column can test a guess. Hiding the
+  clash hides a real form error. Do not grant a write of a column the read
+  mask hides when a unique key covers it.
+- The wire `Hello` lists every column name of every model. It is service
+  to service, before any session, and the same for every viewer; no value
+  crosses with it, and each screen drops the hidden names.
 
 Tests: `crates/brocanth-admin/tests/read_mask.rs`, on the fixture under
 an always-true rule: a viewer without read sees no header, box, field,
@@ -1593,7 +1623,15 @@ the key answers 403. `crates/brocanth-backoffice/tests/wire.rs`: the
 bytes of a list and a fetch hold neither the name nor the value for a
 reader, and hold both for a superuser; a sort, a filter, a search and a
 fetch of many by the column are `Refused` for the reader and answered for
-the superuser. The data layer does not change, so no new Postgres test:
+the superuser; a panel's answer is masked with the server's own mask for
+the resolved staff. `crates/brocanth-audit/tests/read_mask.rs`: the
+history HTML and the bytes of its data contract's answer hold neither the
+name, the values nor a label of the hidden column for the masked viewer,
+and hold them for a viewer with read; an entry that changed only the
+column leaves no trace; a thinned page fills from older entries; a hidden
+key shows no entry; a write by an author who may not read the column
+records no value before. `read_mask.rs` in brocanth-admin: the index
+count. The data layer does not change, so no new Postgres test:
 `brocanth-admin-model` still gets the same calls.
 
 ## 22. The live filter form, as built (2026-12-28)

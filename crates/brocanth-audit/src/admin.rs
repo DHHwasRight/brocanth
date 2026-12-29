@@ -18,13 +18,23 @@
 //! when, who, the table, the key and the column names, with its values
 //! hidden.
 //!
+//! A column the read mask (`Policy::readable`) hides from this person
+//! leaves no trace (docs/tanstack.md T131): not its name, not its values.
+//! An update that changed only such columns is left out, since its line
+//! alone would say when they changed. A label shows only when the mask
+//! hides no column of its table: the label may be built from one. A model
+//! whose key the mask hides shows no entry.
+//!
 //! The tab reads through [`HistoryData`] (docs/backoffice.md §7.6): in this
 //! process over the trail, or over the backoffice wire ([`RemoteHistory`],
-//! answered by [`HistoryServe`] with `history.read`). The values cross the
-//! wire, and the backoffice hides the ones the person may not read: the
-//! admin's record rules live in the backoffice's configuration, as a model
-//! screen's row scope does (D4). The journal stays in the process that
-//! makes the write: it is a hook, not a read.
+//! answered by [`HistoryServe`] with `history.read`). The application's
+//! wire server takes the masked columns out before the answer leaves its
+//! process, with its own mask for the member of staff it resolved; the
+//! values of a record the person may not read cross the wire, and the
+//! backoffice hides them: the admin's record rules live in the
+//! backoffice's configuration, as a model screen's row scope does (D4).
+//! The journal stays in the process that makes the write: it is a hook,
+//! not a read.
 
 use std::sync::Arc;
 
@@ -33,9 +43,10 @@ use brocanth_admin::admin::AdminError;
 use brocanth_admin::journal::{AdminWrite, Journal, Written};
 use brocanth_admin::late::Late;
 use brocanth_admin::panel::remote::{PanelServe, PanelWire};
-use brocanth_admin::panel::{Panel, PanelPage, PanelRequest};
+use brocanth_admin::panel::{Panel, PanelPage, PanelRequest, ReadMask};
 use brocanth_admin::parts::{self, encode, escape};
 use brocanth_admin::policy::{Level, Principal};
+use brocanth_admin::rows::Unreadable;
 use brocanth_admin::AdminConfig;
 use serde::{Deserialize, Serialize};
 
@@ -139,12 +150,70 @@ impl Journal for AuditJournal {
 /// backoffice wire, and [`HistoryServe`] answers it there.
 #[async_trait]
 pub trait HistoryData: Send + Sync + 'static {
-    /// The entries `query` names, and the trail's state.
+    /// The entries `query` names, as `who` may see them under `mask`
+    /// ([`masked`]), and the trail's state. Up to `query.limit` entries:
+    /// a page the mask thinned is filled from older entries.
     ///
     /// # Errors
     ///
     /// The failure as text, with a `help:` line.
-    async fn history(&self, who: &Principal<'_>, query: Query) -> Result<HistoryView, String>;
+    async fn history(
+        &self,
+        who: &Principal<'_>,
+        mask: &dyn ReadMask,
+        query: Query,
+    ) -> Result<HistoryView, String>;
+}
+
+/// `entries` as a person whose read mask is `mask` may see them
+/// (docs/tanstack.md T131):
+///
+/// - an entry of a table whose every column is hidden (the mask hides its
+///   key, or nobody is known) is left out;
+/// - each field of a hidden column is left out, name and values;
+/// - an update whose every field was hidden is left out: its line alone
+///   would say when a hidden column changed. A create or a delete stays,
+///   since the row's life shows on its list anyway;
+/// - the label is cleared when the mask hides any column of the table,
+///   since a label may be built from one.
+pub fn masked(entries: Vec<Entry>, mask: &dyn ReadMask) -> Vec<Entry> {
+    let mut tables: Vec<(String, Unreadable)> = Vec::new();
+    entries
+        .into_iter()
+        .filter_map(|mut e| {
+            let at = match tables.iter().position(|(t, _)| *t == e.table) {
+                Some(at) => at,
+                None => {
+                    tables.push((e.table.clone(), mask.hidden(&e.table)));
+                    tables.len() - 1
+                }
+            };
+            let hidden = &tables[at].1;
+            if hidden.is_empty() {
+                return Some(e);
+            }
+            if hidden.hides_all() {
+                return None;
+            }
+            let touched = !e.fields.is_empty();
+            e.fields.retain(|f| !hidden.hides(&f.name));
+            if touched && e.fields.is_empty() && e.kind == Kind::Updated {
+                return None;
+            }
+            e.label.clear();
+            Some(e)
+        })
+        .collect()
+}
+
+/// A mask that hides every column: what [`HistoryServe::serve`] reads
+/// under when no mask is given, so it fails closed.
+struct Blind;
+
+impl ReadMask for Blind {
+    fn hidden(&self, _table: &str) -> Unreadable {
+        Unreadable::all()
+    }
 }
 
 /// What the tab shows.
@@ -177,19 +246,50 @@ struct Trailed(Late<Trail>);
 
 #[async_trait]
 impl HistoryData for Trailed {
-    async fn history(&self, _who: &Principal<'_>, query: Query) -> Result<HistoryView, String> {
+    async fn history(
+        &self,
+        _who: &Principal<'_>,
+        mask: &dyn ReadMask,
+        query: Query,
+    ) -> Result<HistoryView, String> {
         let trail = self.0.get().ok_or_else(|| {
             "the audit plugin is not registered in this application\nhelp: register it, which \
              puts the trail on the request context"
                 .to_string()
         })?;
         Ok(HistoryView {
-            entries: trail.find(&query).await.map_err(|e| e.to_string()),
+            entries: find_masked(trail, query, mask)
+                .await
+                .map_err(|e| e.to_string()),
             last_error: trail.last_error(),
             dropped: trail.dropped(),
             durable: trail.is_durable(),
         })
     }
+}
+
+/// Up to `query.limit` entries of `trail`, [`masked`] by `mask`. A page
+/// the mask thinned is filled from the entries older than it, so a short
+/// page means the trail has no more, and no page says how many it hid.
+async fn find_masked(
+    trail: &Trail,
+    mut query: Query,
+    mask: &dyn ReadMask,
+) -> Result<Vec<Entry>, crate::store::StoreError> {
+    let limit = query.limit;
+    let mut shown = Vec::new();
+    loop {
+        let found = trail.find(&query).await?;
+        let full = limit > 0 && found.len() >= limit;
+        let last = found.last().map(|e| e.id);
+        shown.extend(masked(found, mask));
+        match (full, last) {
+            (true, Some(last)) if shown.len() < limit => query.before = Some(last),
+            _ => break,
+        }
+    }
+    shown.truncate(limit);
+    Ok(shown)
 }
 
 /// The data side of the history tab on the backoffice wire: decodes a
@@ -224,8 +324,21 @@ impl PanelServe for HistoryServe {
         decode(call).map(|_| Level::Read)
     }
 
+    /// Under a mask that hides every column, so it fails closed: the wire
+    /// server calls [`PanelServe::serve_masked`].
     async fn serve(&self, who: &Principal<'_>, call: &str) -> Result<String, String> {
-        let view = self.0.history(who, decode(call)?).await?;
+        self.serve_masked(who, &Blind, call).await
+    }
+
+    /// The entries as `mask` lets `who` see them: a hidden column's name
+    /// and values do not leave this process (docs/tanstack.md T131).
+    async fn serve_masked(
+        &self,
+        who: &Principal<'_>,
+        mask: &dyn ReadMask,
+        call: &str,
+    ) -> Result<String, String> {
+        let view = self.0.history(who, mask, decode(call)?).await?;
         serde_json::to_string(&view).map_err(|e| format!("a history answer did not encode: {e}"))
     }
 }
@@ -248,11 +361,22 @@ impl std::fmt::Debug for RemoteHistory {
 
 #[async_trait]
 impl HistoryData for RemoteHistory {
-    async fn history(&self, who: &Principal<'_>, query: Query) -> Result<HistoryView, String> {
+    /// The application masks the answer with its own mask for `who`; this
+    /// side masks it again with `mask`, so a backoffice built with a
+    /// narrower policy shows no more than it would.
+    async fn history(
+        &self,
+        who: &Principal<'_>,
+        mask: &dyn ReadMask,
+        query: Query,
+    ) -> Result<HistoryView, String> {
         let call = serde_json::to_string(&query)
             .map_err(|e| format!("a history call did not encode: {e}"))?;
         let answer = self.0.send(who, KEY, call).await?;
-        serde_json::from_str(&answer).map_err(|e| format!("a history answer did not decode: {e}"))
+        let mut view: HistoryView = serde_json::from_str(&answer)
+            .map_err(|e| format!("a history answer did not decode: {e}"))?;
+        view.entries = view.entries.map(|entries| masked(entries, mask));
+        Ok(view)
     }
 }
 
@@ -351,7 +475,8 @@ impl Panel for AuditPanel {
             limit: PAGE,
         };
         let mut html = String::new();
-        let view = match data.history(&r.principal, query).await {
+        let mask = Asked(&r);
+        let view = match data.history(&r.principal, &mask, query).await {
             Ok(view) => view,
             Err(e) => HistoryView {
                 entries: Err(e),
@@ -458,6 +583,15 @@ impl Panel for AuditPanel {
     }
 }
 
+/// The read mask a [`PanelRequest`] carries ([`PanelRequest::hidden`]).
+struct Asked<'r, 'a>(&'r PanelRequest<'a>);
+
+impl ReadMask for Asked<'_, '_> {
+    fn hidden(&self, table: &str) -> Unreadable {
+        self.0.hidden(table)
+    }
+}
+
 /// One entry as a table row. With `readable` false, the label and the
 /// values are left out: the column names stay.
 fn line(r: &PanelRequest<'_>, e: &Entry, readable: bool) -> String {
@@ -515,7 +649,9 @@ fn line(r: &PanelRequest<'_>, e: &Entry, readable: bool) -> String {
 }
 
 /// One column: `title: Old → New`, or the name alone when the values are
-/// not known.
+/// not known. An update with no value before says `set to New`: the admin
+/// records no value before for a column its author may write but not read
+/// (docs/tanstack.md T133), and claims no `empty` it did not see.
 fn field(kind: Kind, f: &Field) -> String {
     let name = escape(&f.name);
     let show = |v: &Option<String>| match v {
@@ -526,6 +662,9 @@ fn field(kind: Kind, f: &Field) -> String {
         (_, false) => name,
         (Kind::Created, true) => format!("{name}: {}", show(&f.after)),
         (Kind::Deleted, true) => format!("{name}: was {}", show(&f.before)),
+        (Kind::Updated, true) if f.before.is_none() => {
+            format!("{name}: set to {}", show(&f.after))
+        }
         (Kind::Updated, true) => {
             format!("{name}: {} \u{2192} {}", show(&f.before), show(&f.after))
         }
