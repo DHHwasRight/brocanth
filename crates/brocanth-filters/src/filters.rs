@@ -41,6 +41,17 @@ pub enum Kind {
     /// The value names its whole minute (or second), with the lookups of
     /// [`Kind::Date`]: `__le=…T14:30` keeps 14:30:59.
     DateTime,
+    /// A day, `2026-12-29`, over a SQL `date` column.
+    ///
+    /// The value binds as a `date` ([`Value::Date`]), so the comparison is
+    /// day with day and no time zone plays a part (docs/tanstack.md T123).
+    /// The lookups, the input and the refusals are those of [`Kind::Date`]:
+    /// `__ge` and `__le` keep their day, `__gt` and `__lt` leave it out.
+    ///
+    /// Declare the kind the column has. [`Kind::Date`] on a `date` column,
+    /// or this kind on a `timestamptz`, makes PostgreSQL cast one side in
+    /// the session's `TimeZone`, and the rows kept then depend on it.
+    SqlDate,
 }
 
 impl Kind {
@@ -51,7 +62,7 @@ impl Kind {
             Kind::Bool => "true or false".to_string(),
             Kind::Text => "text".to_string(),
             Kind::Choice(words) => format!("one of {}", words.join(", ")),
-            Kind::Date => "a date, `YYYY-MM-DD`".to_string(),
+            Kind::Date | Kind::SqlDate => "a date, `YYYY-MM-DD`".to_string(),
             Kind::DateTime => {
                 "a date and time in UTC, `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`".to_string()
             }
@@ -59,8 +70,9 @@ impl Kind {
     }
 
     /// Whether the value names a span of time: a day, a minute, a second.
+    /// The filter form draws it as a range, from and to.
     pub fn is_time(&self) -> bool {
-        matches!(self, Kind::Date | Kind::DateTime)
+        matches!(self, Kind::Date | Kind::DateTime | Kind::SqlDate)
     }
 
     fn parse(&self, raw: &str) -> Option<Value> {
@@ -92,6 +104,10 @@ impl Kind {
             Kind::Date | Kind::DateTime => {
                 self.span(raw).map(|(start, _)| Value::Timestamptz(start))
             }
+            // A `date` holds the day itself: each lookup compares with it.
+            Kind::SqlDate => day(raw.trim())
+                .and_then(|days| i32::try_from(days).ok())
+                .map(Value::Date),
         }
     }
 
@@ -151,7 +167,7 @@ impl Kind {
             Kind::Text | Kind::Choice(_) => &[Eq, Ne, In],
             // No `=`: a day is a range, and `ge` with `le` of one day says
             // it. No `in`: a list of days is a list of ranges.
-            Kind::Date | Kind::DateTime => &[Lt, Le, Gt, Ge],
+            Kind::Date | Kind::DateTime | Kind::SqlDate => &[Lt, Le, Gt, Ge],
         }
     }
 }
@@ -369,6 +385,13 @@ impl<C: Column> Filters<C> {
         self.field(name, column, Kind::DateTime)
     }
 
+    /// A day filter on a SQL `date` column, with the lookups and the input
+    /// of [`Filters::date`]. The value binds as a `date`, so no time zone
+    /// plays a part. See [`Kind::SqlDate`].
+    pub fn sql_date(self, name: &'static str, column: C) -> Self {
+        self.field(name, column, Kind::SqlDate)
+    }
+
     /// Lets the last declared filter ask for absence: `name__null=true`.
     ///
     /// # Panics
@@ -486,9 +509,12 @@ impl<C: Column> Filters<C> {
                 })
             };
             let pred = match lookup {
-                // A time value names a span: `ge` and `le` keep it, `gt`
-                // and `lt` leave it out (Kind::Date).
-                Lookup::Lt | Lookup::Le | Lookup::Gt | Lookup::Ge if field.kind.is_time() => {
+                // A time value over a `timestamptz` names a span: `ge` and
+                // `le` keep it, `gt` and `lt` leave it out (Kind::Date). A
+                // `Kind::SqlDate` is the day itself, compared as it is below.
+                Lookup::Lt | Lookup::Le | Lookup::Gt | Lookup::Ge
+                    if matches!(field.kind, Kind::Date | Kind::DateTime) =>
+                {
                     let (start, end) = field.kind.span(&raw).ok_or_else(|| FilterError::Value {
                         key: key.clone(),
                         value: raw.clone(),
@@ -892,6 +918,63 @@ mod tests {
             filters.parse("at__ge=&seen__le=").unwrap().is_empty(),
             "empty is no filter"
         );
+    }
+
+    #[test]
+    fn a_sql_date_range_compares_days_with_days() {
+        let filters = Filters::new().sql_date("due", EventColumn::At);
+        let applied = filters
+            .parse("due__ge=1970-01-02&due__le=1970-01-03")
+            .unwrap();
+        let (sql, binds) = applied
+            .condition::<Event>(brocanth_policy::Pred::Always, Dialect::Postgres)
+            .unwrap()
+            .into_parts();
+        assert_eq!(sql, r#"("events"."at" >= $1) AND ("events"."at" <= $2)"#);
+        assert_eq!(
+            binds,
+            [Value::Date(1), Value::Date(2)],
+            "days, not instants"
+        );
+        let applied = filters
+            .parse("due__gt=1970-01-02&due__lt=1970-01-05")
+            .unwrap();
+        let (sql, binds) = applied
+            .condition::<Event>(brocanth_policy::Pred::Always, Dialect::Postgres)
+            .unwrap()
+            .into_parts();
+        assert_eq!(sql, r#"("events"."at" > $1) AND ("events"."at" < $2)"#);
+        assert_eq!(binds, [Value::Date(1), Value::Date(4)]);
+        assert_eq!(applied.value("due", super::Lookup::Lt), Some("1970-01-05"));
+        assert!(Kind::SqlDate.is_time(), "the form draws it as a range");
+    }
+
+    #[test]
+    fn a_bad_sql_date_or_an_equal_one_is_refused_as_a_date_is() {
+        let filters = Filters::new().sql_date("due", EventColumn::At);
+        for raw in ["2026-02-30", "12/31/2026", "2026-12-01T10:00", "0000-01-01"] {
+            let error = filters.parse(&format!("due__ge={raw}")).unwrap_err();
+            assert!(matches!(error, FilterError::Value { .. }), "{error:?}");
+            let text = error.to_string();
+            assert!(
+                text.contains(&format!(
+                    "`due__ge={raw}`: the value is not a date, `YYYY-MM-DD`"
+                )),
+                "{text}"
+            );
+            assert!(text.contains("help:"), "{text}");
+        }
+        let error = filters.parse("due=2026-01-05").unwrap_err();
+        assert!(matches!(error, FilterError::Lookup { .. }), "{error:?}");
+        assert!(error.to_string().contains("due__ge"), "{error}");
+        assert!(filters.parse("due__ge=&due__le=").unwrap().is_empty());
+        // A value with spaces around it is read as a date is.
+        let applied = filters.parse("due__ge=%201970-01-01").unwrap();
+        let (_, binds) = applied
+            .condition::<Event>(brocanth_policy::Pred::Always, Dialect::Postgres)
+            .unwrap()
+            .into_parts();
+        assert_eq!(binds, [Value::Date(0)]);
     }
 
     #[test]

@@ -584,7 +584,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                         ("true".into(), labels.yes.clone()),
                         ("false".into(), labels.no.clone()),
                     ]),
-                    Kind::Date | Kind::DateTime => {
+                    Kind::Date | Kind::DateTime | Kind::SqlDate => {
                         let end = |lookup: Lookup, which: &str, label: &str| RangeEnd {
                             name: format!("{}__{}", col.id, lookup.suffix()),
                             id: format!("{id}-filter-{}-{which}", col.id),
@@ -596,10 +596,10 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                                 .to_string(),
                         };
                         FieldKind::Range(RangeView {
-                            input: if kind == Kind::Date {
-                                "date"
-                            } else {
+                            input: if kind == Kind::DateTime {
                                 "datetime-local"
+                            } else {
+                                "date"
                             },
                             from: end(Lookup::Ge, "from", &labels.from),
                             to: end(Lookup::Le, "to", &labels.to),

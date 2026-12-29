@@ -121,6 +121,14 @@ December, both days included, and `at__lt=2027-01-01` says the same end.
 Any other value, an offset (`Z`, `+01:00`) or a day not in the calendar
 (`2026-02-30`) is a 400 with a `help:` line, as for the other kinds.
 
+`.sql_date(name, column)` filters a SQL `date` column. It reads the same
+`YYYY-MM-DD`, allows the same lookups and refuses the same values, but the
+value binds as a `date` (`Value::Date`) and each lookup compares day with
+day: `due__ge=2026-12-01` is `due >= '2026-12-01'`, `due__le=2026-12-31`
+is `due <= '2026-12-31'`. No time zone plays a part. Declare the type the
+column has: `.date` binds a `timestamptz`, and PostgreSQL then casts a
+`date` column in the session's `TimeZone`.
+
 ## Decisions
 
 - **No expression language.** PocketBase parses a filter string, and a

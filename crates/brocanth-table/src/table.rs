@@ -231,6 +231,16 @@ impl<E: Entity, R: 'static> Col<E, R> {
         self.filter(column, Kind::DateTime)
     }
 
+    /// The rows may be filtered on `column`, a SQL `date`, by a range of
+    /// days: `due__ge=2026-12-01&due__le=2026-12-31`, both days kept. The
+    /// value binds as a `date`, so no time zone plays a part. The filter
+    /// form draws what [`Col::filter_date`] draws. Use `filter_date` for a
+    /// `timestamptz` and this for a `date`: the other one casts a side in
+    /// the session's time zone.
+    pub fn filter_sql_date(self, column: E::Column) -> Self {
+        self.filter(column, Kind::SqlDate)
+    }
+
     fn filter(mut self, column: E::Column, kind: Kind) -> Self {
         self.filter = Some((column, kind));
         self.reads(column)

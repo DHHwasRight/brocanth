@@ -49,7 +49,9 @@ impl Module for Tables {
         // 7: the header's select-all box: with `i18n` the example's
         // `labels()` fills `select_page`, with `rsx-htmx` AGENTS.md names
         // the box (docs/tanstack.md §27).
-        .revision(7)
+        // 8: AGENTS.md names `.filter_sql_date` for a SQL `date` column
+        // (docs/tanstack.md §26, T123-T125).
+        .revision(8)
         .upgrade(Upgrade::to(
             2,
             "with `rsx-htmx`, `<TableFilters>` updates the table as the user types (brocanth-table's components, and dp-swap 0.2.1 from `rsx-htmx` revision 7); the AGENTS section says so: copy its last bullet from a new project",
@@ -108,6 +110,10 @@ impl Module for Tables {
             )
             .only_with("rsx-htmx"),
         )
+        .upgrade(Upgrade::to(
+            8,
+            "a column filters a SQL `date` by a range of days with `Col::filter_sql_date`, bound as a `date` so no time zone plays a part, and AGENTS.md's date bullet says so: copy that bullet from a new project",
+        ))
         .contributes::<AgentsSection>(
             Contribution::new("table", "how a list of rows is drawn as a table"),
             true,
@@ -733,7 +739,9 @@ fn agents(project: &Project) -> String {
          - Sort only on a NOT NULL column; the primary key breaks ties.\n\
          - Filter a `timestamptz` column by days with `.filter_date(column)`\n\
          \x20 (`.filter_datetime` to the minute): from and to, both kept, in\n\
-         \x20 UTC. Never compare dates as text.\n\
+         \x20 UTC. A SQL `date` column takes `.filter_sql_date(column)`: the\n\
+         \x20 other one casts in the session's time zone. Never compare dates\n\
+         \x20 as text.\n\
          - A long list is pages first. For a feed or a log, `.more()` reads\n\
          \x20 keyset pages (`after=`): the last row loads the next rows as it\n\
          \x20 scrolls into view, and is a \"Next\" link with no script. Ask the\n\

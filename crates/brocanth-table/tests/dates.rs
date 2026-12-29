@@ -2,9 +2,12 @@
 //! `BROCANTH_TEST_DATABASE_URL`: a range keeps the right rows at its edges
 //! and stays under the rule; the filter form draws two labelled inputs that
 //! keep their values after a submit; a bad date is a 400 with `help:`.
+//! A SQL `date` column (§26, T123–T125) compares day with day.
 //!
 //! Each test runs in a schema of its own and drops it after. The session's
-//! `TimeZone` is not UTC, so a test also shows that it changes nothing.
+//! `TimeZone` is not UTC, so a test also shows that it changes nothing: a
+//! day bound as a `timestamptz` against the `date` column `due` would drop
+//! the first day of each range here.
 
 use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,16 +27,18 @@ enum EventColumn {
     AuthorId,
     Title,
     At,
+    Due,
 }
 
 impl Column for EventColumn {
-    const ALL: &'static [Self] = &[Self::Id, Self::AuthorId, Self::Title, Self::At];
+    const ALL: &'static [Self] = &[Self::Id, Self::AuthorId, Self::Title, Self::At, Self::Due];
     fn name(&self) -> &'static str {
         match self {
             Self::Id => "id",
             Self::AuthorId => "author_id",
             Self::Title => "title",
             Self::At => "at",
+            Self::Due => "due",
         }
     }
 }
@@ -63,7 +68,8 @@ impl<'r> sqlx::FromRow<'r, PgRow> for EventRow {
 }
 
 /// Title; `day`, a date filter on `at`; `moment`, a date-time filter on
-/// the same column, hidden. Oldest first, ten rows a page.
+/// the same column, hidden; `due`, a date filter on the SQL `date` column,
+/// hidden. Oldest first, ten rows a page.
 fn events() -> Table<Event, EventRow> {
     Table::new("events", "Events")
         .key(|row: &EventRow| row.id)
@@ -79,11 +85,18 @@ fn events() -> Table<Event, EventRow> {
                 .filter_datetime(EventColumn::At)
                 .hidden(),
         )
+        .column(
+            Col::new("due", "Due")
+                .text(|row: &EventRow| row.at.to_rfc3339())
+                .filter_sql_date(EventColumn::Due)
+                .hidden(),
+        )
         .default_sort("id", EventColumn::Id, Direction::Ascending)
         .per_page(Limits::new(10, 10))
 }
 
-/// What each row's `at` is, in UTC. Author 2 wrote row 3 only.
+/// What each row's `at` is, in UTC. Its `due` is the day of `at` in UTC,
+/// as a `date`. Author 2 wrote row 3 only.
 const ROWS: &[(i64, &str)] = &[
     (1, "2026-11-30T23:59:59.999999Z"),
     (2, "2026-12-01T00:00:00Z"),
@@ -147,28 +160,45 @@ async fn scoped() -> Option<Scoped> {
     }
     let options = PgConnectOptions::from_str(&url)
         .expect("a Postgres URL")
-        .options([
-            ("search_path", schema.as_str()),
-            ("TimeZone", "Pacific/Kiritimati"),
-        ]);
+        .options([("search_path", schema.as_str())]);
+    // Set after the connection, not as a startup option: sqlx sends
+    // `TimeZone=UTC` at startup, and that one wins.
     let pool = PgPoolOptions::new()
         .max_connections(2)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::raw_sql("SET TIME ZONE 'Pacific/Kiritimati'")
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+        })
         .connect_with(options)
         .await
         .expect("connecting to the test schema");
+    let zone: String = sqlx::query_scalar("SELECT current_setting('TimeZone')")
+        .fetch_one(&pool)
+        .await
+        .expect("the session's time zone");
+    assert_eq!(zone, "Pacific/Kiritimati", "the session is not UTC");
     sqlx::raw_sql(AssertSqlSafe(
         "CREATE TABLE events (
             id bigint PRIMARY KEY,
             author_id bigint NOT NULL,
             title text NOT NULL,
-            at timestamptz NOT NULL
+            at timestamptz NOT NULL,
+            due date NOT NULL
         )",
     ))
     .execute(&pool)
     .await
     .expect("the events table");
     for (id, at) in ROWS {
-        sqlx::query("INSERT INTO events VALUES ($1, $2, $3, $4::text::timestamptz)")
+        // `due` from the text, not from `at`: `at::date` is cast in the
+        // session's time zone.
+        sqlx::query(
+            "INSERT INTO events VALUES ($1, $2, $3, $4::text::timestamptz, left($4::text, 10)::date)",
+        )
             .bind(id)
             .bind(if *id == 3 { 2_i64 } else { 1 })
             .bind(format!("Event {id}"))
@@ -220,6 +250,40 @@ async fn a_date_range_keeps_both_days_whole_and_stays_under_the_rule() {
         ids(db, "day__ge=2026-12-31&day__le=2026-12-31", mine()).await,
         (vec![4, 6], 2)
     );
+    scoped.drop_schema().await;
+}
+
+#[tokio::test]
+async fn a_sql_date_range_compares_days_in_any_session_zone_under_the_rule() {
+    let Some(scoped) = scoped().await else { return };
+    let db = &scoped.db;
+    let december = "due__ge=2026-12-01&due__le=2026-12-31";
+
+    // Both ends kept: the 1st (row 2) and the 31st (rows 4 and 6), in a
+    // session 14 hours ahead of UTC. The 30th and the 1st of January are
+    // out.
+    assert_eq!(ids(db, december, Pred::Always).await, (vec![2, 3, 4, 6], 4));
+    // The rule removes row 3, from the page and from the count.
+    assert_eq!(ids(db, december, mine()).await, (vec![2, 4, 6], 3));
+    // `__lt` and `__gt` leave their day out.
+    assert_eq!(
+        ids(db, "due__ge=2026-12-01&due__lt=2027-01-01", mine()).await,
+        (vec![2, 4, 6], 3)
+    );
+    assert_eq!(
+        ids(db, "due__gt=2026-11-30", mine()).await,
+        (vec![2, 4, 5, 6], 4)
+    );
+    assert_eq!(
+        ids(db, "due__gt=2026-12-01&due__lt=2026-12-31", Pred::Always).await,
+        (vec![3], 1)
+    );
+    // One day: `ge` and `le` of the same date.
+    assert_eq!(
+        ids(db, "due__ge=2026-12-31&due__le=2026-12-31", mine()).await,
+        (vec![4, 6], 2)
+    );
+    assert_eq!(ids(db, "due__le=2026-11-30", mine()).await, (vec![1], 1));
     scoped.drop_schema().await;
 }
 
@@ -325,6 +389,24 @@ async fn the_filter_form_draws_labelled_ranges_and_keeps_their_values() {
     );
     // `__lt` from a link has no field: the form carries it hidden.
     assert_eq!(field(&page, "day__lt").attr("type"), Some("hidden"));
+    // A SQL date draws as a date does, and its legend names no zone.
+    assert!(legends.contains(&"Due".to_string()), "{legends:?}");
+    assert_eq!(label_for(&page, "events-filter-due-from"), "From");
+    assert_eq!(label_for(&page, "events-filter-due-to"), "To");
+    assert_eq!(field(&page, "due__ge").attr("type"), Some("date"));
+    assert_eq!(field(&page, "due__le").attr("type"), Some("date"));
+    let dues = Form::from_page(&page, "/events", "events-filters")
+        .fill("due__ge", "2026-12-31")
+        .fill("due__le", "2026-12-31")
+        .submit();
+    let target = dues.target().to_string();
+    assert!(
+        target.contains("due__ge=2026-12-31&due__le=2026-12-31"),
+        "{target}"
+    );
+    let due = screen(db, &target).await;
+    assert_eq!(row_ids(&due), ["events-row-4", "events-row-6"]);
+    assert_eq!(field(&due, "due__ge").attr("value"), Some("2026-12-31"));
 
     // Submitted through the page's own form, with no script.
     let sent = Form::from_page(&page, "/events", "events-filters")
@@ -395,6 +477,8 @@ fn a_bad_date_is_a_400_with_help_as_any_bad_filter() {
         "moment__ge=2026-12-01",
         "moment__le=2026-12-01T10:00Z",
         "moment__le=2026-12-01T25:00",
+        "due__ge=2026-02-30",
+        "due__le=2026-12-01T10:00",
     ] {
         let Err(error) = table.state("/events", query) else {
             panic!("`{query}` was read");
@@ -411,4 +495,9 @@ fn a_bad_date_is_a_400_with_help_as_any_bad_filter() {
     assert!(error.to_string().contains("day__ge"), "{error}");
     // An empty field is no filter, as for the other kinds.
     assert!(table.state("/events", "day__ge=&day__le=").is_ok());
+    let Err(error) = table.state("/events", "due=2026-12-01") else {
+        panic!("`due=` was read");
+    };
+    assert_eq!(error.status(), 400);
+    assert!(error.to_string().contains("due__ge"), "{error}");
 }

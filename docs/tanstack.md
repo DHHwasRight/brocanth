@@ -124,7 +124,7 @@ PLAN.md §5 and §9.
 | T100 | The `table` module, revision 5, writes no `public/dpwindow.js`. `brocanth upgrade` deletes the file when unedited; its `Upgrade` line has a manual step, with `rsx-htmx` only: remove any `<script>` a page of the project's own wrote for it. `brocanth-table`'s `scaffold` feature no longer needs `brocanth-middleware`. Supersedes §10's "`dpwindow.js` in `public/`" and §23's revision 4 file. |
 | T101 | dp-window is in the file with or without `table`: `rsx-htmx` writes one file per revision, and a project that adds `table` later copies nothing. It costs 10 KB (3.7 KB gzipped) on every page; on a page with no window table a scroll or a resize schedules no work. |
 | T102 | No `middleware-security-headers` revision. `Csp::dp_scripts` hashes `dp::WINDOW` at run time, for a page that inlines it; a generated project serves the file under `'self'`, and no generated file holds a hash or names dp-window. The Chrome case `a_browser_runs_a_window_reached_by_a_boosted_click` (`brocanth-middleware/tests/window.rs`) runs the file as `rsx-htmx` writes it; without dp-window in it, the case fails. |
-| T103 | Dates are two new `brocanth-filters` kinds, `Kind::Date` and `Kind::DateTime` (`Filters::date`, `datetime`; `Col::filter_date`, `filter_datetime`), over a `timestamptz` column, bound as `Value::Timestamptz`. Not a SQL `date` column: `brocanth-policy` has no date value, and a `date` compared with a `timestamptz` bind is cast in the session's `TimeZone`. A `Value::Date` touches every crate that binds a `Value`; it waits for a user. |
+| T103 | Dates are two new `brocanth-filters` kinds, `Kind::Date` and `Kind::DateTime` (`Filters::date`, `datetime`; `Col::filter_date`, `filter_datetime`), over a `timestamptz` column, bound as `Value::Timestamptz`. Not a SQL `date` column: `brocanth-policy` has no date value, and a `date` compared with a `timestamptz` bind is cast in the session's `TimeZone`. A `Value::Date` touches every crate that binds a `Value`; it waits for a user. A `date` column has its own kind since T123–T125. |
 | T104 | The values are read in UTC, not in the viewer's zone. One URL names the same rows for every viewer (T5), a GET form sends no zone, and the server needs no time zone database. The date-time legend says "(UTC)". A zone per column waits for a user. |
 | T105 | A value names a span: its day, minute or second. `__ge` and `__le` keep the span, `__gt` and `__lt` leave it out. The form's to field is `__le`, so the day a person picks is kept; `__lt` stays the exclusive end a link can name. Each bound is one comparison with an instant (`at < <start of the next day>`), so the column's index serves it. |
 | T106 | The lookups are `lt`, `le`, `gt` and `ge` (and `null` after `.nullable()`). No `=`, `ne` or `in`: a day is a range, and `ge` with `le` of one day says it. `day=2026-12-01` is a 400 whose `help:` names the lookups. |
@@ -144,6 +144,9 @@ PLAN.md §5 and §9.
 | T120 | A bound reaches the data source as `Value::Instant(i64)`, microseconds since 1970-01-01 UTC, in a `Filter` that already compares: `__le` is `Lt` the next day, `__gt` is `Ge` it. Not `Value::Text`: the contract compares text with the column cast to text, and a `timestamptz`'s text follows the session's `TimeZone`. A count of microseconds chooses no date library, so the reason `Value` had no date holds; a row's date is still text. `Value::as_instant` reads a source's text (a day, a moment, a fraction, an offset) for an in-memory source: `Fixture` compares with it. The backoffice's wire is version 4, since an application on 3 cannot read the new variant. |
 | T121 | `brocanth-admin-model` binds an instant as the column's own type (`instant_of`): a `timestamptz` column takes a `timestamptz`, a `timestamp` column the UTC wall clock. Bound as a `timestamptz`, a `timestamp` column would be cast in the session's `TimeZone`, and one URL would name other rows on another server. Its Postgres test runs in a session 14 hours ahead of UTC. |
 | T122 | The admin's grid draws the select-all box of T113 in its own header cell (`TableView::select_all_id`, `form=` the actions form, `Labels::select_page`, `hidden`, no `name`), and the layout inlines `dp::WINDOW` as its fifth script (`WINDOW_SCRIPT` for an ejected layout). No change to `brocanth-table` or `dpwindow.js`: dp-select finds the box by `data-table-select-all` and its rows by `form=` in the table's `<tbody>`, which the admin's row boxes already have. The default Content-Security-Policy already allows the script by hash (T102). |
+| T123 | `brocanth-policy` has `Value::Date(i32)`: days since 1970-01-01, bound by every adapter as a SQL `date` (sqlx and SeaORM `NaiveDate`, `::date` in `brocanth-resource`, `ChronoDate` in the RLS bridge). `chrono::NaiveDate` converts (feature `chrono`), and `typed::Date` with its `ColumnType` lets `policy!` declare a `date` column. Reason: a day bound as a `timestamptz` makes PostgreSQL cast the `date` side in the session's `TimeZone`. Plain data, as `Timestamptz` (the enum is the same with every feature set); `i32`, as PostgreSQL's own `date`. Breaks each exhaustive `match` on `Value`; every one in the workspace now names it. No subject attribute and no keyset sort of this kind: no user yet. |
+| T124 | The declaration is a kind of its own: `Kind::SqlDate`, `Filters::sql_date`, `Col::filter_sql_date`. Reason: what differs is the column's SQL type, and a kind is how a filter already says what its column holds (`int`, `float`); the name says the type to a person or a model that writes the table. Not chosen: a flag on `filter_date` (a second call to forget, and one name for two binds), `filter_day` (does not say which column it fits), reading the type from the database (one more query per table, and `Column` carries no type). A wrong choice still runs, cast in the session's zone; the docs and AGENTS.md say which to use. |
+| T125 | `Kind::SqlDate` compares day with day: `__ge` is `>=`, `__le` `<=`, `__gt` `>`, `__lt` `<`, on the bound `date`. The rest is T105–T108 unchanged: `YYYY-MM-DD`, the lookups `lt`, `le`, `gt`, `ge` (no `=`, no `in`), the 400 with `help:`, the form's `type="date"` range, its legend with no "(UTC)". `table` revision 8: AGENTS.md's date bullet names `.filter_sql_date`. The Postgres tests set the session's zone after the connection: sqlx sends `TimeZone=UTC` at startup and that won over the startup option, so the tests of §26 ran in UTC until now; each one now checks the zone. |
 | T126 | The read mask is `brocanth_policy::Policy::readable(&subject) -> FieldMask`, beside `writable`, and it defaults to `FieldMask::all()`. The table takes it in `Table::mask(&policy.readable(&who))` and the admin asks it per screen: one source of truth, no second policy model. Additive: a default that denied would show every policy written before it an empty row, and the row rules (`list`, `view`) already deny by default; this mask only narrows the rows they admit. `brocanth-rls` grants no column from it: a mask per subject is not a grant per role (policy-rls-bridge decision 9). |
 | T127 | A read mask that refuses the primary key shuts every rule of that model for that subject: `Gate::Shut` and no admission, so every screen answers 403 and reads no row, and the wire refuses every scope. The key is the row's address (each link, the row `id`, the checkbox value), so a screen cannot hide it and still name the row. Not chosen: show the key anyway (it ignores the policy), or rows with no link. |
 | T128 | The admin builds each screen from the model without the refused columns (`Admin::seen`): no header, cell, `cols=` box, filter, facet, sort, search column, detail row or form field, on the create form too (a write mask cannot put back what the read mask removed). A URL that names such a column is read as one that names an unknown column (T34; §16 Q3 and Q4 untouched): dropped, the same rows in the same order, no 400, which would say the column exists. An inline found by a refused column is not drawn; a foreign-key label or choice found by a refused column of its target is not read. |
@@ -2021,8 +2024,55 @@ a second; the form's legends, labels, input types and ids, a submit
 through the page's own form with the values kept after it, a field
 emptied, and the columns form that carries the range; the bad values.
 
-What waits: a SQL `date` column (T103) and a zone other than UTC (T104).
-The admin's list filters a date-time column by days (§21, T118).
+What waits: a zone other than UTC (T104). The admin's list filters a
+date-time column by days (§21, T118). A SQL `date` column has its own
+kind since T123–T125: see below.
+
+### SQL date columns, as built (2026-12-29)
+
+A column filters a SQL `date` by a range of days, with no time zone
+(T123–T125).
+
+```rust
+Table::new("tasks", "Tasks")
+    .column(Col::new("due", "Due").text(|r: &TaskRow| r.due.to_string()).filter_sql_date(TaskColumn::Due))
+```
+
+What works now:
+
+- **`brocanth-policy`** has `Value::Date`, days since 1970-01-01, shown as
+  `2026-12-29`. `chrono::NaiveDate` converts with the `chrono` feature,
+  and `policy!` takes a `NaiveDate` column (`typed::Date`, SQL type
+  `date`). `eval` orders two dates by day. Each adapter in the workspace
+  binds it as a `date`: the sqlx binders of `attachments`,
+  `notifications`, `orgs`, `search` and `table`, SeaORM's in `model`,
+  `rls`' agreement test and bridge, `resource`'s `::date` cast,
+  `realtime`'s audience key.
+- **`brocanth-filters`** reads `Kind::SqlDate` as `Kind::Date` reads its
+  value, and binds the day: `due__ge=2026-12-01&due__le=2026-12-31` is
+  `due >= $1 AND due <= $2` with `2026-12-01` and `2026-12-31`. The same
+  refusals: `due=2026-12-01` names the lookups, `due__ge=2026-02-30` and
+  `due__le=2026-12-01T10:00` are 400s with `help:`.
+- **`brocanth-table`** draws it as a date range: a fieldset, two
+  `<input type="date">`, the legend with no zone. `table` revision 8
+  names it in AGENTS.md.
+
+What breaks for a caller: a `match` on `brocanth_policy::Value` with no
+catch-all needs an arm for `Value::Date`, and a `match` on
+`brocanth_filters::Kind` an arm for `Kind::SqlDate`. Nothing else changes:
+`filter_date` still binds a `timestamptz`.
+
+Tests: `brocanth-policy`'s `tests/kinds.rs` (days from 1970, the text,
+the column kind, `eval`, and `eval` agreeing with PostgreSQL on a `date`
+column in a session 14 hours ahead of UTC); `brocanth-filters`' unit tests
+(the SQL and the binds of each lookup, the refusals); and
+`crates/brocanth-table/tests/dates.rs`, which adds a `date` column `due`
+to its table: both ends kept, `__gt` and `__lt` leave their day out, the
+rule removes its row from the page and the count, the form's fields and a
+submit. A `Kind::SqlDate` that bound a `timestamptz` instead drops the
+first day of each range there, and fails. The session's zone is now set
+after the connection, and each test checks it: before, sqlx's startup
+`TimeZone=UTC` won, and the tests above ran in UTC.
 
 ## 27. Select-all, as built (2026-12-29)
 

@@ -108,6 +108,12 @@ form carries it as a hidden field. A bad date is a 400 with a `help:` line,
 as any bad filter value. `Labels::from` and `Labels::to` are the fields'
 words.
 
+`Col::filter_sql_date(column)` filters a SQL `date` column by days, with
+the same form, values and refusals. The value binds as a `date`, so the
+session's time zone plays no part. Declare the type the column has:
+`filter_date` on a `date` column makes PostgreSQL cast it in the session's
+`TimeZone` (docs/tanstack.md T123).
+
 ## Widths, pins and big counts
 
 ```rust,ignore
