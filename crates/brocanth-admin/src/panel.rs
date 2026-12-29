@@ -24,7 +24,9 @@
 //! the policy, see other panels, or touch a model. A panel that shows the
 //! values of the admin's own records -- the change history does -- asks
 //! [`PanelRequest::access`] per record, and the admin answers with its own
-//! policy and row rules. A panel that wants the
+//! policy and row rules, and per table, [`ReadMask::hidden`]: the columns
+//! the read mask hides from this person, whose names and values the panel
+//! must not draw (docs/tanstack.md T131). A panel that wants the
 //! whole page is an application replacing [`Views::layout`](crate::Views),
 //! which is a different and already-supported thing.
 //!
@@ -58,6 +60,7 @@ use crate::admin::AdminError;
 use crate::form::Submission;
 use crate::model::{PrimaryKey, Row};
 use crate::policy::Principal;
+use crate::rows::Unreadable;
 
 /// A tab contributed by another crate.
 #[async_trait]
@@ -114,13 +117,42 @@ pub trait Panel: Send + Sync {
     }
 }
 
-/// Whether the person on a request may read one of the admin's records.
+/// The columns of each table the read mask
+/// ([`Policy::readable`](brocanth_policy::Policy::readable)) hides from one
+/// person.
+///
+/// A panel that draws the columns of the application's records (the
+/// history) asks it per table, and draws neither the name nor the value of
+/// a hidden column (docs/tanstack.md T131). The admin answers it in the
+/// process that renders the page ([`RecordAccess`]); the backoffice wire
+/// server answers it in the application's process, for the member of staff
+/// it resolved, never from a list the caller sent
+/// ([`remote::PanelServe::serve_masked`]).
+pub trait ReadMask: Send + Sync {
+    /// The columns of `table`, as the database spells it, this person may
+    /// not read. Every column when the mask refuses the table's key: the
+    /// key names the record (T127). None for a table no policy governs.
+    fn hidden(&self, table: &str) -> Unreadable;
+}
+
+/// A [`ReadMask`] that hides nothing: for a caller that has no row policy.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NoMask;
+
+impl ReadMask for NoMask {
+    fn hidden(&self, _table: &str) -> Unreadable {
+        Unreadable::none()
+    }
+}
+
+/// Whether the person on a request may read one of the admin's records,
+/// and which of its columns.
 ///
 /// The admin hands one to every panel on [`PanelRequest::access`]. A panel
 /// that prints the values of a record of another table asks it first, so
 /// the panel's own key does not grant a read of every table.
 #[async_trait]
-pub trait RecordAccess: Send + Sync {
+pub trait RecordAccess: ReadMask {
     /// Whether this person may read record `key` of `table`, values
     /// included: the screen policy allows
     /// [`Action::ViewDetail`](crate::policy::Action::ViewDetail) on its
@@ -200,6 +232,16 @@ impl PanelRequest<'_> {
         match self.access {
             Some(access) => access.may_read(table, key).await,
             None => false,
+        }
+    }
+
+    /// The columns of `table` this person may not read: no name and no
+    /// value of one may be drawn (docs/tanstack.md T131). Every column when
+    /// the request carries no [`RecordAccess`]. See [`ReadMask::hidden`].
+    pub fn hidden(&self, table: &str) -> Unreadable {
+        match self.access {
+            Some(access) => access.hidden(table),
+            None => Unreadable::all(),
         }
     }
 
@@ -378,7 +420,9 @@ pub mod remote {
 
     use async_trait::async_trait;
 
+    use super::ReadMask;
     use crate::policy::{Level, Principal};
+    use crate::rows::RowCheck;
 
     /// What a caller holds, as the data side checks it: the superuser flag
     /// and the permission strings (`jobs.read`). The backoffice wire builds
@@ -486,6 +530,55 @@ pub mod remote {
         ///
         /// When `call` does not decode, or the data side fails.
         async fn serve(&self, who: &Principal<'_>, call: &str) -> Result<String, String>;
+
+        /// Runs `call` for `who`, whose read mask hides the columns `mask`
+        /// names, and answers the JSON text of the answer. The wire server
+        /// calls this one, with the mask of the member of staff it resolved
+        /// (docs/tanstack.md T131).
+        ///
+        /// By default [`PanelServe::serve`]: a panel whose answer holds no
+        /// column of the application's records has nothing to hide. A panel
+        /// whose answer does (the history) overrides it and leaves out each
+        /// hidden column's name and value.
+        ///
+        /// # Errors
+        ///
+        /// As [`PanelServe::serve`].
+        async fn serve_masked(
+            &self,
+            who: &Principal<'_>,
+            mask: &dyn ReadMask,
+            call: &str,
+        ) -> Result<String, String> {
+            let _ = mask;
+            self.serve(who, call).await
+        }
+    }
+
+    /// The [`ReadMask`] of one principal under a [`RowCheck`]: what the
+    /// wire server hands [`PanelServe::serve_masked`].
+    pub struct Masks<'a> {
+        rows: &'a RowCheck,
+        principal: &'a Principal<'a>,
+    }
+
+    impl<'a> Masks<'a> {
+        /// The mask `rows` compiles for `principal`.
+        pub fn new(rows: &'a RowCheck, principal: &'a Principal<'a>) -> Masks<'a> {
+            Masks { rows, principal }
+        }
+    }
+
+    impl std::fmt::Debug for Masks<'_> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("Masks").finish_non_exhaustive()
+        }
+    }
+
+    impl ReadMask for Masks<'_> {
+        fn hidden(&self, table: &str) -> crate::rows::Unreadable {
+            self.rows.unseen(self.principal, table)
+        }
     }
 
     /// Who a principal is, as the data side checks it.
@@ -499,6 +592,7 @@ pub mod remote {
     pub struct Loopback {
         panels: HashMap<String, Arc<dyn PanelServe>>,
         grants: GrantsFn,
+        rows: Option<Arc<RowCheck>>,
     }
 
     impl std::fmt::Debug for Loopback {
@@ -517,7 +611,16 @@ pub mod remote {
             Loopback {
                 panels: HashMap::new(),
                 grants: Arc::new(grants),
+                rows: None,
             }
+        }
+
+        /// Hands each call the read mask `rows` compiles for its principal,
+        /// as the wire server does with its own. Without it, no column is
+        /// hidden.
+        pub fn rows(mut self, rows: RowCheck) -> Loopback {
+            self.rows = Some(Arc::new(rows));
+            self
         }
 
         /// Serves `tab` with `serve`.
@@ -544,7 +647,10 @@ pub mod remote {
                 format!("no panel data for the tab `{tab}`\nhelp: serve it on the loopback")
             })?;
             authorize(serve.as_ref(), tab, &call, &(self.grants)(who))?;
-            serve.serve(who, &call).await
+            match &self.rows {
+                Some(rows) => serve.serve_masked(who, &Masks::new(rows, who), &call).await,
+                None => serve.serve_masked(who, &super::NoMask, &call).await,
+            }
         }
     }
 }

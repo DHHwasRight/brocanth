@@ -395,3 +395,15 @@ fn a_mask_that_hides_the_key_shuts_every_screen() {
         assert!(!html.contains("Analytical"), "{path}");
     }
 }
+
+#[test]
+fn the_index_counts_only_the_columns_a_viewer_may_read() {
+    let admin = admin();
+    // `post` has seven columns; the mask hides four of them from MASKED.
+    // A count of every column would say how many it hides (T132).
+    let masked = page(&admin, &MASKED, "/admin", "");
+    assert!(masked.contains("3 columns"), "{masked}");
+    assert!(!masked.contains("7 columns"), "{masked}");
+    let reader = page(&admin, &READER, "/admin", "");
+    assert!(reader.contains("7 columns"), "{reader}");
+}

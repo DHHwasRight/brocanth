@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use brocanth::routing::Verb;
 use brocanth_admin::data::SharedData;
-use brocanth_admin::panel::remote::PanelServe;
+use brocanth_admin::panel::remote::{Masks, PanelServe};
 use brocanth_admin::policy::Principal;
 use brocanth_admin::rows::{RowAction, RowCheck, Unreadable};
 use brocanth_server::{Request, Response};
@@ -474,10 +474,7 @@ impl Inner {
             }
             Ask::Panel { tab, session, call } => {
                 let who = self.who(&session).await?;
-                let claim = who
-                    .as_ref()
-                    .map_or_else(Claim::anonymous, |who| who.claim().clone());
-                self.panel(&tab, &claim, &call).await
+                self.panel(&tab, who.as_deref(), &call).await
             }
             Ask::Journal { session, entry } => self.journal(&session, entry).await,
         }
@@ -810,7 +807,8 @@ impl Inner {
         }
     }
 
-    async fn panel(&self, tab: &str, claim: &Claim, call: &str) -> Replied {
+    async fn panel(&self, tab: &str, who: Option<&Resolved>, call: &str) -> Replied {
+        let claim = &who.map_or_else(Claim::anonymous, |who| who.claim().clone());
         let Some(serve) = self.panels.get(tab) else {
             return Err(TabError::new(
                 ErrorKind::Protocol,
@@ -833,7 +831,12 @@ impl Inner {
         {
             return Err(TabError::refused(&caller));
         }
-        match serve.serve(&claim.principal(), call).await {
+        // The read mask is this server's own, for the member of staff it
+        // resolved: a panel's answer loses the columns it hides, as a
+        // model's rows do (docs/tanstack.md T131).
+        let principal = who.map_or_else(Principal::anonymous, Resolved::principal);
+        let mask = Masks::new(&self.rows, &principal);
+        match serve.serve_masked(&claim.principal(), &mask, call).await {
             Ok(answer) => Ok(Reply::Panel(answer)),
             Err(text) => Err(TabError::from(brocanth_admin::data::DataError::Backend(
                 text,

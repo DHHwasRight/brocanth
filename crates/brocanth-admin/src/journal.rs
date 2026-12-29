@@ -37,7 +37,10 @@ impl Written {
 /// One column a write changed: its value before and after.
 ///
 /// `before` is `None` on a create and for a NULL; `after` is `None` on a
-/// delete and for a NULL.
+/// delete and for a NULL. On an edit, `before` is also `None` for a column
+/// the author may write but not read: the read mask took it out of the
+/// row the admin read, so its value before is not known, and none is made
+/// up (docs/tanstack.md T133).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FieldChange {
     /// The column name.

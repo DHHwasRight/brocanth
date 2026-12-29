@@ -297,6 +297,10 @@ pub(crate) trait RowRules: Send + Sync {
     /// The columns the read mask refuses this principal. Every column when
     /// there is no subject.
     fn hidden(&self, principal: &Principal<'_>) -> Unreadable;
+    /// The columns another page may not show this principal of a record
+    /// of this model: [`RowRules::hidden`], or every column when the mask
+    /// refuses the key, since the key names the record (T127, T131).
+    fn unseen(&self, principal: &Principal<'_>) -> Unreadable;
     /// The mask for `write`, checked against the names a request sent.
     fn check(
         &self,
@@ -323,6 +327,21 @@ impl Unreadable {
     /// Refuses nothing.
     pub fn none() -> Unreadable {
         Unreadable::default()
+    }
+
+    /// Refuses every column: what a page shows a person it knows nothing
+    /// about, and the record of a model whose key the mask refuses (T131).
+    pub fn all() -> Unreadable {
+        Unreadable {
+            declared: Vec::new(),
+            refused: Vec::new(),
+            undeclared: true,
+        }
+    }
+
+    /// Whether the mask refuses every column, declared or not.
+    pub fn hides_all(&self) -> bool {
+        self.undeclared && self.declared.iter().all(|d| self.refused.contains(d))
     }
 
     /// Whether the mask refuses the column `name`.
@@ -471,6 +490,13 @@ impl<R: AdminResource> RowRules for Typed<R> {
         }
     }
 
+    fn unseen(&self, principal: &Principal<'_>) -> Unreadable {
+        match self.0.subject(principal) {
+            Some(subject) if !self.reads_key(subject) => Unreadable::all(),
+            _ => self.hidden(principal),
+        }
+    }
+
     fn check(
         &self,
         principal: &Principal<'_>,
@@ -542,6 +568,15 @@ impl Rules<'_> {
     pub(crate) fn hidden(self, principal: &Principal<'_>) -> Unreadable {
         match self {
             Rules::Resource(rules) => rules.hidden(principal),
+            Rules::Unscoped | Rules::Missing => Unreadable::none(),
+        }
+    }
+
+    /// [`RowRules::unseen`]. None without a resource: no policy names a
+    /// column to hide.
+    pub(crate) fn unseen(self, principal: &Principal<'_>) -> Unreadable {
+        match self {
+            Rules::Resource(rules) => rules.unseen(principal),
             Rules::Unscoped | Rules::Missing => Unreadable::none(),
         }
     }
@@ -688,6 +723,17 @@ impl RowCheck {
     /// a filter or a sort that names one (docs/tanstack.md T129).
     pub fn hidden(&self, principal: &Principal<'_>, model: &str) -> Unreadable {
         self.rules(model).hidden(principal)
+    }
+
+    /// The columns of `table` (as the database spells it) that a page
+    /// about its records, such as the history, may not show `principal`:
+    /// those the read mask refuses, or every column when it refuses the
+    /// key (docs/tanstack.md T131). None for a table no resource governs.
+    pub fn unseen(&self, principal: &Principal<'_>, table: &str) -> Unreadable {
+        match self.rules.iter().find(|rules| rules.table() == table) {
+            Some(rules) => rules.unseen(principal),
+            None => Unreadable::none(),
+        }
     }
 
     /// Whether a model with no resource reads every row here: the

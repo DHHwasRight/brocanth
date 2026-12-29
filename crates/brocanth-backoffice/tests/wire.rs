@@ -113,6 +113,7 @@ fn sessions(session: &str) -> Option<Resolved> {
         "editor" => card("2", false, &["post.edit", "user.read", "flags.edit"]),
         "other-editor" => card("9", false, &["post.edit"]),
         "super" => card("3", true, &[]),
+        "record-reader" => card("4", false, &["record.read"]),
         _ => return None,
     };
     Some(Resolved::of_card(card))
@@ -974,6 +975,64 @@ async fn a_column_the_read_mask_hides_does_not_cross_the_wire() {
             "the superuser reads `views`"
         );
     }
+}
+
+/// A tab whose answer holds one `post` record, as the history's does: it
+/// leaves out each column the mask it is handed hides.
+struct OneRecord;
+
+#[async_trait::async_trait]
+impl brocanth_admin::panel::remote::PanelServe for OneRecord {
+    fn level(&self, _call: &str) -> Result<brocanth_admin::policy::Level, String> {
+        Ok(brocanth_admin::policy::Level::Read)
+    }
+
+    async fn serve(&self, _who: &Principal<'_>, _call: &str) -> Result<String, String> {
+        Err("the wire server calls serve_masked".to_string())
+    }
+
+    async fn serve_masked(
+        &self,
+        _who: &Principal<'_>,
+        mask: &dyn brocanth_admin::panel::ReadMask,
+        _call: &str,
+    ) -> Result<String, String> {
+        let hidden = mask.hidden("post");
+        let record: Vec<(&str, &str)> = [("title", "Analytical Engine"), ("views", "731904")]
+            .into_iter()
+            .filter(|(name, _)| !hidden.hides(name))
+            .collect();
+        Ok(serde_json::to_string(&record).unwrap())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_panel_answer_is_masked_with_the_servers_mask_for_the_resolved_staff() {
+    let server = WireServer::new(
+        Arc::new(masked::Trusting(Arc::new(Fixture::blog()))),
+        secret(),
+    )
+    .principals(Arc::new(sessions))
+    .rows(AdminConfig::new().resource(masked::Posts).into_row_check())
+    .panel("record", Arc::new(OneRecord))
+    .sign_in(sign_in());
+    let serving = serve(server);
+    let panel = |session: &str| Ask::Panel {
+        tab: "record".into(),
+        session: session.into(),
+        call: "{}".into(),
+    };
+    // The reader's answer holds neither the name nor the value of `views`:
+    // the bytes that crossed the socket. The superuser's holds both.
+    let all = raw_answer(&serving.base, &panel("super")).await;
+    assert!(
+        all.contains("views") && all.contains("731904"),
+        "the superuser reads `views`: {all}"
+    );
+    let reader = raw_answer(&serving.base, &panel("record-reader")).await;
+    assert!(reader.contains("Analytical Engine"), "an answer: {reader}");
+    assert!(!reader.contains("views"), "{reader}");
+    assert!(!reader.contains("731904"), "{reader}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

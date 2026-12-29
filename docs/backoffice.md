@@ -993,6 +993,9 @@ model `Policy::readable` refuses. It refuses a `Count`, a `List` or a
 `Refused`, and takes them out of each row it answers, the row of a
 locked write included. Reason: the backoffice binary never holds a value
 the person may not read, and a count by a column says what it holds.
+A panel call (`Ask::Panel`) runs `PanelServe::serve_masked` with the
+server's own mask for the resolved principal (`remote::Masks`); the
+history's answer loses each hidden column there (docs/tanstack.md T131).
 
 **S9. The third contract: the tabs that stay.** See §8.4.
 

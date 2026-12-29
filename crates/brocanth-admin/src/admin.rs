@@ -25,7 +25,7 @@ use crate::inline::Inline;
 use crate::journal::{AdminWrite, FieldChange, Journal, RecordLinkFn, RecordRef, Written};
 use crate::listing::{self, Faceted, Line, ListState, Parts};
 use crate::model::{ColumnDescriptor, ColumnKind, ModelDescriptor, PrimaryKey, Row, Value};
-use crate::panel::{PageCx, Panel, PanelPage, PanelRequest, RecordAccess};
+use crate::panel::{PageCx, Panel, PanelPage, PanelRequest, ReadMask, RecordAccess};
 use crate::policy::{Action, Principal, Request};
 use crate::query::Direction;
 use crate::rows::{Gate, Guard, RowAction, RowRules, Rules, Write};
@@ -556,7 +556,9 @@ impl Admin {
                     label: e.admin.plural(&e.descriptor),
                     href: self.list_url(&e.descriptor.key),
                     module_path: e.descriptor.module_path.clone(),
-                    columns: e.descriptor.columns.len(),
+                    // The columns this person may read: a count of every
+                    // column says how many the read mask hides (T132).
+                    columns: self.seen(principal, e).columns.len(),
                     create_href: self.new_url(&e.descriptor.key),
                     key: e.descriptor.key.clone(),
                     can_create,
@@ -3461,6 +3463,20 @@ fn resolve_inline(
 struct Reader<'a> {
     admin: &'a Admin,
     principal: Principal<'a>,
+}
+
+impl ReadMask for Reader<'_> {
+    fn hidden(&self, table: &str) -> crate::rows::Unreadable {
+        match self
+            .admin
+            .entries
+            .iter()
+            .find(|e| e.descriptor.table == table)
+        {
+            Some(entry) => self.admin.rules(entry).unseen(&self.principal),
+            None => crate::rows::Unreadable::none(),
+        }
+    }
 }
 
 #[async_trait::async_trait]
