@@ -139,6 +139,11 @@ PLAN.md §5 and §9.
 | T115 | The box's state is read from the row boxes each time, never kept: ticked when every row box of its form in its table's `<tbody>`s is ticked, mixed (`indeterminate`) when only some are, clear when none is. It is read again on a `change` or a `reset`, on `dp:afterSwap`, and by a `MutationObserver` on each table with a box (rows that come or go, and a morph that puts `hidden` back). So a live filter swap, a "load more" append and a window fetched or dropped all leave it right with no hook in those scripts. |
 | T116 | "The page" is the rows in the DOM. A tick ticks the row boxes there; a row that comes in later is clear, and turns a ticked box mixed; with a window, the rows of the windows dp-window holds. The script sets `checked` and fires no event on the row boxes. The rows the page does not hold are the matching button's job (T9), which the write checks under the rule. |
 | T117 | Words and revisions: `Labels::select_page`; `i18n` revision 6 (`[table]` `select_page`) and `table` revision 7 (the example's `labels()`, and an AGENTS bullet with `rsx-htmx`), both manual as T92; `rsx-htmx` revision 9 for the new `public/dpswap.min.js`. No `middleware-security-headers` revision: the hash of `dp::WINDOW` is computed at run time and no generated file holds it (T102). Tests: Chrome (`brocanth-table/tests/live.rs`, `select.test.js`, the shipped `DataTable` with dp-swap, dp-morph, dp-query, dp-window), and the markup and the no-script post without a browser. |
+| T118 | The admin filters a `ColumnKind::DateTime` column (`timestamptz`, and `timestamp`) by a range of days, `FieldKind::Range` with `type="date"`, from `__ge` and to `__le`, as `Kind::Date` (T103–T108). Only when `ModelAdmin::filterable` names it, as a number or a text: the default filters stay the yes-or-no and fixed-choice columns, so no existing list gains a field. Days, not minutes: a day is what a person narrows a list by, and a `type="date"` field cannot show a minute a link named, so the form would drop it. A SQL `date` column still takes none (T103). |
+| T119 | `ListState::read` reads a date with `brocanth_filters::Kind::span`, made public for it: one calendar and one span rule for the table and the admin, no second copy. A bad day, a date-time, `=` or `ne` is dropped as every bad value is: §16 Q4 stays open and `ListState::read` keeps its `continue`. The URL keeps the day as written; the form carries a `__lt` or `__gt` in a hidden field and leaves out the `__ge` and `__le` it draws. |
+| T120 | A bound reaches the data source as `Value::Instant(i64)`, microseconds since 1970-01-01 UTC, in a `Filter` that already compares: `__le` is `Lt` the next day, `__gt` is `Ge` it. Not `Value::Text`: the contract compares text with the column cast to text, and a `timestamptz`'s text follows the session's `TimeZone`. A count of microseconds chooses no date library, so the reason `Value` had no date holds; a row's date is still text. `Value::as_instant` reads a source's text (a day, a moment, a fraction, an offset) for an in-memory source: `Fixture` compares with it. The backoffice's wire is version 4, since an application on 3 cannot read the new variant. |
+| T121 | `brocanth-admin-model` binds an instant as the column's own type (`instant_of`): a `timestamptz` column takes a `timestamptz`, a `timestamp` column the UTC wall clock. Bound as a `timestamptz`, a `timestamp` column would be cast in the session's `TimeZone`, and one URL would name other rows on another server. Its Postgres test runs in a session 14 hours ahead of UTC. |
+| T122 | The admin's grid draws the select-all box of T113 in its own header cell (`TableView::select_all_id`, `form=` the actions form, `Labels::select_page`, `hidden`, no `name`), and the layout inlines `dp::WINDOW` as its fifth script (`WINDOW_SCRIPT` for an ejected layout). No change to `brocanth-table` or `dpwindow.js`: dp-select finds the box by `data-table-select-all` and its rows by `form=` in the table's `<tbody>`, which the admin's row boxes already have. The default Content-Security-Policy already allows the script by hash (T102). |
 
 ## 1. The model in one paragraph
 
@@ -1398,9 +1403,11 @@ always did; a "400" changes that function.
 
 What waits: "apply to all matching rows" (the admin's actions take
 keys), a field mask that hides a column from a reader (the admin's row
-policy masks writes only, so T23 has nothing to hide), a date filter,
-and a `GROUP BY` for facets. The columns menu, `cols=` and the
-`<caption>` are built (below).
+policy masks writes only, so T23 has nothing to hide), a filter on a
+SQL `date` column (T103, T118), and a `GROUP BY` for facets. The
+columns menu, `cols=` and the `<caption>` are built (below), and so are
+a date-time range filter and the select-all box (at the end of this
+section).
 
 Tests: `crates/brocanth-admin/tests/query.rs`, with `brocanth-test`: an
 old sort URL still sorts, and its header turns it round in the same form;
@@ -1457,6 +1464,66 @@ sort kept and no `move` in the links; an unknown, an excluded and an
 unlisted name are dropped; the pager, a header, the filter form and the
 columns form keep the state; the caption is in the HTML, named, and its
 class is the clip pattern in the shipped sheet, not `display: none`.
+
+### Admin date filters and select-all, as built (2026-12-29)
+
+Two features of the table on the admin's own grid: §26's date range and
+§27's select-all box (T118–T122).
+
+```rust
+// An application: a date-time column, named, filters by days.
+AdminConfig::new().model("user", |m| m.filterable(["role", "joined_at"]))
+// /admin/user?joined_at__ge=2026-12-01&joined_at__le=2026-12-31
+// → Filter { column: "joined_at", compare: Ge, values: [Instant(<Dec 1, 00:00 UTC>)] }
+//   Filter { column: "joined_at", compare: Lt, values: [Instant(<Jan 1, 00:00 UTC>)] }
+```
+
+What works now:
+
+- **The date filter.** A date-time column named in `filterable` draws
+  two `type="date"` fields, `admin-filter-joined_at-from` and `-to`,
+  labelled "Joined at From" and "Joined at To" (T118). `__ge` and `__le`
+  keep their day, `__gt` and `__lt` (from a link) leave it out, all in
+  UTC (T105). The fields show the values in force; a header, the pager,
+  and the columns form keep them as written; the filter form carries a
+  `__lt` or `__gt` in a hidden field, and an emptied field drops its end.
+- **Bad values** (§16 Q4, open): a day that is not one, a date-time, or
+  `=` and `ne` on a date column are dropped, and the list shows without
+  them, as for any bad value (T119).
+- **The data contract** carries the bounds as `Value::Instant`
+  (T120): `Fixture` compares them with its cells' text through
+  `Value::as_instant`; `brocanth-admin-model` binds them as the column's
+  own time type, so the session's `TimeZone` changes nothing (T121). The
+  backoffice's wire is version 4.
+- **The select-all box.** With an action, the grid's first header cell
+  holds the box of T113: `id="admin-select-all"`, `form="admin-actions"`,
+  "Select every row on this page", `hidden`, no `name`. The layout
+  inlines dp-window (`WINDOW_SCRIPT`), whose dp-select block shows the
+  box, ticks and clears the row boxes, shows it mixed, and keeps it right
+  after a boosted visit (T122). With no script the page is what it was.
+- No module revision: the templates are in the crate. The ejected copies
+  of `list.rsx` and `layout.rsx` are blessed.
+
+Tests: `crates/brocanth-admin/tests/query.rs`, with `brocanth-test` on
+the fixture: the two labelled day fields; a range filled in the page's
+own form narrows the list, keeps its day at both ends, shows in the
+fields and stays in the links; `__lt` and `__gt` from a link; an emptied
+field; bad dates, `=` and `ne` dropped; a date column unnamed takes no
+filter; the box's markup and label in the header, and none with no
+action; the layout inlines `dp::WINDOW`. `src/model.rs`: the text a
+source spells reads as its instant, and an instant writes as RFC 3339.
+`crates/brocanth-admin-model/tests/dates.rs`, Postgres in a schema of its
+own, in a session at `Pacific/Kiritimati` (UTC+14): December through the
+page's form on a `timestamptz` and a `timestamp` column keeps its first
+instant and its last microsecond, and leaves out the microsecond before
+and the instant after; each lookup; two columns at once; the bad values.
+`crates/brocanth-admin/tests/select.rs`, in Chrome, a real admin page
+with its five scripts: the box shows with its label; a tick and a clear;
+mixed and ticked; the actions form posts `pk=1&pk=2` and nothing of the
+box; after a boosted sort the new box shows, clear, and ticks the new
+rows. Without dp-window in the layout, every case fails.
+`brocanth-backoffice/tests/contract.rs` sends an instant through the
+contract.
 
 ## 22. The live filter form, as built (2026-12-28)
 
@@ -1886,8 +1953,8 @@ a second; the form's legends, labels, input types and ids, a submit
 through the page's own form with the values kept after it, a field
 emptied, and the columns form that carries the range; the bad values.
 
-What waits: a SQL `date` column (T103), a zone other than UTC (T104), and
-the admin's list on these kinds (§4.9).
+What waits: a SQL `date` column (T103) and a zone other than UTC (T104).
+The admin's list filters a date-time column by days (§21, T118).
 
 ## 27. Select-all, as built (2026-12-29)
 
@@ -1945,7 +2012,6 @@ again; the form posts the row keys and no field of the box. Without
 dp-window on the page all six fail. `brocanth-middleware/tests/window.rs`
 checks the block's own guard.
 
-What waits: the admin's list screen draws its own grid
-(`brocanth-admin/src/templates/list.rsx`), so it has no box yet; it can
-draw one with the same attributes and inline `dp::WINDOW`. A selection
-kept across pages is not planned: it is form state on one screen (T9).
+What waits: a selection kept across pages is not planned: it is form
+state on one screen (T9). The admin's own grid draws the box too (§21,
+T122).
