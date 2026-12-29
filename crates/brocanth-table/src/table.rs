@@ -216,6 +216,21 @@ impl<E: Entity, R: 'static> Col<E, R> {
         self.filter(column, Kind::Bool)
     }
 
+    /// The rows may be filtered on `column`, a `timestamptz`, by a range of
+    /// days in UTC: `id__ge=2026-12-01&id__le=2026-12-31`, both days kept.
+    /// The filter form draws two `<input type="date">`, from and to.
+    pub fn filter_date(self, column: E::Column) -> Self {
+        self.filter(column, Kind::Date)
+    }
+
+    /// The rows may be filtered on `column`, a `timestamptz`, by a range of
+    /// moments in UTC, to the minute: `id__ge=2026-12-29T09:00`, `__le`
+    /// keeps its whole minute. The filter form draws two `<input
+    /// type="datetime-local">`, and its legend says UTC.
+    pub fn filter_datetime(self, column: E::Column) -> Self {
+        self.filter(column, Kind::DateTime)
+    }
+
     fn filter(mut self, column: E::Column, kind: Kind) -> Self {
         self.filter = Some((column, kind));
         self.reads(column)
@@ -364,6 +379,11 @@ pub struct Labels {
     /// The "every matching row" button when the total is an estimate. It
     /// names no number: the number is a guess.
     pub apply_all: String,
+    /// The first field of a date range: its label, under the column's
+    /// legend.
+    pub from: String,
+    /// The last field of a date range. The day it names is kept.
+    pub to: String,
 }
 
 impl Default for Labels {
@@ -405,6 +425,8 @@ impl Default for Labels {
                 format!("Showing {first}–{last} of about {total} rows")
             }),
             apply_all: "Apply to all matching rows".into(),
+            from: "From".into(),
+            to: "To".into(),
         }
     }
 }

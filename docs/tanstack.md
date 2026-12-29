@@ -124,6 +124,12 @@ PLAN.md §5 and §9.
 | T100 | The `table` module, revision 5, writes no `public/dpwindow.js`. `brocanth upgrade` deletes the file when unedited; its `Upgrade` line has a manual step, with `rsx-htmx` only: remove any `<script>` a page of the project's own wrote for it. `brocanth-table`'s `scaffold` feature no longer needs `brocanth-middleware`. Supersedes §10's "`dpwindow.js` in `public/`" and §23's revision 4 file. |
 | T101 | dp-window is in the file with or without `table`: `rsx-htmx` writes one file per revision, and a project that adds `table` later copies nothing. It costs 10 KB (3.7 KB gzipped) on every page; on a page with no window table a scroll or a resize schedules no work. |
 | T102 | No `middleware-security-headers` revision. `Csp::dp_scripts` hashes `dp::WINDOW` at run time, for a page that inlines it; a generated project serves the file under `'self'`, and no generated file holds a hash or names dp-window. The Chrome case `a_browser_runs_a_window_reached_by_a_boosted_click` (`brocanth-middleware/tests/window.rs`) runs the file as `rsx-htmx` writes it; without dp-window in it, the case fails. |
+| T103 | Dates are two new `brocanth-filters` kinds, `Kind::Date` and `Kind::DateTime` (`Filters::date`, `datetime`; `Col::filter_date`, `filter_datetime`), over a `timestamptz` column, bound as `Value::Timestamptz`. Not a SQL `date` column: `brocanth-policy` has no date value, and a `date` compared with a `timestamptz` bind is cast in the session's `TimeZone`. A `Value::Date` touches every crate that binds a `Value`; it waits for a user. |
+| T104 | The values are read in UTC, not in the viewer's zone. One URL names the same rows for every viewer (T5), a GET form sends no zone, and the server needs no time zone database. The date-time legend says "(UTC)". A zone per column waits for a user. |
+| T105 | A value names a span: its day, minute or second. `__ge` and `__le` keep the span, `__gt` and `__lt` leave it out. The form's to field is `__le`, so the day a person picks is kept; `__lt` stays the exclusive end a link can name. Each bound is one comparison with an instant (`at < <start of the next day>`), so the column's index serves it. |
+| T106 | The lookups are `lt`, `le`, `gt` and `ge` (and `null` after `.nullable()`). No `=`, `ne` or `in`: a day is a range, and `ge` with `le` of one day says it. `day=2026-12-01` is a 400 whose `help:` names the lookups. |
+| T107 | A date is `YYYY-MM-DD` (years 1 to 9999, a day of the calendar); a date-time is `YYYY-MM-DDTHH:MM`, as `datetime-local` sends it, or `…:SS`. An offset, a fraction or `2026-02-30` is `FilterError::Value`: the 400 with `help:` of every bad filter value today. §16 question 4 is not touched. |
+| T108 | The view is `FieldKind::Range(RangeView)`: a fieldset with the column's label as its legend, two inputs with a label each (`Labels::from`, `to`), ids `{table}-filter-{column}-from` and `-to`. The form's hidden fields leave out the `__ge` and `__le` it draws, so emptying a field drops it. `i18n` revision 5 writes `range_from` and `range_to`; `table` revision 6 fills them in the example's `labels()` and names the filters in AGENTS.md. |
 
 ## 1. The model in one paragraph
 
@@ -1764,3 +1770,66 @@ offsets of two start pins and one end pin).
 
 What waits: the header's select-all box, and a sticky header row
 (`<thead>` with `top: 0`), which no item asked for.
+
+
+## 26. Date filters, as built (2026-12-29)
+
+A column filters a `timestamptz` by a range of days or of moments
+(T103–T108).
+
+```rust
+Table::new("events", "Events")
+    .column(Col::new("day", "Day").text(|r: &EventRow| r.at.to_rfc3339()).filter_date(EventColumn::At))
+    .column(Col::new("moment", "Moment").text(|r: &EventRow| r.at.to_rfc3339()).filter_datetime(EventColumn::At))
+```
+
+```html
+<fieldset id="events-filter-day" data-table-range>
+  <legend>Day</legend>
+  <label for="events-filter-day-from">From</label>
+  <input type="date" id="events-filter-day-from" name="day__ge" value="2026-12-01">
+  <label for="events-filter-day-to">To</label>
+  <input type="date" id="events-filter-day-to" name="day__le" value="2026-12-31">
+</fieldset>
+```
+
+What works now:
+
+- **`brocanth-filters`** reads `Kind::Date` (`2026-12-29`) and
+  `Kind::DateTime` (`2026-12-29T14:30`, `2026-12-29T14:30:15`), in UTC.
+  `day__ge=2026-12-01&day__le=2026-12-31` compiles to `at >= $1 AND at <
+  $2`, with the first instant of the 1st and of 1 January: all of
+  December. `__gt` and `__lt` leave their day out. A date-time names its
+  minute (or second) the same way. The calendar is checked in the crate
+  (leap years, days of a month); no new dependency.
+- **The filter form** draws two labelled inputs per date column, in a
+  fieldset with the column's label as its legend. A moment's legend says
+  "(UTC)". It works as a plain GET form and as the live form of §22: the
+  inputs fire `input`, and their ids are stable, so a morph keeps them. A
+  `__lt` or `__gt` from a link has no field, and the form carries it as a
+  hidden field, as it carries `score__ge`.
+- **Under the rule.** A date filter is a `Pred` ANDed with the rule
+  (`Applied::within`), as every filter is; the count, the page, a facet
+  and "all matching" read it the same way.
+- **A bad value** is the 400 with `help:` of any bad filter value:
+  `` `day__ge=2026-02-30`: the value is not a date, `YYYY-MM-DD` ``.
+- **The module.** `table` revision 6: AGENTS.md names the date filters,
+  and with `i18n` the example's `labels()` fills `from` and `to` (a
+  manual step: `Labels` is a struct literal). `i18n` revision 5: the
+  catalogs carry `[table]` `range_from` and `range_to` ("From", "To";
+  "Du", "Au"). The example page has no date column: `posts` has none, and
+  a migration for one is more than the words need.
+
+Tests: `brocanth-filters`' unit tests (the day count, the calendar, the
+spans, the SQL and binds of a range, the refusals) and
+`crates/brocanth-table/tests/dates.rs`, Postgres in a schema of its own,
+in a session whose `TimeZone` is 14 hours ahead of UTC: a range keeps the
+first instant of its first day and the last microsecond of its last day
+and leaves out the microsecond before and the instant after; the rule
+removes a row inside the range from the page and the count; a minute and
+a second; the form's legends, labels, input types and ids, a submit
+through the page's own form with the values kept after it, a field
+emptied, and the columns form that carries the range; the bad values.
+
+What waits: a SQL `date` column (T103), a zone other than UTC (T104), and
+the admin's list on these kinds (§4.9).

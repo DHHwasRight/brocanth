@@ -41,7 +41,9 @@ impl Module for I18n {
         // 3: with `table`, the catalogs carry the `[table]` keys.
         // 4: with `table`, four more `[table]` keys: the move buttons and an
         // estimated count (docs/tanstack.md §25).
-        .revision(4)
+        // 5: with `table`, two more `[table]` keys: the ends of a date
+        // range (docs/tanstack.md §26).
+        .revision(5)
         .upgrade(Upgrade::to(
             2,
             "`ctx.lang()` for `<html lang>`, and with `i18n-routing` the `LocaleSegment` impl for `Locale` and the page tables handed to the hook",
@@ -61,6 +63,15 @@ impl Module for I18n {
         )
         .manual(
             "copy the `move_up`, `move_down`, `showing_about` and `apply_all` keys of the `[table]` sections of a new project's `locales/en.toml` and `locales/fr.toml` into yours",
+            "the catalogs are yours once written, and the `labels()` of /tables/posts calls those keys",
+        )
+        .only_with("table"))
+        .upgrade(Upgrade::to(
+            5,
+            "with `table`, the catalogs carry the labels of a date range's two fields (`[table]` `range_from`, `range_to`)",
+        )
+        .manual(
+            "copy the `range_from` and `range_to` keys of the `[table]` sections of a new project's `locales/en.toml` and `locales/fr.toml` into yours",
             "the catalogs are yours once written, and the `labels()` of /tables/posts calls those keys",
         )
         .only_with("table"))
@@ -684,6 +695,8 @@ showing_about = "Showing {first}–{last} of about {rows}"
 apply_all = "Apply to all matching rows"
 move_up = "Move “{column}” up"
 move_down = "Move “{column}” down"
+range_from = "From"
+range_to = "To"
 
 [table.rows]
 one = "{count} row"
@@ -724,6 +737,8 @@ showing_about = "{first}–{last} sur environ {rows}"
 apply_all = "Appliquer à toutes les lignes trouvées"
 move_up = "Monter « {column} »"
 move_down = "Descendre « {column} »"
+range_from = "Du"
+range_to = "Au"
 
 [table.rows]
 one = "{count} ligne"

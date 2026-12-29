@@ -278,6 +278,39 @@ pub enum FieldKind {
     /// A `<select>` with "any" first, then these values, each with its
     /// label.
     Choice(Vec<(String, String)>),
+    /// A `<fieldset>` with the field's label as its legend, and two
+    /// inputs, from and to. The field's own `id` is the fieldset's, and
+    /// its `value` is empty.
+    Range(RangeView),
+}
+
+/// A date or date-time filter: two inputs, from (`{name}__ge`) and to
+/// (`{name}__le`). Both ends are kept (T105).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RangeView {
+    /// The inputs' type: `date` or `datetime-local`.
+    pub input: &'static str,
+    /// The first end: `{name}__ge`.
+    pub from: RangeEnd,
+    /// The last end: `{name}__le`.
+    pub to: RangeEnd,
+}
+
+/// One end of a [`FieldKind::Range`]: an input with its own label.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RangeEnd {
+    /// The query key: `created__ge` or `created__le`.
+    pub name: String,
+    /// The input's id: `{table}-filter-{column}-from` or `-to`.
+    pub id: String,
+    /// Its label: [`Labels::from`] or [`Labels::to`].
+    pub label: String,
+    /// The value the request set, as it was written, or empty.
+    pub value: String,
+}
+
+fn kind_is_datetime(kind: &FieldKind) -> bool {
+    matches!(kind, FieldKind::Range(range) if range.input == "datetime-local")
 }
 
 /// The columns form: a GET form of checkboxes in a `<details>`.
@@ -543,6 +576,27 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                         ("true".into(), labels.yes.clone()),
                         ("false".into(), labels.no.clone()),
                     ]),
+                    Kind::Date | Kind::DateTime => {
+                        let end = |lookup: Lookup, which: &str, label: &str| RangeEnd {
+                            name: format!("{}__{}", col.id, lookup.suffix()),
+                            id: format!("{id}-filter-{}-{which}", col.id),
+                            label: label.to_string(),
+                            value: self
+                                .applied
+                                .value(col.id, lookup)
+                                .unwrap_or_default()
+                                .to_string(),
+                        };
+                        FieldKind::Range(RangeView {
+                            input: if kind == Kind::Date {
+                                "date"
+                            } else {
+                                "datetime-local"
+                            },
+                            from: end(Lookup::Ge, "from", &labels.from),
+                            to: end(Lookup::Le, "to", &labels.to),
+                        })
+                    }
                 };
                 let mut counts = Vec::new();
                 if let (FieldKind::Choice(options), Some((_, found))) =
@@ -560,7 +614,12 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                 Some(FieldView {
                     name: col.id.to_string(),
                     id: format!("{id}-filter-{}", col.id),
-                    label: col.label.clone(),
+                    // A moment is read in UTC (T104): the legend says so.
+                    label: if kind_is_datetime(&kind) {
+                        format!("{} (UTC)", col.label)
+                    } else {
+                        col.label.clone()
+                    },
                     kind,
                     counts,
                     value: self

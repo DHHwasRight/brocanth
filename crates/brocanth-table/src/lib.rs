@@ -89,7 +89,7 @@ pub use table::{Align, Col, Labels, Pin, Table, Window, RESERVED};
 #[cfg(feature = "runtime")]
 pub use view::{
     ActionsView, CellView, ColumnOption, ColumnsView, FieldKind, FieldView, FiltersView,
-    HeaderView, MoreView, MoveButton, RowView, TableView, WindowView,
+    HeaderView, MoreView, MoveButton, RangeEnd, RangeView, RowView, TableView, WindowView,
 };
 
 /// The filters a table declares, re-exported so a page names one crate.

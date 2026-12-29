@@ -407,12 +407,22 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
     /// The state that is not a filter and not `q`, as name and value: what a
     /// filter form carries in hidden fields so it keeps the sort, the columns
     /// and the page size. A filter with a lookup the form has no field for
-    /// (`score__ge`) is carried too.
+    /// (`score__ge`, `created__lt`) is carried too; a date range's `__ge`
+    /// and `__le` have their fields, so emptying one drops it.
     pub(crate) fn kept_by_filter_form(&self) -> Vec<(String, String)> {
+        let drawn =
+            |key: &str| {
+                key.split_once("__").is_some_and(|(name, lookup)| {
+                    (lookup == "ge" || lookup == "le")
+                        && self.table.columns.iter().any(|c| {
+                            c.id == name && c.filter.is_some_and(|(_, kind)| kind.is_time())
+                        })
+                })
+            };
         let mut pairs: Vec<(String, String)> = self
             .filter_pairs()
             .into_iter()
-            .filter(|(key, _)| key.contains("__"))
+            .filter(|(key, _)| key.contains("__") && !drawn(key))
             .collect();
         if let Some(sort) = self.applied.sort_param() {
             pairs.push((SORT.to_string(), sort));

@@ -52,11 +52,26 @@ pub fn TableFilters(table: &TableView) -> Element {
                     <input type="search" id={search_id(table)} name={table.filters.search_name} value={q} />
                 }
                 for field in &table.filters.fields {
-                    <label for={&field.id}>{&field.label}</label>
                     match &field.kind {
-                        FieldKind::Text => <input type="text" id={&field.id} name={&field.name} value={&field.value} />,
-                        FieldKind::Number => <input type="number" id={&field.id} name={&field.name} value={&field.value} />,
+                        FieldKind::Range(range) => {
+                            <fieldset id={&field.id} data-table-range>
+                                <legend>{&field.label}</legend>
+                                <label for={&range.from.id}>{&range.from.label}</label>
+                                <input type={range.input} id={&range.from.id} name={&range.from.name} value={&range.from.value} />
+                                <label for={&range.to.id}>{&range.to.label}</label>
+                                <input type={range.input} id={&range.to.id} name={&range.to.name} value={&range.to.value} />
+                            </fieldset>
+                        }
+                        FieldKind::Text => {
+                            <label for={&field.id}>{&field.label}</label>
+                            <input type="text" id={&field.id} name={&field.name} value={&field.value} />
+                        }
+                        FieldKind::Number => {
+                            <label for={&field.id}>{&field.label}</label>
+                            <input type="number" id={&field.id} name={&field.name} value={&field.value} />
+                        }
                         FieldKind::Choice(options) => {
+                            <label for={&field.id}>{&field.label}</label>
                             <select id={&field.id} name={&field.name}>
                                 <option value="">{&table.labels.any}</option>
                                 for (value, label) in options {

@@ -95,6 +95,19 @@ that name, and a `move` that cannot apply changes nothing. The links the
 table writes never hold `move`. `after` and `before` are a 400 on a
 numbered table, and `page` past the first is a 400 on a "load more" table.
 
+### Dates
+
+`Col::filter_date(column)` filters a `timestamptz` column by days, and
+`Col::filter_datetime(column)` by moments to the minute, both in UTC. The
+filter form draws a fieldset with the column's label as its legend (a
+moment's says "(UTC)") and two labelled inputs, `type="date"` or
+`type="datetime-local"`: from (`created__ge`) and to (`created__le`). Both
+ends are kept, so `created__ge=2026-12-01&created__le=2026-12-31` is all of
+December. A link may say `created__lt=2027-01-01` for an exclusive end; the
+form carries it as a hidden field. A bad date is a 400 with a `help:` line,
+as any bad filter value. `Labels::from` and `Labels::to` are the fields'
+words.
+
 ## Widths, pins and big counts
 
 ```rust,ignore

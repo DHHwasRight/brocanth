@@ -43,7 +43,10 @@ impl Module for Tables {
         // `rsx-htmx` `public/dpwindow.js` is new (docs/tanstack.md §23).
         // 5: no `public/dpwindow.js`: `rsx-htmx` 8 serves dp-window in
         // `public/dpswap.min.js`, so a boosted visit has it (T99, T100).
-        .revision(5)
+        // 6: AGENTS.md names the date filters, and with `i18n` the
+        // example's `labels()` fills `from` and `to`, the ends of a date
+        // range (docs/tanstack.md §26).
+        .revision(6)
         .upgrade(Upgrade::to(
             2,
             "with `rsx-htmx`, `<TableFilters>` updates the table as the user types (brocanth-table's components, and dp-swap 0.2.1 from `rsx-htmx` revision 7); the AGENTS section says so: copy its last bullet from a new project",
@@ -74,6 +77,17 @@ impl Module for Tables {
                 "the file it loads is gone, the script now comes with `public/dpswap.min.js`, and the upgrade does not edit a page you wrote",
             )
             .only_with("rsx-htmx"),
+        )
+        .upgrade(
+            Upgrade::to(
+                6,
+                "a column filters a `timestamptz` by a range of days or moments (`Col::filter_date`, `Col::filter_datetime`), and AGENTS.md's table section says so: copy that bullet from a new project; `Labels` has two more words, `from` and `to`, the labels of the range's fields",
+            )
+            .manual(
+                "in the `labels()` of src/pages/tables/posts.rs, fill `from` and `to` from the catalogs, as a new project's file does",
+                "`Labels` is a struct literal there, and it does not build without the new fields",
+            )
+            .only_with("i18n"),
         )
         .contributes::<AgentsSection>(
             Contribution::new("table", "how a list of rows is drawn as a table"),
@@ -629,6 +643,8 @@ fn labels(locale: Locale) -> Labels {
             t::showing_about(locale, args)
         }),
         apply_all: t::apply_all(locale),
+        from: t::range_from(locale),
+        to: t::range_to(locale),
     }
 }
 "#;
@@ -691,6 +707,9 @@ fn agents(project: &Project) -> String {
          - Keep a list's sort, filters, page and columns in the URL. Do not\n\
          \x20 add client-side state or a JSON endpoint for them.\n\
          - Sort only on a NOT NULL column; the primary key breaks ties.\n\
+         - Filter a `timestamptz` column by days with `.filter_date(column)`\n\
+         \x20 (`.filter_datetime` to the minute): from and to, both kept, in\n\
+         \x20 UTC. Never compare dates as text.\n\
          - A long list is pages first. For a feed or a log, `.more()` reads\n\
          \x20 keyset pages (`after=`): the last row loads the next rows as it\n\
          \x20 scrolls into view, and is a \"Next\" link with no script. Ask the\n\
