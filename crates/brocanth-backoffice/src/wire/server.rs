@@ -10,7 +10,7 @@ use brocanth::routing::Verb;
 use brocanth_admin::data::SharedData;
 use brocanth_admin::panel::remote::PanelServe;
 use brocanth_admin::policy::Principal;
-use brocanth_admin::rows::{RowAction, RowCheck};
+use brocanth_admin::rows::{RowAction, RowCheck, Unreadable};
 use brocanth_server::{Request, Response};
 
 use super::cache::Cards;
@@ -450,7 +450,8 @@ impl Inner {
             Ask::Call { session, op } => {
                 let who = self.who(&session).await?;
                 let caller = self.admit(who.as_deref(), &op)?;
-                let answer = self
+                let hidden = self.hidden(who.as_deref(), &op)?;
+                let mut answer = self
                     .tabs
                     .call(Call {
                         caller,
@@ -458,6 +459,7 @@ impl Inner {
                     })
                     .await?;
                 self.note(who.as_deref(), &op, &answer);
+                hide(&mut answer, &hidden);
                 Ok(Reply::Answer(answer))
             }
             Ask::Begin { session } => self.begin(&session).await,
@@ -507,6 +509,47 @@ impl Inner {
         let principal = who.map_or_else(Principal::anonymous, Resolved::principal);
         self.check_scope(&principal, op)?;
         Ok(caller)
+    }
+
+    /// The columns of the call's model the read mask hides from `who`
+    /// (`Policy::readable`, docs/tanstack.md T129), once the call names
+    /// none of them: a search, a filter, a sort or the column of a fetch of
+    /// many by one is refused, because its count or its rows tell what the
+    /// column holds. The answer loses them before it is sent.
+    fn hidden(&self, who: Option<&Resolved>, op: &Op) -> Result<Unreadable, TabError> {
+        let principal = who.map_or_else(Principal::anonymous, Resolved::principal);
+        let model = op.model();
+        let hidden = self.rows.hidden(&principal, model);
+        if hidden.is_empty() {
+            return Ok(hidden);
+        }
+        let named: Vec<&str> = match op {
+            Op::Read(Read::Count { search, .. }) => search_names(search).collect(),
+            Op::Read(Read::List {
+                search,
+                sort,
+                filter,
+                ..
+            }) => search_names(search)
+                .chain(sort.iter().map(|s| s.column.as_str()))
+                .chain(filter.iter().map(|f| f.column.as_str()))
+                .collect(),
+            Op::Read(Read::FetchMany { column, .. }) => vec![column.as_str()],
+            Op::Read(Read::Fetch { .. }) | Op::Write(_) => Vec::new(),
+        };
+        match named.into_iter().find(|name| hidden.hides(name)) {
+            None => Ok(hidden),
+            Some(name) => Err(TabError::new(
+                ErrorKind::Refused,
+                format!(
+                    "the application refused a `{}` on `{model}` by `{name}`: the read mask \
+                     hides that column from this member of staff",
+                    op.name()
+                ),
+                "the backoffice and the application compile different read masks; deploy \
+                 both from one build",
+            )),
+        }
     }
 
     /// Refuses a scope this server would not compile for `principal` (S8).
@@ -702,6 +745,7 @@ impl Inner {
         let who = self.who(session).await?;
         let op = Op::Write(write);
         let caller = self.admit(who.as_deref(), &op)?;
+        let hidden = self.hidden(who.as_deref(), &op)?;
         let Op::Write(write) = op else {
             unreachable!("the operation is the write");
         };
@@ -745,7 +789,10 @@ impl Inner {
         if let Ok(answer) = &answer {
             self.note(who.as_deref(), &op, answer);
         }
-        answer.map(Reply::Answer)
+        answer.map(|mut answer| {
+            hide(&mut answer, &hidden);
+            Reply::Answer(answer)
+        })
     }
 
     /// Takes an idle transaction out, to end it.
@@ -838,6 +885,35 @@ impl Inner {
                 }
             });
         });
+    }
+}
+
+/// Every column a search names: its term's columns and its filters'.
+fn search_names(search: &crate::contract::Search) -> impl Iterator<Item = &str> {
+    search
+        .columns
+        .iter()
+        .map(String::as_str)
+        .chain(search.filters.iter().map(|f| f.column.as_str()))
+}
+
+/// Takes the `hidden` columns out of every row of `answer`.
+fn hide(answer: &mut Answer, hidden: &Unreadable) {
+    if hidden.is_empty() {
+        return;
+    }
+    let keep = |name: &str| !hidden.hides(name);
+    match answer {
+        Answer::Rows(rows) => rows.iter_mut().for_each(|row| row.retain(keep)),
+        Answer::Row(Some(row))
+        | Answer::Changed {
+            before: Some(row), ..
+        } => row.retain(keep),
+        Answer::Row(None)
+        | Answer::Changed { before: None, .. }
+        | Answer::Count(_)
+        | Answer::Key(_)
+        | Answer::Done => {}
     }
 }
 

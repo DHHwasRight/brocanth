@@ -714,6 +714,268 @@ async fn a_scope_the_application_would_not_write_is_refused() {
     );
 }
 
+/// A read mask over the fixture's `post` table: a member of staff who is
+/// not a superuser does not read `views` (docs/tanstack.md T129).
+mod masked {
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use brocanth_admin::data::{
+        AdminData, AdminTransaction, DataError, ListRequest, Scope, Search,
+    };
+    use brocanth_admin::model::{ModelDescriptor, PrimaryKey, Row, Value};
+    use brocanth_admin::row_policy::{Column, Entity, EntityPred, FieldMask, Ident, Policy, Pred};
+    use brocanth_admin::{AdminResource, Fixture, RegistryEntry};
+    use brocanth_backoffice::Claim;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum Col {
+        Id,
+        Title,
+        Views,
+    }
+
+    impl Column for Col {
+        const ALL: &'static [Self] = &[Col::Id, Col::Title, Col::Views];
+        fn name(&self) -> &'static str {
+            match self {
+                Col::Id => "id",
+                Col::Title => "title",
+                Col::Views => "views",
+            }
+        }
+    }
+
+    pub struct PostTable;
+
+    impl Entity for PostTable {
+        type Column = Col;
+        const TABLE: Ident = Ident::must("post");
+        const PRIMARY_KEY: Col = Col::Id;
+    }
+
+    /// Every row; `views` for a superuser only.
+    pub struct Numbers;
+
+    impl Policy for Numbers {
+        type Entity = PostTable;
+        type Subject = Claim;
+        fn list(&self, _: &Claim) -> EntityPred<PostTable> {
+            Pred::Always
+        }
+        fn readable(&self, claim: &Claim) -> FieldMask<Col> {
+            match claim.superuser {
+                true => FieldMask::all(),
+                false => FieldMask::except([Col::Views]),
+            }
+        }
+    }
+
+    pub struct Posts;
+
+    impl AdminResource for Posts {
+        type Entity = PostTable;
+        type Subject = Claim;
+        type Policy = Numbers;
+        const MODEL: &'static str = "post";
+        fn policy(&self) -> &Numbers {
+            &Numbers
+        }
+    }
+
+    /// The fixture, running the one condition `Numbers` writes, `TRUE`, as
+    /// every row.
+    pub struct Trusting(pub Arc<Fixture>);
+
+    fn trust(_: Scope<'_>) -> Scope<'static> {
+        Scope::Unscoped
+    }
+
+    #[async_trait]
+    impl AdminData for Trusting {
+        fn registry(&self) -> Vec<RegistryEntry> {
+            self.0.registry()
+        }
+        async fn count(
+            &self,
+            model: &ModelDescriptor,
+            search: Search<'_>,
+            scope: Scope<'_>,
+        ) -> Result<usize, DataError> {
+            self.0.count(model, search, trust(scope)).await
+        }
+        async fn list(&self, request: ListRequest<'_>) -> Result<Vec<Row>, DataError> {
+            self.0
+                .list(ListRequest {
+                    scope: trust(request.scope),
+                    ..request
+                })
+                .await
+        }
+        async fn fetch(
+            &self,
+            model: &ModelDescriptor,
+            key: &PrimaryKey,
+            scope: Scope<'_>,
+        ) -> Result<Option<Row>, DataError> {
+            self.0.fetch(model, key, trust(scope)).await
+        }
+        async fn insert(
+            &self,
+            model: &ModelDescriptor,
+            values: &[(String, Value)],
+        ) -> Result<PrimaryKey, DataError> {
+            self.0.insert(model, values).await
+        }
+        async fn update(
+            &self,
+            model: &ModelDescriptor,
+            key: &PrimaryKey,
+            values: &[(String, Value)],
+            scope: Scope<'_>,
+        ) -> Result<u64, DataError> {
+            self.0.update(model, key, values, trust(scope)).await
+        }
+        async fn delete(
+            &self,
+            model: &ModelDescriptor,
+            key: &PrimaryKey,
+            scope: Scope<'_>,
+        ) -> Result<u64, DataError> {
+            self.0.delete(model, key, trust(scope)).await
+        }
+        async fn begin(&self) -> Result<Box<dyn AdminTransaction + '_>, DataError> {
+            self.0.begin().await
+        }
+    }
+}
+
+/// The signed answer to `ask`, as the bytes that crossed the socket.
+async fn raw_answer(base: &str, ask: &Ask) -> String {
+    let body = serde_json::to_vec(ask).unwrap();
+    let signed = wire::sign(&secret(), PATH, &body, unix_now());
+    reqwest::Client::new()
+        .post(format!("{base}{PATH}"))
+        .header(TIME_HEADER, &signed.time)
+        .header(NONCE_HEADER, &signed.nonce)
+        .header(SIGNATURE_HEADER, &signed.signature)
+        .body(body)
+        .send()
+        .await
+        .expect("it answers")
+        .text()
+        .await
+        .expect("a body")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_column_the_read_mask_hides_does_not_cross_the_wire() {
+    use brocanth_admin::query::{Direction, Sort};
+    use brocanth_admin::row_policy::{Dialect, Pred};
+    use brocanth_admin::{Compare, Filter};
+
+    let server = WireServer::new(
+        Arc::new(masked::Trusting(Arc::new(Fixture::blog()))),
+        secret(),
+    )
+    .principals(Arc::new(sessions))
+    .rows(AdminConfig::new().resource(masked::Posts).into_row_check())
+    .sign_in(sign_in());
+    let serving = serve(server);
+    let always = || {
+        TabScope::Where(
+            Pred::<masked::Col>::Always
+                .condition::<masked::PostTable>(Dialect::Postgres)
+                .expect("it compiles"),
+        )
+    };
+    let call = |session: &str, op: Op| Ask::Call {
+        session: session.into(),
+        op,
+    };
+
+    // A list and a fetch: the reader's rows carry no `views`, not even its
+    // name; the superuser's carry it.
+    let fetch = Op::Read(Read::Fetch {
+        model: "post".into(),
+        key: PrimaryKey::single("id", 1),
+        scope: always(),
+    });
+    for op in [list_all(always()), fetch] {
+        let body = raw_answer(&serving.base, &call("reader", op.clone())).await;
+        assert!(body.contains("Analytical Engine"), "{body}");
+        assert!(!body.contains("views"), "the payload names `views`: {body}");
+        assert!(
+            !body.contains("{\"Int\":1843}"),
+            "the payload holds a count: {body}"
+        );
+        let body = raw_answer(&serving.base, &call("super", op)).await;
+        assert!(
+            body.contains("views") && body.contains("{\"Int\":1843}"),
+            "{body}"
+        );
+    }
+
+    // A sort, a filter, a search or a fetch by `views`: refused for the
+    // reader, so no count or order tells what it holds.
+    let filtered = TabSearch {
+        term: String::new(),
+        columns: Vec::new(),
+        filters: vec![Filter {
+            column: "views".into(),
+            compare: Compare::Ge,
+            values: vec![Value::Int(100)],
+        }],
+    };
+    let searched = TabSearch {
+        term: "18".into(),
+        columns: vec!["views".into()],
+        filters: Vec::new(),
+    };
+    let sorted = Op::Read(Read::List {
+        model: "post".into(),
+        offset: 0,
+        limit: 100,
+        search: TabSearch::default(),
+        sort: Some(Sort {
+            column: "views".into(),
+            direction: Direction::Descending,
+        }),
+        filter: None,
+        scope: always(),
+    });
+    let refused = [
+        sorted,
+        Op::Read(Read::Count {
+            model: "post".into(),
+            search: filtered,
+            scope: always(),
+        }),
+        Op::Read(Read::Count {
+            model: "post".into(),
+            search: searched,
+            scope: always(),
+        }),
+        Op::Read(Read::FetchMany {
+            model: "post".into(),
+            column: "views".into(),
+            keys: vec!["1843".into()],
+            scope: always(),
+        }),
+    ];
+    for op in refused {
+        let error = ask(&serving.base, &call("reader", op.clone()))
+            .await
+            .expect_err("a read by a hidden column");
+        assert_eq!(error.kind, ErrorKind::Refused, "{error}");
+        assert!(error.to_string().contains("read mask"), "{error}");
+        assert!(
+            ask(&serving.base, &call("super", op)).await.is_ok(),
+            "the superuser reads `views`"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_resolves_to_its_card_and_the_card_is_kept_for_its_time() {
     // The application's sessions, with a role an operator can revoke.

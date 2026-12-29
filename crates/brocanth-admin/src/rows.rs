@@ -15,6 +15,7 @@
 //! | create | [`Policy::create`] | only [`Pred::Always`](brocanth_policy::Pred::Always) is accepted; see below |
 //! | form fields | [`Policy::writable_on_create`] on the create form, [`Policy::writable`] on the edit form, an inline row and an action | a field the mask refuses is drawn read-only, and a POST that sends one is `403` before any row is read |
 //! | foreign-key labels and pickers | the **target** model's view and list rules | a label or a choice the subject may not see is not shown |
+//! | every column of every screen | [`Policy::readable`] | a column the mask refuses is not drawn, not sorted, filtered, searched or counted by, and its value is taken out of each row the source returns; a mask that refuses the primary key shuts every rule (docs/tanstack.md T126–T130) |
 //!
 //! The status codes are `brocanth-resource`'s, for that crate's reasons:
 //! a rule that is [`Pred::Never`](brocanth_policy::Pred::Never) is `403` and reads no row; a row that is
@@ -293,6 +294,9 @@ pub(crate) trait RowRules: Send + Sync {
     ) -> Result<Option<Pending>, CompileError>;
     /// Whether the subject may write this column. An unknown name is not.
     fn writable(&self, principal: &Principal<'_>, write: Write, column: &str) -> bool;
+    /// The columns the read mask refuses this principal. Every column when
+    /// there is no subject.
+    fn hidden(&self, principal: &Principal<'_>) -> Unreadable;
     /// The mask for `write`, checked against the names a request sent.
     fn check(
         &self,
@@ -300,6 +304,39 @@ pub(crate) trait RowRules: Send + Sync {
         write: Write,
         sent: &[&str],
     ) -> Result<(), MaskViolation>;
+}
+
+/// The columns of one model that the read mask refuses one person
+/// ([`Policy::readable`]), by name, as a row and a request spell them.
+///
+/// The mask is over the entity's columns. A name the entity does not
+/// declare is refused when the mask is `only` or `deny_all`, and permitted
+/// when it is `all` or `except`: the reading a column added later gets.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unreadable {
+    declared: Vec<&'static str>,
+    refused: Vec<&'static str>,
+    undeclared: bool,
+}
+
+impl Unreadable {
+    /// Refuses nothing.
+    pub fn none() -> Unreadable {
+        Unreadable::default()
+    }
+
+    /// Whether the mask refuses the column `name`.
+    pub fn hides(&self, name: &str) -> bool {
+        match self.declared.contains(&name) {
+            true => self.refused.contains(&name),
+            false => self.undeclared,
+        }
+    }
+
+    /// Whether the mask refuses no column at all.
+    pub fn is_empty(&self) -> bool {
+        self.refused.is_empty() && !self.undeclared
+    }
 }
 
 /// Which write a field mask is for.
@@ -329,6 +366,15 @@ impl<R: AdminResource> Typed<R> {
         }
     }
 
+    /// Whether the read mask lets the subject read the primary key. A row
+    /// it cannot address is a row it may not touch (T127).
+    fn reads_key(&self, subject: &R::Subject) -> bool {
+        self.0
+            .policy()
+            .readable(subject)
+            .permits(<R::Entity as Entity>::PRIMARY_KEY)
+    }
+
     fn mask(&self, subject: &R::Subject, write: Write) -> FieldMask<<R::Entity as Entity>::Column> {
         let policy = self.0.policy();
         match write {
@@ -352,7 +398,7 @@ impl<R: AdminResource> RowRules for Typed<R> {
             return Ok(Gate::Shut);
         };
         let pred = self.pred(subject, action);
-        if pred.is_never() {
+        if pred.is_never() || !self.reads_key(subject) {
             return Ok(Gate::Shut);
         }
         Ok(Gate::Where {
@@ -371,7 +417,7 @@ impl<R: AdminResource> RowRules for Typed<R> {
             return Ok(None);
         };
         let pred = self.pred(subject, action);
-        if pred.is_never() {
+        if pred.is_never() || !self.reads_key(subject) {
             return Ok(None);
         }
         let admission = pred.admission::<R::Entity>(R::DIALECT, self.0.key_value(key))?;
@@ -403,6 +449,26 @@ impl<R: AdminResource> RowRules for Typed<R> {
             .iter()
             .find(|c| c.name() == column)
             .is_some_and(|c| mask.permits(*c))
+    }
+
+    fn hidden(&self, principal: &Principal<'_>) -> Unreadable {
+        let columns = <<R::Entity as Entity>::Column as Column>::ALL;
+        let mask = match self.0.subject(principal) {
+            Some(subject) => self.0.policy().readable(subject),
+            None => FieldMask::deny_all(),
+        };
+        Unreadable {
+            declared: columns.iter().map(Column::name).collect(),
+            refused: columns
+                .iter()
+                .filter(|c| !mask.permits(**c))
+                .map(Column::name)
+                .collect(),
+            // A column the entity does not declare is one the mask cannot
+            // name: `only` and `deny_all` refuse it, `all` and `except`
+            // permit it, as they would a column added later.
+            undeclared: matches!(mask, FieldMask::Only(_) | FieldMask::None),
+        }
     }
 
     fn check(
@@ -467,6 +533,16 @@ impl Rules<'_> {
             Rules::Resource(rules) => rules.writable(principal, write, column),
             Rules::Unscoped => true,
             Rules::Missing => false,
+        }
+    }
+
+    /// The columns the read mask refuses. None without a resource: the
+    /// unsafe switch reads every column, and a missing resource shuts every
+    /// rule, so no row is read.
+    pub(crate) fn hidden(self, principal: &Principal<'_>) -> Unreadable {
+        match self {
+            Rules::Resource(rules) => rules.hidden(principal),
+            Rules::Unscoped | Rules::Missing => Unreadable::none(),
         }
     }
 
@@ -604,6 +680,14 @@ impl RowCheck {
             .rules(model)
             .gate(principal, RowAction::Create)?
             .admits_everything())
+    }
+
+    /// The columns of `model` the read mask refuses `principal`
+    /// ([`Policy::readable`]). A server that answers a call from another
+    /// process takes them out of each row it sends, and refuses a search,
+    /// a filter or a sort that names one (docs/tanstack.md T129).
+    pub fn hidden(&self, principal: &Principal<'_>, model: &str) -> Unreadable {
+        self.rules(model).hidden(principal)
     }
 
     /// Whether a model with no resource reads every row here: the

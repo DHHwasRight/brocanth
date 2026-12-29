@@ -58,8 +58,11 @@ pub const PATH: &str = "/_backoffice/wire";
 /// S5). 3: a search carries the list's filters (docs/tanstack.md T52); an
 /// application on 2 would drop them and answer an unfiltered list. 4: a
 /// filter's value may be an `Instant`, the bound of a date range
-/// (docs/tanstack.md T120); an application on 3 cannot read one.
-pub const VERSION: u32 = 4;
+/// (docs/tanstack.md T120); an application on 3 cannot read one. 5: the
+/// application takes the columns the caller's read mask hides out of each
+/// row it answers, and refuses a call that searches, filters or sorts by
+/// one (docs/tanstack.md T129); an application on 4 would send them.
+pub const VERSION: u32 = 5;
 
 /// The header that carries the time of signing, in Unix seconds.
 pub const TIME_HEADER: &str = "x-backoffice-time";

@@ -608,19 +608,24 @@ impl Admin {
         };
         let descriptor = &entry.descriptor;
         let admin = &entry.admin;
-        let sortable = admin.sort_for(descriptor);
-        let fields = admin.filters_for(descriptor);
+        // Everything this person may name in the URL or see drawn comes
+        // from the model without the columns the read mask hides: no
+        // header, cell, `cols=` box, filter, facet, sort or search column
+        // is built from one, so none can be used to count by it (T128).
+        let seen = self.seen(principal, entry);
+        let sortable = admin.sort_for(&seen);
+        let fields = admin.filters_for(&seen);
         // `cols=` chooses among the list's columns, in its order (T109).
-        let offered = admin.list_for(descriptor);
+        let offered = admin.list_for(&seen);
         let state = ListState::read(
             &self.list_url(model),
             query,
             &fields,
-            descriptor,
+            &seen,
             &sortable,
             &offered,
         );
-        let search_columns = admin.search_for(descriptor);
+        let search_columns = admin.search_for(&seen);
         let filters = state.filters();
         let search = Search {
             term: &state.q,
@@ -815,7 +820,8 @@ impl Admin {
             return self.missing(principal);
         };
         let admin = &entry.admin;
-        let columns = admin.detail_for(&entry.descriptor);
+        let seen = self.seen(principal, entry);
+        let columns = admin.detail_for(&seen);
         let labels = self
             .foreign_labels(principal, admin, &columns, std::slice::from_ref(&row))
             .await?;
@@ -1599,10 +1605,34 @@ impl Admin {
     }
 
     /// Draws every field the row policy's mask for `write` refuses as
-    /// read-only.
+    /// read-only, and leaves out every field the read mask refuses: its
+    /// value is not drawn, and a save does not write it (T128).
     fn lock(&self, principal: Principal<'_>, entry: &Entry, write: Write, form: &mut Form) {
         let rules = self.rules(entry);
+        let hidden = rules.hidden(&principal);
+        form.fields.retain(|f| !hidden.hides(&f.name));
         form.lock(|column| rules.writable(&principal, write, column));
+    }
+
+    /// The model as this person may read it: without the columns the read
+    /// mask refuses (`Policy::readable`). Borrowed when it refuses none.
+    fn seen<'e>(
+        &self,
+        principal: Principal<'_>,
+        entry: &'e Entry,
+    ) -> std::borrow::Cow<'e, ModelDescriptor> {
+        let hidden = self.rules(entry).hidden(&principal);
+        if hidden.is_empty() {
+            return std::borrow::Cow::Borrowed(&entry.descriptor);
+        }
+        let mut seen = entry.descriptor.clone();
+        seen.columns.retain(|c| !hidden.hides(&c.name));
+        std::borrow::Cow::Owned(seen)
+    }
+
+    /// Whether the read mask refuses this person `column` of `entry`.
+    fn hides(&self, principal: Principal<'_>, entry: &Entry, column: &str) -> bool {
+        self.rules(entry).hidden(&principal).hides(column)
     }
 
     /// The mask for `write` (`Policy::writable_on_create` or
@@ -1897,13 +1927,15 @@ impl Admin {
             // A person who may not list the children does not see the
             // inline, and a POST that sends rows for it was not made with
             // this form.
-            if !self.lists(principal, child) {
+            let fk = inline.fk.as_deref().unwrap_or_default();
+            // So does a person whose read mask hides the column that ties a
+            // child to its parent: the children are found by it (T128).
+            if !self.lists(principal, child) || self.hides(principal, child, fk) {
                 if posted.is_empty() {
                     continue;
                 }
                 return self.refuse(principal, Action::ViewList).map(Err);
             }
-            let fk = inline.fk.as_deref().unwrap_or_default();
             let fk_kind = child
                 .descriptor
                 .column(fk)
@@ -2275,10 +2307,26 @@ impl Admin {
 
     /// The source this principal's request reads and writes through:
     /// [`AdminData::for_request`], or the admin's own.
+    ///
+    /// Behind the read mask: each row a read returns loses the columns
+    /// `Policy::readable` refuses this person, and a read that searches,
+    /// filters or sorts by one fails (`crate::masked`, T129).
     fn source(&self, principal: Principal<'_>) -> SharedData {
-        self.data
+        let source = self
+            .data
             .for_request(&crate::data::RequestCx::new(principal))
-            .unwrap_or_else(|| Arc::clone(&self.data))
+            .unwrap_or_else(|| Arc::clone(&self.data));
+        let hidden = self
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.descriptor.key.clone(),
+                    self.rules(entry).hidden(&principal),
+                )
+            })
+            .collect();
+        crate::masked::wrap(source, hidden)
     }
 
     /// Runs the inline writes after the parent's own, then keeps or
@@ -2443,6 +2491,9 @@ impl Admin {
             let Some(target) = self.entry(&relation.target) else {
                 continue;
             };
+            if self.hides(principal, target, &relation.target_column) {
+                continue;
+            }
             let gate = self.gate(principal, target, RowAction::List)?;
             let Some(scope) = gate.scope() else {
                 continue;
@@ -2558,7 +2609,10 @@ impl Admin {
             if matches!(gate, Gate::Unscoped) {
                 continue;
             }
-            let found = match gate.scope() {
+            // A target found by a column this person may not read is not
+            // one they may choose: the answer would say what it holds.
+            let hidden = self.hides(principal, target, &relation.target_column);
+            let found = match gate.scope().filter(|_| !hidden) {
                 Some(scope) => !self
                     .source(principal)
                     .fetch_many(
@@ -2601,6 +2655,9 @@ impl Admin {
             let Some(target) = self.entry(&relation.target) else {
                 continue;
             };
+            if self.hides(principal, target, &relation.target_column) {
+                continue;
+            }
             let gate = self.gate(principal, target, RowAction::View)?;
             let Some(scope) = gate.scope() else {
                 continue;

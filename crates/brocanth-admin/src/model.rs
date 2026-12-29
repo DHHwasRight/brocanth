@@ -549,6 +549,14 @@ impl Row {
         self.values.iter().map(|(n, v)| (n.as_str(), v))
     }
 
+    /// Keeps only the values whose column name passes `keep`.
+    ///
+    /// The admin takes a column the read mask refuses out of each row this
+    /// way, before anything draws it (docs/tanstack.md T128).
+    pub fn retain(&mut self, mut keep: impl FnMut(&str) -> bool) {
+        self.values.retain(|(name, _)| keep(name));
+    }
+
     /// Whether the row holds nothing.
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()

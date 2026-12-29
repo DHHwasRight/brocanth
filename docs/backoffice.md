@@ -986,6 +986,14 @@ would not write. A compile costs microseconds; a call costs a round trip.
 Consequence: the server needs a `Principal` of the `Subject` type. S4
 gives it one (`Staff`).
 
+Wire version 5 adds the read mask (docs/tanstack.md T129). For the same
+principal the server asks `RowCheck::hidden` which columns of the call's
+model `Policy::readable` refuses. It refuses a `Count`, a `List` or a
+`FetchMany` that searches, filters, sorts or fetches by one with
+`Refused`, and takes them out of each row it answers, the row of a
+locked write included. Reason: the backoffice binary never holds a value
+the person may not read, and a count by a column says what it holds.
+
 **S9. The third contract: the tabs that stay.** See §8.4.
 
 **S10. The journal.** `Journal::record` is synchronous and

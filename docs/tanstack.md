@@ -144,6 +144,11 @@ PLAN.md §5 and §9.
 | T120 | A bound reaches the data source as `Value::Instant(i64)`, microseconds since 1970-01-01 UTC, in a `Filter` that already compares: `__le` is `Lt` the next day, `__gt` is `Ge` it. Not `Value::Text`: the contract compares text with the column cast to text, and a `timestamptz`'s text follows the session's `TimeZone`. A count of microseconds chooses no date library, so the reason `Value` had no date holds; a row's date is still text. `Value::as_instant` reads a source's text (a day, a moment, a fraction, an offset) for an in-memory source: `Fixture` compares with it. The backoffice's wire is version 4, since an application on 3 cannot read the new variant. |
 | T121 | `brocanth-admin-model` binds an instant as the column's own type (`instant_of`): a `timestamptz` column takes a `timestamptz`, a `timestamp` column the UTC wall clock. Bound as a `timestamptz`, a `timestamp` column would be cast in the session's `TimeZone`, and one URL would name other rows on another server. Its Postgres test runs in a session 14 hours ahead of UTC. |
 | T122 | The admin's grid draws the select-all box of T113 in its own header cell (`TableView::select_all_id`, `form=` the actions form, `Labels::select_page`, `hidden`, no `name`), and the layout inlines `dp::WINDOW` as its fifth script (`WINDOW_SCRIPT` for an ejected layout). No change to `brocanth-table` or `dpwindow.js`: dp-select finds the box by `data-table-select-all` and its rows by `form=` in the table's `<tbody>`, which the admin's row boxes already have. The default Content-Security-Policy already allows the script by hash (T102). |
+| T126 | The read mask is `brocanth_policy::Policy::readable(&subject) -> FieldMask`, beside `writable`, and it defaults to `FieldMask::all()`. The table takes it in `Table::mask(&policy.readable(&who))` and the admin asks it per screen: one source of truth, no second policy model. Additive: a default that denied would show every policy written before it an empty row, and the row rules (`list`, `view`) already deny by default; this mask only narrows the rows they admit. `brocanth-rls` grants no column from it: a mask per subject is not a grant per role (policy-rls-bridge decision 9). |
+| T127 | A read mask that refuses the primary key shuts every rule of that model for that subject: `Gate::Shut` and no admission, so every screen answers 403 and reads no row, and the wire refuses every scope. The key is the row's address (each link, the row `id`, the checkbox value), so a screen cannot hide it and still name the row. Not chosen: show the key anyway (it ignores the policy), or rows with no link. |
+| T128 | The admin builds each screen from the model without the refused columns (`Admin::seen`): no header, cell, `cols=` box, filter, facet, sort, search column, detail row or form field, on the create form too (a write mask cannot put back what the read mask removed). A URL that names such a column is read as one that names an unknown column (T34; §16 Q3 and Q4 untouched): dropped, the same rows in the same order, no 400, which would say the column exists. An inline found by a refused column is not drawn; a foreign-key label or choice found by a refused column of its target is not read. |
+| T129 | No count, order or row can be made by a refused column. The screens build none (T128); the source each request reads through is wrapped (`masked.rs`), so every row a read returns, the row a locked write read included, loses the refused cells before a screen, a `display` function, a record page or the journal sees it, and a count or a list that searches, filters (a facet is a count with a filter) or sorts by one, or a fetch of many by one, is an error, not an answer. The wire server does the same in the application's process: it takes the refused cells out of each answer and refuses such a call with `Refused`. Wire version 5. |
+| T130 | The mask is over the entity's columns (`rows::Unreadable`). A column the entity does not declare is refused under `only` and `deny_all`, and read under `all` and `except`, as a column added later is. The journal hears a write as its author may read it, in one process or over the wire. Waits: the audit page shows the journal under its own rules, not under each reader's mask. |
 
 ## 1. The model in one paragraph
 
@@ -1402,11 +1407,10 @@ is open.** The admin drops a refused value in `ListState::read`, as it
 always did; a "400" changes that function.
 
 What waits: "apply to all matching rows" (the admin's actions take
-keys), a field mask that hides a column from a reader (the admin's row
-policy masks writes only, so T23 has nothing to hide), a filter on a
-SQL `date` column (T103, T118), and a `GROUP BY` for facets. The
-columns menu, `cols=` and the `<caption>` are built (below), and so are
-a date-time range filter and the select-all box (at the end of this
+keys), a filter on a SQL `date` column (T103, T118), and a `GROUP BY`
+for facets. The columns menu, `cols=` and the `<caption>` are built
+(below), and so are a date-time range filter, the select-all box and the
+read mask that hides a column from a reader (at the end of this
 section).
 
 Tests: `crates/brocanth-admin/tests/query.rs`, with `brocanth-test`: an
@@ -1524,6 +1528,70 @@ box; after a boosted sort the new box shows, clear, and ticks the new
 rows. Without dp-window in the layout, every case fails.
 `brocanth-backoffice/tests/contract.rs` sends an instant through the
 contract.
+
+### Admin read mask, as built (2026-12-29)
+
+The item of "What waits" above that T23 needed: a column the viewer may
+not read is hidden from that viewer, on every screen and on the wire
+(T126–T130).
+
+```rust
+// The application's row policy: staff who are not editors do not read
+// the numbers. The table and the admin read the same mask.
+impl Policy for PostPolicy {
+    fn readable(&self, who: &Staff) -> FieldMask<PostColumn> {
+        match who.editor {
+            true => FieldMask::all(),
+            false => FieldMask::except([PostColumn::Views]),
+        }
+    }
+    // list, view, update, writable as before
+}
+// brocanth-table: Table::new(..).mask(&PostPolicy.readable(&who))
+// brocanth-admin: AdminConfig::new().resource(Posts), nothing more
+```
+
+How a refused column is kept out of each path:
+
+| Path | How |
+|---|---|
+| List headers and cells | `Admin::seen` builds `list_for` from the masked model (T128) |
+| `cols=` | its boxes are `list_for` of the masked model; a refused name is dropped (T34) |
+| Sort | `sort_for` and `ListState::read` take the masked model; `sort=views`, `sort=-views` and `sort=views&dir=desc` are dropped, the default order stays (§16 Q3 untouched) |
+| Filters | `filters_for` of the masked model; `views__ge=100` is dropped (§16 Q4 untouched) |
+| Facets | a facet is a field of `filters_for`, so none is drawn or counted |
+| Search | `search_for` of the masked model: `q=` matches only readable text columns |
+| Detail | `detail_for` of the masked model |
+| Edit, create and inline forms | `Admin::lock` drops the field: no value drawn, none written |
+| Foreign-key labels, pickers, a submitted target | not read by a refused column of the target |
+| Inlines | an inline found by a refused column is not drawn; a POST for it is 403 |
+| Rows in memory | the request's source strips each row (list, fetch, fetch of many, locked write) before a `display` function, a record page, an action or the journal |
+| Counting by the column | no count carries it: the screens build none, the source answers one with an error |
+| Backoffice wire | `WireServer` strips each answer and refuses a call that searches, filters, sorts or fetches by the column; version 5 |
+| The primary key | a mask that refuses it shuts every rule: 403 (T127) |
+
+What works now:
+
+- `Policy::readable` in `brocanth-policy`, `FieldMask::all()` by
+  default. `brocanth-table`'s `Table::mask` takes it unchanged.
+- The admin asks it for every screen; `RowCheck::hidden` gives it to
+  the wire server. No module revision: the templates are in the crate,
+  and a generated project's resources gain a default method.
+- Wire version 5: a backoffice on 4 and an application on 5 refuse each
+  other at `Hello`, with the `help:` line of any version mismatch.
+
+Tests: `crates/brocanth-admin/tests/read_mask.rs`, on the fixture under
+an always-true rule: a viewer without read sees no header, box, field,
+link or value of the column, on the list, the detail and the edit form;
+`sort=`, the old sort form, a filter, a facet, `q=` and `cols=` that name
+it leave the same rows in the same order, while a viewer with read gets
+each one applied; a save keeps the hidden values; a mask that refuses
+the key answers 403. `crates/brocanth-backoffice/tests/wire.rs`: the
+bytes of a list and a fetch hold neither the name nor the value for a
+reader, and hold both for a superuser; a sort, a filter, a search and a
+fetch of many by the column are `Refused` for the reader and answered for
+the superuser. The data layer does not change, so no new Postgres test:
+`brocanth-admin-model` still gets the same calls.
 
 ## 22. The live filter form, as built (2026-12-28)
 
