@@ -293,6 +293,10 @@ impl ModelDescriptor {
 /// is text that the data source formatted and will parse back; adding a date
 /// type here would mean choosing a date library, and §8 says the core of a
 /// thing ships nothing it was not asked for.
+///
+/// [`Value::Instant`] is the one exception, and it chooses no library: an
+/// instant is a count of microseconds. Only a filter of the list carries
+/// one (docs/tanstack.md T120); a row's date is still text.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Value {
@@ -306,6 +310,11 @@ pub enum Value {
     Float(f64),
     /// A boolean.
     Bool(bool),
+    /// An instant, as microseconds since 1970-01-01 UTC: the bound of a
+    /// date filter. A SQL source binds it as a `timestamptz`; a source that
+    /// holds its rows in memory compares it with
+    /// [`Value::as_instant`] of the cell.
+    Instant(i64),
 }
 
 impl Value {
@@ -314,7 +323,8 @@ impl Value {
         matches!(self, Value::Null)
     }
 
-    /// The value as a form field would carry it. `NULL` is the empty string.
+    /// The value as a form field would carry it. `NULL` is the empty string;
+    /// an instant is RFC 3339 in UTC, `2026-12-29T14:30:00Z`.
     pub fn as_input(&self) -> String {
         match self {
             Value::Null => String::new(),
@@ -322,6 +332,22 @@ impl Value {
             Value::Int(i) => i.to_string(),
             Value::Float(f) => f.to_string(),
             Value::Bool(b) => b.to_string(),
+            Value::Instant(at) => rfc3339(*at),
+        }
+    }
+
+    /// The instant this value names, as microseconds since 1970-01-01 UTC,
+    /// or `None`.
+    ///
+    /// Text is read as a data source spells a date or a moment:
+    /// `2026-12-29` (its first instant), `2026-12-29T14:30`,
+    /// `2026-12-29 14:30:15.25`, each with an optional `Z` or offset
+    /// (`+02:00`, `-0530`, `+02`). With no offset the text is UTC.
+    pub fn as_instant(&self) -> Option<i64> {
+        match self {
+            Value::Instant(at) => Some(*at),
+            Value::Text(text) => instant_of(text),
+            _ => None,
         }
     }
 
@@ -347,8 +373,105 @@ impl fmt::Display for Value {
             Value::Float(v) => write!(f, "{v}"),
             Value::Bool(true) => f.write_str("yes"),
             Value::Bool(false) => f.write_str("no"),
+            Value::Instant(at) => f.write_str(&rfc3339(*at)),
         }
     }
+}
+
+const MICROS: i64 = 1_000_000;
+
+/// `text` as an instant: a date, or a date and a clock with an optional
+/// fraction and offset. See [`Value::as_instant`].
+fn instant_of(text: &str) -> Option<i64> {
+    use brocanth_table::filters::Kind;
+    let text = text.trim();
+    let date = text.get(..10)?;
+    let rest = text.get(10..)?;
+    if rest.is_empty() {
+        return Kind::Date.span(date).map(|(start, _)| start);
+    }
+    let rest = rest.strip_prefix('T').or_else(|| rest.strip_prefix(' '))?;
+    let with_seconds = rest.as_bytes().get(5) == Some(&b':');
+    let clock = rest.get(..if with_seconds { 8 } else { 5 })?;
+    let mut rest = &rest[clock.len()..];
+    let mut fraction = 0;
+    if let Some(after) = rest.strip_prefix('.') {
+        let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+        if digits == 0 {
+            return None;
+        }
+        let six: String = after[..digits]
+            .chars()
+            .chain(std::iter::repeat('0'))
+            .take(6)
+            .collect();
+        fraction = six.parse::<i64>().ok()?;
+        rest = &after[digits..];
+    }
+    let offset = match rest {
+        "" | "Z" | "z" => 0,
+        _ => {
+            let sign = match rest.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let zone = rest[1..].replace(':', "");
+            if !(zone.len() == 2 || zone.len() == 4) || !zone.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let hours: i64 = zone[..2].parse().ok()?;
+            let minutes: i64 = zone
+                .get(2..)
+                .filter(|m| !m.is_empty())
+                .map_or(Some(0), |m| m.parse().ok())?;
+            if hours > 23 || minutes > 59 {
+                return None;
+            }
+            sign * (hours * 3_600 + minutes * 60)
+        }
+    };
+    let (start, _) = Kind::DateTime.span(&format!("{date}T{clock}"))?;
+    Some(start + fraction - offset * MICROS)
+}
+
+/// An instant as RFC 3339 in UTC: `2026-12-29T14:30:00Z`, with the
+/// microseconds when there are any.
+fn rfc3339(at: i64) -> String {
+    let seconds = at.div_euclid(MICROS);
+    let fraction = at.rem_euclid(MICROS);
+    let (year, month, day) = civil(seconds.div_euclid(86_400));
+    let of_day = seconds.rem_euclid(86_400);
+    let clock = format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+        of_day / 3_600,
+        of_day / 60 % 60,
+        of_day % 60
+    );
+    match fraction {
+        0 => format!("{clock}Z"),
+        _ => format!("{clock}.{fraction:06}Z"),
+    }
+}
+
+/// The day of the proleptic Gregorian calendar `days` after 1970-01-01
+/// (Howard Hinnant's `civil_from_days`).
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 impl From<&str> for Value {
@@ -557,5 +680,58 @@ pub(crate) fn humanise(name: &str) -> String {
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         None => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DAY: i64 = 86_400 * MICROS;
+
+    #[test]
+    fn text_reads_as_the_instant_a_source_spells() {
+        let at = |text: &str| Value::Text(text.into()).as_instant();
+        assert_eq!(at("1970-01-02"), Some(DAY));
+        assert_eq!(at("1970-01-02T00:01"), Some(DAY + 60 * MICROS));
+        assert_eq!(at("1970-01-02 00:00:01"), Some(DAY + MICROS));
+        assert_eq!(at("1970-01-02T00:00:00.25Z"), Some(DAY + MICROS / 4));
+        assert_eq!(at("1970-01-02T00:00:00.000001"), Some(DAY + 1));
+        // An offset: 02:00 at +02:00 is midnight UTC.
+        assert_eq!(at("1970-01-02T02:00:00+02:00"), Some(DAY));
+        assert_eq!(at("1970-01-01T19:00:00-0500"), Some(DAY));
+        assert_eq!(at("1970-01-02T02:00+02"), Some(DAY));
+        for bad in [
+            "",
+            "1970-02-30",
+            "1970-01-02T",
+            "1970-01-02T24:00",
+            "1970-01-02T00:00:00.",
+            "1970-01-02T00:00:00+2",
+            "1970-01-02T00:00:00 UTC",
+            "yesterday",
+            "1970-01-02Té",
+        ] {
+            assert_eq!(at(bad), None, "{bad}");
+        }
+        assert_eq!(Value::Int(3).as_instant(), None);
+        assert_eq!(Value::Instant(7).as_instant(), Some(7));
+    }
+
+    #[test]
+    fn an_instant_writes_as_rfc_3339_in_utc() {
+        assert_eq!(Value::Instant(0).as_input(), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            Value::Instant(DAY * 20_816 + 52_200 * MICROS).as_input(),
+            "2026-12-29T14:30:00Z"
+        );
+        assert_eq!(Value::Instant(-1).as_input(), "1969-12-31T23:59:59.999999Z");
+        assert_eq!(Value::Instant(DAY * 59).to_string(), "1970-03-01T00:00:00Z");
+        // Each week of eight centuries reads back as it was written.
+        for days in (-146_097..146_097).step_by(7) {
+            let at = days * DAY + 3_723 * MICROS;
+            let text = Value::Instant(at).as_input();
+            assert_eq!(Value::Text(text.clone()).as_instant(), Some(at), "{text}");
+        }
     }
 }

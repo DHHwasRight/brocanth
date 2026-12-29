@@ -231,9 +231,11 @@ impl ModelAdmin {
     ///
     /// Unnamed, the list filters on each listed column with a yes-or-no or a
     /// fixed set of values, and shows a count beside each choice. An empty
-    /// set turns the filters off. A column whose kind takes no filter (a
-    /// long text, a date, JSON) is skipped, as is one the model does not
-    /// have or that is excluded (docs/tanstack.md T52).
+    /// set turns the filters off. A date-time column named here gets a
+    /// range of days, from and to, read in UTC (`joined_at__ge=2026-12-01`,
+    /// docs/tanstack.md T118). A column whose kind takes no filter (a long
+    /// text, a SQL `date`, JSON) is skipped, as is one the model does not
+    /// have or that is excluded (T52).
     pub fn filterable<I, S>(mut self, columns: I) -> Self
     where
         I: IntoIterator<Item = S>,

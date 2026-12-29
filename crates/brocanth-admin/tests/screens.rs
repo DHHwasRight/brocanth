@@ -319,7 +319,12 @@ fn a_foreign_key_shows_a_label_on_the_detail_screen_too() {
 fn an_overridden_rsx_component_is_used_in_place_of_the_default() {
     let shipped =
         html(block_on(blog(AdminConfig::new()).list(Principal::anonymous(), "post", "")).unwrap());
-    assert!(shipped.contains("<table"), "the shipped list is a table");
+    // `<table class`: the layout's dp-window script names `<table>` in a
+    // comment.
+    assert!(
+        shipped.contains("<table class"),
+        "the shipped list is a table"
+    );
     assert!(!shipped.contains("my-own-list"));
 
     let admin = blog(AdminConfig::new().with_views(Views::default().with_list(
@@ -333,7 +338,10 @@ fn an_overridden_rsx_component_is_used_in_place_of_the_default() {
         overridden.contains("On the Analytical Engine"),
         "it got real rows"
     );
-    assert!(!overridden.contains("<table"), "the default did not run");
+    assert!(
+        !overridden.contains("<table class"),
+        "the default did not run"
+    );
 
     // One screen was replaced; the rest are still the shipped ones. The
     // layout is what put the document around it, so assert on that rather

@@ -241,6 +241,8 @@ fn json_from_value(value: &Value, json: bool) -> serde_json::Value {
             _ => serde_json::Value::String(s.clone()),
         },
         Value::Text(s) => serde_json::Value::String(s.clone()),
+        // RFC 3339 in UTC, which chrono's `Deserialize` reads.
+        Value::Instant(_) => serde_json::Value::String(value.as_input()),
     }
 }
 

@@ -77,6 +77,10 @@ pub fn Layout(ctx: &LayoutCtx) -> Element {
             // dp-query, so a panel's region refetches when a write names
             // its keys. The default policy allows it by hash.
             <script>{! brocanth_admin::QUERY_SCRIPT }</script>
+            // dp-window, whose second block, dp-select, shows the list's
+            // select-all box and keeps it right. The default policy allows
+            // it by hash.
+            <script>{! brocanth_admin::WINDOW_SCRIPT }</script>
         </body>
     </html>
 }

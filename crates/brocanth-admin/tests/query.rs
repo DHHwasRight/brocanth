@@ -462,6 +462,174 @@ fn the_table_is_named_by_a_visually_hidden_caption() {
     assert!(!rule.contains("display:none"), "{rule}");
 }
 
+// ------------------------------------------------------------ date filters
+
+/// The users, with `joined_at` (a date-time; Ada joined on 1843-10-01 at
+/// midnight, Grace has no date) as a named filter.
+fn joined() -> Admin {
+    blog(AdminConfig::new().model("user", |m| {
+        m.list_columns(["id", "name", "joined_at"])
+            .filterable(["joined_at"])
+    }))
+}
+
+#[test]
+fn a_date_column_draws_two_labelled_day_fields() {
+    let page = get(&joined(), "/admin/user", "");
+    for (name, id, label) in [
+        (
+            "joined_at__ge",
+            "admin-filter-joined_at-from",
+            "Joined at From",
+        ),
+        ("joined_at__le", "admin-filter-joined_at-to", "Joined at To"),
+    ] {
+        let field = page.field(name).unwrap_or_else(|| panic!("no `{name}`"));
+        assert_eq!(field.attr("type"), Some("date"), "{name}");
+        assert_eq!(field.attr("id"), Some(id));
+        assert_eq!(field.attr("aria-label"), Some(label));
+        assert_eq!(field.attr("value"), Some(""));
+    }
+    assert!(page.field("joined_at").is_none(), "no field for `=`");
+}
+
+#[test]
+fn a_date_range_from_the_form_narrows_the_list_and_keeps_both_days() {
+    let admin = joined();
+    let page = get(&admin, "/admin/user", "sort=name&dir=asc");
+    assert_eq!(titles(&page), ["Ada Lovelace", "Grace Hopper"]);
+
+    // One day, from and to: the day is kept at both ends (T105).
+    let form = Form::from_page(&page, "/admin/user", "admin-filters")
+        .fill("joined_at__ge", "1843-10-01")
+        .fill("joined_at__le", "1843-10-01");
+    let one_day = get(&admin, "/admin/user", &query_of(&form));
+    assert_eq!(
+        titles(&one_day),
+        ["Ada Lovelace"],
+        "a null date is no match"
+    );
+    let form = Form::from_page(&one_day, "/admin/user", "admin-filters");
+    assert_eq!(form.value("joined_at__ge"), Some("1843-10-01".to_string()));
+    assert_eq!(form.value("joined_at__le"), Some("1843-10-01".to_string()));
+    // A header and the columns form keep the range, as written.
+    one_day.assert_link_to(
+        "/admin/user?joined_at__ge=1843-10-01&joined_at__le=1843-10-01&sort=name&dir=desc",
+    );
+    let columns = Form::from_page(&one_day, "/admin/user", "admin-columns");
+    assert_eq!(
+        columns.value("joined_at__le"),
+        Some("1843-10-01".to_string())
+    );
+
+    // A field emptied drops its end: the form does not carry it twice.
+    let widened = query_of(&form.fill("joined_at__le", ""));
+    assert_eq!(widened.matches("joined_at__le").count(), 1, "{widened}");
+    let widened = get(&admin, "/admin/user", &widened);
+    let form = Form::from_page(&widened, "/admin/user", "admin-filters");
+    assert_eq!(form.value("joined_at__le"), Some(String::new()));
+    assert_eq!(form.value("joined_at__ge"), Some("1843-10-01".to_string()));
+
+    for (query, names) in [
+        ("joined_at__ge=1843-10-02", &[][..]),
+        ("joined_at__le=1843-09-30", &[]),
+        (
+            "joined_at__ge=1843-09-30&joined_at__le=1843-10-01",
+            &["Ada Lovelace"],
+        ),
+        // From a link: `__lt` leaves its day out, `__gt` leaves it out too.
+        ("joined_at__lt=1843-10-01", &[]),
+        ("joined_at__lt=1843-10-02", &["Ada Lovelace"]),
+        ("joined_at__gt=1843-10-01", &[]),
+        ("joined_at__gt=1843-09-30", &["Ada Lovelace"]),
+    ] {
+        let page = get(&admin, "/admin/user", query);
+        assert_eq!(titles(&page), names, "{query}");
+    }
+
+    // A `__lt` has no field: the filter form carries it in a hidden one.
+    let page = get(&admin, "/admin/user", "joined_at__lt=1843-10-02");
+    let form = Form::from_page(&page, "/admin/user", "admin-filters");
+    assert_eq!(form.value("joined_at__lt"), Some("1843-10-02".to_string()));
+    assert_eq!(form.value("joined_at__ge"), Some(String::new()));
+}
+
+#[test]
+fn a_bad_date_is_dropped_as_any_bad_value_is() {
+    let admin = joined();
+    for query in [
+        "joined_at__ge=1843-02-30",
+        "joined_at__ge=1843-10-01T00:00",
+        "joined_at__le=yesterday",
+        "joined_at__ge=1843-10-01%2B02:00",
+        // `=` and `ne` are not a date's lookups (T106).
+        "joined_at=1843-10-01",
+        "joined_at__ne=1843-10-01",
+    ] {
+        // §16 Q4 is open: the list shows without the value, as before.
+        let page = get(&admin, "/admin/user", query);
+        assert_eq!(titles(&page).len(), 2, "{query}");
+        let form = Form::from_page(&page, "/admin/user", "admin-filters");
+        assert_eq!(form.value("joined_at__ge"), Some(String::new()), "{query}");
+        assert_eq!(form.value("joined_at__le"), Some(String::new()), "{query}");
+        assert!(
+            !page.source().contains("joined_at__ge=") && !page.source().contains("joined_at="),
+            "no link keeps it: {query}"
+        );
+    }
+}
+
+#[test]
+fn a_date_column_filters_only_when_named() {
+    // The default filters are the yes-or-no and the fixed-choice columns.
+    let admin =
+        blog(AdminConfig::new().model("user", |m| m.list_columns(["id", "name", "joined_at"])));
+    let page = get(&admin, "/admin/user", "joined_at__ge=1843-10-02");
+    assert!(page.field("joined_at__ge").is_none());
+    assert_eq!(titles(&page).len(), 2, "and the key filters nothing");
+}
+
+// -------------------------------------------------------------- select-all
+
+#[test]
+fn a_list_with_an_action_draws_the_select_all_box_hidden_in_its_header() {
+    use brocanth_admin::actions::BulkAction;
+    let admin = blog(AdminConfig::new().action(BulkAction::delete_selected()));
+    let page = get(&admin, "/admin/post", "");
+    let head = page.tags("thead")[0].html();
+    let boxes = head.tags("input");
+    assert_eq!(boxes.len(), 1, "{}", head.source());
+    let all = &boxes[0];
+    assert_eq!(all.attr("type"), Some("checkbox"));
+    assert_eq!(all.attr("id"), Some("admin-select-all"));
+    assert_eq!(all.attr("form"), Some("admin-actions"));
+    assert_eq!(
+        all.attr("aria-label"),
+        Some("Select every row on this page")
+    );
+    assert!(all.has_attr("hidden"), "shown only by the script");
+    assert!(all.has_attr("data-table-select-all"));
+    assert_eq!(all.attr("name"), None, "it posts nothing");
+
+    // No action, no box.
+    let page = get(&blog(AdminConfig::new()), "/admin/post", "");
+    assert!(page.tags("thead")[0].html().tags("input").is_empty());
+}
+
+#[test]
+fn the_layout_inlines_dp_window_for_the_box() {
+    let page = get(&posts(), "/admin/post", "");
+    assert!(page.source().contains(&format!(
+        "<script>{}</script>",
+        brocanth_admin::WINDOW_SCRIPT
+    )));
+    assert_eq!(
+        brocanth_admin::WINDOW_SCRIPT,
+        brocanth_middleware::dp::WINDOW,
+        "the hash the default policy holds"
+    );
+}
+
 // ------------------------------------------------------------------- routes
 
 #[test]

@@ -7,6 +7,7 @@ use brocanth_admin::data::{Compare, DataError, Filter, Locked, Scope, Search};
 use brocanth_admin::model::Row;
 use brocanth_admin::query::{Direction, Sort};
 use brocanth_admin::row_policy::Dialect;
+use brocanth_model::sea_orm::prelude::ChronoDateTimeUtc;
 use brocanth_model::sea_orm::sea_query::{Alias, Expr, ExprTrait, Func, IntoCondition, LikeExpr};
 use brocanth_model::sea_orm::{
     ColumnTrait, Condition, ConnectionTrait, DbBackend, EntityTrait, Iterable, Order,
@@ -96,13 +97,19 @@ pub fn search_of<E: EntityTrait>(search: Search<'_>) -> Result<Condition, DataEr
 /// The column went through `FromStr` and each value is a bind. A text value
 /// compares with the column cast to `TEXT`, so an enum, a `uuid` and a
 /// `varchar` column take one bind type; a number or a boolean binds as
-/// itself. `Ne` keeps a `NULL` cell, as `IS DISTINCT FROM` does.
+/// itself, and an instant (a date filter) binds as the column's own time
+/// type ([`instant_of`]). `Ne` keeps a `NULL` cell, as `IS DISTINCT FROM`
+/// does.
 pub fn filter_of<E: EntityTrait>(filter: &Filter) -> Result<Condition, DataError> {
     let column = columns_of::<E>(&filter.column)?;
     let text = matches!(
         filter.values.first(),
         Some(brocanth_admin::model::Value::Text(_))
     );
+    let bind = |value: &brocanth_admin::model::Value| match value {
+        brocanth_admin::model::Value::Instant(at) => instant_of(&column, *at),
+        other => value_of(other),
+    };
     let side = || match text {
         true => Expr::expr(Func::cast_as(Expr::col(column), Alias::new("TEXT"))),
         false => Expr::col(column.as_column_ref()),
@@ -111,12 +118,12 @@ pub fn filter_of<E: EntityTrait>(filter: &Filter) -> Result<Condition, DataError
         filter
             .values
             .first()
-            .map(value_of)
+            .map(bind)
             .ok_or_else(|| DataError::backend("a filter with no value"))
     };
     let condition = match filter.compare {
         Compare::Eq => side()
-            .is_in(filter.values.iter().map(value_of).collect::<Vec<_>>())
+            .is_in(filter.values.iter().map(bind).collect::<Vec<_>>())
             .into_condition(),
         Compare::Ne => Condition::any()
             .add(side().ne(one()?))
@@ -166,6 +173,24 @@ pub fn value_of(value: &brocanth_admin::model::Value) -> brocanth_model::sea_orm
         Value::Int(n) => (*n).into(),
         Value::Float(f) => (*f).into(),
         Value::Bool(b) => (*b).into(),
+        Value::Instant(at) => ChronoDateTimeUtc::from_timestamp_micros(*at).into(),
+    }
+}
+
+/// An instant (microseconds since 1970-01-01 UTC) bound for `column`.
+///
+/// A `timestamptz` column takes a `timestamptz`. A `timestamp` column,
+/// with no zone, takes the UTC wall clock: bound as a `timestamptz`,
+/// PostgreSQL would cast the column in the session's `TimeZone`, and one
+/// URL would name other rows on another server (docs/tanstack.md T104,
+/// T121). Outside chrono's range the bind is a typed `NULL`, which no row
+/// passes.
+pub fn instant_of<C: ColumnTrait>(column: &C, at: i64) -> brocanth_model::sea_orm::Value {
+    use brocanth_model::sea_orm::sea_query::ColumnType;
+    let instant = ChronoDateTimeUtc::from_timestamp_micros(at);
+    match column.def().get_column_type() {
+        ColumnType::DateTime | ColumnType::Timestamp => instant.map(|at| at.naive_utc()).into(),
+        _ => instant.into(),
     }
 }
 

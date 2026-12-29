@@ -178,6 +178,17 @@ pub const MORPH_SCRIPT: &str = brocanth_middleware::dp::MORPH;
 #[cfg(feature = "runtime")]
 pub const QUERY_SCRIPT: &str = brocanth_middleware::dp::QUERY;
 
+/// dp-window, the layout's fifth script. The admin pages by number and
+/// draws no window; it is here for its second block, dp-select, which
+/// shows the list's select-all box and keeps it ticked, mixed or clear
+/// (docs/tanstack.md T113–T116, T122).
+///
+/// Re-exported from `brocanth_middleware::dp::WINDOW` for an ejected
+/// layout, as [`QUERY_SCRIPT`] is. The default Content-Security-Policy
+/// allows it by hash.
+#[cfg(feature = "runtime")]
+pub const WINDOW_SCRIPT: &str = brocanth_middleware::dp::WINDOW;
+
 /// The class strings the shipped screens are written in.
 ///
 /// Public so an ejected screen compiles in the application with the same

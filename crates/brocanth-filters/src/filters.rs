@@ -96,8 +96,21 @@ impl Kind {
     }
 
     /// The span a time value names, as microseconds since 1970-01-01 UTC:
-    /// its start, and the start of the next day, minute or second.
-    fn span(&self, raw: &str) -> Option<(i64, i64)> {
+    /// its start, and the start of the next day, minute or second. `None`
+    /// for a value that is not of this kind, and for a kind that is not a
+    /// time ([`Kind::is_time`]).
+    ///
+    /// Public for a reader of the same keys that is not [`Filters`]: the
+    /// admin's list reads `__ge` and `__le` with this calendar and these
+    /// spans (docs/tanstack.md T119).
+    ///
+    /// ```
+    /// use brocanth_filters::Kind;
+    /// const DAY: i64 = 86_400_000_000;
+    /// assert_eq!(Kind::Date.span("1970-01-02"), Some((DAY, 2 * DAY)));
+    /// assert_eq!(Kind::Date.span("1970-02-30"), None);
+    /// ```
+    pub fn span(&self, raw: &str) -> Option<(i64, i64)> {
         const SECOND: i64 = 1_000_000;
         let raw = raw.trim();
         match self {

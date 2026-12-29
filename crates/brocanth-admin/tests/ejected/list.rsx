@@ -79,8 +79,15 @@ pub fn List(ctx: &ListCtx) -> Element {
                 <caption class="sr-only">{&ctx.table.caption}</caption>
                 <thead>
                     <tr>
-                        if ctx.table.actions.is_some() {
-                            <th class={parts::th()} aria-label="Select"></th>
+                        if let Some(actions) = &ctx.table.actions {
+                            // The select-all box (docs/tanstack.md T113):
+                            // `hidden` with no name, so with no script it is
+                            // not read out and posts nothing. dp-select, in
+                            // the layout's dp-window script, shows it.
+                            <th class={parts::th()} aria-label="Select">
+                                <input type="checkbox" id={ctx.table.select_all_id()} form={&actions.id}
+                                    aria-label={&ctx.table.labels.select_page} hidden data-table-select-all />
+                            </th>
                         }
                         for header in &ctx.table.headers {
                             <Header header={header} />

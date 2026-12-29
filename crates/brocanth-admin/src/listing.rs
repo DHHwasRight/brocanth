@@ -21,7 +21,7 @@ use brocanth_pagination::{Page, Pager};
 use brocanth_table::filters::MAX_VALUES;
 use brocanth_table::{
     ActionsView, CellView, ColumnOption, ColumnsView, FieldKind, FieldView, FiltersView,
-    HeaderView, Labels, MoveButton, RowView, TableView,
+    HeaderView, Labels, MoveButton, RangeEnd, RangeView, RowView, TableView,
 };
 
 use crate::data::{Compare, Filter};
@@ -60,11 +60,14 @@ pub(crate) enum FilterKind {
     Text,
     /// A column with variants: one of them.
     Choice(Vec<String>),
+    /// A date-time column: a range of days, in UTC, read as
+    /// `brocanth-filters` reads `Kind::Date` (T103–T107, T119).
+    Date,
 }
 
 impl FilterKind {
-    /// The filter a column takes, or `None`: a long text, a date, a time,
-    /// JSON, binary and an unknown kind take none (T52).
+    /// The filter a column takes, or `None`: a long text, a SQL `date`, a
+    /// time, JSON, binary and an unknown kind take none (T52, T103).
     pub(crate) fn of(column: &ColumnDescriptor) -> Option<FilterKind> {
         if !column.variants.is_empty() {
             return Some(FilterKind::Choice(column.variants.clone()));
@@ -74,10 +77,10 @@ impl FilterKind {
             ColumnKind::Float | ColumnKind::Decimal => Some(FilterKind::Float),
             ColumnKind::Boolean => Some(FilterKind::Bool),
             ColumnKind::Text | ColumnKind::Uuid | ColumnKind::Enumeration => Some(FilterKind::Text),
+            ColumnKind::DateTime => Some(FilterKind::Date),
             ColumnKind::LongText
             | ColumnKind::Date
             | ColumnKind::Time
-            | ColumnKind::DateTime
             | ColumnKind::Json
             | ColumnKind::Binary
             | ColumnKind::Unknown => None,
@@ -89,18 +92,32 @@ impl FilterKind {
         matches!(self, FilterKind::Bool | FilterKind::Choice(_))
     }
 
-    /// The comparisons the URL may ask for: an order only for a number.
+    /// The comparisons the URL may ask for: an order only for a number and
+    /// a date; no `=` or `ne` for a date, which names a range (T106).
     fn compares(&self) -> &'static [Compare] {
         match self {
             FilterKind::Int | FilterKind::Float => Compare::ALL,
             FilterKind::Bool => &[Compare::Eq],
             FilterKind::Text | FilterKind::Choice(_) => &[Compare::Eq, Compare::Ne],
+            FilterKind::Date => &[Compare::Lt, Compare::Le, Compare::Gt, Compare::Ge],
+        }
+    }
+
+    /// The span of days a date value names, in microseconds since
+    /// 1970-01-01 UTC: its first instant and the next day's (T105).
+    fn span(&self, raw: &str) -> Option<(i64, i64)> {
+        match self {
+            FilterKind::Date => brocanth_table::filters::Kind::Date.span(raw),
+            _ => None,
         }
     }
 
     fn parse(&self, raw: &str) -> Option<Value> {
         let raw_trimmed = raw.trim();
         match self {
+            // The day as it was written, for the links and the form; the
+            // filter reads its span (`ListState::filters`).
+            FilterKind::Date => self.span(raw).map(|_| Value::Text(raw_trimmed.to_string())),
             FilterKind::Int => raw_trimmed.parse().ok().map(Value::Int),
             FilterKind::Float => raw_trimmed
                 .parse::<f64>()
@@ -155,9 +172,35 @@ struct Active {
     column: String,
     compare: Compare,
     value: Value,
+    /// The span a date value names: the filter compares with its ends.
+    span: Option<(i64, i64)>,
 }
 
 impl Active {
+    /// What the data source compares with: the value, or for a date the
+    /// instant that keeps or leaves out its day (T105). `__le` is `<` the
+    /// next day, `__gt` is `>=` it.
+    fn compared(&self) -> (Compare, Value) {
+        match self.span {
+            None => (self.compare, self.value.clone()),
+            Some((start, end)) => match self.compare {
+                Compare::Lt => (Compare::Lt, Value::Instant(start)),
+                Compare::Le => (Compare::Lt, Value::Instant(end)),
+                Compare::Gt => (Compare::Ge, Value::Instant(end)),
+                _ => (Compare::Ge, Value::Instant(start)),
+            },
+        }
+    }
+
+    /// Whether the filter form draws this one in a field of its own: an
+    /// equal value, or an end of a date range.
+    fn drawn(&self) -> bool {
+        match self.span {
+            None => self.compare == Compare::Eq,
+            Some(_) => matches!(self.compare, Compare::Ge | Compare::Le),
+        }
+    }
+
     /// The query key: `role`, `views__ge`.
     fn key(&self) -> String {
         match self.compare {
@@ -261,6 +304,7 @@ impl ListState {
             let new = Active {
                 column: name.to_string(),
                 compare,
+                span: field.kind.span(raw),
                 value,
             };
             if room && !active.contains(&new) {
@@ -309,28 +353,27 @@ impl ListState {
             if column == Some(active.column.as_str()) {
                 continue;
             }
+            let (compare, value) = active.compared();
             let grouped = out.iter_mut().find(|f| {
-                f.compare == Compare::Eq
-                    && active.compare == Compare::Eq
-                    && f.column == active.column
+                f.compare == Compare::Eq && compare == Compare::Eq && f.column == active.column
             });
             match grouped {
-                Some(filter) => filter.values.push(active.value.clone()),
+                Some(filter) => filter.values.push(value),
                 None => out.push(Filter {
                     column: active.column.clone(),
-                    compare: active.compare,
-                    values: vec![active.value.clone()],
+                    compare,
+                    values: vec![value],
                 }),
             }
         }
         out
     }
 
-    /// The first equal value on `column`, as a form field shows it.
-    fn value_of(&self, column: &str) -> String {
+    /// The first value of `compare` on `column`, as a form field shows it.
+    fn value_of(&self, column: &str, compare: Compare) -> String {
         self.active
             .iter()
-            .find(|a| a.column == column && a.compare == Compare::Eq)
+            .find(|a| a.column == column && a.compare == compare)
             .map(|a| a.value.as_input())
             .unwrap_or_default()
     }
@@ -411,10 +454,11 @@ impl ListState {
     }
 
     /// What the filter form carries in hidden fields: a filter it has no
-    /// field for (`views__ge=10`), the sort and the page size. Not the page:
-    /// a new filter starts at page one.
+    /// field for (`views__ge=10`, `joined_at__lt=2026-12-01`), the sort and
+    /// the page size. Not a value it draws, so emptying its field drops it
+    /// (T108). Not the page: a new filter starts at page one.
     fn kept_by_filter_form(&self) -> Vec<(String, String)> {
-        let mut pairs = self.filter_pairs(|a| a.compare != Compare::Eq);
+        let mut pairs = self.filter_pairs(|a| !a.drawn());
         pairs.extend(self.sort.as_ref().map(sort_pairs).unwrap_or_default());
         pairs.extend(self.cols_pair());
         if let Some(per_page) = self.per_page {
@@ -633,14 +677,28 @@ pub(crate) fn view(state: &ListState, parts: Parts<'_>) -> TableView {
         None => "Nothing to show".to_string(),
     };
 
+    let words = Labels::default();
     let fields = parts
         .fields
         .iter()
         .map(|f| {
             let name = f.field.column.name.clone();
+            let end = |compare: Compare, which: &str, label: &str| RangeEnd {
+                name: format!("{name}__{}", compare.suffix()),
+                id: format!("{TABLE_ID}-filter-{name}-{which}"),
+                label: label.to_string(),
+                value: state.value_of(&name, compare),
+            };
             let kind = match (&f.field.kind, &f.counts) {
                 (FilterKind::Int | FilterKind::Float, _) => FieldKind::Number,
                 (FilterKind::Text, _) => FieldKind::Text,
+                // Days, as the table draws `Kind::Date` (T108): from is
+                // `__ge`, to is `__le`, and both days are kept.
+                (FilterKind::Date, _) => FieldKind::Range(RangeView {
+                    input: "date",
+                    from: end(Compare::Ge, "from", &words.from),
+                    to: end(Compare::Le, "to", &words.to),
+                }),
                 (kind, counts) => FieldKind::Choice(
                     kind.choices()
                         .into_iter()
@@ -658,7 +716,7 @@ pub(crate) fn view(state: &ListState, parts: Parts<'_>) -> TableView {
             FieldView {
                 id: format!("{TABLE_ID}-filter-{name}"),
                 label: f.field.column.label(),
-                value: state.value_of(&name),
+                value: state.value_of(&name, Compare::Eq),
                 name,
                 kind,
                 // As `Col::facet` fills it (T84): the numbers, in the order
@@ -681,7 +739,6 @@ pub(crate) fn view(state: &ListState, parts: Parts<'_>) -> TableView {
     // shown ones first in their order, each with its move buttons, as the
     // table draws them. The admin pins no column, so a shown column moves
     // past any shown neighbour.
-    let words = Labels::default();
     let shown = parts.columns.len();
     let hidden = parts
         .offered

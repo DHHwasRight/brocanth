@@ -241,7 +241,7 @@ fn the_admin_script_is_on_every_screen_and_a_model_one_only_on_its_own() {
 #[test]
 fn a_model_script_is_a_deferred_file_and_never_inline_code() {
     // The CSP decision: a file passes `script-src 'self'` with no hash. So
-    // a model script adds no inline script, and the three inline scripts the
+    // a model script adds no inline script, and the inline scripts the
     // layout has are the ones a policy already allows by hash.
     let plain = list(&blog(AdminConfig::new()), "post");
     let with = list(
@@ -257,8 +257,8 @@ fn a_model_script_is_a_deferred_file_and_never_inline_code() {
     assert_eq!(inline(&with), inline(&plain));
     assert_eq!(
         inline(&plain),
-        4,
-        "dp-swap, dp-mutate, dp-morph and dp-query"
+        5,
+        "dp-swap, dp-mutate, dp-morph, dp-query and dp-window"
     );
     let tags = script_tags(&with);
     let tag = tags

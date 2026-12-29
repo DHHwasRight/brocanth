@@ -117,6 +117,10 @@ The list screen draws `brocanth-table`'s `TableView`
   list filters on each listed yes-or-no column and each column with
   variants, and shows a count beside each choice: "Yes (3)". Name the set
   with `ModelAdmin::filterable([..])`; an empty set turns them off.
+- A date-time column named in `filterable` filters by days, in UTC:
+  `joined_at__ge=2026-12-01&joined_at__le=2026-12-31` is all of December,
+  both days kept, from two date fields "From" and "To". `__gt` and `__lt`
+  leave their day out.
 - `q`, the search, over `ModelAdmin::searchable`.
 - The sort, `sort=views&dir=desc`, which the admin writes; `sort=-views`
   reads the same.
@@ -612,6 +616,7 @@ A copy names the crate through this public API:
 | `brocanth_admin::MUTATE_SCRIPT` | dp-swap's mutating verbs, the layout's second script. |
 | `brocanth_admin::MORPH_SCRIPT` | dp-morph, the layout's third script: `dp-swap="morph"` keeps focus and typed values. |
 | `brocanth_admin::QUERY_SCRIPT` | dp-query, the layout's fourth script: a region with `dp-key` refetches on `DP-Invalidate`, and every request marks its target `aria-busy`. |
+| `brocanth_admin::WINDOW_SCRIPT` | dp-window, the layout's fifth script: its dp-select block shows the list's select-all box and keeps it ticked, mixed or clear. |
 | `AdminConfig::map_views` | Changes the screens already installed. `with_views` replaces the whole set. |
 
 `ejected.rs` installs a copy for every model through `map_views`, so a
