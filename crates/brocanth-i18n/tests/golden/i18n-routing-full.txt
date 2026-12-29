@@ -13101,7 +13101,7 @@ adapted_to = ["i18n-routing", "middleware"]
 
 [modules.i18n]
 version = "0.1.0"
-revision = 4
+revision = 5
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
@@ -13243,7 +13243,7 @@ config = ["cache"]
 crates = []
 adapted_to = []
 
-# brocanth-digest: fce54947a49c882b
+# brocanth-digest: 3ae33c66839536e0
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
