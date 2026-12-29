@@ -68,6 +68,8 @@ pub enum ValueKey {
     Uuid([u8; 16]),
     /// A `timestamptz`, in microseconds since the Unix epoch.
     Timestamptz(i64),
+    /// A `date`, in days since the Unix epoch.
+    Date(i32),
 }
 
 impl ValueKey {
@@ -81,6 +83,7 @@ impl ValueKey {
             Value::Bytes(b) => ValueKey::Bytes(b.clone()),
             Value::Uuid(b) => ValueKey::Uuid(*b),
             Value::Timestamptz(micros) => ValueKey::Timestamptz(*micros),
+            Value::Date(days) => ValueKey::Date(*days),
             Value::Float(_) => return None,
         })
     }

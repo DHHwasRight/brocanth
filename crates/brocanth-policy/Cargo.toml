@@ -89,8 +89,8 @@ sqlx = { version = "0.9", default-features = false, features = [
     "uuid",
     "chrono",
 ] }
-# The oracle binds `Value::Uuid` and `Value::Timestamptz` as the driver's
-# own types. Both crates are already in the workspace lock.
+# The oracle binds `Value::Uuid`, `Value::Timestamptz` and `Value::Date` as
+# the driver's own types. Both crates are already in the workspace lock.
 uuid = { version = "1", default-features = false }
 chrono = { version = "0.4", default-features = false }
 tokio = { version = "1", features = ["rt", "macros"] }
@@ -122,7 +122,8 @@ macro = ["dep:brocanth-policy-macros"]
 uuid = ["dep:uuid"]
 
 # `chrono::DateTime<Utc>` as a column type, a value and a subject attribute
-# (`timestamptz`).
+# (`timestamptz`), and `chrono::NaiveDate` as a column type and a value
+# (`date`).
 chrono = ["dep:chrono"]
 
 # `Serialize` and `Deserialize` on a compiled condition. See the dependency.

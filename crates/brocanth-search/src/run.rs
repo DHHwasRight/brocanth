@@ -101,6 +101,15 @@ macro_rules! bind_value {
             Value::Timestamptz(micros) => $query.bind(sqlx::types::chrono::DateTime::<
                 sqlx::types::chrono::Utc,
             >::from_timestamp_micros(*micros)),
+            // A day as a SQL `date`, never a `timestamptz`: the comparison
+            // then takes no time zone (docs/tanstack.md T123).
+            Value::Date(days) => $query.bind(
+                sqlx::types::chrono::DateTime::<sqlx::types::chrono::Utc>::from_timestamp(
+                    i64::from(*days) * 86_400,
+                    0,
+                )
+                .map(|t| t.date_naive()),
+            ),
         }
     };
 }

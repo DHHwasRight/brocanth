@@ -100,7 +100,7 @@ pub fn sql_type(kind: AttrKind) -> SqlType {
 /// Not `Value`'s `Display`: that one quotes text, for diagnostics. A uuid
 /// is hyphenated, lower case. A timestamp is ISO 8601 in UTC with
 /// microseconds (`2026-11-17T09:30:00.000000Z`), which `timestamptz` reads
-/// whatever the session's `TimeZone` is.
+/// whatever the session's `TimeZone` is. A date is `2026-11-17`.
 pub fn setting_text(value: &Value) -> String {
     match value {
         Value::Null => String::new(),
@@ -115,7 +115,7 @@ pub fn setting_text(value: &Value) -> String {
             }
             out
         }
-        Value::Uuid(_) | Value::Timestamptz(_) => value.to_string(),
+        Value::Uuid(_) | Value::Timestamptz(_) | Value::Date(_) => value.to_string(),
     }
 }
 

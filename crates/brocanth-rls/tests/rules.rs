@@ -274,6 +274,7 @@ fn literals_of_every_kind_are_escaped_by_sea_query() {
         t(Value::Timestamptz(0)),
         r#""title" = '1970-01-01 00:00:00.000000 +00:00'"#
     );
+    assert_eq!(t(Value::Date(2)), r#""title" = '1970-01-03'"#);
     assert_eq!(t(Value::Bytes(vec![1, 2])), r#""title" = '\x0102'"#);
 }
 

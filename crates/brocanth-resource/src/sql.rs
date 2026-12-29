@@ -178,6 +178,7 @@ fn pg_cast(dialect: Dialect, value: &Value) -> Option<&'static str> {
         Value::Bytes(_) => "::bytea",
         Value::Uuid(_) => "::uuid",
         Value::Timestamptz(_) => "::timestamptz",
+        Value::Date(_) => "::date",
     })
 }
 

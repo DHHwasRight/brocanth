@@ -526,6 +526,7 @@ fn value_type(v: &Value) -> Option<&'static str> {
         Value::Bytes(_) => "bytea",
         Value::Uuid(_) => "uuid",
         Value::Timestamptz(_) => "timestamptz",
+        Value::Date(_) => "date",
     })
 }
 
@@ -1459,6 +1460,12 @@ fn bind_all<'q>(mut query: PgQuery<'q>, binds: &[Value]) -> PgQuery<'q> {
                 Some(t) => query.bind(t),
                 None => query.bind(UntypedNull),
             },
+            Value::Date(days) => {
+                match DateTime::<Utc>::from_timestamp(i64::from(*days) * 86_400, 0) {
+                    Some(t) => query.bind(t.date_naive()),
+                    None => query.bind(UntypedNull),
+                }
+            }
         };
     }
     query

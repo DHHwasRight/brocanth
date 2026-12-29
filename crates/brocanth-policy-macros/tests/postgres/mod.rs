@@ -171,6 +171,11 @@ fn bind_all(mut query: PgQuery, binds: &[Value]) -> PgQuery {
                 chrono::DateTime::<chrono::Utc>::from_timestamp_micros(*micros)
                     .expect("a timestamp in chrono's range"),
             ),
+            Value::Date(days) => query.bind(
+                chrono::DateTime::<chrono::Utc>::from_timestamp(i64::from(*days) * 86_400, 0)
+                    .expect("a date in chrono's range")
+                    .date_naive(),
+            ),
         };
     }
     query

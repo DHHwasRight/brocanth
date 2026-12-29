@@ -16,8 +16,8 @@
 //!
 //! 1. **The column type is one this crate binds.** [`ColumnType`] is
 //!    implemented for the integers, the floats, `bool`, `String`, `Vec<u8>`,
-//!    `uuid::Uuid` (feature `uuid`), `chrono::DateTime<Utc>` (feature
-//!    `chrono`) and `Option` of each. Another type is an error at the
+//!    `uuid::Uuid` (feature `uuid`), `chrono::DateTime<Utc>` and
+//!    `chrono::NaiveDate` (feature `chrono`) and `Option` of each. Another type is an error at the
 //!    declaration.
 //! 2. **The value has the column's kind.** [`Operand`] connects a Rust type to
 //!    a [`Kind`]. An `i32` compares with an `i64` column (both are
@@ -31,7 +31,7 @@ use crate::entity::{Column, SortKind};
 use crate::value::{Bound, Missing, Value};
 
 /// The kind of value a column holds: [`Int`], [`Float`], [`Text`], [`Bool`],
-/// [`Bytes`], [`Uuid`] or [`Timestamptz`].
+/// [`Bytes`], [`Uuid`], [`Timestamptz`] or [`Date`].
 pub trait Kind {
     /// The name in an error message.
     const NAME: &'static str;
@@ -56,6 +56,9 @@ pub enum Uuid {}
 /// `timestamptz` columns. The Rust type is `chrono::DateTime<chrono::Utc>`,
 /// behind the `chrono` feature.
 pub enum Timestamptz {}
+/// `date` columns. The Rust type is `chrono::NaiveDate`, behind the `chrono`
+/// feature.
+pub enum Date {}
 
 impl Kind for Int {
     const NAME: &'static str = "integer";
@@ -74,20 +77,23 @@ impl Kind for Bool {
 impl Kind for Bytes {
     const NAME: &'static str = "bytes";
 }
-// No `SORT` for the two below: a keyset cursor carries an integer or text,
-// and `brocanth-pagination` has no parser for either kind yet.
+// No `SORT` for the three below: a keyset cursor carries an integer or
+// text, and `brocanth-pagination` has no parser for these kinds yet.
 impl Kind for Uuid {
     const NAME: &'static str = "uuid";
 }
 impl Kind for Timestamptz {
     const NAME: &'static str = "timestamptz";
 }
+impl Kind for Date {
+    const NAME: &'static str = "date";
+}
 
 /// A Rust type a column can have.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a column type that `policy!` can bind",
     label = "unsupported column type",
-    note = "Use i8, i16, i32, i64, u8, u16, u32, f32, f64, bool, String, Vec<u8>, uuid::Uuid (feature `uuid`) or chrono::DateTime<Utc> (feature `chrono`), or an `Option` of one of them."
+    note = "Use i8, i16, i32, i64, u8, u16, u32, f32, f64, bool, String, Vec<u8>, uuid::Uuid (feature `uuid`), chrono::DateTime<Utc> or chrono::NaiveDate (feature `chrono`), or an `Option` of one of them."
 )]
 pub trait ColumnType {
     /// What kind of value the column holds.
@@ -153,6 +159,10 @@ column_types! {
     chrono::DateTime<chrono::Utc> => Timestamptz, "timestamptz",
         [Value::Timestamptz(0), Value::Timestamptz(1), Value::Timestamptz(-1_000_000)],
         |n| Value::Timestamptz(n);
+    // 1970-01-01, the day after it and the day before it, as above.
+    chrono::NaiveDate => Date, "date",
+        [Value::Date(0), Value::Date(1), Value::Date(-1)],
+        |n| Value::Date(n as i32);
 }
 
 impl<T: ColumnType> ColumnType for Option<T> {
@@ -201,6 +211,8 @@ operands!(Bytes => Vec<u8>);
 operands!(Uuid => uuid::Uuid);
 #[cfg(feature = "chrono")]
 operands!(Timestamptz => chrono::DateTime<chrono::Utc>);
+#[cfg(feature = "chrono")]
+operands!(Date => chrono::NaiveDate);
 
 macro_rules! copied_operands {
     ($kind:ty => $($ty:ty),*) => {$(
@@ -219,6 +231,8 @@ copied_operands!(Bool => bool);
 copied_operands!(Uuid => uuid::Uuid);
 #[cfg(feature = "chrono")]
 copied_operands!(Timestamptz => chrono::DateTime<chrono::Utc>);
+#[cfg(feature = "chrono")]
+copied_operands!(Date => chrono::NaiveDate);
 
 impl Operand<Text> for &String {
     fn into_value(self) -> Value {

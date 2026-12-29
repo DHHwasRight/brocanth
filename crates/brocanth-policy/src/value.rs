@@ -41,8 +41,8 @@ use std::fmt;
 
 /// A value a predicate compares against, or writes.
 ///
-/// Deliberately small: null, boolean, integer, float, text, bytes, UUID and
-/// timestamp with time zone. Anything richer (a JSON document, an array) is
+/// Deliberately small: null, boolean, integer, float, text, bytes, UUID,
+/// timestamp with time zone and date. Anything richer (a JSON document, an array) is
 /// the caller's job to encode the way its schema already stores it.
 ///
 /// `Uuid` and `Timestamptz` are here since the policy-RLS bridge
@@ -51,9 +51,14 @@ use std::fmt;
 /// the column, so PostgreSQL cannot use the column's index. So the kind
 /// belongs to the predicate, not to the model layer.
 ///
-/// The two variants hold plain data, not `uuid::Uuid` or `chrono` types, so
-/// this enum is the same with every feature set. The conversions from those
-/// types are behind the `uuid` and `chrono` features.
+/// `Date` is here for a SQL `date` column (docs/tanstack.md T123). A day
+/// bound as a `timestamptz` makes PostgreSQL cast the `date` column in the
+/// session's `TimeZone`, so the rows a comparison keeps would depend on the
+/// connection. A `date` bound as a `date` compares day with day.
+///
+/// The three variants hold plain data, not `uuid::Uuid` or `chrono` types,
+/// so this enum is the same with every feature set. The conversions from
+/// those types are behind the `uuid` and `chrono` features.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Value {
@@ -80,6 +85,13 @@ pub enum Value {
     /// Microseconds, because that is PostgreSQL's resolution. A
     /// `chrono::DateTime<Utc>` with nanoseconds converts by truncation.
     Timestamptz(i64),
+    /// A `date`: days since 1970-01-01, in the proleptic Gregorian
+    /// calendar. No time and no zone.
+    ///
+    /// An adapter binds it as the driver's date type (`chrono::NaiveDate`
+    /// for sqlx), so the comparison is `date` with `date`. A
+    /// `chrono::NaiveDate` converts with the `chrono` feature.
+    Date(i32),
 }
 
 impl Value {
@@ -102,6 +114,7 @@ impl Value {
             Value::Bytes(_) => "bytes",
             Value::Uuid(_) => "uuid",
             Value::Timestamptz(_) => "timestamptz",
+            Value::Date(_) => "date",
         }
     }
 }
@@ -130,6 +143,10 @@ impl fmt::Display for Value {
                 Ok(())
             }
             Value::Timestamptz(micros) => write_timestamp(f, *micros),
+            Value::Date(days) => {
+                let (year, month, day) = civil(i64::from(*days));
+                write!(f, "{year:04}-{month:02}-{day:02}")
+            }
         }
     }
 }
@@ -137,20 +154,11 @@ impl fmt::Display for Value {
 /// `YYYY-MM-DDTHH:MM:SS.ffffffZ`, in the proleptic Gregorian calendar.
 ///
 /// Written here, and not through `chrono`, so `Display` is the same with
-/// every feature set. The date part is Howard Hinnant's `civil_from_days`.
+/// every feature set.
 fn write_timestamp(f: &mut fmt::Formatter<'_>, micros: i64) -> fmt::Result {
     const DAY: i64 = 86_400_000_000;
-    let days = micros.div_euclid(DAY);
+    let (year, month, day) = civil(micros.div_euclid(DAY));
     let rest = micros.rem_euclid(DAY);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
     let secs = rest / 1_000_000;
     write!(
         f,
@@ -160,6 +168,21 @@ fn write_timestamp(f: &mut fmt::Formatter<'_>, micros: i64) -> fmt::Result {
         secs % 60,
         rest % 1_000_000
     )
+}
+
+/// The year, month and day of a count of days since 1970-01-01: Howard
+/// Hinnant's `civil_from_days`.
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
 }
 
 macro_rules! from_into_value {
@@ -197,6 +220,8 @@ from_into_value! {
 #[cfg(feature = "chrono")]
 from_into_value! {
     chrono::DateTime<chrono::Utc> => |v| Value::Timestamptz(v.timestamp_micros()),
+    // `num_days_from_ce` counts 0001-01-01 as day 1; 1970-01-01 is day 719 163.
+    chrono::NaiveDate => |v| Value::Date(chrono::Datelike::num_days_from_ce(&v) - 719_163),
 }
 
 /// What a predicate means when the value it was going to compare against is

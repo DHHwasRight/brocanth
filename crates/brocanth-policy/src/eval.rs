@@ -287,8 +287,8 @@ fn in_set(lhs: &Value, values: &[Value]) -> Truth {
 }
 
 /// Ordering between two non-`NULL` values: integers and reals compare
-/// numerically with each other, then text, blobs, uuids and timestamps,
-/// each with its own kind.
+/// numerically with each other, then text, blobs, uuids, timestamps and
+/// dates, each with its own kind.
 ///
 /// NaN orders as PostgreSQL orders it: equal to NaN, greater than every
 /// number.
@@ -308,6 +308,7 @@ fn order(lhs: &Value, rhs: &Value) -> std::cmp::Ordering {
         // PostgreSQL orders `uuid` byte by byte, as `memcmp` does.
         (Value::Uuid(a), Value::Uuid(b)) => a.cmp(b),
         (Value::Timestamptz(a), Value::Timestamptz(b)) => a.cmp(b),
+        (Value::Date(a), Value::Date(b)) => a.cmp(b),
         // A boolean against a number compares as 0 or 1.
         (Value::Bool(a), Value::Bool(b)) => a.cmp(b),
         (Value::Bool(a), other) => order(&Value::Int(i64::from(*a)), other),
@@ -329,7 +330,7 @@ fn float_order(a: f64, b: f64) -> std::cmp::Ordering {
 }
 
 /// The order across types: NULL < numeric < text < blob < uuid <
-/// timestamptz.
+/// timestamptz < date.
 fn class(value: &Value) -> u8 {
     match value {
         Value::Null => 0,
@@ -338,5 +339,6 @@ fn class(value: &Value) -> u8 {
         Value::Bytes(_) => 3,
         Value::Uuid(_) => 4,
         Value::Timestamptz(_) => 5,
+        Value::Date(_) => 6,
     }
 }

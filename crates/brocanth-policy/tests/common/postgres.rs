@@ -65,11 +65,29 @@ impl Postgres {
             let options = PgConnectOptions::from_str(&url)
                 .expect("a PostgreSQL URL")
                 .options([("search_path", schema.as_str())]);
+            // A session 14 hours ahead of UTC: a `date` compared with a
+            // `timestamptz` moves a day here, so a bind of the wrong type
+            // fails here and not only in a far zone. Set after the
+            // connection: sqlx sends `TimeZone=UTC` at startup, and that
+            // one wins over a startup option.
             let pool = PgPoolOptions::new()
                 .max_connections(2)
+                .after_connect(|conn, _| {
+                    Box::pin(async move {
+                        sqlx::raw_sql("SET TIME ZONE 'Pacific/Kiritimati'")
+                            .execute(conn)
+                            .await?;
+                        Ok(())
+                    })
+                })
                 .connect_with(options)
                 .await
                 .unwrap_or_else(|e| panic!("connect to {URL}: {e}"));
+            let zone: String = sqlx::query_scalar("SELECT current_setting('TimeZone')")
+                .fetch_one(&pool)
+                .await
+                .expect("the session's time zone");
+            assert_eq!(zone, "Pacific/Kiritimati", "the session is not UTC");
             sqlx::query(AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
                 .execute(&pool)
                 .await
@@ -161,6 +179,11 @@ fn bind_all(mut query: PgQuery, binds: &[Value]) -> PgQuery {
             Value::Timestamptz(micros) => query.bind(
                 chrono::DateTime::<chrono::Utc>::from_timestamp_micros(*micros)
                     .expect("a timestamp in chrono's range"),
+            ),
+            Value::Date(days) => query.bind(
+                chrono::DateTime::<chrono::Utc>::from_timestamp(i64::from(*days) * 86_400, 0)
+                    .expect("a date in chrono's range")
+                    .date_naive(),
             ),
         };
     }

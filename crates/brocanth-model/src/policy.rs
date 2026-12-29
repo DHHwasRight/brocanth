@@ -51,6 +51,13 @@ pub fn bind(value: &Value) -> sea_orm::Value {
         Value::Timestamptz(micros) => {
             sea_orm::prelude::ChronoDateTimeUtc::from_timestamp_micros(*micros).into()
         }
+        // A `date`, so the comparison takes no time zone. Outside chrono's
+        // range, a typed NULL as above.
+        Value::Date(days) => {
+            sea_orm::prelude::ChronoDateTimeUtc::from_timestamp(i64::from(*days) * 86_400, 0)
+                .map(|t| t.date_naive())
+                .into()
+        }
     }
 }
 
@@ -78,5 +85,7 @@ mod tests {
             bind(&Value::Timestamptz(1_500_000)),
             sea_orm::Value::ChronoDateTimeUtc(Some(at))
         );
+        let day = sea_orm::prelude::ChronoDate::from_ymd_opt(1970, 1, 3).expect("a day");
+        assert_eq!(bind(&Value::Date(2)), sea_orm::Value::ChronoDate(Some(day)));
     }
 }

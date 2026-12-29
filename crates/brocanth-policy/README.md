@@ -33,11 +33,24 @@ brocanth-policy = { git = "https://github.com/DHHwasRight/brocanth.git" }
 # Features, all off by default:
 #   macro               - `policy!`: an entity and its rules in one block
 #   agreement-proptest  - the property test that proves eval() agrees with condition()
+#   uuid                - `uuid::Uuid` columns and values (`uuid`)
+#   chrono              - `chrono::DateTime<Utc>` (`timestamptz`) and
+#                         `chrono::NaiveDate` (`date`) columns and values
+#   serde               - `Serialize` and `Deserialize` on a compiled condition
 #   scaffold            - the `brocanth create` module; only the CLI turns it on
 ```
 
 Inside this workspace: `brocanth-policy.workspace = true`. With no
 feature, the only dependency is `thiserror`.
+
+A bind is a `Value`: null, bool, integer, float, text, bytes, uuid,
+`timestamptz` (microseconds since 1970-01-01 UTC) or `date` (days since
+1970-01-01). Each adapter binds each kind as its own SQL type. A `date`
+column takes `Value::Date`, never a `timestamptz`: PostgreSQL casts a
+`date` compared with a `timestamptz` in the session's `TimeZone`, so the
+rows kept would depend on the connection (docs/tanstack.md T123).
+`Value` is not `#[non_exhaustive]`: a new kind is a compile error in each
+adapter that matches on it, so no adapter binds it by a guess.
 
 ### As a module
 

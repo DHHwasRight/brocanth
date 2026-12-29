@@ -1,9 +1,12 @@
-//! The `uuid` and `timestamptz` kinds (docs/policy-rls-bridge.md, decision 5).
+//! The `uuid` and `timestamptz` kinds (docs/policy-rls-bridge.md, decision 5),
+//! and the `date` kind (docs/tanstack.md T123).
 //!
 //! A uuid compared as text puts a cast on the column, and PostgreSQL then
 //! cannot use the column's index. So each kind is a [`Value`] of its own, a
 //! column type with its own [`typed::Kind`], and a bind PostgreSQL types as
-//! `uuid` or `timestamptz`.
+//! `uuid`, `timestamptz` or `date`. A day bound as a `timestamptz` casts a
+//! `date` column in the session's time zone; the oracle's session is 14
+//! hours ahead of UTC, so that mistake fails here.
 
 #[path = "common/postgres.rs"]
 mod postgres;
@@ -11,7 +14,7 @@ mod postgres;
 use brocanth_policy::agreement::check;
 use brocanth_policy::typed::{self, ColumnType, Kind};
 use brocanth_policy::{Bound, Column, Dialect, Entity, Ident, MapRow, Missing, Pred, Value};
-use chrono::{DateTime, TimeZone as _, Utc};
+use chrono::{DateTime, NaiveDate, TimeZone as _, Utc};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -203,6 +206,133 @@ fn eval_agrees_with_postgres_on_uuid_and_timestamptz() {
     ];
     for pred in &preds {
         if let Err(e) = check::<Event, _, _>(pred, &rows, PG, &mut db) {
+            panic!("{pred:?}: {e}");
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum D {
+    Id,
+    Due,
+}
+
+impl Column for D {
+    const ALL: &'static [Self] = &[Self::Id, Self::Due];
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Id => "id",
+            Self::Due => "due",
+        }
+    }
+}
+
+struct Task;
+
+impl Entity for Task {
+    type Column = D;
+    const TABLE: Ident = Ident::must("tasks");
+    const PRIMARY_KEY: D = D::Id;
+}
+
+fn ymd(year: i32, month: u32, day: u32) -> NaiveDate {
+    NaiveDate::from_ymd_opt(year, month, day).expect("a day of the calendar")
+}
+
+#[test]
+fn a_date_is_days_since_the_epoch() {
+    assert_eq!(Value::from(ymd(1970, 1, 1)), Value::Date(0));
+    assert_eq!(Value::from(ymd(1969, 12, 31)), Value::Date(-1));
+    assert_eq!(Value::from(ymd(2024, 2, 29)), Value::Date(19_782));
+    assert_eq!(Value::from(ymd(1, 1, 1)), Value::Date(-719_162));
+    let value = Value::from(ymd(2026, 12, 29));
+    assert_eq!(value.kind(), "date");
+    assert_eq!(value.to_string(), "2026-12-29");
+    assert_eq!(Value::Date(-1).to_string(), "1969-12-31");
+    assert_eq!(Value::Date(-719_162).to_string(), "0001-01-01");
+    assert_eq!(Value::Date(2_932_896).to_string(), "9999-12-31");
+    assert_eq!(Bound::from(ymd(1970, 1, 2)), Bound::of(Value::Date(1)));
+}
+
+#[test]
+fn a_date_column_has_its_own_kind() {
+    assert_eq!(<<NaiveDate as ColumnType>::Kind as Kind>::NAME, "date");
+    assert_eq!(<NaiveDate as ColumnType>::SQL_TYPE, "date");
+    assert!(<Option<NaiveDate> as ColumnType>::samples().contains(&Value::Null));
+    assert!(<NaiveDate as ColumnType>::samples()
+        .iter()
+        .all(|v| matches!(v, Value::Date(_))));
+    assert_eq!(<typed::Date as Kind>::SORT, None);
+    assert_eq!(
+        typed::bind::<typed::Date, _>(ymd(1970, 1, 3)),
+        Bound::of(Value::Date(2))
+    );
+    assert_eq!(
+        typed::bind::<typed::Date, _>(&ymd(1970, 1, 3)),
+        Bound::of(Value::Date(2))
+    );
+    let condition = Pred::ge(D::Due, ymd(1970, 1, 2))
+        .condition::<Task>(PG)
+        .expect("compiles");
+    assert_eq!(condition.sql(), r#""tasks"."due" >= $1"#);
+    assert_eq!(condition.binds(), &[Value::Date(1)]);
+}
+
+#[test]
+fn eval_orders_dates_by_day() {
+    let row = MapRow::new()
+        .with(D::Id, 1i64)
+        .with(D::Due, ymd(2026, 12, 1));
+    let admits = |pred: Pred<D>| pred.admits(&row).expect("evaluates");
+    assert!(admits(Pred::eq(D::Due, ymd(2026, 12, 1))));
+    assert!(admits(Pred::ge(D::Due, ymd(2026, 12, 1))));
+    assert!(admits(Pred::le(D::Due, ymd(2026, 12, 1))));
+    assert!(!admits(Pred::gt(D::Due, ymd(2026, 12, 1))));
+    assert!(admits(Pred::lt(D::Due, ymd(2026, 12, 2))));
+    assert!(!admits(Pred::lt(D::Due, ymd(2026, 11, 30))));
+}
+
+/// The two interpretations agree on PostgreSQL's own `date`, in a session
+/// whose time zone is 14 hours ahead of UTC: the bind is a `date`, so the
+/// zone plays no part.
+#[test]
+fn eval_agrees_with_postgres_on_date() {
+    let Some(mut db) =
+        postgres::Postgres::new("CREATE TABLE tasks (id BIGINT PRIMARY KEY, due DATE)")
+    else {
+        return;
+    };
+    let days = [
+        ymd(2026, 11, 30),
+        ymd(2026, 12, 1),
+        ymd(2026, 12, 31),
+        ymd(2027, 1, 1),
+    ];
+    let mut rows = Vec::new();
+    let dues = days.iter().map(|d| Value::from(*d)).chain([Value::Null]);
+    for (n, due) in (1i64..).zip(dues) {
+        db.execute(
+            "INSERT INTO tasks (id, due) VALUES ($1, $2)",
+            &[Value::Int(n), due.clone()],
+        );
+        rows.push(MapRow::new().with(D::Id, n).with(D::Due, due));
+    }
+    let preds: Vec<Pred<D>> = vec![
+        Pred::eq(D::Due, ymd(2026, 12, 1)),
+        Pred::ge(D::Due, ymd(2026, 12, 1)),
+        Pred::le(D::Due, ymd(2026, 12, 31)),
+        Pred::gt(D::Due, ymd(2026, 12, 1)),
+        Pred::lt(D::Due, ymd(2026, 12, 31)),
+        Pred::all([
+            Pred::ge(D::Due, ymd(2026, 12, 1)),
+            Pred::le(D::Due, ymd(2026, 12, 31)),
+        ]),
+        Pred::is_not(D::Due, ymd(2027, 1, 1)),
+        Pred::one_of(D::Due, [ymd(2026, 11, 30), ymd(2027, 1, 1)]),
+        Pred::is_null(D::Due),
+    ];
+    for pred in &preds {
+        if let Err(e) = check::<Task, _, _>(pred, &rows, PG, &mut db) {
             panic!("{pred:?}: {e}");
         }
     }

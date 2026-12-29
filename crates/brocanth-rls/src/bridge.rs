@@ -432,6 +432,15 @@ fn literal(value: &Value) -> Result<SeaValue, Refusal> {
                 ))
             }
         },
+        Value::Date(days) => match DateTime::<Utc>::from_timestamp(i64::from(*days) * 86_400, 0) {
+            Some(t) => SeaValue::ChronoDate(Some(t.date_naive())),
+            None => {
+                return Err(Refusal::new(
+                    format!("the date {days} days from 1970-01-01 is out of range"),
+                    "write a date between the years -262143 and 262142",
+                ))
+            }
+        },
     })
 }
 
