@@ -115,6 +115,10 @@ pub fn FilterField(field: &FieldView, table: &TableView) -> Element {
         }
         FieldKind::Number => <input class={control()} type="number" step="any" id={&field.id} name={&field.name} value={&field.value} aria-label={&field.label} placeholder={&field.label} />,
         FieldKind::Text => <input class={control()} type="text" id={&field.id} name={&field.name} value={&field.value} aria-label={&field.label} placeholder={&field.label} />,
+        FieldKind::Range(range) => {
+            <input class={control()} type={range.input} id={&range.from.id} name={&range.from.name} value={&range.from.value} aria-label={format!("{} {}", field.label, range.from.label)} />
+            <input class={control()} type={range.input} id={&range.to.id} name={&range.to.name} value={&range.to.value} aria-label={format!("{} {}", field.label, range.to.label)} />
+        }
     }
 }
 
