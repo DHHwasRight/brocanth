@@ -221,7 +221,9 @@ impl Module for Htmx {
         // 7: dp-swap 0.2.1: `delay:` is a debounce (docs/tanstack.md §22).
         // 8: dp-window joins the file, so a windowed table works after a
         // `dp-boost` visit (docs/tanstack.md §23).
-        .revision(8)
+        // 9: dp-window's second block, dp-select, runs a table's
+        // select-all box (docs/tanstack.md §27).
+        .revision(9)
         .upgrade(Upgrade::to(
             2,
             "with `i18n-routing`, `<Link>`'s example passes the locale to the route helper",
@@ -249,6 +251,10 @@ impl Module for Htmx {
         .upgrade(Upgrade::to(
             8,
             "`public/dpswap.min.js` carries dp-window after dp-query: copy the file from a new project. A table declared with `.window(..)` now keeps its windows after a `dp-boost` visit, not only after a full load; a page that loads `dpwindow.js` itself can drop that `<script>`",
+        ))
+        .upgrade(Upgrade::to(
+            9,
+            "`public/dpswap.min.js` carries a dp-window that also runs a table's select-all box: copy the file from a new project. The box in the header of a table with an action shows, ticks every row box on the page, and is mixed when only some are ticked",
         ))
         .adapts_to(
             "i18n-routing",

@@ -43,6 +43,10 @@ fn the_script_can_go_inline_and_only_runs_once_per_page() {
         WINDOW.contains("if (!doc || g.dpwindow) return;"),
         "the double-load guard"
     );
+    assert!(
+        WINDOW.contains("if (!doc || g.dpselect) return;"),
+        "the select-all block's own guard"
+    );
 }
 
 #[test]

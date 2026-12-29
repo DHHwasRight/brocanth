@@ -384,6 +384,10 @@ pub struct Labels {
     pub from: String,
     /// The last field of a date range. The day it names is kept.
     pub to: String,
+    /// The `aria-label` of the header's select-all box, which ticks every
+    /// row box on the page: `Select every row on this page`. The box shows
+    /// only with a script (`docs/tanstack.md` §27).
+    pub select_page: String,
 }
 
 impl Default for Labels {
@@ -427,6 +431,7 @@ impl Default for Labels {
             apply_all: "Apply to all matching rows".into(),
             from: "From".into(),
             to: "To".into(),
+            select_page: "Select every row on this page".into(),
         }
     }
 }

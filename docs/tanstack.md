@@ -134,6 +134,11 @@ PLAN.md §5 and §9.
 | T110 | `ListState::read` reads `cols` and `move` as `TableState` does (`listing::read_cols`): every `cols` key, split at commas; an unknown or repeated name is dropped (T34); no known name is the default; the default order writes no `cols`. A link writes `cols` after the sort and before `per_page` (T5's order), commas unencoded. T57 holds: no link holds `move`. |
 | T111 | The columns form is the table's `ColumnsView` (T90, T91), drawn in the admin's classes by `Columns` in `list.rsx`: a `<details>` under the bar, the show button first, move buttons named with the table's English words, the rest of the state in hidden fields. It is drawn only for a list of two columns or more. The admin pins nothing, so a move swaps with either shown neighbour. |
 | T112 | The admin's `<caption>` holds the model's plural and is visually hidden with Tailwind's `sr-only` (absolute, a 1px box, `clip-path`), not `display: none`, which hides it from a screen reader too. The `<h1>` says the same to the eye (§4.11). |
+| T113 | The server draws the select-all box, `hidden`, in the header row of a table with an action: `id="<table>-select-all"`, `form=` the actions form, `aria-label` from `Labels::select_page`, `data-table-select-all`, and no `name`. With no script it is not drawn and not read out, and "every matching row" is the no-script way to act on more than one row (T3). The script only removes `hidden`. Not chosen: a box the script creates (a morph removes an element the new HTML lacks, and markup drawn by hand could not place or label it), a box shown with no script (a control that does nothing). |
+| T114 | The script is a second block of `dpwindow.js`, dp-select, with its own guard (`globalThis.dpselect`) and no state shared with the window. dp-window is already the table's script in `public/dpswap.min.js`, on every page (T101), picked up on `dp:afterSwap`, and allowed by its hash (T102). Not chosen: dp-query (it knows regions and keys, not tables, T1); a sixth file `dptable.js` (a new `const`, a sixth hash in `Csp::dp_scripts` and a `middleware-security-headers` revision for its counting comment, for 100 lines); renaming `dpwindow.js` (its name is in `rsx-htmx`'s upgrade lines and in pages that inline `dp::WINDOW`). |
+| T115 | The box's state is read from the row boxes each time, never kept: ticked when every row box of its form in its table's `<tbody>`s is ticked, mixed (`indeterminate`) when only some are, clear when none is. It is read again on a `change` or a `reset`, on `dp:afterSwap`, and by a `MutationObserver` on each table with a box (rows that come or go, and a morph that puts `hidden` back). So a live filter swap, a "load more" append and a window fetched or dropped all leave it right with no hook in those scripts. |
+| T116 | "The page" is the rows in the DOM. A tick ticks the row boxes there; a row that comes in later is clear, and turns a ticked box mixed; with a window, the rows of the windows dp-window holds. The script sets `checked` and fires no event on the row boxes. The rows the page does not hold are the matching button's job (T9), which the write checks under the rule. |
+| T117 | Words and revisions: `Labels::select_page`; `i18n` revision 6 (`[table]` `select_page`) and `table` revision 7 (the example's `labels()`, and an AGENTS bullet with `rsx-htmx`), both manual as T92; `rsx-htmx` revision 9 for the new `public/dpswap.min.js`. No `middleware-security-headers` revision: the hash of `dp::WINDOW` is computed at run time and no generated file holds it (T102). Tests: Chrome (`brocanth-table/tests/live.rs`, `select.test.js`, the shipped `DataTable` with dp-swap, dp-morph, dp-query, dp-window), and the markup and the no-script post without a browser. |
 
 ## 1. The model in one paragraph
 
@@ -1141,9 +1146,10 @@ What is in it:
   checkbox per row, a `role="status"` summary.
 - `Selection` (T9, T35): `update` and `delete` under the rule.
 
-What waits: the header's select-all box (it needs a script; "apply to all
-matching" covers it with none). The live filter form is built (§22), and
-facets (§24). Pinning and width hints (§4.7), the move-up and
+What waits: nothing of this list. The header's select-all box is built
+(§27): hidden with no script, where "apply to all matching" covers it,
+and shown by the second block of `dpwindow.js`. The live filter form is
+built (§22), and facets (§24). Pinning and width hints (§4.7), the move-up and
 move-down buttons and `.estimate_count()` (§15) are built: §25.
 
 
@@ -1571,8 +1577,7 @@ Tests:
   the last fields; fields that came back to what the form last sent ask
   nothing; two elements debounce apart.
 
-What waits: a `replace` for the history (T61), a header select-all box,
-and an equal-HTML skip for a request the user made (dp-query skips it
+What waits: a `replace` for the history (T61) and an equal-HTML skip for a request the user made (dp-query skips it
 for a region only).
 
 ## 23. Phase 5, as built (2026-12-28)
@@ -1818,8 +1823,8 @@ number, a large `n` counts; the move buttons, their labels, and one
 pressed through the page's own form with `brocanth-test`; the sticky
 offsets of two start pins and one end pin).
 
-What waits: the header's select-all box, and a sticky header row
-(`<thead>` with `top: 0`), which no item asked for.
+What waits: a sticky header row (`<thead>` with `top: 0`), which no item
+asked for. The header's select-all box is built: §27.
 
 
 ## 26. Date filters, as built (2026-12-29)
@@ -1883,3 +1888,64 @@ emptied, and the columns form that carries the range; the bad values.
 
 What waits: a SQL `date` column (T103), a zone other than UTC (T104), and
 the admin's list on these kinds (§4.9).
+
+## 27. Select-all, as built (2026-12-29)
+
+The header's select-all box, which phase 1 left because it needs a
+script (§18). Decisions T113–T117.
+
+```html
+<thead><tr>
+  <td><input type="checkbox" id="posts-select-all" form="posts-actions"
+             aria-label="Select every row on this page" hidden data-table-select-all></td>
+  <th scope="col" ..>..</th>
+```
+
+What works now:
+
+- **The markup** (T113). `TableGrid` draws the box in the first header
+  cell of a table with an action, where an empty `<td>` stood.
+  `TableView::select_all_id()` gives its id, `Labels::select_page` its
+  label. It is `hidden` and has no `name`: with no script the page reads
+  and posts what it did before, and "Apply to all N matching rows" is
+  the way to act on more than one row.
+- **dp-select** (T114–T116), the second block of `dpwindow.js`
+  (`dp::WINDOW`), so in a generated project's `public/dpswap.min.js`. It
+  shows each box, ticks or clears the row boxes of its form in its
+  table's `<tbody>`s on a click, and sets the box ticked, mixed or clear
+  from those row boxes. It reads that state again after a `change`, a
+  `reset`, a `dp:afterSwap` and each change to the rows of a table with
+  a box, so the box stays right after a live filter swap (the morph puts
+  `hidden` back; the script removes it again), a "load more" append, and
+  a window that dp-window fetches or drops. A row that comes in is clear,
+  so a ticked box turns mixed: the box never claims a row the user has
+  not seen ticked. `dpselect.track(root)` picks up markup a test or a
+  script put in the page without a swap.
+- **The words and revisions** (T117): `i18n` revision 6 writes `[table]`
+  `select_page` ("Select every row on this page", "Choisir toutes les
+  lignes de la page"); `table` revision 7 fills it in the example's
+  `labels()` and, with `rsx-htmx`, adds an AGENTS bullet; `rsx-htmx`
+  revision 9 writes the new file. The example page has no action, so it
+  draws no box; a table of the project's own with `Table::action` does.
+
+Accessibility (§4.11): the box is a native checkbox, so a screen reader
+reads its label and "mixed" for `indeterminate`, and Space toggles it.
+Hidden, it is out of the accessibility tree.
+
+Tests: `crates/brocanth-table/tests/live.rs`. Without a browser, the box's
+markup (in the header, `form`, label, `hidden`, no `name`) and the
+no-script post of the actions form. In Chrome (`tests/live/select.test.js`,
+6 cases, the shipped `DataTable` with the vendored dp-swap, dp-morph,
+dp-query and dp-window): the box shows with its label; a tick ticks the
+four rows and a clear clears them; one row makes it mixed, four ticked,
+and a click on a mixed box ticks every row; after a live filter swap the
+box is the same element, shown, and right for the new rows; a row that
+comes in clear makes a ticked box mixed, and its removal makes it ticked
+again; the form posts the row keys and no field of the box. Without
+dp-window on the page all six fail. `brocanth-middleware/tests/window.rs`
+checks the block's own guard.
+
+What waits: the admin's list screen draws its own grid
+(`brocanth-admin/src/templates/list.rsx`), so it has no box yet; it can
+draw one with the same attributes and inline `dp::WINDOW`. A selection
+kept across pages is not planned: it is form state on one screen (T9).

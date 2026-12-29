@@ -394,6 +394,14 @@ impl TableView {
         self.actions.as_ref().map_or("", |a| a.id.as_str())
     }
 
+    /// The id of the header's select-all box: `{table}-select-all`. The box
+    /// joins the actions form by `form=` and has no `name`, so a submit
+    /// never sends it; it stays `hidden` until dp-window's script shows it
+    /// (`docs/tanstack.md` §27).
+    pub fn select_all_id(&self) -> String {
+        format!("{}-select-all", self.id)
+    }
+
     /// The `<tbody>`'s id: `{table}-rows`. "Load more" and the window take
     /// the next rows from the same element of the next page.
     pub fn rows_id(&self) -> String {

@@ -3,5 +3,5 @@
 # After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
 # then run the test with BROCANTH_BLESS=1, which records the fingerprint.
 
-i18n = { revision = 5, fingerprint = "5845e9e064637f52" }
+i18n = { revision = 6, fingerprint = "819d102a5253ea87" }
 i18n-routing = { revision = 3, fingerprint = "20a6a000a6b972db" }

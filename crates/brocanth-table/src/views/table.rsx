@@ -147,6 +147,13 @@ pub fn TableActions(table: &TableView) -> Element {
 /// The `<table>`: a caption, a header per visible column with `scope` and,
 /// on the sorted one only, `aria-sort`, and a row per record with an `id`
 /// from its key (T22). An empty list says so instead.
+///
+/// With actions, the header row starts with a select-all box (T113): it is
+/// `hidden`, so with no script it is not there, and "every matching row"
+/// is the way to pick more than one row at a time. dp-window's script shows
+/// it and keeps it in step with the row boxes: it ticks or clears every row
+/// box on the page, and it is mixed when only some are ticked. It has no
+/// `name`, so it posts nothing.
 pub fn TableGrid(table: &TableView) -> Element {
     if table.empty {
         <p data-table-empty>{&table.labels.empty}</p>
@@ -155,8 +162,10 @@ pub fn TableGrid(table: &TableView) -> Element {
             <caption>{&table.caption}</caption>
             <thead>
                 <tr { ...table.header_attrs() }>
-                    if table.actions.is_some() {
-                        <td></td>
+                    if let Some(actions) = &table.actions {
+                        <td>
+                            <input type="checkbox" id={table.select_all_id()} form={&actions.id} aria-label={&table.labels.select_page} hidden data-table-select-all />
+                        </td>
                     }
                     for header in &table.headers {
                         if let Some(sort) = header.aria_sort {

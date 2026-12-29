@@ -9,6 +9,11 @@
 //! too, one page per URL, and the script's server stub serves them: a URL
 //! with no page is a 404 the case sees.
 //!
+//! The header's select-all box (T113–T117) runs on a second page that also
+//! holds dp-window, whose second block runs the box, with
+//! `tests/live/select.test.js`. Its markup and the page with no script are
+//! checked here without a browser.
+//!
 //! The harness is brocanth-middleware's `tests/morph/chrome.rs` (M12),
 //! which skips the cases without Chrome.
 
@@ -17,16 +22,18 @@ mod chrome;
 
 use std::path::Path;
 
-use brocanth_middleware::scaffold::{DP_MORPH, DP_QUERY};
+use brocanth_middleware::scaffold::{DP_MORPH, DP_QUERY, DP_WINDOW};
 use brocanth_table::pagination::{Page, Pager};
 use brocanth_table::views::DataTable;
 use brocanth_table::{
-    CellView, ColumnOption, ColumnsView, FieldKind, FieldView, FiltersView, HeaderView, Labels,
-    RowView, TableView,
+    ActionsView, CellView, ColumnOption, ColumnsView, FieldKind, FieldView, FiltersView,
+    HeaderView, Labels, RowView, TableView,
 };
+use brocanth_test::{Form, Html};
 use rsx::Template as _;
 
 const CASES: &str = include_str!("live/live.test.js");
+const SELECT: &str = include_str!("live/select.test.js");
 
 /// The posts the table lists: id, title, status.
 const POSTS: [(u32, &str, &str); 4] = [
@@ -142,7 +149,15 @@ fn view(q: &str, status: &str) -> TableView {
                 .collect(),
             hidden: vec![("sort".into(), "title".into())],
         },
-        actions: None,
+        actions: Some(ActionsView {
+            id: "posts-actions".into(),
+            action: "/posts".into(),
+            actions: vec![("publish".into(), "Publish".into())],
+            query: format!("q={q}&status={status}"),
+            total,
+            matching_label: (labels.apply_matching)(total),
+            hidden: Vec::new(),
+        }),
         labels,
         more: None,
         window: None,
@@ -210,4 +225,71 @@ fn the_filter_form_is_live_in_a_browser() {
         dpswap()
     );
     chrome::run_cases(&chrome, "table-live", &page, 4);
+}
+
+/// The select-all box as the server draws it (T113): in the header row,
+/// joined to the actions form, labelled for a screen reader, `hidden` and
+/// with no `name`. With no script the page is what it was: the box is not
+/// drawn, and the actions form posts the same fields.
+#[test]
+fn the_select_all_box_is_hidden_and_posts_nothing_with_no_script() {
+    let html = Html::new(page("", ""));
+    let boxes: Vec<_> = html
+        .tags("input")
+        .into_iter()
+        .filter(|f| f.has_attr("data-table-select-all"))
+        .collect();
+    assert_eq!(boxes.len(), 1, "{}", html.source());
+    let source = html.source();
+    let at = source.find("data-table-select-all").expect("the box");
+    assert!(
+        source.find("<thead>") < Some(at) && Some(at) < source.find("</thead>"),
+        "in the header row: {source}"
+    );
+    let select_all = &boxes[0];
+    assert_eq!(select_all.attr("type"), Some("checkbox"));
+    assert_eq!(select_all.attr("id"), Some("posts-select-all"));
+    assert_eq!(select_all.attr("form"), Some("posts-actions"));
+    assert_eq!(
+        select_all.attr("aria-label"),
+        Some("Select every row on this page")
+    );
+    assert!(select_all.has_attr("hidden"), "drawn only with a script");
+    assert_eq!(select_all.attr("name"), None, "a submit never sends it");
+
+    // The no-script path: one box a row, and "every matching row".
+    let keys = html
+        .fields()
+        .into_iter()
+        .filter(|f| f.attr("name") == Some("key"))
+        .count();
+    assert_eq!(keys, 4);
+    let sent = Form::from_page(&html, "/posts", "posts-actions")
+        .submit_with("Apply to all 4 matching rows");
+    let body = String::from_utf8_lossy(sent.body_bytes()).into_owned();
+    assert_eq!(body, "action=publish&query=q%3D%26status%3D&scope=matching");
+}
+
+/// The select-all box in a browser (T113–T117): dp-window's second block
+/// shows it, it ticks and clears the page's row boxes, it is mixed when
+/// some are ticked, and it stays right through a live filter swap and rows
+/// that come or go (`tests/live/select.test.js`).
+#[test]
+fn the_select_all_box_rules_the_page_s_rows_in_a_browser() {
+    let Some(chrome) = chrome::find() else { return };
+    let data = format!(
+        "const START = {};\nconst PAGES = {{ {}: {} }};\nconst URLS = {{ typed: {} }};\n",
+        json(&page("", "")),
+        json(&url("rust", "")),
+        json(&page("rust", "")),
+        json(&url("rust", "")),
+    );
+    let page = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>\
+         <div id=\"stage\"></div><pre id=\"results\"></pre>\
+         <script>{}</script><script>{DP_MORPH}</script><script>{DP_QUERY}</script>\
+         <script>{DP_WINDOW}</script><script>{data}</script><script>{SELECT}</script></body></html>",
+        dpswap()
+    );
+    chrome::run_cases(&chrome, "table-select", &page, 6);
 }

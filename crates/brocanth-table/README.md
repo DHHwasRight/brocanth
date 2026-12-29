@@ -129,6 +129,21 @@ of the same `WHERE`; at `n` or more that guess is the total, and the
 summary says "about". Under `n` it counts. The planner never guesses fewer
 than one row, so keep `n` large.
 
+## Selection
+
+A table with `Table::action` draws an actions form, a checkbox per row
+that joins it with `form=`, and a second button for every matching row
+(`scope=matching`, the filters read again in the write). The header row
+starts with a select-all box (`docs/tanstack.md` §27). It is `hidden`
+and has no `name`: with no script it is not there, and the matching
+button acts on more than one row. The second block of `dpwindow.js`
+(dp-select, in a generated project's `public/dpswap.min.js`) shows it:
+it ticks or clears every row box on the page, and it is mixed when only
+some are ticked, also after a swap. Its label is `Labels::select_page`.
+Markup drawn by hand gives the box the same attributes:
+`id={table.select_all_id()}`, `form`, `aria-label`, `hidden` and
+`data-table-select-all`.
+
 ## Long lists
 
 Three tiers (`docs/tanstack.md` §7, §23):

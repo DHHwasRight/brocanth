@@ -3788,6 +3788,8 @@ dpswap.configure({fragmentMode:"header"});
   g.dpquery = { config, options, track, invalidate, refetch, live };
 })();
 // dp-window: a long table that keeps a few windows of rows in the DOM.
+// The file's second block, dp-select, is the select-all box of a table's
+// header; it is at the end, with its own rules.
 //
 // The server draws one page of a table declared with `Window`
 // (`brocanth-table`), and marks the `<table>`:
@@ -4066,6 +4068,118 @@ dpswap.configure({fragmentMode:"header"});
   else track(doc);
 
   g.dpwindow = { config, track };
+})();
+
+// dp-select: the select-all box in the header of a table with row boxes.
+// It is a second block of this file, with no state in common with the
+// window above (`docs/tanstack.md` §27, T114).
+//
+// `brocanth-table` draws it in the first header cell of a table with
+// actions:
+//
+//   <input type="checkbox" id="posts-select-all" form="posts-actions"
+//          aria-label="Select every row on this page" hidden
+//          data-table-select-all>
+//
+// The rules:
+//
+// - With no script the box is `hidden`: not drawn, not read out. The
+//   actions form's "every matching row" button acts on more than one row
+//   with no script.
+// - The script shows the box. The row boxes it rules are the checkboxes,
+//   not disabled, in its table's `<tbody>`s that join the same form
+//   (`form=`).
+// - A tick on the box ticks every row box it rules; a clear clears them.
+//   The script sets their `checked` and fires no event on them.
+// - The box is ticked when every row box is, mixed (`indeterminate`, "mixed"
+//   to a screen reader) when only some are, and clear when none is. That
+//   state is read from the row boxes each time, never kept: on a `change`
+//   or a `reset` in the page, on `dp:afterSwap` (the live filter form's
+//   morph, a "load more" row), and when rows come or go in a table with a
+//   box (a window that dp-window fetches or drops). A new row comes in
+//   clear, so a ticked box turns mixed.
+// - "The page" is the rows in the DOM: with a window, the windows that
+//   dp-window holds. A row that is not in the DOM is never ticked.
+// - The box has no `name`: the form never posts it. The row boxes post
+//   their keys, as with no script.
+(() => {
+  "use strict";
+  const g = globalThis;
+  const doc = g.document;
+  if (!doc || g.dpselect) return;
+
+  const BOX = "input[type=checkbox][data-table-select-all]";
+  const tables = new Set();
+  const observer = typeof g.MutationObserver === "function" ? new g.MutationObserver(changed) : null;
+
+  // The row boxes that `box` rules.
+  function rows(box) {
+    const table = box.closest("table");
+    const form = box.getAttribute("form");
+    const found = [];
+    if (!table || !form) return found;
+    for (const body of Array.from(table.tBodies)) {
+      for (const input of Array.from(body.querySelectorAll("input[type=checkbox]"))) {
+        if (input.getAttribute("form") === form && !input.disabled) found.push(input);
+      }
+    }
+    return found;
+  }
+
+  // The select-all boxes of `table`, not of a table inside one of its cells.
+  const boxes = (table) => Array.from(table.querySelectorAll(BOX)).filter((box) => box.closest("table") === table);
+
+  // Shows `box`, and reads its state from the row boxes.
+  function sync(box) {
+    const all = rows(box);
+    const ticked = all.filter((input) => input.checked).length;
+    box.hidden = false;
+    box.checked = all.length > 0 && ticked === all.length;
+    box.indeterminate = ticked > 0 && ticked < all.length;
+  }
+
+  function track(root = doc) {
+    const found = root.matches?.(BOX) ? [root] : [];
+    found.push(...root.querySelectorAll(BOX));
+    for (const box of found) {
+      const table = box.closest("table");
+      if (!table) continue;
+      if (!tables.has(table)) {
+        tables.add(table);
+        // Rows that come or go, and a morph that puts `hidden` back.
+        observer?.observe(table, { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+      }
+      sync(box);
+    }
+    for (const table of Array.from(tables)) if (!table.isConnected) tables.delete(table);
+  }
+
+  function changed(records) {
+    const touched = new Set();
+    for (const record of records) {
+      const table = record.target.closest?.("table");
+      if (table && tables.has(table)) touched.add(table);
+    }
+    for (const table of touched) for (const box of boxes(table)) sync(box);
+  }
+
+  doc.addEventListener("change", (event) => {
+    const input = event.target;
+    if (!input?.matches?.("input[type=checkbox]")) return;
+    const table = input.closest("table");
+    if (!table) return;
+    const form = input.getAttribute("form");
+    if (input.matches(BOX)) for (const row of rows(input)) row.checked = input.checked;
+    for (const box of boxes(table)) if (box.getAttribute("form") === form) sync(box);
+  });
+  // A reset clears the row boxes after the event, and fires no `change`.
+  doc.addEventListener("reset", () => setTimeout(() => track(doc)), true);
+  doc.addEventListener("dp:afterSwap", () => track(doc));
+
+  if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", () => track(doc), { once: true });
+  else track(doc);
+
+  g.dpselect = { track };
 })();
 ===== src/assets.rs =====
 //! Every static file this binary serves.
@@ -5458,6 +5572,10 @@ log, never to the client.
   asks for the URL the form loads, morphs the table and pushes that
   URL. It swaps the `<DataTable>` wrapper (`#<table id>`), so draw
   the form inside it. Add no script and no fragment route for it.
+- A table with an action has a select-all box in its header. It
+  ticks the rows on the page; `public/dpswap.min.js` shows it and
+  keeps it right after a swap. With no script it is hidden, and
+  "every matching row" acts on more than one row. Do not write one.
 
 ## Decisions that belong to the person
 
@@ -5528,7 +5646,7 @@ adapted_to = ["rsx-htmx"]
 
 [modules.rsx-htmx]
 version = "0.1.0"
-revision = 8
+revision = 9
 kind = ["renderer"]
 files = ["src/modules/rsx_htmx.rs", "public/dpswap.min.js", "src/assets.rs", "src/pages/link.rsx", "src/plugins/static_files/"]
 config = []
@@ -5555,14 +5673,14 @@ adapted_to = []
 
 [modules.table]
 version = "0.1.0"
-revision = 6
+revision = 7
 kind = ["routes", "renderer"]
 files = ["src/modules/table.rs", "migrations/20260101_000001_posts.sql", "src/pages/tables/posts.rs", "src/pages/tables/posts.rsx"]
 config = []
 crates = ["brocanth-table", "brocanth-test"]
 adapted_to = ["rsx-htmx"]
 
-# brocanth-digest: aa6e44de986d2f75
+# brocanth-digest: 69d48bc43c7fb887
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -5574,7 +5692,7 @@ generator = "0.1.0"
 ".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
 "migrations/20260101_000001_posts.sql" = { hash = "b2ed090452ec6c90", by = ["table"] }
 "mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
-"public/dpswap.min.js" = { hash = "6437e36e634d455e", by = ["rsx-htmx"] }
+"public/dpswap.min.js" = { hash = "0d13edd4ddca70d4", by = ["rsx-htmx"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
 "src/assets.rs" = { hash = "8f2d2771fc1976a2", by = ["rsx", "rsx-htmx"] }
@@ -5602,4 +5720,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 635e9e00c65be75d
+# brocanth-digest: aa0c1268c6e3943a

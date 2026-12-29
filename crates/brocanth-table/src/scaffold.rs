@@ -46,7 +46,10 @@ impl Module for Tables {
         // 6: AGENTS.md names the date filters, and with `i18n` the
         // example's `labels()` fills `from` and `to`, the ends of a date
         // range (docs/tanstack.md §26).
-        .revision(6)
+        // 7: the header's select-all box: with `i18n` the example's
+        // `labels()` fills `select_page`, with `rsx-htmx` AGENTS.md names
+        // the box (docs/tanstack.md §27).
+        .revision(7)
         .upgrade(Upgrade::to(
             2,
             "with `rsx-htmx`, `<TableFilters>` updates the table as the user types (brocanth-table's components, and dp-swap 0.2.1 from `rsx-htmx` revision 7); the AGENTS section says so: copy its last bullet from a new project",
@@ -88,6 +91,22 @@ impl Module for Tables {
                 "`Labels` is a struct literal there, and it does not build without the new fields",
             )
             .only_with("i18n"),
+        )
+        .upgrade(
+            Upgrade::to(
+                7,
+                "a table with an action draws a select-all box in its header, hidden with no script; `Labels` has one more word, `select_page`, its label",
+            )
+            .manual(
+                "in the `labels()` of src/pages/tables/posts.rs, fill `select_page` from the catalogs, as a new project's file does",
+                "`Labels` is a struct literal there, and it does not build without the new field",
+            )
+            .only_with("i18n")
+            .manual(
+                "copy the select-all bullet of AGENTS.md's table section from a new project",
+                "`public/dpswap.min.js` (rsx-htmx revision 9) shows the box and keeps it right, and the bullet tells an agent not to write one",
+            )
+            .only_with("rsx-htmx"),
         )
         .contributes::<AgentsSection>(
             Contribution::new("table", "how a list of rows is drawn as a table"),
@@ -645,6 +664,7 @@ fn labels(locale: Locale) -> Labels {
         apply_all: t::apply_all(locale),
         from: t::range_from(locale),
         to: t::range_to(locale),
+        select_page: t::select_page(locale),
     }
 }
 "#;
@@ -677,7 +697,11 @@ fn agents(project: &Project) -> String {
         "- With dp-swap, `<TableFilters>` is live: 250 ms after a change it\n\
          \x20 asks for the URL the form loads, morphs the table and pushes that\n\
          \x20 URL. It swaps the `<DataTable>` wrapper (`#<table id>`), so draw\n\
-         \x20 the form inside it. Add no script and no fragment route for it.\n"
+         \x20 the form inside it. Add no script and no fragment route for it.\n\
+         - A table with an action has a select-all box in its header. It\n\
+         \x20 ticks the rows on the page; `public/dpswap.min.js` shows it and\n\
+         \x20 keeps it right after a swap. With no script it is hidden, and\n\
+         \x20 \"every matching row\" acts on more than one row. Do not write one.\n"
     } else {
         ""
     };

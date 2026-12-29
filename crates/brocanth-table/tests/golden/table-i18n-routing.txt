@@ -3220,6 +3220,7 @@ move_up = "Move “{column}” up"
 move_down = "Move “{column}” down"
 range_from = "From"
 range_to = "To"
+select_page = "Select every row on this page"
 
 [table.rows]
 one = "{count} row"
@@ -3271,6 +3272,7 @@ move_up = "Monter « {column} »"
 move_down = "Descendre « {column} »"
 range_from = "Du"
 range_to = "Au"
+select_page = "Choisir toutes les lignes de la page"
 
 [table.rows]
 one = "{count} ligne"
@@ -3496,6 +3498,7 @@ fn labels(locale: Locale) -> Labels {
         apply_all: t::apply_all(locale),
         from: t::range_from(locale),
         to: t::range_to(locale),
+        select_page: t::select_page(locale),
     }
 }
 
@@ -4850,7 +4853,7 @@ adapted_to = []
 
 [modules.i18n]
 version = "0.1.0"
-revision = 5
+revision = 6
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
@@ -4868,14 +4871,14 @@ adapted_to = ["rsx"]
 
 [modules.table]
 version = "0.1.0"
-revision = 6
+revision = 7
 kind = ["routes", "renderer"]
 files = ["src/modules/table.rs", "migrations/20260101_000001_posts.sql", "src/pages/tables/posts.rs", "src/pages/tables/posts.rsx"]
 config = []
 crates = ["brocanth-table", "brocanth-test"]
 adapted_to = ["i18n", "i18n-routing"]
 
-# brocanth-digest: 8ca42e2e7c866997
+# brocanth-digest: 641a9824576db02b
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -4885,8 +4888,8 @@ generator = "0.1.0"
 
 [files]
 ".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
-"locales/en.toml" = { hash = "4581b57bf81bd5e0", by = ["i18n", "table"] }
-"locales/fr.toml" = { hash = "cadeff6ccdf26521", by = ["i18n", "table"] }
+"locales/en.toml" = { hash = "e826f027645cb69a", by = ["i18n", "table"] }
+"locales/fr.toml" = { hash = "77066bbff6921e14", by = ["i18n", "table"] }
 "migrations/20260101_000001_posts.sql" = { hash = "b2ed090452ec6c90", by = ["table"] }
 "mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
@@ -4904,7 +4907,7 @@ generator = "0.1.0"
 "src/pages/index.rsx" = { hash = "754abe2240206ed3", by = ["rsx", "i18n-routing"] }
 "src/pages/layout.rsx" = { hash = "ba472d20fd9274a2", by = ["rsx", "i18n", "i18n-routing"] }
 "src/pages/mod.rs" = { hash = "65fb369ea8d0cbd1", by = ["brocanth", "rsx", "db", "i18n-routing", "table"] }
-"src/pages/tables/posts.rs" = { hash = "6f6d985cb877275f", by = ["i18n", "i18n-routing", "table"] }
+"src/pages/tables/posts.rs" = { hash = "e343b9f6e6f6e6a4", by = ["i18n", "i18n-routing", "table"] }
 "src/pages/tables/posts.rsx" = { hash = "e67b7a26e7034c87", by = ["table"] }
 "src/pages/users/[id].rs" = { hash = "1a12a602da01af4c", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
@@ -4915,4 +4918,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: cb81ddba64db69b1
+# brocanth-digest: 97cbf8a22a519c33

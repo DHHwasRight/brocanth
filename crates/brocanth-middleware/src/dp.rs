@@ -81,7 +81,9 @@ pub const QUERY: &str = include_str!("../assets/dpquery.js");
 /// The window script: a `<table data-table-window>`, which
 /// `brocanth-table` draws for a table declared with `Window`, keeps a few
 /// windows of rows in the DOM as it scrolls, with spacer rows for the rest,
-/// so the scrollbar means the whole count (`docs/tanstack.md` §7).
+/// so the scrollbar means the whole count (`docs/tanstack.md` §7). Its
+/// second block, dp-select, shows a table's select-all box and keeps it in
+/// step with the row boxes (`docs/tanstack.md` §27).
 ///
 /// Serve it, or inline it, after dp-swap's script; a generated project
 /// serves it in `public/dpswap.min.js`, after [`QUERY`], so a page reached

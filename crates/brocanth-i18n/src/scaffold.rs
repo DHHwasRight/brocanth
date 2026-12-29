@@ -43,7 +43,9 @@ impl Module for I18n {
         // estimated count (docs/tanstack.md §25).
         // 5: with `table`, two more `[table]` keys: the ends of a date
         // range (docs/tanstack.md §26).
-        .revision(5)
+        // 6: with `table`, `[table]` `select_page`: the header's select-all
+        // box (docs/tanstack.md §27).
+        .revision(6)
         .upgrade(Upgrade::to(
             2,
             "`ctx.lang()` for `<html lang>`, and with `i18n-routing` the `LocaleSegment` impl for `Locale` and the page tables handed to the hook",
@@ -73,6 +75,15 @@ impl Module for I18n {
         .manual(
             "copy the `range_from` and `range_to` keys of the `[table]` sections of a new project's `locales/en.toml` and `locales/fr.toml` into yours",
             "the catalogs are yours once written, and the `labels()` of /tables/posts calls those keys",
+        )
+        .only_with("table"))
+        .upgrade(Upgrade::to(
+            6,
+            "with `table`, the catalogs carry the label of the header's select-all box (`[table]` `select_page`)",
+        )
+        .manual(
+            "copy the `select_page` key of the `[table]` sections of a new project's `locales/en.toml` and `locales/fr.toml` into yours",
+            "the catalogs are yours once written, and the `labels()` of /tables/posts calls that key",
         )
         .only_with("table"))
         .adapts_to(
@@ -697,6 +708,7 @@ move_up = "Move “{column}” up"
 move_down = "Move “{column}” down"
 range_from = "From"
 range_to = "To"
+select_page = "Select every row on this page"
 
 [table.rows]
 one = "{count} row"
@@ -739,6 +751,7 @@ move_up = "Monter « {column} »"
 move_down = "Descendre « {column} »"
 range_from = "Du"
 range_to = "Au"
+select_page = "Choisir toutes les lignes de la page"
 
 [table.rows]
 one = "{count} ligne"
