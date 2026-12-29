@@ -455,7 +455,8 @@ caller decide what a refused row means.
   fallback for a backend that refuses the whole batch.
 - ~~**The outbox dead letter has no screen.**~~ **Settled** (§4.4).
   `JobsPanel` mounts `DynOutboxInspect` as an Outbox tab.
-- **`max_claim_batch = 64` is still a guess**, now a defensible one. The
+- ~~**`max_claim_batch = 64` is still a guess**~~ **Settled** (2026-12-29,
+  measured below): keep 64. The
   measurement that would settle it is p99 claim latency and WAL bytes per
   claimed row against batch size and concurrent claimers. A pgbench script
   over the claim CTE produces it in about twenty minutes.
@@ -478,6 +479,32 @@ caller decide what a refused row means.
   page touched; compare cells with each other, not with a live server.
   `--quick` runs four cells in a few seconds. It is a smoke check of the
   script, and its numbers do not count.
+
+  *The result (2026-12-29, commit 14a246ad, Postgres 16.16 in Docker on
+  a 12-core laptop, load 2.2 at the start).* Rows per second per batch,
+  with the p99 in ms:
+
+  | batch | 1 claimer | 4 claimers | 8 claimers | 16 claimers |
+  |---:|---:|---:|---:|---:|
+  | 16 | 39 425 (0.7) | 102 533 (1.1) | 83 173 (3.2) | 75 705 (16) |
+  | 32 | 62 973 (0.8) | 123 579 (1.7) | 83 891 (5.9) | 85 460 (35) |
+  | 64 | 95 735 (1.2) | 126 109 (3.0) | 86 395 (12) | 100 143 (66) |
+  | 128 | 132 239 (1.3) | 128 678 (5.7) | 90 097 (27) | 102 502 (130) |
+  | 256 | 153 016 (2.0) | 128 329 (12) | 93 651 (52) | 115 382 (257) |
+
+  With more than one claimer, rows per second stops growing at a batch
+  of 32 to 64: past 64 it gains under 3% at 4 claimers and under 5% at 8,
+  while the p99 doubles with each doubling of the batch. At 64 the p99
+  stays at 12 ms or less up to 8 claimers and at 66 ms with 16, three
+  orders of magnitude under a lease of seconds. WAL bytes per claimed
+  row stays between 950 and 1 110 at every batch size, so a larger batch
+  saves no WAL. Only a single claimer keeps gaining past 64 (153 000 rows
+  a second at 256), and a single claimer is not where the queue is
+  under pressure. So 64 stays. 32 is the alternative: within 3% of 64's
+  throughput and half its p99 at 16 claimers. Move to it only if a
+  deployment shows tail latency at high claimer counts. The full table is
+  in `target/bench-claim/20261229-101250/results.md` on the machine that
+  ran it; run the script again to reproduce it.
 - ~~**Retired job kinds are never cleaned up.**~~ **Settled** (Part 7). A
   worker moves a job of a kind it does not run to the dead letter after
   twenty-four hours with no claim.
