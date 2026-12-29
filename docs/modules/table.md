@@ -93,8 +93,9 @@ None.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done table@<revision>`. This module writes revision 7; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done table@<revision>`. This module writes revision 8; revision 1 covers a project from before revisions.
 
+- **Revision 8**: a column filters a SQL `date` by a range of days with `Col::filter_sql_date`, bound as a `date` so no time zone plays a part, and AGENTS.md's date bullet says so: copy that bullet from a new project.
 - **Revision 7**: a table with an action draws a select-all box in its header, hidden with no script; `Labels` has one more word, `select_page`, its label.
   - **By hand** (only with [`i18n`](i18n.md)): in the `labels()` of src/pages/tables/posts.rs, fill `select_page` from the catalogs, as a new project's file does. Why: `Labels` is a struct literal there, and it does not build without the new field.
   - **By hand** (only with [`rsx-htmx`](rsx-htmx.md)): copy the select-all bullet of AGENTS.md's table section from a new project. Why: `public/dpswap.min.js` (rsx-htmx revision 9) shows the box and keeps it right, and the bullet tells an agent not to write one.
