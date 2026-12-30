@@ -24,6 +24,11 @@
 //   and then `csrf_token` (the name with `secure = false`).
 // - A 2xx swaps. A 422 swaps too: it is the form again, with its errors.
 //   Any other status swaps nothing and fires `dp:responseError`.
+// - After a 422 swap, focus goes to the first `[data-error-summary]` in
+//   what was swapped (it has `tabindex="-1"`), so the keyboard and a
+//   screen reader land on the errors. Without one, focus stays. A click on
+//   a summary link (`href="#<field id>"`) focuses that field and scrolls
+//   its label into view.
 // - The response may steer the swap with `DP-Redirect`, `DP-Refresh`,
 //   `DP-Retarget`, `DP-Reswap` and `DP-Trigger`, and may carry
 //   `dp-swap-oob` elements, which dp-swap applies by id.
@@ -237,6 +242,7 @@
       emit(settled, "dp:afterSwap", { spec });
       s.settle(target, swap);
       emit(settled, "dp:afterSettle", { spec });
+      if (response.status === 422) settled.querySelector("[data-error-summary]")?.focus();
     }
     trigger(spec.source, header("DP-Trigger"));
     // A 422 wrote nothing, so it invalidates nothing.
@@ -286,6 +292,20 @@
     if (!spec) return;
     event.preventDefault();
     void send(spec);
+  });
+
+  // A browser follows the anchor of a summary link, but does not always
+  // focus the control. Focus it, and show its label (GOV.UK's script).
+  doc.addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    if (!(event.target instanceof Element)) return;
+    const link = event.target.closest("[data-error-summary] a[href^='#']");
+    const field = link && doc.getElementById(link.getAttribute("href").slice(1));
+    if (!field) return;
+    event.preventDefault();
+    const label = field.labels?.[0] ?? field.closest("fieldset")?.querySelector("legend");
+    (label ?? field).scrollIntoView();
+    field.focus({ preventScroll: true });
   });
 
   g.dpmutate = {

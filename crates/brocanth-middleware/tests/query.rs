@@ -61,5 +61,5 @@ fn a_browser_runs_every_case() {
          <script>{QUERY}</script><script>{CASES}</script></body></html>",
         dpswap()
     );
-    chrome::run_cases(&chrome, "query", &page, 23);
+    chrome::run_cases(&chrome, "query", &page, 27);
 }

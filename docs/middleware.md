@@ -657,6 +657,37 @@ the header. The design, the decisions and the tests are
 `docs/tanstack.md` §5 and phase 2; the browser cases are `tests/query.rs`
 on M12's harness.
 
+**Decision M14: after a refused write, focus goes to the error
+summary.** dp-mutate swaps a 422 in place: it is the form again, with its
+errors. After that swap, dp-mutate looks in what it swapped for the
+first element with `data-error-summary` and calls `focus()` on it. The
+contract with the form builder (`docs/form-builder.md` §4.11):
+
+```html
+<div data-error-summary tabindex="-1">
+  <a href="#email">Enter an email address</a>
+</div>
+```
+
+- The summary has `tabindex="-1"`, so a script can focus it and Tab does
+  not stop on it.
+- Each link is `href="#<field id>"`. A click on it focuses that field
+  and scrolls its label (or the `<legend>` of its `<fieldset>`) into
+  view. A browser follows the anchor but does not always focus a
+  control.
+- A 422 without a summary leaves focus where it was. A 2xx, a dp-swap
+  GET and a page without dp-mutate do not move focus.
+
+Reason: this is the GOV.UK pattern. The keyboard and a screen reader
+land on the list of errors, and each link goes to its field. With no
+script, a full-page 422 works as before: the form builder puts
+`autofocus` on the summary, or nothing. The rule is in dp-mutate, not in
+dp-swap, because only dp-mutate swaps a 422. The change does not touch
+a generated file: a generated project reads `dp::SCRIPT` from this
+crate and `Csp::dp_scripts` hashes it at run time (`docs/tanstack.md`
+T102), so no module revision moves. The browser cases are in
+`tests/query/query.test.js` ("Error summary focus").
+
 **What is open.**
 
 - A CSS-only change under `debug-reload` still reloads the page. A morph

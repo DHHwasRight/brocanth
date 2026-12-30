@@ -169,6 +169,56 @@
     equal(asked("/posts"), 0, "a refetch after a 422");
   });
 
+  // --- Error summary focus ------------------------------------------------
+
+  const SUMMARY = `<div id="summary" data-error-summary tabindex="-1"><a href="#name">Enter a name</a></div>`;
+  const FORM = `<form id="form" method="post" action="/save" dp-post dp-target="#out">
+      <label for="name">Name</label><input id="name" name="name"><button id="save">save</button></form>`;
+  const focused = () => document.activeElement?.id ?? null;
+
+  test("a 422 with an error summary moves focus to the summary", async () => {
+    serve({ "/save": { status: 422, body: `${SUMMARY}<p id="again">form</p>` } });
+    setup(`${FORM}<div id="out"></div>`);
+    stage.querySelector("#name").focus();
+    stage.querySelector("#save").click();
+    await until(() => text("#again") === "form", "the 422 swapped");
+    equal(focused(), "summary", "the focused element");
+  });
+
+  test("a 422 without an error summary leaves focus where it was", async () => {
+    serve({ "/save": { status: 422, body: `<p id="again">form</p>` } });
+    setup(`${FORM}<div id="out"></div>`);
+    stage.querySelector("#name").focus();
+    stage.querySelector("#save").click();
+    await until(() => text("#again") === "form", "the 422 swapped");
+    equal(focused(), "name", "the focused element");
+  });
+
+  test("a 2xx does not move focus, even to an error summary", async () => {
+    serve({ "/save": `${SUMMARY}<p id="again">done</p>` });
+    setup(`${FORM}<div id="out"></div>`);
+    stage.querySelector("#name").focus();
+    stage.querySelector("#save").click();
+    await until(() => text("#again") === "done", "the 2xx swapped");
+    equal(focused(), "name", "the focused element");
+  });
+
+  test("a click on an error summary link focuses its field", async () => {
+    setup(`${SUMMARY}${FORM}`);
+    stage.querySelector("#summary").focus();
+    const link = stage.querySelector("#summary a");
+    let prevented = null;
+    const look = (event) => { prevented = event.defaultPrevented; };
+    document.addEventListener("click", look);
+    try {
+      link.click();
+    } finally {
+      document.removeEventListener("click", look);
+    }
+    equal(focused(), "name", "the focused element");
+    equal(prevented, true, "the default jump to the anchor");
+  });
+
   test("an off-screen region is marked stale and refetches when it scrolls into view", async () => {
     serve({ "/far": "<p>fresh</p>" });
     setup(`<div style="height: 4000px"></div>
