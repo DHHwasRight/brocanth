@@ -34,7 +34,7 @@ env:
   # The zod commit every job builds with. A commit id names its tree, so
   # git checks what it fetched: no other pin is needed. Bump it on purpose,
   # after you read the zod changes since the last pin.
-  ZOD_REV: 25a58fd864c9fbf0089af650ed4cb51738154988
+  ZOD_REV: fa4475a02a10e6187d17936457e1c7ba1da106e9
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
   RUST_BACKTRACE: "1"
