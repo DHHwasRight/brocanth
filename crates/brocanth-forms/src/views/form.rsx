@@ -23,11 +23,13 @@ pub fn Form(form: &View, children: Element) -> Element {
 
 /// The error summary at the top (the GOV.UK pattern): a heading and one
 /// link per message to its field. `tabindex="-1"` so dp-mutate can move
-/// the focus to it after a refused `dp-post` swap. Nothing when the form
-/// has no message.
+/// the focus to it after a refused `dp-post` swap, and `autofocus` so a
+/// refused page that loads whole (no script) puts the focus there too, as
+/// GOV.UK's script does. It is drawn only on a refused form, so a first
+/// visit never jumps. Nothing when the form has no message.
 pub fn ErrorSummary(form: &View) -> Element {
     if form.has_errors() {
-        <div data-error-summary role="alert" tabindex="-1" aria-labelledby={form.summary_title_id()}>
+        <div data-error-summary role="alert" tabindex="-1" aria-labelledby={form.summary_title_id()} autofocus>
             <h2 id={form.summary_title_id()}>{&form.summary_title}</h2>
             <ul>
                 for item in form.summary() {

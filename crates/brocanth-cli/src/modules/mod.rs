@@ -303,6 +303,9 @@ pub const ALL: &[&dyn Module] = &[
     // A list as a table: columns over a policy entity, its state in the
     // URL, its rows loaded under the rule. Builds on the two above.
     &brocanth_table::scaffold::Tables,
+    // A form drawn from the struct it reads: the markup, the 422 re-render
+    // with what was typed, and `ctx.form`. Builds on `input` and `rsx`.
+    &brocanth_forms::scaffold::Forms,
     // Translations checked at build time and a locale per request. Last
     // in the pages question: a language is a choice made after the shape.
     &brocanth_i18n::scaffold::I18n,

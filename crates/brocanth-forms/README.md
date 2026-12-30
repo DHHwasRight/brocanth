@@ -2,7 +2,7 @@
 
 Typed forms: one struct gives the parse, the rules, the markup, the 422
 re-render and the test. The design is `docs/form-builder.md`; this crate is
-its phase 1.
+its phases 1 and 2 (flat structs).
 
 ```rust
 use brocanth_forms::Form;
@@ -60,10 +60,23 @@ pub fn SignupPage(form: &FormView<Signup>) -> Element {
   `data-error-summary`, `data-option`).
 - `testing::round_trip` (feature `testing`).
 - `FieldErrors`, re-exported from `brocanth-input`.
+- `Chrome`, `blank_in`, `edit_in`, `read_in`, `refused_after_in`: a form
+  with the request's chrome (the CSRF field). A generated `Ctx`
+  implements `Chrome`.
+- `message::message`: the one place a fault becomes words. English from
+  the fault's code and limit; a field's `#[says]` replaces every message;
+  never the value, never the number zod found.
+- `scaffold` (feature, off): the `forms` module of `brocanth create`. It
+  writes `ctx.form::<T>()`, `Submitted`, the `Chrome` impl, the example
+  page `/forms/signup` with its tests, and the AGENTS.md section
+  (`docs/modules/forms.md`).
+
+The default feature is `rsx`, which takes `runtime`. The CLI takes `scaffold`
+alone, with `default-features = false`.
 
 Not yet: nested structs and rows (phase 3), model forms and locks
 (phase 4), files that survive a 422 (phase 5), the admin (phase 6), i18n
-(phase 7), the `forms` module and `ctx.form` (phase 2).
+(phase 7).
 
 ## Markup decisions
 
@@ -72,7 +85,8 @@ Not yet: nested structs and rows (phase 3), model forms and locks
   server's messages are the one voice.
 - Only the error summary has `role="alert"`. It also has `tabindex="-1"`,
   so dp-mutate can focus `[data-error-summary]` after a refused `dp-post`
-  swap.
+  swap, and `autofocus`, so a refused page that loads whole puts the focus
+  there with no script. It is drawn only on a refused form.
 - Numbers are `type="text"` with `inputmode`: a number input clears text it
   cannot parse, and a refused `12a` must come back as `12a`.
 - A date is `type="date"` while its text is `YYYY-MM-DD` or empty, and

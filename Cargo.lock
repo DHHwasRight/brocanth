@@ -1202,6 +1202,7 @@ dependencies = [
  "brocanth-errors",
  "brocanth-filters",
  "brocanth-flags",
+ "brocanth-forms",
  "brocanth-gtag",
  "brocanth-humanize",
  "brocanth-i18n",
@@ -1437,9 +1438,11 @@ name = "brocanth-forms"
 version = "0.1.0"
 dependencies = [
  "brocanth",
+ "brocanth-cli",
  "brocanth-forms",
  "brocanth-forms-macros",
  "brocanth-input",
+ "brocanth-scaffold",
  "brocanth-test",
  "rsx",
  "trybuild",

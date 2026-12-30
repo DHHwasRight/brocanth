@@ -79,6 +79,8 @@ brocanth-pagination = { workspace = true, default-features = false, features = [
 brocanth-filters = { workspace = true, default-features = false, features = ["scaffold"] }
 brocanth-search = { workspace = true, default-features = false, features = ["scaffold"] }
 brocanth-table = { workspace = true, default-features = false, features = ["scaffold"] }
+# Typed forms, for its `forms` module alone: no zod, no rsx.
+brocanth-forms = { path = "../brocanth-forms", version = "0.1.0", default-features = false, features = ["scaffold"] }
 brocanth-errors = { workspace = true, default-features = false, features = ["scaffold"] }
 brocanth-meta = { workspace = true, default-features = false, features = ["scaffold"] }
 brocanth-policy = { workspace = true, features = ["scaffold"] }

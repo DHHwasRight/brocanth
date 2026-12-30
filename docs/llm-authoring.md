@@ -254,6 +254,79 @@ pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
 - `src/pages/greeting.rs` in a project with `input` and `rsx` is the
   worked example, with its tests.
 
+### A form is a struct
+
+A form is one struct: it gives the parse, the rules, the markup, the 422
+re-render and the test (`docs/form-builder.md`). In a project with the
+`forms` module:
+
+```rust
+// src/pages/forms/signup.rs
+#[derive(zod::Entry, brocanth_forms::Form, Debug)]
+#[form(submit = "Create the account")]
+pub struct Signup {
+    #[text(min = 3, max = 16, slug)]
+    #[label("Handle")]
+    #[form(help = "Shown on your profile", autocomplete = "username")]
+    pub handle: String,
+    #[text(min = 8, max = 128)]
+    #[form(secret, autocomplete = "new-password")]
+    pub password: String,
+}
+
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let form = Signup::blank_in(ctx);              // carries the CSRF field
+    page(ctx, &form, 200)
+}
+
+pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    match ctx.form::<Signup>()? {                  // 400/413/415 through `?`
+        Submitted::Good(signup) => { /* write */ Ok(Response::empty(303).with_header("location", "/")) }
+        Submitted::Refused(form) => page(ctx, &form, 422),
+    }
+}
+```
+
+```rust
+// src/pages/forms/signup.rsx
+pub fn SignupPage(form: &FormView<Signup>) -> Element {
+    <Form form={form}>
+        <ErrorSummary form={form} />
+        <Field field={form.handle()} />            // a typo does not compile
+        <Field field={form.password()} />
+        <Submit form={form} />
+    </Form>
+}
+```
+
+- **Read with `ctx.form::<T>()?`.** Do not parse the body by hand, and do
+  not write `T::parse(..)?`: `?` on a `zod::Faults` answers 500.
+- **Draw the GET with `T::blank_in(ctx)` or `T::edit_in(ctx, &value)`.**
+  `T::blank()` has no CSRF field, and its post is a 403.
+- **A refused form re-renders from its view, with 422,** through the same
+  render function as the GET. Never rebuild it from the row or from the
+  parsed value: it holds what was typed (` 013`, `12a`). After a write
+  refuses a value every rule passed, use
+  `ctx.refused_after::<T>([("handle", "is taken")])?`.
+- **Do not write an `<input>` for a field the struct has.** Use `<Field>`,
+  or spread `form.<field>().attrs()` into your own markup.
+- **Never type the CSRF field, `_method`, `enctype` or `novalidate`.**
+  `<Form>` writes them. Never name a field with a leading `_`: the read
+  removes such keys as the form's chrome, and the derive refuses one.
+- **`<ErrorSummary>` goes first inside `<Form>`.** It is the only
+  `role="alert"`; a field's error has no role.
+- **A key the struct does not declare is dropped;** `#[entry(strict)]`
+  refuses it in the summary.
+- **A `hidden`, `readonly` or locked field is not a security check.** The
+  person controls the body; the write checks what may change.
+- **A secret (`#[form(secret)]`) is never drawn again,** and no message
+  holds its text or its length.
+- **A test submits the page's own form** and checks that a refused form
+  keeps the typed values, the summary links each field, and a secret is
+  not echoed. `src/pages/forms/signup.rs` is the worked example.
+- Nested structs and repeated rows are phase 3: the derive refuses them
+  with a `help:` line.
+
 ## What can still go wrong
 
 The honest other half. **These need a human or a test, because the compiler
@@ -460,6 +533,7 @@ GET form does (docs/tanstack.md §5).
 | `brocanth-admin` | a Django-shaped backoffice over the schema |
 | `brocanth-backoffice` | the admin as a service of its own: the tab data contract and the second binary |
 | `brocanth-schema` | zod-shaped validation, feeding OpenAPI |
+| `brocanth-forms` | a form drawn from the struct it reads: markup, 422 re-render, `ctx.form` |
 | `brocanth-server` | the HTTP server, and its bridge to the core |
 | `brocanth-pages` | `pages!` and `html!`: the route table and the layouts, read off `src/pages` |
 | `brocanth-assets` | `assets!`: static files embedded, fingerprinted or verbatim |

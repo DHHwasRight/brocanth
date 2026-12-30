@@ -288,7 +288,7 @@ fn an_unknown_key_is_dropped_and_never_reaches_the_value() {
     .unwrap_err();
     assert_eq!(
         refused.view().errors,
-        vec!["Is admin: unknown field".to_string()]
+        vec!["Is admin: Not a field of this form".to_string()]
     );
     assert_eq!(refused.title().value(), "x");
     let ok = brocanth_forms::read::<Strict>(Input::form("title=x&_csrf_token=abc&_method=patch"));
@@ -369,4 +369,73 @@ fn the_admin_builds_the_same_view_with_its_own_names() {
         "{markup}"
     );
     assert_eq!(view.summary()[0].href.as_deref(), Some("#f-post-0-title"));
+}
+
+/// A request with a CSRF token, as a generated `Ctx` is.
+struct Request;
+
+impl brocanth_forms::Chrome for Request {
+    fn form_csrf(&self) -> Option<(String, String)> {
+        Some(("_csrf_token".into(), "masked".into()))
+    }
+}
+
+#[test]
+fn a_form_in_a_request_carries_its_token_and_a_refused_one_too() {
+    let token = Some(("_csrf_token".to_string(), "masked".to_string()));
+    let blank = Signup::blank_in(&Request);
+    assert!(html(blank.view()).contains(r#"name="_csrf_token" value="masked""#));
+    assert_eq!(Signup::edit_in(&Request, &example()).view().csrf, token);
+    let refused = brocanth_forms::read_in::<Signup>(&Request, Input::form(BAD)).unwrap_err();
+    assert!(html(refused.view()).contains(r#"name="_csrf_token" value="masked""#));
+    let after = brocanth_forms::refused_after_in::<Signup>(
+        &Request,
+        &Input::form(BAD),
+        [("handle", "is taken")],
+    );
+    assert_eq!(after.view().csrf, token);
+    assert_eq!(Signup::blank_in(&()).view().csrf, None, "no request, no token");
+}
+
+#[test]
+fn messages_are_english_from_the_code_and_never_say_what_was_found() {
+    let refused = read::<Signup>(Input::form(BAD)).unwrap_err();
+    assert_eq!(
+        refused.handle().errors,
+        [
+            "Enter at least 3 characters",
+            "Enter a slug: lowercase, digits, inner hyphens"
+        ]
+    );
+    assert_eq!(refused.age().errors, ["Enter a whole number"]);
+    let old = read::<Signup>(Input::form(&BAD.replace("age=12a", "age=200"))).unwrap_err();
+    assert_eq!(old.age().errors, ["Enter 130 or less"]);
+    let missing = read::<Signup>(Input::form("handle=ada")).unwrap_err();
+    assert_eq!(missing.email().errors, ["Enter a value"]);
+    assert_eq!(missing.plan().errors, ["Choose an option"]);
+    let email = read::<Signup>(Input::form(&BAD.replace("ada%40example.com", "ada"))).unwrap_err();
+    assert_eq!(email.email().errors, ["Enter an email address"]);
+    // A secret: no text, and no length either (FB33).
+    let login = read::<Login>(Input::form("email=a%40b.co&password=hunter2")).unwrap_err();
+    assert_eq!(login.password().value(), "", "never drawn again");
+    assert_eq!(login.password().errors, ["Enter at least 8 characters"]);
+    let markup = html(login.view());
+    assert!(!markup.contains("hunter2"), "{markup}");
+    assert!(!markup.contains("found"), "{markup}");
+}
+
+#[test]
+fn the_summary_takes_the_focus_on_a_page_that_loads_whole() {
+    let refused = read::<Signup>(Input::form(BAD)).unwrap_err();
+    let summary = ErrorSummary {
+        form: refused.view(),
+    }
+    .render_to_string()
+    .unwrap();
+    assert!(summary.contains("autofocus"), "{summary}");
+    let blank = html(Signup::blank().view());
+    assert!(
+        !blank.contains("autofocus"),
+        "a first visit never jumps: {blank}"
+    );
 }

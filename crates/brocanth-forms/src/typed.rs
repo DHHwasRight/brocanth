@@ -76,13 +76,26 @@ pub trait Form: Entry + Give {
     /// (an unknown field of a strict struct), goes to the summary.
     fn refused(input: &Input, faults: &Faults) -> FormView<Self> {
         let mut view = FormView::<Self>::submitted(input);
+        let node = Self::describe();
+        let fields = node.object().map(|o| o.fields.as_slice()).unwrap_or_default();
         for fault in faults {
-            let message = fault.flaw.to_string();
             let path = fault.path.to_string();
             let head = path.split('.').next().unwrap_or_default();
-            view.put(head, &path, message);
+            let field = fields.iter().find(|f| !head.is_empty() && f.name == head);
+            view.put(head, &path, crate::message::message(field, fault));
         }
         view
+    }
+
+    /// [`blank`](Form::blank), with the chrome of the request: the CSRF
+    /// field when the project checks it.
+    fn blank_in(request: &impl Chrome) -> FormView<Self> {
+        Self::blank().in_request(request)
+    }
+
+    /// [`edit`](Form::edit), with the chrome of the request.
+    fn edit_in(request: &impl Chrome, value: &Self) -> FormView<Self> {
+        Self::edit(value).in_request(request)
     }
 
     /// The form again after the write refused a value the parse accepted:
@@ -104,6 +117,25 @@ pub trait Form: Entry + Give {
     }
 }
 
+/// What a request gives a form: the chrome the author never types (FB9).
+///
+/// A generated project implements it on its `Ctx` (the `forms` module), so
+/// `Signup::blank_in(ctx)` and `ctx.form::<Signup>()` fill the CSRF field
+/// from the request. A form built outside a request (a test, a static
+/// page) uses `blank()` and has no token.
+pub trait Chrome {
+    /// The CSRF field: its name and the masked token
+    /// (`CsrfToken::masked`). `None` when the project checks no CSRF token.
+    fn form_csrf(&self) -> Option<(String, String)>;
+}
+
+/// No request: no chrome. For a test and a static page.
+impl Chrome for () {
+    fn form_csrf(&self) -> Option<(String, String)> {
+        None
+    }
+}
+
 /// Read a submitted form: the value, or the form to draw again.
 ///
 /// A name that starts with `_` is the form's chrome (`_method`, `_form`,
@@ -118,6 +150,23 @@ pub fn read<T: Form>(input: Input) -> Result<T, FormView<T>> {
         Ok(value) => Ok(value),
         Err(faults) => Err(T::refused(&input, &faults)),
     }
+}
+
+/// [`read`] inside a request: a refused form carries the request's chrome
+/// (the CSRF field), so the re-render posts again. What the generated
+/// `ctx.form::<T>()` calls.
+pub fn read_in<T: Form>(request: &impl Chrome, input: Input) -> Result<T, FormView<T>> {
+    read::<T>(input).map_err(|refused| refused.in_request(request))
+}
+
+/// [`Form::refused_after`] inside a request: the raw input, the write's
+/// `(name, message)` pairs, and the request's chrome.
+pub fn refused_after_in<'a, T: Form>(
+    request: &impl Chrome,
+    input: &Input,
+    errors: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> FormView<T> {
+    T::refused_after(input, errors).in_request(request)
 }
 
 fn without_chrome(mut input: Input) -> Input {
@@ -201,6 +250,15 @@ impl<T: Form> FormView<T> {
     pub fn enhance(mut self, on: bool) -> Self {
         self.fields.view_mut().enhance = on;
         self
+    }
+
+    /// The chrome of the request. Not public: a public method here would
+    /// hide a field accessor of the same name (FB36).
+    fn in_request(self, request: &impl Chrome) -> Self {
+        match request.form_csrf() {
+            Some((name, token)) => self.csrf(name, token),
+            None => self,
+        }
     }
 
     /// The untyped view.

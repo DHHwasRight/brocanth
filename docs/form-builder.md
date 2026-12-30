@@ -1,9 +1,9 @@
 # Form builder: one struct, one form
 
 Status: accepted 2026-12-30; phases 0–2 (flat) and 4 first. Phase 0
-(`Choice` only) is built in zod on its branch `feat/choice`; phase 1 is
-built: `crates/brocanth-forms` and `crates/brocanth-forms-macros`. The
-decisions number FB1 on. The owner answered §10 on 2026-12-30 (FB19–FB27),
+(`Choice` only) is built in zod; phase 1 is built: `crates/brocanth-forms`
+and `crates/brocanth-forms-macros`; phase 2 (flat structs) is built: the
+`forms` module and `ctx.form` (§12). The decisions number FB1 on. The owner answered §10 on 2026-12-30 (FB19–FB27),
 after four independent reviews (design fit, rollout, correctness, skeptic);
 their findings are FB28–FB37. No question stays open.
 
@@ -58,6 +58,14 @@ builder" as one of its readers), zod's `src/node.rs` (`Node`, `Field`,
 | FB35 | `testing::round_trip` cannot cover a field the form never draws back: a secret, a file, a locked field. It panics with a `help:` line that names the field; a page test covers those. |
 | FB36 | `FormView`'s builder methods are `at`, `verb`, `csrf`, `enhance`, so an accessor named after a field cannot be hidden behind `method` or `action`; the derive refuses a field named after one of them. |
 | FB37 | Phases in the owner's order: 0 (`Choice` only), 1, 2 (flat structs), then 4. Phases 3, 5, 6 and 7 wait for a real form that needs them. Phase 8 is dropped. |
+| FB38 | Phase 2: `ctx.form::<T>()` returns `Result<Submitted<T>, Error>` with two variants, `Good(T)` and `Refused(FormView<T>)`. `Changed` comes with phase 3: only an "add a row" or "remove" button sends `_form`, and no form has rows before then. An unreadable body is the `Error` (400, 413, 415). |
+| FB39 | The request's chrome reaches a form through a trait, `brocanth_forms::Chrome` (`form_csrf`), which the generated `Ctx` implements. `T::blank_in(ctx)`, `T::edit_in(ctx, &value)`, `read_in` and `refused_after_in` use it. No new public method on `FormView`: it would hide a field accessor of the same name (FB36). |
+| FB40 | Messages are English built from the fault's code and limit, in one function, `brocanth_forms::message::message`, which phase 7 replaces with the catalog lookup. A field with `#[says]` speaks with those words for every fault. A message never holds the value or the number zod found: for a secret that number is its length (FB33). |
+| FB41 | Focus without script: the error summary carries `autofocus`. It is drawn only on a refused form, so a first visit never jumps; a refused page that loads whole lands on the summary, as GOV.UK's script does; after a swap, dp-mutate focuses it (M14). Nothing (the other option) leaves a keyboard user at the top of a page whose problem is further down. |
+| FB42 | `Error: ` in the page title needs the `meta` module: the example page calls `ctx.meta().title(form.view().title(..))`. Without `meta`, the layout's `<title>` is one constant for every page and no page sets it; the summary with `role="alert"` and `autofocus` is then the signal. |
+| FB43 | Phase 2 turns `enhance` (`dp-post`) on nowhere. A generated project's `public/dpswap.min.js` (`rsx-htmx`) carries dp-swap, dp-morph, dp-query and dp-window, not dp-mutate, so nothing would read `dp-post`. When a project serves dp-mutate, the success answer to a `dp-post` must be `DP-Redirect`, not 303: fetch follows a 303 and dp-mutate would swap the next page into the form. |
+| FB44 | Two §4.7 checks are not built: a startup error for a PUT, PATCH or DELETE form without `MethodOverride`, and a debug panic for a POST form with no token in a project with `middleware-csrf`. A form's verb is chosen per request, after startup, and the rsx components cannot see the project's modules. The rule is in AGENTS.md (`blank_in`, never `blank`), and the example's test posts without the token and gets the 403. |
+| FB45 | brocanth-forms has a `runtime` feature (on by default through `rsx`; zod, the derive, the input entrance) and a `scaffold` feature (off). The CLI takes `scaffold` alone with `default-features = false`, as for `input` and `table`, so `brocanth create` links no form runtime. |
 
 ## 1. What exists
 
@@ -898,7 +906,7 @@ real form that needs them.
 |---|---|---|---|---|
 | 0 | zod: `#[derive(Choice)]` for a unit enum, `Node::OneOf` with `Pick`s, `outside_set`; `#[derive(Entry)]` refuses a dot or a leading digit in `#[name]`. brocanth-openapi writes a `OneOf` as a string `enum`. The unflatten is not here: it moved to phase 3, in brocanth-input (FB21). | zod: an enum reads its variants and refuses others; an `Option` and a `Vec` of one; it describes its picks in order; it gives its wire name back; compile-fail doctests for a dotted and a digit name and a variant with data. | zod's own tests. | Built: zod branch `feat/choice`. |
 | 1 | `brocanth-forms`, `brocanth-forms-macros`: `View`, `FormView`, `FieldView::attrs` and `options` for every phase-1 control, the `Form` derive (hints, accessors, widget table), `blank`, `edit`, `refused`, `refused_after`, `read`; `FieldErrors` re-exported; plain rsx components `Form` (with `novalidate`), `Field`, `Fields`, `ErrorSummary` (the only `role="alert"`), `Submit`, `AutoForm`; CSRF and `_method` chrome; the secret widget; `testing::round_trip`. Flat structs only. | §6, phase 1's list. | Compile time of a 20-field struct in the crate README. | Built. |
-| 2 | The `forms` module: `scaffold` feature, CLI registry line, `ctx.form::<T>()` with `Submitted` (`Good`, `Refused`) and the raw input kept for `refused_after`, `blank_in` with the token, a generated signup page and its tests, `docs/modules/forms.md`, the AGENTS.md section, the llm-authoring section. Flat structs. | Goldens for `forms` with `rsx`. The generated page test: a good submit redirects, a refused one is 422 and keeps the values, a body with no token is 403. | `BROCANTH_BLESS=1` for the goldens; the scoped generated run of the `forms` shape. | Next. |
+| 2 | The `forms` module: `scaffold` feature, CLI registry line, `ctx.form::<T>()` with `Submitted` (`Good`, `Refused`) and the raw input kept for `refused_after`, `blank_in` with the token, a generated signup page and its tests, `docs/modules/forms.md`, the AGENTS.md section, the llm-authoring section. Flat structs. | Goldens for `forms` with `rsx`. The generated page test: a good submit redirects, a refused one is 422 and keeps the values, a body with no token is 403. | `BROCANTH_BLESS=1` for the goldens; the scoped generated run of the `forms` shape. | Built (§12). |
 | 4 | Model forms and policy: `#[form(model = ..)]`, the compile-time column check, `from_model`, `apply` that skips locked columns, model `Errors` folded in (an unknown column to the summary), `Lock`, `ctx.form_locked`, the 422 on a locked name. | trybuild: a field with no column, a field with the wrong type. Postgres, own schema: edit, uniqueness folded back, a locked required field and a locked `bool` that the read does not take from the body, a locked name in the body is a 422 that keeps the input, a forged body stopped by the write's mask check. | Postgres tests with `BROCANTH_TEST_DATABASE_URL`. | After 2. |
 | 3 | Nested structs and repeated rows: the unflatten and its caps in brocanth-input's entrance (FB21, §4.4), `Fields` for a nested view, `Rows`, `extra`, blank-row drop against the row's defaults, re-indexing (FB34), `_form` add and remove, `Changed`; `TestResponse::field_errors` and `error_summary`. | Every row of §4.4's table; add, remove, the cap, a blank row dropped, an error that stays on its row after a gap closes, a nested fault under its legend, through `brocanth_test::Form` only; the query string and `ctx.search_params` read as before. | none | Waits for a real form. |
 | 5 | File fields: `Upload`, `enctype`, the `_upload:{path}` token (FB31), the re-render that keeps the file, the lift path for a form page. Needs the attachments work on `main`. | Postgres and the disk store: a refused form keeps the file; the token of another account, or of another form's field, is refused; an expired token is refused; an abandoned upload is swept. A generated page uploads through its own form. | Storage conformance on the disk store; the scoped generated run of the shapes with `attachments`. | Waits for a real form. |
@@ -906,3 +914,56 @@ real form that needs them.
 | 7 | i18n: label and `says` keys, messages from fault codes with plurals, `{found}` off by default and never for a secret, the default catalog keys written by the module. | A French request gets French labels and messages; a missing key fails the catalog build; plurals for 1 and 3. | Goldens for `forms` with `i18n`. | Waits for a real form. |
 
 Phase 8 (jt form description) is dropped (FB23).
+
+## 12. Phase 2 as built
+
+Built 2026-12-30, flat structs only. Decisions FB38 to FB45.
+
+**What a generated project gets** with `forms` (it needs `input` and
+`rsx`):
+
+| Item | Where | What it does |
+|---|---|---|
+| `Submitted<T>` | `src/pages/mod.rs` | `Good(T)` or `Refused(FormView<T>)` (FB38). |
+| `ctx.form::<T>()` | `src/pages/mod.rs` | The body through `ctx.entrance().input()` (urlencoded, multipart text fields, JSON), the chrome removed (FB28), zod's parse, and the refused view with the request's chrome. `?` answers an unreadable body with 400, 413 or 415. |
+| `ctx.form_input()`, `ctx.refused_after::<T>(errors)` | `src/pages/mod.rs` | The raw input, and the form again after the write refused (FB22). |
+| `impl brocanth_forms::Chrome for Ctx` | `src/pages/mod.rs` | With `middleware-csrf`, the field name and the masked token from `CsrfToken`; otherwise `None` (FB39). |
+| `/forms/signup` | `src/pages/forms/signup.rs`, `.rsx` | The example: a `Signup` with a text, an email, a secret, a number, a choice and a box, drawn with `<Form>`, `<ErrorSummary>`, `<Field>` per accessor and `<Submit>`. With `meta`, the `Error: ` title (FB42). |
+| `## Forms` | `AGENTS.md` | The rules of §7 for an agent. |
+
+**The example's tests** run in the generated project
+(`mise run generated -- brocanth-forms`, shapes `forms` and
+`forms-csrf-meta`). They drive `crate::app::handle` with a cookie jar and
+the page's own form (`brocanth_test::Form`), and assert on names, ids,
+`aria-describedby` and text, not on markup: a good form is a 303; a
+refused one is a 422 that keeps `ab`, `12a` and the email as typed, has one
+`role="alert"`, an `autofocus` summary whose links each reach a real
+control, and messages under the refused fields only; a short password is
+refused and never drawn again; an unknown key and `_form` never reach the
+struct (303); a `#[entry(strict)]` struct refuses the unknown key in the
+summary and still reads `_method` and the CSRF field. With
+`middleware-csrf`, a body without the token is a 403. With `meta`, the
+refused page's title starts with `Error: Sign up`.
+
+`TestClient` drives the core application, not a generated project's
+pages, so the tests carry a small `Browser` (the jar and `send`), as the
+auth screens' tests do.
+
+**In the crate:** `brocanth_forms::message` (FB40); `Chrome`, `blank_in`,
+`edit_in`, `read_in`, `refused_after_in` (FB39); `autofocus` on
+`ErrorSummary` (FB41); the `runtime` and `scaffold` features (FB45). The
+module's goldens are `crates/brocanth-forms/tests/golden/`, its fingerprint
+`tests/revisions.toml` (revision 1).
+
+**Not in phase 2, and where it goes:**
+
+- Nested structs, rows, the unflatten and its caps, `_form` add and
+  remove, `Changed`, `TestResponse::field_errors` and `error_summary`:
+  phase 3.
+- `#[form(model)]`, `Lock`, `ctx.form_locked`: phase 4.
+- `Upload` and the `_upload:` token: phase 5.
+- Labels and messages from the catalogs: phase 7; it replaces the body of
+  `message::message` only.
+- `dp-post` on the generated forms: when a project serves dp-mutate
+  (FB43).
+- The two §4.7 checks of FB44.
