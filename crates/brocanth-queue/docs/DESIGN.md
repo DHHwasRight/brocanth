@@ -496,6 +496,18 @@ The loop is one batch per tick: fetch, `push`, delete what was acknowledged.
 `Relay::tick()` is public and returns what it did, so a test drives it without
 a timer.
 
+**A relay runs in every process that writes to the outbox**, with a worker or
+without one (`DECISIONS.md` Part 8). `SKIP LOCKED` and the lease make that
+safe with no leader. An empty outbox slows the poll: after `RelayConfig::idle`
+(200 ms) the wait doubles on each empty tick, up to `idle_max` (5 s), and a
+new relay starts at the ceiling. A write in the same process wakes the relay
+(`Relay::wake_on`), and the wait falls back to `idle`. So an idle process
+costs one statement every five seconds, and a job enqueued in a transaction
+still reaches the queue a few hundred milliseconds after the commit.
+`OutboxInspect::backlog` reports the pending count and the age of the oldest
+row, so an outbox that nobody relays shows on a screen and a gauge, not only
+at the writer's limit.
+
 **The guarantee is at-least-once and nothing more.** The relay writes to the
 backend and then deletes the row; a crash in between redelivers. Every `Bulk`
 job is idempotent by contract, and that is what pays for it. What the outbox
@@ -603,7 +615,9 @@ Budget { app_pool, control_pool, concurrency, relays, listener, headroom }
 Three for the queue's own calls, one per relay, one for the listener. The
 application pool needs `concurrency + headroom`. A process that cannot work
 refuses to start, which is the only way to make the symptom resemble the
-cause.
+cause. A process with no worker and one relay is `Budget::for_relay()`: one
+connection for the relay and one for the enqueues, no listener, no
+application pool.
 
 `WorkerConfig::check()` separately refuses a heartbeat that cannot outrun its
 lease — anything slower than a third of it, because one missed beat must not
@@ -659,7 +673,9 @@ equivalent inexpressible, for correctness.
 
 **Relay placement** — in-process, and now wired, which it was not. `SKIP
 LOCKED` plus a lease means N relays need no leader election, which is the
-cost Oban pays for the same placement.
+cost Oban pays for the same placement. Since 2026-12-30 the relay runs in
+every process that holds a queue, workers or not, with an idle poll that
+slows down (`DECISIONS.md` Part 8).
 
 **Archive** — on, at seven days, once the sweep was made to carry the
 partitions forward. The write is a CTE around the `DELETE` that already

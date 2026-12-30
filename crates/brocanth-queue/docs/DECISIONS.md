@@ -150,10 +150,10 @@ Two things were changed rather than left as written:
   default: when the backend is unreachable the table grows at the rate the
   application writes, silently, and the outage is found when the disk fills.
 
-**Open, and the one fact that settles it:** whether worker replicas can reach
-zero while the web tier serves. If they can, the relay also belongs in the web
-process — and that needs a `Budget` constructor for a process that runs no
-worker, which does not exist yet.
+~~**Open, and the one fact that settles it:** whether worker replicas can reach
+zero while the web tier serves.~~ **Settled** (Part 8): the relay runs in
+every process that holds a queue, the web process included, and
+`Budget::for_relay` is the constructor for a process that runs no worker.
 
 ### 2.3 Archive — on by default, seven days
 
@@ -449,7 +449,11 @@ caller decide what a refused row means.
 
 ## Part 5 — What is still open
 
-- **Where the relay lives when no worker runs.** See §2.2.
+- ~~**Where the relay lives when no worker runs.**~~ **Settled** (owner,
+  2026-12-30: the bulk queue may need a backend other than the
+  application's own Postgres, so not D). Part 8 records option A: a relay
+  in every process that holds a queue, with an idle poll that slows down,
+  and the outbox's backlog in the stats.
 - ~~**A backend cannot reject one row of a batch.**~~ **Settled** (§4.5).
   `Pushed::Rejected(BackendError)` names the refused row; the split is the
   fallback for a backend that refuses the whole batch.
@@ -544,7 +548,7 @@ panel. This part is the plan, written before the code.
 | Memory store | none | `brocanth-queue-memory`, for tests and development only |
 | LISTEN/NOTIFY | `brocanth-jobs` `listen.rs` | `brocanth_queue_postgres::wakeups`, passed to `Worker::wake_on` |
 | `Inspect` | implemented by jobs over its own tables | the backend's own `Inspect`; `Queue` delegates to it |
-| Transactional enqueue, outbox | queue only | `Enqueue::in_tx` in jobs writes to `queue_outbox`; the jobs worker runs the relay |
+| Transactional enqueue, outbox | queue only | `Enqueue::in_tx` in jobs writes to `queue_outbox`; every process that holds the queue runs the relay (Part 8) |
 | Cron, misfire, schedule table | jobs | jobs (unchanged table `brocanth_job_schedules`; a memory copy for the memory backend) |
 | Events (`JobEvents`) | jobs worker | jobs, fed by the queue `Observer` |
 | Admin panel | jobs, over `DynInspect` | jobs, unchanged |
@@ -710,6 +714,136 @@ due, before its worker can claim it.
 > `brocanth-queue-postgres`.
 > `a job of a kind no worker runs goes to the dead letter after the grace`
 > — the engine worker, on memory; and in `brocanth-jobs`, on memory and
+> Postgres.
+
+---
+
+## Part 8 — The relay runs in every process
+
+`Enqueue::in_tx` writes a row to `queue_outbox` in the caller's
+transaction, and only a relay moves the row to the queue. Before this part,
+in `brocanth-jobs` only a worker ran the relay, inside the upkeep that one
+worker per process holds. A web process with `worker = false` wrote outbox
+rows and moved none. With no worker anywhere — a split deploy, workers
+scaled to zero, a worker Deployment that crash-loops — every such job
+waited for ever. Nothing showed it: the queue depth reads only the queue
+table, and the only signal was the refusal at 100,000 rows, as failed
+requests.
+
+### 8.1 The decision
+
+Max decided on 2026-12-30: the bulk queue may need a backend other than the
+application's own Postgres in the future. So the relay stays, and option A
+of the proposal is built: **a relay in every process that holds a queue,
+with an idle poll that slows down, and the outbox in the stats.**
+
+| Option | Outcome | Why |
+| --- | --- | --- |
+| A. A relay in every process that holds a queue | **Taken** | No new deployable; works with a backend outside the database; `SKIP LOCKED` and the lease already make N relays safe |
+| D. No relay: `in_tx` writes straight into `queue_bulk` in the caller's transaction | Rejected | It works only while the queue is a table in the caller's database. A second database or a non-Postgres queue needs the outbox again, and the owner keeps that door open |
+| C. A relay process of its own (a third Deployment) | Rejected | A second deployable is what §2.2 rejected for an app on one Postgres. A relay Deployment scaled to zero or crash-looping is the same silent gap in a new place |
+| A with an advisory lock: one relay in the fleet leads | Rejected | A leader holds `pg_try_advisory_lock` across ticks, so it pins a session connection, and a session lock fails under a transaction-mode PgBouncer. One leader is a serialisation point in front of the busiest lane (DESIGN.md §1.3). It buys no correctness: the fetch already takes rows with `FOR UPDATE SKIP LOCKED` under a lease |
+| B alone. Relay in workers; `in_tx` refuses when no relay was seen | Not taken | A refusal fails a user's request because the operator stopped the workers; a heartbeat table is the second kind of state §3.3 rejected. Its visibility half (the outbox in the stats) is taken |
+
+### 8.2 How it runs
+
+- `Queue::relay` starts the relay of the queue in this process, or hands out
+  a share of the one that runs: one relay per queue per process, however
+  many workers and plugins hold the queue. The last share to stop stops the
+  relay, and the relay drains (`RelayConfig::drain`, 5 s) before it ends.
+- The jobs plugin (`JobsPlugin`, and the generated `src/plugins/jobs/mod.rs`)
+  takes a share at `start` in every process that serves, with a worker or
+  without one. `[jobs] relay` (on by default; `JobsConfig::relay`) turns it
+  off for a process that never calls `in_tx`. Each `Worker` takes a share
+  too, so a worker process with no plugin still relays. The relay left the
+  upkeep: the upkeep token now guards only the schedule ticker and the
+  sweep.
+- It stops last. The plugin gives its share back in `shutdown`, after the
+  HTTP drain and after the worker: a request and a job can both enqueue on
+  their way out. The wait is inside what is left of the grace period.
+- `Budget::for_relay` sizes a process with no worker: one control
+  connection for the relay, one for the enqueues, no listener, no
+  application pool. `Budget::control_needed` counts 3 for claim, heartbeat
+  and settle only when the shape runs jobs. `Queue::relay` refuses a pool
+  under that size.
+- A command or a test does not serve, so it starts no relay. A job it
+  enqueues with `in_tx` waits for the next process that serves.
+
+### 8.3 Two relays at once
+
+Each relay fetches with `FOR UPDATE SKIP LOCKED` and sets `available_at` to
+the end of its lease (30 s) in the same statement. A second relay skips
+the locked rows while the first fetch runs, and the moved `available_at`
+while the lease runs. So two relays never hold one row inside the lease,
+and neither waits for the other. A relay that dies holding rows strands
+nothing: the lease ends, the rows come back with an attempt spent (§4.2),
+and the next push is a duplicate, which at-least-once allows. Web processes
+restart more often than workers, so this happens more often; a row needs
+`max_attempts` (25) such deaths to reach the dead letter.
+
+Each relay backs off on its own during an outage, up to `retry_max` (30 s),
+so N processes send N probes to a backend that is down. §4.1, §4.2 and
+§4.5 are unchanged: a relay settles each row on its own, an outage spends
+no attempt, and a row a backend names with `Pushed::Rejected` is settled
+alone.
+
+### 8.4 The idle poll
+
+A relay on every web replica that polled every 200 ms would send five
+statements a second per replica to an empty table. So the wait grows:
+
+- after a tick that moved nothing, the relay waits `RelayConfig::idle`
+  (200 ms), and each empty tick after that doubles the wait, up to
+  `idle_max` (5 s);
+- a new relay looks once and then starts at `idle_max`: it knows of no
+  write;
+- `in_tx` notifies the relay of its process (`Relay::wake_on`, a
+  `tokio::sync::Notify`). The wake comes before the caller's commit, so the
+  relay looks at once and then again one `idle` later, and finds the row
+  then. A transaction that commits `t` after its `in_tx` is relayed within
+  about `t + max(idle, t)`;
+- during an outage a wake does not cut the backoff short;
+- a tick that moved rows starts the next tick at once, as before.
+
+An idle process costs one statement every five seconds. A job written by
+another process (a command, a process with `relay = false`) waits at most
+`idle_max` for some relay to look. No `LISTEN` connection: the wake is in
+the process, and it costs nothing.
+
+### 8.5 Visibility
+
+`OutboxInspect::backlog` returns the pending count and the age of the
+oldest row; Postgres reads both in one statement, the age as `now() -
+min(enqueued_at)`, so the database's clock dates the row. It shows in:
+
+- `Queue::stats`: `outbox_pending` and `outbox_oldest_age` (not in
+  `Stats::total`: the rows are not on the queue);
+- the jobs panel's dashboard: "Outbox: N waiting for the relay; oldest: …",
+  also over the wire to a standalone backoffice (`JobsOverview::outbox`, a
+  field an older application leaves out);
+- `/metrics` with `observability-metrics`:
+  `brocanth_jobs_outbox_pending` and
+  `brocanth_jobs_outbox_oldest_age_seconds`.
+
+An age that grows means that no process relays. It is visible in seconds,
+long before the 100,000-row refusal.
+
+### 8.6 What it does not fix
+
+A serverless runtime that gives a process CPU only during a request runs
+no background task, so no relay. Such a deploy still needs a process that
+serves, or D, which the owner ruled out.
+
+> `an_empty_outbox_is_polled_less_and_less_and_a_wake_resets_the_pace`,
+> `a_wake_before_the_commit_finds_the_row_one_idle_later`,
+> `an_outage_keeps_its_backoff_through_wakes` — the relay's unit tests, on
+> Tokio's paused clock.
+> `two relays never hold one row`, `the backlog counts what waits` — the
+> outbox suite, on memory and Postgres.
+> `a_web_process_with_no_worker_moves_what_in_tx_wrote`,
+> `two_processes_relaying_at_once_move_each_job_once`,
+> `in_tx_wakes_the_relay_of_its_process`,
+> `stats_count_the_outbox_and_date_its_oldest_row` — `brocanth-jobs`, on
 > Postgres.
 
 ---
