@@ -115,6 +115,8 @@ fn shape(node: &Node) -> Schema {
         Node::Int(facts) => whole(facts),
         Node::Real(facts) => real(facts),
         Node::Bool => Schema::boolean(),
+        // A unit enum: the wire values, in the order the enum declares them.
+        Node::OneOf(picks) => Schema::string().string_enum(picks.iter().map(|pick| pick.value)),
         Node::List { item, min, max } => {
             let mut schema = Schema::array(convert(item));
             if *min > 0 {
@@ -391,6 +393,15 @@ mod tests {
         note: Option<String>,
 
         subscribed: bool,
+
+        plan: Plan,
+    }
+
+    #[derive(zod::Choice)]
+    #[allow(dead_code)]
+    enum Plan {
+        Free,
+        ProMonthly,
     }
 
     fn signup() -> Schema {
@@ -404,6 +415,13 @@ mod tests {
         assert_eq!(body.schema.as_reference(), Some("Signup"));
         assert_eq!(body.parts.len(), 1);
         assert_eq!(body.parts[0].name, "Signup");
+    }
+
+    #[test]
+    fn a_choice_becomes_a_string_enum_of_its_wire_values() {
+        let plan = signup().property_named("plan").unwrap().to_json().to_json();
+        assert!(plan.contains(r#""enum":["free","pro_monthly"]"#), "{plan}");
+        assert!(signup().requires("plan"));
     }
 
     #[test]
