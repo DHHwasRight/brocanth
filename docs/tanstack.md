@@ -4,8 +4,10 @@ Status: phases 1 to 6 built (2026-12-28): `brocanth-table` and the
 `table` module (§18), Query on dp-swap (§19), typed search params (§20),
 the admin on `TableView` (§21), Virtual (§23) and Push (§24). The table's
 live filter form, left over from phase 2, is built on dp-swap 0.2.1
-(§22). Phase 7 is design only. The decisions number T1 on. §16 has the questions for the owner; the owner answered
-four of them on 2026-12-28 (T25–T28).
+(§22). Phase 7 (`dp-optimistic`) is dropped (T137). The decisions
+number T1 on. §16 has the questions for the owner; the owner answered
+four of them on 2026-12-28 (T25–T28) and the other four on 2026-12-30
+(T135–T138). No question stays open.
 
 Read first: `docs/middleware.md` §9 (M1–M12, dp-morph and the Chrome
 harness), `crates/brocanth-middleware/src/dp.rs` (`DpRequest`,
@@ -68,7 +70,7 @@ PLAN.md §5 and §9.
 | T44 | The route cache keys a page on its declared keys only, `RouteRule::search_keys(SEARCH_KEYS)`, in declared order, so the order of the request's keys makes no new entry. A name is compared decoded, in `query_params` too: an encoded name (`pa%67e`) fell out of the key while the page still read it. |
 | T45 | The derive is in a new crate, `brocanth-input-macros`, re-exported as `brocanth_input::SearchParams`. Its code names `brocanth_input::search`, which a pages macro crate should not own. It writes `KEYS` (with zod's `#[name]`) and `write` through `zod::Give`, against `Default::default()`. |
 | T46 | Reading is zod's `Entry`: `brocanth_input::search::read`. A missing key, or one with no value (`page=`, as an empty GET form field sends), takes the field of `Default::default()`, so reading and writing agree about defaults. An unknown key is ignored. The defaults are the struct's `Default`, not a field attribute. |
-| T47 | A refused value is a 400 (T17): one line per key, then `help: open <the same page without those keys>`. §16 question 4 stays open; the owner can still choose the silent default. |
+| T47 | A refused value is a 400 (T17): one line per key, then `help: open <the same page without those keys>`. §16 question 4: the owner kept the 400 (T136). |
 | T48 | `TableState` stays separate and does not implement `SearchParams`. Its keys come from a declaration at run time (each filter and its lookups), and `KEYS` is a const. The table's URLs do not change. A page with a table and a struct of its own declares only its own keys; the table's links keep them (T34). |
 | T49 | The core generator writes `with` and `SEARCH_KEYS` (`RouteHelper::search_params`), as it writes `path`. `pages!` reads `pub type SearchParams = ..;` in the page file (public, no generic parameters). `path` keeps its signature; `with` and `SEARCH_KEYS` are reserved names only on such a route. |
 | T50 | The example is the `input` module's `/greeting` page, with `rsx` (input revision 2; `i18n-routing` revision 3, because its shapes hold `input` and the page's links take the locale). `routes!` has no `search:` form yet, and there is no trybuild case: a struct of another page is a plain `E0308` by construction. |
@@ -76,8 +78,8 @@ PLAN.md §5 and §9.
 | T52 | A column's `ColumnKind` gives its filter: an integer, a float or a decimal is a number (`=`, `ne`, `lt`, `le`, `gt`, `ge`); a boolean is yes or no; a column with variants is a choice; a short text, a `uuid` or an enum without variants is text (`=`, `ne`). A long text, a date, a time, JSON, binary and an unknown kind take none. Unnamed, the list filters on its yes-or-no and variant columns; `ModelAdmin::filterable` names the set. An excluded column never filters. |
 | T53 | The filters reach the data source in `Search::filters`, beside the term, so `count` and `list` take one set and `AdminData` gains no method. A `Filter` is a column, a `Compare` and typed values; a text value compares with the column as text. The backoffice's contract carries them, at wire version 3. |
 | T54 | The admin's facets keep T84's view: the option reads "Yes (3)", a choice with no row "(0)", and `FieldView::counts` holds the numbers. They are counted otherwise: the admin reads through `AdminData`, not `TableState::load`, so a facet is one `count` per choice under the rule, the term and the other filters, without its own column's (§4.8). Only a yes-or-no or a variant field has one. A `GROUP BY` method on `AdminData` waits for a model whose variants make the counts slow. |
-| T55 | §16 Q3 stays open. The admin writes `sort=x&dir=desc`, in one function (`listing::sort_pairs`), reads that form and `sort=-x`, and redirects nothing. A "yes" changes that function and adds the 308 in `Admin::dispatch`. |
-| T56 | §16 Q4 stays open for the admin. A value its list refuses is dropped, and the list shows without it: a page that is not a number, a sort it does not offer, a filter of the wrong kind or comparison. `ListState::read` is the one place an answer changes. |
+| T55 | Superseded by T135. (Was: §16 Q3 stays open; the admin writes `sort=x&dir=desc` from `listing::sort_pairs`, reads that form and `sort=-x`, and redirects nothing.) |
+| T56 | §16 Q4 is answered (T136), and the admin keeps this rule. A value its list refuses is dropped, and the list shows without it: a page that is not a number, a sort it does not offer, a filter of the wrong kind or comparison. `ListState::read` is the one place that drops it. |
 | T57 | The admin's links hold only the keys its list reads, unlike T34: `done` and `n`, the line after an action, must not follow from link to link. Page one has no `page` key (T5); `per_page` is written as asked. |
 | T58 | `ListCtx` holds a `TableView` and the links of each row (`RowLinks`: detail, edit, delete), by key. The table's id is `admin`, so the actions form stays `admin-actions` and a row is `admin-row-{key}` (T22). The admin draws no columns menu and no "all matching" button: its columns are `list_columns`, and its actions take keys. |
 | T59 | dp-swap's `delay:` is a debounce (dp-swap 0.2.1): a new event restarts the wait, and the request and `changed` are read when it ends. The fix is in dp-swap, not a second timer in dp-query. |
@@ -140,7 +142,7 @@ PLAN.md §5 and §9.
 | T116 | "The page" is the rows in the DOM. A tick ticks the row boxes there; a row that comes in later is clear, and turns a ticked box mixed; with a window, the rows of the windows dp-window holds. The script sets `checked` and fires no event on the row boxes. The rows the page does not hold are the matching button's job (T9), which the write checks under the rule. |
 | T117 | Words and revisions: `Labels::select_page`; `i18n` revision 6 (`[table]` `select_page`) and `table` revision 7 (the example's `labels()`, and an AGENTS bullet with `rsx-htmx`), both manual as T92; `rsx-htmx` revision 9 for the new `public/dpswap.min.js`. No `middleware-security-headers` revision: the hash of `dp::WINDOW` is computed at run time and no generated file holds it (T102). Tests: Chrome (`brocanth-table/tests/live.rs`, `select.test.js`, the shipped `DataTable` with dp-swap, dp-morph, dp-query, dp-window), and the markup and the no-script post without a browser. |
 | T118 | The admin filters a `ColumnKind::DateTime` column (`timestamptz`, and `timestamp`) by a range of days, `FieldKind::Range` with `type="date"`, from `__ge` and to `__le`, as `Kind::Date` (T103–T108). Only when `ModelAdmin::filterable` names it, as a number or a text: the default filters stay the yes-or-no and fixed-choice columns, so no existing list gains a field. Days, not minutes: a day is what a person narrows a list by, and a `type="date"` field cannot show a minute a link named, so the form would drop it. A SQL `date` column still takes none (T103). |
-| T119 | `ListState::read` reads a date with `brocanth_filters::Kind::span`, made public for it: one calendar and one span rule for the table and the admin, no second copy. A bad day, a date-time, `=` or `ne` is dropped as every bad value is: §16 Q4 stays open and `ListState::read` keeps its `continue`. The URL keeps the day as written; the form carries a `__lt` or `__gt` in a hidden field and leaves out the `__ge` and `__le` it draws. |
+| T119 | `ListState::read` reads a date with `brocanth_filters::Kind::span`, made public for it: one calendar and one span rule for the table and the admin, no second copy. A bad day, a date-time, `=` or `ne` is dropped as every bad value is: the admin keeps its drop (T56, T136), so `ListState::read` keeps its `continue`. The URL keeps the day as written; the form carries a `__lt` or `__gt` in a hidden field and leaves out the `__ge` and `__le` it draws. |
 | T120 | A bound reaches the data source as `Value::Instant(i64)`, microseconds since 1970-01-01 UTC, in a `Filter` that already compares: `__le` is `Lt` the next day, `__gt` is `Ge` it. Not `Value::Text`: the contract compares text with the column cast to text, and a `timestamptz`'s text follows the session's `TimeZone`. A count of microseconds chooses no date library, so the reason `Value` had no date holds; a row's date is still text. `Value::as_instant` reads a source's text (a day, a moment, a fraction, an offset) for an in-memory source: `Fixture` compares with it. The backoffice's wire is version 4, since an application on 3 cannot read the new variant. |
 | T121 | `brocanth-admin-model` binds an instant as the column's own type (`instant_of`): a `timestamptz` column takes a `timestamptz`, a `timestamp` column the UTC wall clock. Bound as a `timestamptz`, a `timestamp` column would be cast in the session's `TimeZone`, and one URL would name other rows on another server. Its Postgres test runs in a session 14 hours ahead of UTC. |
 | T122 | The admin's grid draws the select-all box of T113 in its own header cell (`TableView::select_all_id`, `form=` the actions form, `Labels::select_page`, `hidden`, no `name`), and the layout inlines `dp::WINDOW` as its fifth script (`WINDOW_SCRIPT` for an ejected layout). No change to `brocanth-table` or `dpwindow.js`: dp-select finds the box by `data-table-select-all` and its rows by `form=` in the table's `<tbody>`, which the admin's row boxes already have. The default Content-Security-Policy already allows the script by hash (T102). |
@@ -156,6 +158,10 @@ PLAN.md §5 and §9.
 | T132 | The index's "{n} columns" counts the columns of `Admin::seen`: a count of every column says how many the read mask hides. |
 | T133 | An edit that sets a column its author may write but not read (a `BulkAction::set`, `ActionCx::update`) journals it with no value before (`FieldChange::before` `None`): the masked source took the column out of the row the admin read, so the value before is not known, and the admin does not make one up. The history draws an update with no value before as `name: set to v`, not `empty → v`, which claims a before it never saw; a real NULL before reads the same, which is still true. Not chosen: a third state on `FieldChange` and the audit table, a schema change for one rare case. |
 | T134 | Two known limits of the read mask, not built. (a) A unique constraint over a hidden column answers 422 on a clash and 303 otherwise, so a person who may write the column but not read it can test a guess for equality (admin.rs create and edit, `brocanth-model` `errors.rs` unique mapping). Hiding the clash would hide a real form error; the cure is a write mask that does not grant a column the read mask hides. (b) The wire's `Hello` answer lists every column of every model (`Welcome::registry`). It is service to service, sent before any session, and the same for every viewer; the backoffice binary holds the names, never a value, and each screen drops the hidden ones (T128). |
+| T135 | (Owner, 2026-12-30.) §16 Q3: the admin writes the shared sort form (T5), `sort=x` ascending and `sort=-x` descending, from `listing::sort_pairs`. It reads the old `sort=x&dir=desc` with no end date, and adds no 308. Reasons: `read_sort` already reads both forms, so an old bookmark sorts as before with no redirect. A 308 takes its `Location` from the request (an open-redirect surface), resends a POST with its body, and dp-boost pushes the old URL into the history before the fetch anyway. The repo has no release tags, so "one release" has no end. If the reader stopped reading `dir`, an old `dir=desc` bookmark would sort ascending in silence (`(false, None) => Ascending`), so the old form stays readable for good. No wire change: the backoffice wire carries the sort as a struct. No module revision: the admin's templates live in the crate. Supersedes T55. |
+| T136 | (Owner, 2026-12-30.) §16 Q4: a search param that breaks its rule stays a 400 with its `help:` line (T17, T47). No code change. Reason: a page that shows the default in silence does not match its URL, and nobody sees the mistake; the 400 names the key and links to the page without it. The admin keeps its drop (T56): a 400 on a column the read mask hides would say that the column exists (T128). |
+| T137 | (Owner, 2026-12-30.) §16 Q6: `dp-optimistic` (E9, phase 7) is dropped. Reasons: dp-mutate already shows a pending state (`aria-busy`, the `dp-request` class, one request in flight per element; `brocanth-middleware/assets/dpmutate.js`). A guess shows a write that the server can refuse (403, 409). As designed it breaks: with `dp-target="this" dp-swap="outerHTML"` the real answer swaps into a detached element; a network error or a timeout reverts nothing; a redirect to sign-in arrives as a 200 and swaps in. An application that wants a guess listens to dp-mutate's `dp:beforeRequest`, `dp:responseError` and `dp:sendError`. |
+| T138 | (Owner, 2026-12-30.) §16 Q7: server-side `GROUP BY` grouping is out, and waits for a user, as multi-column sort does (T8). Reasons: a group row has no key, and the morph needs one (T22). Groups break keyset and window paging (T8, T20, T66) and the one row type of `TableState::load`. An aggregate or a group key over a masked column is a new leak path (T129). In the admin it needs a new wire op and wire version 6, so applications and a standalone backoffice must then deploy together. Facet counts and a filter link per value already give "how many per value" and the drill-down. A future design runs the `GROUP BY` under the rule, and refuses a masked column as a group key or as the input of an aggregate. |
 
 ## 1. The model in one paragraph
 
@@ -399,9 +405,15 @@ browser's idea of "all" is never trusted.
   values do. One `GROUP BY` per faceted column. A facet count outside the
   rule would leak the size of rows the viewer cannot see, so the rule is
   not optional here either.
-- **Grouping** is a SQL `GROUP BY` with aggregate cells, and a group row
-  that expands with a `dp-get` into the rows below it. It is not in the
-  phases (§16 asks).
+- **Grouping** (a SQL `GROUP BY` with aggregate cells, and a group row
+  that expands into the rows below it) is out (T138). A group row has no
+  key for the morph (T22), groups break keyset and window paging and the
+  one row type of `TableState::load`, and in the admin it needs wire
+  version 6. Facet counts and a filter link per value cover "how many per
+  value" and the drill-down. A future design must run the `GROUP BY`
+  under the rule, as a facet does, and refuse a column the read mask
+  hides as a group key or as the input of an aggregate (T129): a count or
+  a sum over a hidden column leaks it.
 
 ### 4.9 The admin on the table (T7)
 
@@ -413,8 +425,9 @@ form builder's FB12 does for `FormView`:
   the chrome and the actions and holds a `TableView` for the rest.
 - `ListQuery` goes. The admin reads `TableState` through a descriptor
   adapter, so it gains filters (a `ColumnKind` maps to a filter `Kind`).
-- Its sort moves from `sort=x&dir=desc` to `sort=-x`. An old URL gets a
-  308 to the new one for one release (§16 asks).
+- Its sort moves from `sort=x&dir=desc` to `sort=-x` (T135). An old URL
+  still sorts, for good, with no 308: the reader takes both forms, and a
+  redirect would add an open-redirect surface and resend a POST.
 - A `ModelAdmin` that declares a field mask hides those columns (T23).
 
 ### 4.10 Security
@@ -521,7 +534,7 @@ that renders it, and a set of keys.
 | dedup | in the browser, one in-flight GET per URL (E8); on the server, single flight per key (C4) |
 | `invalidateQueries` | `DP-Invalidate: posts:42` on a dp-mutate response (T12) |
 | `setQueryData` | an `Oob` fragment in the mutation's response (T13) |
-| optimistic update | `dp-optimistic`, a server-rendered `<template>`, phase 7 |
+| optimistic update | none: `dp-optimistic` is dropped (T137); dp-mutate's pending state and events |
 | `isFetching` | `aria-busy="true"` on the region, and dp-swap's `dp-request` class on `dp-indicator` |
 | `placeholderData: keepPrevious` | the default: the old HTML stays until the new HTML swaps |
 
@@ -643,7 +656,15 @@ by the admin after dp-morph. Target size: under 4 KB minified.
   the same target is cancelled. The bytes still arrive; E5 in dp-swap
   aborts them.
 
-### 5.5 Optimistic updates
+### 5.5 Optimistic updates (dropped, T137)
+
+The owner dropped this on 2026-12-30 (§16 Q6, T137). The design below
+stays as a record. dp-mutate already shows a pending state; a guess
+shows a write the server can refuse; and the design breaks: the real
+answer swaps into a detached element after an `outerHTML` guess, a
+network error or a timeout reverts nothing, and a redirect to sign-in
+arrives as a 200 and swaps in. An application that wants a guess listens
+to `dp:beforeRequest`, `dp:responseError` and `dp:sendError`.
 
 TanStack writes the expected result into the cache and rolls back on
 error. Here the server renders the expected result ahead of time:
@@ -657,10 +678,7 @@ error. Here the server renders the expected result ahead of time:
 dp-mutate swaps the template in when the request starts, and puts the
 original back when the answer is not 2xx or 422. The server's answer
 replaces the guess either way. Scope: toggles and counters whose next
-state the server can render with the current one. Phase 7, and §16 asks
-whether it is wanted at all: a guess the server then corrects is a lie on
-screen for a few hundred milliseconds, and most writes here answer in
-less than that.
+state the server can render with the current one. It was phase 7.
 
 ### 5.6 Push: realtime to regions
 
@@ -936,7 +954,7 @@ Form needs the client.
 | E6 | `aria-busy` on the target during a request | `dpquery.js` (ours) | trivial | 2 |
 | E7 | a prefetch entry has an age (`config.prefetchTtl`, default 30 s), and dpquery clears the map on invalidation | vendored dp-swap: the prefetch map; `dpquery.js` calls its `clear` | ~10 lines | 2 |
 | E8 | one in-flight GET per URL; `no-cache` on a refetch | `dpquery.js`, wraps `config.fetch` | small | 2 |
-| E9 | `dp-optimistic` | `dpmutate.js` (ours) | ~40 lines | 7 |
+| E9 | ~~`dp-optimistic`~~ dropped (T137) | none | none | none |
 | E10 | the window | `brocanth-table/assets/dpwindow.js` (ours) | ~250 lines | 5 |
 | E11 | `dp-live`, realtime topics to invalidations | `dpquery.js` (ours) | ~40 lines | 6 |
 
@@ -1081,24 +1099,22 @@ The `table` AGENTS section, and the additions to the `rsx-htmx` and
    (T25).
 2. ~~**Saved views.**~~ Answered 2026-12-28: the URL only for now; a saved
    view per user is a later phase (T26).
-3. **The admin's sort URL.** Move the admin from `sort=x&dir=desc` to
-   `sort=-x`, with a 308 from the old form for one release (§4.9)?
-   Phase 4 left it open (T55): the admin writes the old form, reads both,
-   and redirects nothing; the answer changes `listing::sort_pairs`.
-4. **Faulty search params.** A 400 with a `help:` line (T17), or the
-   default in silence, as the admin's `ListQuery` does today? Phase 3
-   built the 400 (T47); the answer can still change it in one place,
-   `ctx.search_params`. The admin keeps the silent default (T56); its one
-   place is `ListState::read`.
+3. ~~**The admin's sort URL.**~~ Answered 2026-12-30: the admin writes
+   `sort=-x`, reads the old `sort=x&dir=desc` with no end date, and adds
+   no 308 (T135).
+4. ~~**Faulty search params.**~~ Answered 2026-12-30: the 400 with its
+   `help:` line stays (T17, T47); the admin keeps its drop (T56, T136).
 5. ~~**The dp-swap release.**~~ Answered 2026-12-28: approved, for phase 2
    (T28).
-6. **Optimistic updates.** Build `dp-optimistic` (phase 7), or drop it?
-7. **Grouping.** Server-side `GROUP BY` rows in the table: wanted, or out?
+6. ~~**Optimistic updates.**~~ Answered 2026-12-30: dropped, and phase 7
+   with it (T137).
+7. ~~**Grouping.**~~ Answered 2026-12-30: out, until a user needs it; a
+   future design runs under the rule and refuses masked columns (T138).
 8. ~~**Default looks.**~~ Answered 2026-12-28: plain semantic markup with
    attributes, headless as FB4, and no Tailwind classes even with
    `rsx-tailwind` (T27).
 
-Questions 3, 4, 6 and 7 stay open.
+No question stays open.
 
 ## 17. Phases
 
@@ -1116,10 +1132,10 @@ runs `mise run standalone` before the merge.
 | 1 | `brocanth-table`: `Table`, `Col`, `TableState` (filters, pagination, `q`, `cols`), `load` with the rule, `Source` for model entities and plain SQL, `TableView`, the rsx components, selection and "all matching", the field mask. The `table` module: `ctx.table`, the AGENTS section, `docs/modules/table.md`. No script: sort and page links are `dp-boost`; the filter form is a plain GET. | §4.13: Postgres in its own schema; `brocanth-test` on links, `aria-sort`, the filter form; the bulk scope under the rule; a masked column. | Goldens for `table` with `rsx`, with `rsx-htmx`, with `i18n-routing`; the scoped generated run of those shapes. |
 | 2 | Query on dp-swap: the dp-swap release (E1, E4, E5, E7) vendored in three places; `dpquery.js` (E2, E3, E6, E8, the focus guard, equal-HTML skip); `dp::Key`, `Region`, `Directive::invalidate`, `dp::invalidate`; `From<Tag>`; dp-mutate reads `DP-Invalidate`; the table's live filter form; the admin inlines dp-query. | §5.10 server and Chrome cases; the table filters live in Chrome; the morph tests, unchanged, pass. | dp-swap's own CI; `rsx-htmx` revision with its `Upgrade` line; goldens of every shape with `rsx-htmx`; admin goldens; `security-headers` revision for the new hash; `mise run standalone`. |
 | 3 | Search params: the core trait, `brocanth-input-macros` with the derive, `ctx.search_params`, the `with` helper and `SEARCH_KEYS` from `pages!` and `routes!`, `TableState` as a `SearchParams`. | §6.5: trybuild, round trips, a 400 with `help:`, a localized `with`. | `input` and `rsx` revisions; goldens with `i18n-routing`; the scoped run. |
-| 4 | The admin on `TableView`: `list.rsx` draws the view, `ListQuery` goes, admin filters from `ColumnKind`, the sort URL move (per §16 Q3). | The admin's tests pass; new: a filter, a facet, an old sort URL redirects. | Admin goldens; `mise run standalone`. |
+| 4 | The admin on `TableView`: `list.rsx` draws the view, `ListQuery` goes, admin filters from `ColumnKind`, the sort URL move (T135, after the phase). | The admin's tests pass; new: a filter, a facet, an old sort URL still sorts. | Admin goldens; `mise run standalone`. |
 | 5 | Virtual: `content-visibility` on rows; "load more" (`<TableMore>`, keyset); `Window` and `dpwindow.js`. | §7.5. | Chrome; goldens for `table` with `rsx-htmx`. |
 | 6 | Push: `dp-live` (E11), the `BroadcastChannel` for other tabs, facet counts if not in phase 1. | Chrome: a realtime event refetches its region; a second tab refetches on the first tab's write. Server: a topic the gate refuses is never subscribed. | `realtime-sse` goldens with `rsx-htmx`. |
-| 7 | `dp-optimistic` (E9), if §16 Q6 says yes. | Chrome: the guess shows, a 500 rolls it back, a 2xx replaces it. | none |
+| 7 | Dropped (T137): no `dp-optimistic` (E9). | none | none |
 
 Form has no phase here: F1 and F2 go into `docs/form-builder.md` as items
 after its phase 3, and ship with that work.
@@ -1331,7 +1347,7 @@ What is in it:
 What waits: `routes!` with `search:`, a trybuild case for a struct of
 another page, `<link rel="canonical">` from `meta`, the table's links
 through `with` (T48 keeps `TableState` apart), and the owner's answer to
-§16 question 4.
+§16 question 4 (since given: the 400 stays, T136).
 
 ### Phase 3 leftovers, as built (2026-12-29)
 
@@ -1362,8 +1378,8 @@ ctx.meta().title("Posts").search_params(&params);
   the query on the canonical URL, `og:url` and the alternates. `meta`
   revision 3 (AGENTS section).
 
-What still waits: the table's links through `with` (T48), and the
-owner's answer to §16 question 4.
+What still waits: the table's links through `with` (T48). The owner kept
+the 400 on 2026-12-30 (§16 Q4, T136).
 
 ## 21. Phase 4, as built (2026-12-28)
 
@@ -1407,11 +1423,11 @@ What works now:
   `backoffice` module is at revision 2, for the generated test that
   called it.
 
-The owner questions: **Q3 is open.** The admin writes today's sort URL
-from `listing::sort_pairs`, reads both forms, and adds no redirect; a
-"yes" changes that function and adds the 308 in `Admin::dispatch`. **Q4
-is open.** The admin drops a refused value in `ListState::read`, as it
-always did; a "400" changes that function.
+The owner questions, answered 2026-12-30: **Q3** (T135): the admin now
+writes `sort=-x` from `listing::sort_pairs`, reads both forms for good,
+and adds no redirect. **Q4** (T136): the 400 stays for typed search
+params; the admin drops a refused value in `ListState::read`, as it
+always did (T56).
 
 What waits: "apply to all matching rows" (the admin's actions take
 keys), a filter on a SQL `date` column (T103, T118), and a `GROUP BY`
@@ -1498,7 +1514,7 @@ What works now:
   UTC (T105). The fields show the values in force; a header, the pager,
   and the columns form keep them as written; the filter form carries a
   `__lt` or `__gt` in a hidden field, and an emptied field drops its end.
-- **Bad values** (§16 Q4, open): a day that is not one, a date-time, or
+- **Bad values** (T56, T136): a day that is not one, a date-time, or
   `=` and `ne` on a date column are dropped, and the list shows without
   them, as for any bad value (T119).
 - **The data contract** carries the bounds as `Value::Instant`
