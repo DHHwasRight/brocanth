@@ -298,7 +298,7 @@ fn a_masked_column_cannot_be_named_in_cols_sorted_filtered_faceted_or_searched()
     let default = titles(&page(&admin, &MASKED, "/admin/post", ""));
 
     // Each query names a masked column. For the viewer without read, each
-    // is dropped as an unknown name is (§16 Q4): the same rows, in the
+    // is dropped as an unknown name is (T56, T128): the same rows, in the
     // same order, and no trace. For the viewer with read, each one acts.
     let cases: [(&str, &[&str]); 6] = [
         ("sort=views", &["Compilers", "On the Analytical Engine"]),

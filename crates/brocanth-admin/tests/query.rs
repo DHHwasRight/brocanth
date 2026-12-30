@@ -96,30 +96,22 @@ fn posts() -> Admin {
 #[test]
 fn the_page_the_size_and_the_sort_are_read() {
     let admin = posts();
-    let first = get(&admin, "/admin/post", "per_page=1&sort=views&dir=desc");
+    let first = get(&admin, "/admin/post", "per_page=1&sort=-views");
     assert_eq!(titles(&first), ["On the Analytical Engine"]);
-    let second = get(
-        &admin,
-        "/admin/post",
-        "page=2&per_page=1&sort=views&dir=desc",
-    );
+    let second = get(&admin, "/admin/post", "page=2&per_page=1&sort=-views");
     assert_eq!(titles(&second), ["Compilers"]);
     // The pager keeps the size and the sort.
-    first.assert_link_to("/admin/post?sort=views&dir=desc&per_page=1&page=2");
+    first.assert_link_to("/admin/post?sort=-views&per_page=1&page=2");
 }
 
 #[test]
 fn a_search_term_survives_a_round_trip() {
     let admin = blog(AdminConfig::new());
-    let page = get(
-        &admin,
-        "/admin/user",
-        "q=caf%C3%A9+%26+bar&sort=name&dir=asc",
-    );
+    let page = get(&admin, "/admin/user", "q=caf%C3%A9+%26+bar&sort=name");
     let search = page.field("q").expect("the search field");
     assert_eq!(search.attr("value"), Some("café & bar"));
     // The pager's link keeps the term, encoded, and the sort.
-    page.assert_link_to("/admin/user?q=caf%C3%A9%20%26%20bar&sort=name&dir=asc");
+    page.assert_link_to("/admin/user?q=caf%C3%A9%20%26%20bar&sort=name");
 }
 
 #[test]
@@ -145,7 +137,7 @@ fn a_percent_in_front_of_a_multibyte_character_does_not_panic() {
 
 #[test]
 fn a_nonsense_query_string_still_yields_a_list() {
-    // §16 question 4 is open: the admin keeps showing a list.
+    // The admin drops what it refuses (T56) and keeps showing a list.
     let admin = posts();
     let page = get(
         &admin,
@@ -163,8 +155,8 @@ fn a_nonsense_query_string_still_yields_a_list() {
 
 #[test]
 fn an_old_sort_url_still_sorts() {
-    // `sort=x&dir=desc` is every admin link written before the table, and
-    // what the admin still writes while §16 question 3 is open.
+    // `sort=x&dir=desc` is every admin link written before T135. It sorts
+    // as it did, with no redirect, for good: an old bookmark keeps working.
     let admin = posts();
     let page = get(&admin, "/admin/post", "sort=views&dir=desc");
     assert_eq!(titles(&page), ["On the Analytical Engine", "Compilers"]);
@@ -178,18 +170,21 @@ fn an_old_sort_url_still_sorts() {
         .expect("the sorted header");
     assert_eq!(header.attr("aria-sort"), Some("ascending"));
     assert!(header.text().contains("Views"));
-    // Its link turns the sort around, in the same form.
-    page.assert_link_to("/admin/post?sort=views&dir=desc");
+    // Its link turns the sort around, in the one form the admin writes.
+    page.assert_link_to("/admin/post?sort=-views");
+    assert!(!page.source().contains("dir="), "no link writes `dir`");
 }
 
 #[test]
 fn the_tables_sort_url_sorts_too() {
-    // `sort=-x`, as every other table writes it (T5), reads the same.
+    // `sort=-x`, as every table writes it (T5), is what the admin writes.
     let admin = posts();
     let page = get(&admin, "/admin/post", "sort=-views");
     assert_eq!(titles(&page), ["On the Analytical Engine", "Compilers"]);
+    page.assert_link_to("/admin/post?sort=views");
     let page = get(&admin, "/admin/post", "sort=views");
     assert_eq!(titles(&page), ["Compilers", "On the Analytical Engine"]);
+    page.assert_link_to("/admin/post?sort=-views");
 }
 
 // ------------------------------------------------------------- filters, facets
@@ -197,7 +192,7 @@ fn the_tables_sort_url_sorts_too() {
 #[test]
 fn a_filter_from_the_form_narrows_the_list_and_stays_in_its_links() {
     let admin = blog(AdminConfig::new().model("user", |m| m.list_columns(["id", "name", "role"])));
-    let page = get(&admin, "/admin/user", "sort=name&dir=desc");
+    let page = get(&admin, "/admin/user", "sort=-name");
     assert_eq!(titles(&page), ["Grace Hopper", "Ada Lovelace"]);
 
     // The role column has variants, so the list filters on it, with the
@@ -217,7 +212,7 @@ fn a_filter_from_the_form_narrows_the_list_and_stays_in_its_links() {
         "the select shows the filter in force"
     );
     // A header's link keeps the filter.
-    filtered.assert_link_to("/admin/user?role=author&sort=name&dir=asc");
+    filtered.assert_link_to("/admin/user?role=author&sort=name");
 }
 
 #[test]
@@ -347,7 +342,7 @@ fn cols_hides_and_orders_the_columns() {
 #[test]
 fn the_columns_form_shows_hides_and_moves() {
     let admin = posts();
-    let page = get(&admin, "/admin/post", "sort=views&dir=desc");
+    let page = get(&admin, "/admin/post", "sort=-views");
 
     // Each shown column has a move button for each way it can go, named
     // for a screen reader.
@@ -388,7 +383,7 @@ fn the_columns_form_shows_hides_and_moves() {
     let moved = follow(&admin, sent.target());
     assert_eq!(headers(&moved), ["Views ↓", "Title", "Published"]);
     // Its links write the order, never the move.
-    moved.assert_link_to("/admin/post?sort=views&dir=asc&cols=views,title,published");
+    moved.assert_link_to("/admin/post?sort=views&cols=views,title,published");
     assert!(!moved.source().contains("move=up"));
 
     // Every box ticked in the declared order is the default: no `cols`.
@@ -400,9 +395,9 @@ fn the_columns_form_shows_hides_and_moves() {
     let all = get(
         &admin,
         "/admin/post",
-        "cols=id,title,views,published&sort=views&dir=desc",
+        "cols=id,title,views,published&sort=-views",
     );
-    all.assert_link_to("/admin/post?sort=views&dir=asc");
+    all.assert_link_to("/admin/post?sort=views");
 }
 
 #[test]
@@ -415,7 +410,7 @@ fn an_unknown_column_in_cols_is_dropped() {
     }));
     let page = get(&admin, "/admin/user", "cols=nope,email,bio,role,name,role");
     assert_eq!(headers(&page), ["Role", "Name"]);
-    page.assert_link_to("/admin/user?sort=role&dir=asc&cols=role,name");
+    page.assert_link_to("/admin/user?sort=role&cols=role,name");
     assert!(!page.source().contains("nope"));
 
     // No known name at all is the default.
@@ -429,7 +424,7 @@ fn every_link_and_form_keeps_cols() {
     let page = get(&admin, "/admin/post", "per_page=1&cols=title,views&q=e");
     // The pager and a header.
     page.assert_link_to("/admin/post?q=e&cols=title,views&per_page=1&page=2");
-    page.assert_link_to("/admin/post?q=e&sort=views&dir=asc&cols=title,views&per_page=1");
+    page.assert_link_to("/admin/post?q=e&sort=views&cols=title,views&per_page=1");
     // The filter form carries it in a hidden field.
     let form = Form::from_page(&page, "/admin/post", "admin-filters").select("published", "true");
     let filtered = follow(&admin, &format!("/admin/post?{}", query_of(&form)));
@@ -496,7 +491,7 @@ fn a_date_column_draws_two_labelled_day_fields() {
 #[test]
 fn a_date_range_from_the_form_narrows_the_list_and_keeps_both_days() {
     let admin = joined();
-    let page = get(&admin, "/admin/user", "sort=name&dir=asc");
+    let page = get(&admin, "/admin/user", "sort=name");
     assert_eq!(titles(&page), ["Ada Lovelace", "Grace Hopper"]);
 
     // One day, from and to: the day is kept at both ends (T105).
@@ -513,9 +508,8 @@ fn a_date_range_from_the_form_narrows_the_list_and_keeps_both_days() {
     assert_eq!(form.value("joined_at__ge"), Some("1843-10-01".to_string()));
     assert_eq!(form.value("joined_at__le"), Some("1843-10-01".to_string()));
     // A header and the columns form keep the range, as written.
-    one_day.assert_link_to(
-        "/admin/user?joined_at__ge=1843-10-01&joined_at__le=1843-10-01&sort=name&dir=desc",
-    );
+    one_day
+        .assert_link_to("/admin/user?joined_at__ge=1843-10-01&joined_at__le=1843-10-01&sort=-name");
     let columns = Form::from_page(&one_day, "/admin/user", "admin-columns");
     assert_eq!(
         columns.value("joined_at__le"),
@@ -566,7 +560,7 @@ fn a_bad_date_is_dropped_as_any_bad_value_is() {
         "joined_at=1843-10-01",
         "joined_at__ne=1843-10-01",
     ] {
-        // §16 Q4 is open: the list shows without the value, as before.
+        // The admin drops a refused value (T56): the list shows without it.
         let page = get(&admin, "/admin/user", query);
         assert_eq!(titles(&page).len(), 2, "{query}");
         let form = Form::from_page(&page, "/admin/user", "admin-filters");

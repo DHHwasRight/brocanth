@@ -46,9 +46,9 @@ fn the_admins_select_all_box_works_in_a_browser() {
     let Some(chrome) = chrome::find() else { return };
     let admin = admin();
     let shown = page(&admin, "");
-    let sorted = page(&admin, "sort=title&dir=asc");
+    let sorted = page(&admin, "sort=title");
     assert!(
-        shown.contains(r#"href="/admin/post?sort=title&amp;dir=asc""#),
+        shown.contains(r#"href="/admin/post?sort=title""#),
         "the header link the case clicks"
     );
 
@@ -129,11 +129,11 @@ const CASES: &str = r##"
     }],
     ["after a boosted sort the new page's box shows, clear, for its rows", async () => {
       all().click();
-      const link = document.querySelector('thead a[href="/admin/post?sort=title&dir=asc"]');
+      const link = document.querySelector('thead a[href="/admin/post?sort=title"]');
       if (!link) fail("no sort link");
       link.click();
       await until(() => fetched.length === 1 && rows()[0]?.value === "2", "the sorted rows");
-      equal(fetched[0], "/admin/post?sort=title&dir=asc", "the boosted request");
+      equal(fetched[0], "/admin/post?sort=title", "the boosted request");
       await until(() => state() === "clear", "the box shown again");
       equal(ticked(), "", "the new rows are clear");
       all().click();

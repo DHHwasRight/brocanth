@@ -55,7 +55,10 @@ fn the_list_paginates_searches_and_sorts() {
     assert!(!searched.contains("On the Analytical Engine"));
 
     // A sort link exists for a listed column and names the opposite direction.
-    assert!(first.contains("sort=views&amp;dir=asc"), "{first}");
+    assert!(
+        first.contains(r#"href="/admin/post?sort=views""#),
+        "{first}"
+    );
 }
 
 #[test]

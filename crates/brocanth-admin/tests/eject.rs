@@ -87,7 +87,7 @@ fn page(admin: &Admin, method: &str, path: &str, query: &str, form: &Submission)
 const GETS: &[(&str, &str)] = &[
     ("/admin", ""),
     ("/admin/post", ""),
-    ("/admin/post", "sort=title&dir=desc"),
+    ("/admin/post", "sort=-title"),
     ("/admin/post", "q=nothing-matches-this"),
     ("/admin/user", "q=a"),
     ("/admin/post/1", ""),

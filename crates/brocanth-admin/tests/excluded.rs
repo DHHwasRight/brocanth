@@ -71,7 +71,7 @@ fn a_search_does_not_match_an_excluded_column() {
 fn a_sort_on_an_excluded_column_is_ignored() {
     let (admin, _) = admin();
     let plain = list(&admin, "").text();
-    let sorted = list(&admin, "sort=name&dir=desc").text();
+    let sorted = list(&admin, "sort=-name").text();
     assert_eq!(
         plain, sorted,
         "the order does not follow the excluded column"

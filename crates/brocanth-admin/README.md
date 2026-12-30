@@ -108,8 +108,8 @@ The list screen draws `brocanth-table`'s `TableView`
 (`brocanth_admin::table`), so its URL holds its state:
 
 ```text
-/admin/post?published=true&q=engine&sort=views&dir=desc&page=2
-/admin/post?views__ge=100&sort=-views
+/admin/post?published=true&q=engine&sort=-views&page=2
+/admin/post?views__ge=100&sort=title
 ```
 
 - A filter per column, from its kind: `published=true`, `role=editor`,
@@ -122,8 +122,9 @@ The list screen draws `brocanth-table`'s `TableView`
   both days kept, from two date fields "From" and "To". `__gt` and `__lt`
   leave their day out.
 - `q`, the search, over `ModelAdmin::searchable`.
-- The sort, `sort=views&dir=desc`, which the admin writes; `sort=-views`
-  reads the same.
+- The sort, `sort=views` or `sort=-views` (largest first), as every list
+  writes it. The old form, `sort=views&dir=desc`, still sorts the same,
+  with no redirect, so an old bookmark keeps working.
 - `page` and `per_page`, under `ModelAdmin::max_per_page`.
 
 A value the list refuses (`page=banana`, a sort on a column it does not

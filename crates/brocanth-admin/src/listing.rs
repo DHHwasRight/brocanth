@@ -8,13 +8,13 @@
 //! `views__ge=10`), `q`, `sort`, `cols`, `per_page` and `page`. [`view`]
 //! is the second producer of the same [`TableView`] (T7).
 //!
-//! Two owner questions are open (docs/tanstack.md §16), and each answer
-//! changes one function here:
+//! Two owner answers live here (docs/tanstack.md §16):
 //!
-//! - Q3, the sort's URL: [`sort_pairs`] writes it. It writes today's form,
-//!   `sort=x&dir=desc`; [`read_sort`] reads that form and `sort=-x`.
-//! - Q4, a value the list refuses: [`ListState::read`] drops it, as the
-//!   admin always did, and shows the list without it.
+//! - Q3, the sort's URL (T135): [`sort_pairs`] writes `sort=x` or
+//!   `sort=-x`; [`read_sort`] reads that form and the old
+//!   `sort=x&dir=desc`, for good, with no redirect.
+//! - Q4, a value the list refuses (T56, T136): [`ListState::read`] drops
+//!   it, as the admin always did, and shows the list without it.
 
 use brocanth_pagination::query;
 use brocanth_pagination::{Page, Pager};
@@ -32,7 +32,8 @@ use crate::query::{Direction, Sort};
 const Q: &str = "q";
 /// The sort column's key.
 const SORT: &str = "sort";
-/// The sort direction's key, of today's sort URL (§16 Q3).
+/// The sort direction's key of the old sort URL, `sort=x&dir=desc`: read,
+/// never written (T135).
 const DIR: &str = "dir";
 /// The page's key.
 const PAGE: &str = "page";
@@ -231,13 +232,14 @@ pub(crate) struct ListState {
 impl ListState {
     /// Reads the list at `path` from `query_string`.
     ///
-    /// **§16 Q4 is open: a value the list refuses is dropped, and the list
-    /// shows without it**, as the admin always did. A page that is not a
-    /// number is page one; a sort on a column the model does not have, or
-    /// may not sort on, is no sort; a filter of the wrong kind, or with a
-    /// comparison its kind does not take, is no filter. An answer of "a 400
-    /// with a `help:` line" changes this function alone: it returns an
-    /// error where it now `continue`s.
+    /// **A value the list refuses is dropped, and the list shows without
+    /// it**, as the admin always did (T56). A page that is not a number is
+    /// page one; a sort on a column the model does not have, or may not
+    /// sort on, is no sort; a filter of the wrong kind, or with a
+    /// comparison its kind does not take, is no filter. The owner kept the
+    /// 400 for typed search params (§16 Q4, T136); the admin keeps its
+    /// drop, as a 400 on a column the read mask hides would say the column
+    /// exists (T128).
     ///
     /// A key the list does not read is dropped: the list owns its whole
     /// query, and `done` and `n` (the line after an action) must not follow
@@ -525,22 +527,25 @@ fn read_cols(
     (shown != default).then_some(shown)
 }
 
-/// **The one place the admin writes its sort into a URL** (§16 Q3, open).
+/// **The one place the admin writes its sort into a URL** (§16 Q3, T135).
 ///
-/// It writes today's form, `sort=title&dir=desc`, so no admin URL changes
-/// until the owner answers. A "yes" makes this `sort=-title` (T5) and adds
-/// a 308 from the old form in `Admin::dispatch`; [`read_sort`] already
-/// reads both.
+/// It writes the one key every list writes (T5): `sort=title` ascending,
+/// `sort=-title` descending. No `dir`. [`read_sort`] still reads the old
+/// form, so an old bookmark sorts as it did, with no redirect.
 pub(crate) fn sort_pairs(sort: &Sort) -> Vec<(String, String)> {
-    vec![
-        (SORT.to_string(), sort.column.clone()),
-        (DIR.to_string(), sort.direction.as_str().to_string()),
-    ]
+    let value = match sort.direction {
+        Direction::Ascending => sort.column.clone(),
+        Direction::Descending => format!("-{}", sort.column),
+    };
+    vec![(SORT.to_string(), value)]
 }
 
-/// The sort a URL asks for, in either form: `sort=title&dir=desc` (the
-/// admin's) or `sort=-title` (every other list's, T5). A `dir` that is not
-/// `desc` is ascending, as before; `dir` is read only beside a bare name.
+/// The sort a URL asks for, in either form: `sort=-title` (the one the
+/// admin writes, as every list does, T5) or `sort=title&dir=desc` (the one
+/// it wrote before T135). A `dir` that is not `desc` is ascending, as
+/// before; `dir` is read only beside a bare name. The old form stays
+/// readable for good: without `dir`, an old `dir=desc` bookmark would sort
+/// ascending in silence.
 pub(crate) fn read_sort(sort: Option<&str>, dir: Option<&str>) -> Option<Sort> {
     let raw = sort?;
     let (direction, name) = query::sort(raw);
@@ -843,7 +848,7 @@ mod tests {
     }
 
     #[test]
-    fn both_sort_forms_read_and_the_old_one_is_written() {
+    fn both_sort_forms_read_and_the_shared_one_is_written() {
         use Direction::{Ascending, Descending};
         assert_eq!(
             read_sort(Some("views"), Some("desc")),
@@ -864,16 +869,19 @@ mod tests {
         assert_eq!(read_sort(Some(""), Some("desc")), None);
         assert_eq!(read_sort(None, Some("desc")), None);
 
-        let written = sort_pairs(&Sort {
-            column: "views".into(),
-            direction: Descending,
-        });
+        let written = |direction| {
+            sort_pairs(&Sort {
+                column: "views".into(),
+                direction,
+            })
+        };
         assert_eq!(
-            written,
-            [
-                ("sort".to_string(), "views".to_string()),
-                ("dir".to_string(), "desc".to_string())
-            ]
+            written(Descending),
+            [("sort".to_string(), "-views".to_string())]
+        );
+        assert_eq!(
+            written(Ascending),
+            [("sort".to_string(), "views".to_string())]
         );
     }
 }
