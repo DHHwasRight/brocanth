@@ -51,10 +51,33 @@
 //! it back in the outbox with a fresh budget, or delete it. It is not the
 //! job dead letter: the job never reached the backend, so a requeue must go
 //! through the relay again and not straight onto a queue.
+//!
+//! # Where the relay runs, and how often it looks
+//!
+//! In every process that writes to the outbox (`DECISIONS.md` Part 8).
+//! Several relays are safe: [`Outbox::fetch`] must never hand one row to two
+//! of them inside the lease, and the Postgres outbox takes rows with `FOR
+//! UPDATE SKIP LOCKED`. No relay is a leader, and none waits for another.
+//!
+//! A relay on an empty outbox slows down. After a tick that moved nothing it
+//! waits [`RelayConfig::idle`], and each empty tick after that doubles the
+//! wait, up to [`RelayConfig::idle_max`]. A relay starts at that ceiling. A
+//! tick that moved rows, or a wake from a write in the same process
+//! ([`Relay::wake_on`]), brings the wait back to `idle`. The wake comes
+//! before the writer's commit, so the tick it causes can find nothing; the
+//! next one, `idle` later, finds the row. A write from another process waits
+//! at most `idle_max` for some relay to look.
+//!
+//! [`OutboxInspect::backlog`] says how many rows wait and how old the oldest
+//! is, so an outbox that nobody relays is seen long before the writer's
+//! limit refuses work.
 
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+use tokio::sync::Notify;
 
 use crate::backend::{BackendError, BoxFuture, DynBackend, NewJob, Pushed};
 use crate::inspect::{DeadId, DeadRow, Page};
@@ -143,6 +166,20 @@ pub trait Outbox: Send + Sync + 'static {
     fn pending(&self) -> impl Future<Output = Result<u64, OutboxError>> + Send;
 }
 
+/// What waits in the outbox: the numbers a person or a gauge reads to see
+/// that no relay moves it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Backlog {
+    /// Undelivered rows. Rows in the dead letter do not count.
+    pub pending: u64,
+    /// How long ago the oldest undelivered row was written, by the store's
+    /// clock. `None` when the outbox is empty.
+    ///
+    /// A running relay keeps this near zero. An age that keeps growing
+    /// means that no relay runs, or that none can reach the backend.
+    pub oldest: Option<Duration>,
+}
+
 /// The outbox's dead letter, for a person.
 ///
 /// The same four calls as the job dead letter in
@@ -176,6 +213,9 @@ pub trait OutboxInspect: Send + Sync + 'static {
 
     /// Delete a dead row for good.
     fn forget(&self, id: &DeadId) -> impl Future<Output = Result<bool, OutboxError>> + Send;
+
+    /// How many rows wait in the outbox, and the age of the oldest.
+    fn backlog(&self) -> impl Future<Output = Result<Backlog, OutboxError>> + Send;
 }
 
 /// The object-safe mirror of [`OutboxInspect`]. Do not implement it by hand.
@@ -191,6 +231,8 @@ pub trait DynOutboxInspect: Send + Sync + 'static {
     fn requeue<'a>(&'a self, id: &'a DeadId) -> BoxFuture<'a, Result<Option<String>, OutboxError>>;
     /// See [`OutboxInspect::forget`].
     fn forget<'a>(&'a self, id: &'a DeadId) -> BoxFuture<'a, Result<bool, OutboxError>>;
+    /// See [`OutboxInspect::backlog`].
+    fn backlog(&self) -> BoxFuture<'_, Result<Backlog, OutboxError>>;
 }
 
 impl<T: OutboxInspect> DynOutboxInspect for T {
@@ -211,6 +253,10 @@ impl<T: OutboxInspect> DynOutboxInspect for T {
 
     fn forget<'a>(&'a self, id: &'a DeadId) -> BoxFuture<'a, Result<bool, OutboxError>> {
         Box::pin(OutboxInspect::forget(self, id))
+    }
+
+    fn backlog(&self) -> BoxFuture<'_, Result<Backlog, OutboxError>> {
+        Box::pin(OutboxInspect::backlog(self))
     }
 }
 
@@ -235,8 +281,14 @@ pub struct RelayConfig {
     pub batch: usize,
     /// How long a fetched row is held against other relays.
     pub lease: Duration,
-    /// How long to wait after a tick that moved nothing.
+    /// The shortest wait after a tick that moved nothing: the wait right
+    /// after rows moved, or after a wake ([`Relay::wake_on`]). Each empty
+    /// tick after that doubles the wait, up to `idle_max`.
     pub idle: Duration,
+    /// The longest wait after a tick that moved nothing. An outbox that
+    /// stays empty reaches it, and a relay starts at it. It bounds how long
+    /// a row that another process wrote waits for a relay to look.
+    pub idle_max: Duration,
     /// The first backoff after a delivery failure. The relay uses it after
     /// an outage, and each row uses it after its own failures.
     pub retry_base: Duration,
@@ -277,6 +329,10 @@ impl Default for RelayConfig {
             batch: 500,
             lease: Duration::from_secs(30),
             idle: Duration::from_millis(200),
+            // One statement every five seconds per process on an empty
+            // outbox, not five a second. A write in the same process wakes
+            // the relay, so only a write from another process waits.
+            idle_max: Duration::from_secs(5),
             retry_base: Duration::from_millis(250),
             retry_max: Duration::from_secs(30),
             // About ten minutes of retries on the default backoff. A row
@@ -339,6 +395,11 @@ pub struct Relay<O: Outbox> {
     /// Consecutive outages. Only an unreachable backend counts here; a row
     /// that fails backs off on its own count.
     failures: u32,
+    /// Empty ticks in a row since rows last moved or a wake came. It sets
+    /// the idle wait. A new relay starts high: it knows of no write.
+    quiet: u32,
+    /// Notified by a writer in this process. `None`: the relay only polls.
+    wake: Option<Arc<Notify>>,
 }
 
 impl<O: Outbox> Relay<O> {
@@ -349,7 +410,23 @@ impl<O: Outbox> Relay<O> {
             backend,
             config,
             failures: 0,
+            quiet: u32::MAX,
+            wake: None,
         }
+    }
+
+    /// Wake the relay when `wake` is notified, so that a row a writer in
+    /// this process wrote does not wait out a long idle poll.
+    ///
+    /// The writer calls [`Notify::notify_one`] after it wrote the row. The
+    /// notification usually comes before the writer's commit, so the relay
+    /// ticks at once, then again [`RelayConfig::idle`] later, and doubles
+    /// the wait from there. During an outage the relay ignores a wake and
+    /// keeps its backoff: a write does not bring the backend back.
+    #[must_use]
+    pub fn wake_on(mut self, wake: Arc<Notify>) -> Self {
+        self.wake = Some(wake);
+        self
     }
 
     /// Move one batch. Returns what it did, so a test can drive the relay
@@ -522,6 +599,15 @@ impl<O: Outbox> Relay<O> {
         self.step(self.failures)
     }
 
+    /// The wait after `quiet` empty ticks in a row: `idle`, doubled once
+    /// per empty tick after the first, up to `idle_max`.
+    fn idle_wait(&self) -> Duration {
+        let floor = self.config.idle;
+        let ceiling = self.config.idle_max.max(floor);
+        let steps = self.quiet.saturating_sub(1).min(31);
+        floor.saturating_mul(1u32 << steps).min(ceiling)
+    }
+
     /// `retry_base`, doubled once per failure after the first, up to
     /// `retry_max`.
     fn step(&self, failures: u32) -> Duration {
@@ -568,12 +654,18 @@ impl<O: Outbox> Relay<O> {
                 return;
             }
             let wait = match self.tick().await {
-                Ok(t) if t.idle() => self.config.idle,
+                Ok(t) if t.idle() => {
+                    self.quiet = self.quiet.saturating_add(1);
+                    self.idle_wait()
+                }
                 // A row that failed on its own already waits on its own
                 // backoff and does not slow the others. Only an outage
                 // slows the relay.
                 Ok(_) if self.failures > 0 => self.backoff(),
-                Ok(_) => Duration::ZERO,
+                Ok(_) => {
+                    self.quiet = 0;
+                    Duration::ZERO
+                }
                 Err(_) => {
                     self.failures = self.failures.saturating_add(1);
                     self.backoff()
@@ -583,9 +675,23 @@ impl<O: Outbox> Relay<O> {
                 tokio::task::yield_now().await;
                 continue;
             }
+            // An outage keeps its backoff: a write does not bring the
+            // backend back, and a wake per write would probe it per write.
+            let wake = self.wake.clone().filter(|_| self.failures == 0);
+            let woken = async {
+                match &wake {
+                    Some(wake) => wake.notified().await,
+                    None => std::future::pending().await,
+                }
+            };
+            let mut woke = false;
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
                 () = crate::worker::changed_or_pending(&mut stop) => {}
+                () = woken => woke = true,
+            }
+            if woke {
+                self.quiet = 0;
             }
         }
     }
@@ -616,10 +722,24 @@ mod tests {
         released: Mutex<Vec<String>>,
         buried: Mutex<Vec<String>>,
         deferred: Mutex<Vec<String>>,
+        /// When each fetch ran, on Tokio's clock (paused in the pace tests).
+        fetched_at: Mutex<Vec<tokio::time::Instant>>,
+    }
+
+    impl Mem {
+        /// The gaps between fetches, in milliseconds.
+        fn gaps(&self) -> Vec<u128> {
+            let at = self.fetched_at.lock().unwrap();
+            at.windows(2).map(|w| (w[1] - w[0]).as_millis()).collect()
+        }
     }
 
     impl Outbox for Mem {
         async fn fetch(&self, limit: usize, _l: Duration) -> Result<Vec<OutboxRow>, OutboxError> {
+            self.fetched_at
+                .lock()
+                .unwrap()
+                .push(tokio::time::Instant::now());
             let mut rows = self.rows.lock().unwrap();
             for r in rows.iter_mut() {
                 r.attempts += 1;
@@ -872,5 +992,112 @@ mod tests {
             last = now;
         }
         assert_eq!(last, RelayConfig::default().retry_max);
+    }
+
+    /// The pace tests: `idle` 200 ms, `idle_max` 5 s.
+    fn paced() -> RelayConfig {
+        RelayConfig {
+            idle: Duration::from_millis(200),
+            idle_max: Duration::from_secs(5),
+            ..RelayConfig::default()
+        }
+    }
+
+    /// Runs `relay` on Tokio's paused clock until `stop` is sent.
+    fn spawn(
+        mut relay: Relay<Mem>,
+    ) -> (
+        tokio::sync::watch::Sender<bool>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        (tx, tokio::spawn(async move { relay.run(rx).await }))
+    }
+
+    /// On the paused clock every wait is exact, so the gaps between fetches
+    /// are the relay's own choice and nothing else.
+    #[tokio::test(start_paused = true)]
+    async fn an_empty_outbox_is_polled_less_and_less_and_a_wake_resets_the_pace() {
+        let mem = Arc::new(Mem::default());
+        let wake = Arc::new(Notify::new());
+        let relay =
+            Relay::new(mem.clone(), Arc::new(Sink::default()), paced()).wake_on(wake.clone());
+        let (stop, task) = spawn(relay);
+
+        // A new relay knows of no write: it looks at once, then at the
+        // ceiling.
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        assert_eq!(mem.gaps(), [5_000, 5_000]);
+
+        // A write in this process: a look at once, then the floor, doubled
+        // per empty look, up to the ceiling again.
+        wake.notify_one();
+        tokio::time::sleep(Duration::from_secs(20)).await;
+        let _ = stop.send(true);
+        task.await.unwrap();
+        let gaps = mem.gaps();
+        assert_eq!(
+            gaps[..10],
+            [5_000, 5_000, 2_000, 200, 400, 800, 1_600, 3_200, 5_000, 5_000],
+            "{gaps:?}"
+        );
+    }
+
+    /// The wake comes before the writer's commit. The look it causes finds
+    /// nothing, and the look one `idle` later finds the committed row.
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_before_the_commit_finds_the_row_one_idle_later() {
+        let mem = Arc::new(Mem::default());
+        let wake = Arc::new(Notify::new());
+        let config = RelayConfig {
+            idle_max: Duration::from_secs(3600),
+            ..paced()
+        };
+        let relay =
+            Relay::new(mem.clone(), Arc::new(Sink::default()), config).wake_on(wake.clone());
+        let (stop, task) = spawn(relay);
+        // Asleep for an hour: without the wake, nothing below can pass.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(mem.fetched_at.lock().unwrap().len(), 1);
+
+        // `in_tx` wrote the row and woke the relay; the commit is 50 ms
+        // later.
+        wake.notify_one();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(mem.fetched_at.lock().unwrap().len(), 2, "a look at once");
+        mem.rows.lock().unwrap().push(row("a", b"{}"));
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(mem.pending().await.unwrap(), 1, "not before one idle");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(mem.pending().await.unwrap(), 0, "delivered one idle later");
+
+        let _ = stop.send(true);
+        task.await.unwrap();
+    }
+
+    /// During an outage a write does not bring the backend back, so a wake
+    /// does not cut the backoff short.
+    #[tokio::test(start_paused = true)]
+    async fn an_outage_keeps_its_backoff_through_wakes() {
+        let mem = Arc::new(Mem::default());
+        mem.rows.lock().unwrap().push(row("a", b"{}"));
+        let wake = Arc::new(Notify::new());
+        let down = Arc::new(Sink {
+            down: true,
+            ..Sink::default()
+        });
+        let relay = Relay::new(mem.clone(), down, paced()).wake_on(wake.clone());
+        let (stop, task) = spawn(relay);
+        for _ in 0..200 {
+            wake.notify_one();
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let _ = stop.send(true);
+        task.await.unwrap();
+        // 0, then the backoff: 250 ms, 500 ms, 1 s; the stop's drain ends
+        // at the outage after one more look.
+        assert_eq!(mem.gaps()[..3], [250, 500, 1_000], "{:?}", mem.gaps());
+        assert!(mem.gaps().len() <= 4, "{:?}", mem.gaps());
     }
 }

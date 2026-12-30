@@ -317,6 +317,72 @@ where
     expect_empty(store.as_ref()).await
 }
 
+/// Two relays that fetch at the same time never hold one row: each row is
+/// in exactly one of the two answers. This is what lets every process run
+/// a relay with no leader.
+async fn two_relays_never_hold_one_row<O, W, F>(store: &Arc<O>, write: &W) -> Result<(), String>
+where
+    O: Outbox + OutboxInspect,
+    W: Fn(Vec<NewJob>) -> F,
+    F: Future<Output = Result<(), String>>,
+{
+    write((0..40).map(|n| job(n, false)).collect()).await?;
+    let lease = Duration::from_secs(30);
+    let (a, b) = tokio::join!(store.fetch(25, lease), store.fetch(25, lease));
+    let (a, b) = (a.map_err(fail)?, b.map_err(fail)?);
+    let mut ids: Vec<&str> = a.iter().chain(&b).map(|r| r.id.as_str()).collect();
+    let held = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() != held {
+        return Err(format!("{} rows were in both answers", held - ids.len()));
+    }
+    if held != 40 {
+        return Err(format!("the two fetches held {held} rows of 40"));
+    }
+    // A third relay, inside the lease, finds nothing.
+    if !store.fetch(100, lease).await.map_err(fail)?.is_empty() {
+        return Err("a third fetch took a row two relays hold".into());
+    }
+    let all: Vec<String> = a.iter().chain(&b).map(|r| r.id.clone()).collect();
+    store.delete(&all).await.map_err(fail)?;
+    expect_empty(store.as_ref()).await
+}
+
+/// The backlog counts the undelivered rows and dates the oldest; the dead
+/// letter is not in it.
+async fn the_backlog_counts_what_waits<O, W, F>(store: &Arc<O>, write: &W) -> Result<(), String>
+where
+    O: Outbox + OutboxInspect,
+    W: Fn(Vec<NewJob>) -> F,
+    F: Future<Output = Result<(), String>>,
+{
+    let empty = store.backlog().await.map_err(fail)?;
+    if empty.pending != 0 || empty.oldest.is_some() {
+        return Err(format!("an empty outbox has a backlog: {empty:?}"));
+    }
+    write(vec![job(0, false), job(1, true), job(2, false)]).await?;
+    let b = store.backlog().await.map_err(fail)?;
+    // The store's own clock dates the row, so only the bound is checked.
+    match b {
+        b if b.pending == 3 && b.oldest.is_some_and(|age| age < Duration::from_secs(60)) => {}
+        b => return Err(format!("three fresh rows should be the backlog: {b:?}")),
+    }
+
+    let sink = Sink::new(Mode::Reject);
+    let mut relay = Relay::new(Arc::clone(store), sink, config(5));
+    tick_until(&mut relay, "the batch settled", |t| {
+        t.delivered == 2 && t.dead == 1
+    })
+    .await?;
+    let b = store.backlog().await.map_err(fail)?;
+    if b.pending != 0 || b.oldest.is_some() {
+        return Err(format!("the dead letter counts in the backlog: {b:?}"));
+    }
+    forget_all(store.as_ref()).await?;
+    expect_empty(store.as_ref()).await
+}
+
 /// A row the relay fetches and never settles is buried after the budget.
 async fn an_unsettled_row_is_not_fetched_for_ever<O, W, F>(
     store: &Arc<O>,
@@ -456,6 +522,14 @@ where
         an_unsettled_row_is_not_fetched_for_ever
     );
     case!("a dead row can be requeued", a_dead_row_can_be_requeued);
+    case!(
+        "two relays never hold one row",
+        two_relays_never_hold_one_row
+    );
+    case!(
+        "the backlog counts what waits",
+        the_backlog_counts_what_waits
+    );
     Report {
         backend: name,
         outcomes,
@@ -471,5 +545,5 @@ where
 {
     let report = run_outbox(name, store, write).await;
     report.assert_ok();
-    assert_eq!(report.outcomes.len(), 5, "{report}");
+    assert_eq!(report.outcomes.len(), 7, "{report}");
 }

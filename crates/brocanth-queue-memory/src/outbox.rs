@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use brocanth_queue::{
-    DeadId, DeadRow, NewJob, Outbox, OutboxError, OutboxInspect, OutboxRow, Page,
+    Backlog, DeadId, DeadRow, NewJob, Outbox, OutboxError, OutboxInspect, OutboxRow, Page,
 };
 
 #[derive(Debug, Clone)]
@@ -241,5 +241,19 @@ impl OutboxInspect for MemoryOutbox {
         let before = state.dead.len();
         state.dead.retain(|d| d.id != n);
         Ok(state.dead.len() < before)
+    }
+
+    async fn backlog(&self) -> Result<Backlog, OutboxError> {
+        let state = self.state.lock().unwrap();
+        let now = SystemTime::now();
+        Ok(Backlog {
+            pending: state.rows.len() as u64,
+            oldest: state
+                .rows
+                .values()
+                .map(|r| r.enqueued_at)
+                .min()
+                .map(|at| now.duration_since(at).unwrap_or(Duration::ZERO)),
+        })
     }
 }

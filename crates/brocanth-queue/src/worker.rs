@@ -78,13 +78,35 @@ impl Budget {
         b
     }
 
+    /// A budget for a process that runs no worker and one outbox relay: a
+    /// web process that enqueues, with its jobs run elsewhere.
+    ///
+    /// No job runs here, so there is no application pool to size, no
+    /// claim, heartbeat or settle, and no listener: the relay polls, and a
+    /// write in the same process wakes it ([`Relay::wake_on`]). The control
+    /// pool needs one connection for the relay and one for the enqueues.
+    pub fn for_relay() -> Self {
+        let mut b = Budget {
+            app_pool: 0,
+            control_pool: 0,
+            concurrency: 0,
+            relays: 1,
+            listener: false,
+            headroom: 0,
+        };
+        b.control_pool = b.control_needed();
+        b
+    }
+
     /// The smallest control pool this shape needs.
     ///
-    /// One for the claim loop, one for a heartbeat that must not wait behind
-    /// it, one for a settle that must not wait behind either, one per relay,
-    /// and one for the listener.
+    /// With a worker (`concurrency` above zero): one for the claim loop,
+    /// one for a heartbeat that must not wait behind it and one for a
+    /// settle that must not wait behind either. With none: one for the
+    /// enqueues. Then one per relay, and one for the listener.
     pub fn control_needed(&self) -> u32 {
-        3 + self.relays + u32::from(self.listener)
+        let own = if self.concurrency > 0 { 3 } else { 1 };
+        own + self.relays + u32::from(self.listener)
     }
 
     /// The smallest application pool this shape needs.
@@ -99,7 +121,11 @@ impl Budget {
                 which: "control",
                 have: self.control_pool,
                 need: self.control_needed(),
-                why: "claim, heartbeat and settle must never queue behind a job",
+                why: if self.concurrency > 0 {
+                    "claim, heartbeat and settle must never queue behind a job"
+                } else {
+                    "the relay must never queue behind an enqueue"
+                },
             });
         }
         if self.app_pool < self.app_needed() {
@@ -1021,6 +1047,18 @@ mod tests {
         assert_eq!(e.which, "application");
         assert_eq!(e.need, 33);
         assert!(Budget::for_worker(33, 32).check().is_ok());
+    }
+
+    #[test]
+    fn a_relay_alone_needs_two_control_connections_and_no_application_pool() {
+        let b = Budget::for_relay();
+        assert_eq!((b.control_needed(), b.app_needed()), (2, 0));
+        assert!(b.check().is_ok());
+        let one = Budget {
+            control_pool: 1,
+            ..Budget::for_relay()
+        };
+        assert_eq!(one.check().unwrap_err().need, 2);
     }
 
     #[test]

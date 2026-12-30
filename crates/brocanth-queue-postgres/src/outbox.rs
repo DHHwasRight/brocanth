@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use brocanth_queue::{
-    DeadId, DeadRow, NewJob, Outbox, OutboxError, OutboxInspect, OutboxRow, Page, UniquenessKind,
+    Backlog, DeadId, DeadRow, NewJob, Outbox, OutboxError, OutboxInspect, OutboxRow, Page,
+    UniquenessKind,
 };
 use chrono::{DateTime, Utc};
 // The only dynamic fragment is `DEAD_COLUMNS`, a constant in this file.
@@ -285,5 +286,24 @@ impl OutboxInspect for PgOutbox {
             .map_err(oops)?
             .rows_affected()
             > 0)
+    }
+
+    async fn backlog(&self) -> Result<Backlog, OutboxError> {
+        // One scan. The age is the server's: `now()` against the
+        // `enqueued_at` the server wrote, so a host with a wrong clock
+        // cannot hide a stuck outbox.
+        let row = sqlx::query(
+            "SELECT count(*) AS n, \
+                    extract(epoch FROM now() - min(enqueued_at))::float8 AS age \
+               FROM queue_outbox",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .map_err(oops)?;
+        let age: Option<f64> = row.get("age");
+        Ok(Backlog {
+            pending: row.get::<i64, _>("n") as u64,
+            oldest: age.map(|s| Duration::from_secs_f64(s.max(0.0))),
+        })
     }
 }
