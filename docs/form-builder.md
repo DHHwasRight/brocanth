@@ -1,13 +1,18 @@
 # Form builder: one struct, one form
 
-Status: proposed (2026-12-27). Design only; nothing here is built. The
-decisions number FB1 on. §10 has the questions for the owner.
+Status: accepted 2026-12-30; phases 0–2 (flat) and 4 first. Phase 0
+(`Choice` only) is built in zod on its branch `feat/choice`; phase 1 is
+built: `crates/brocanth-forms` and `crates/brocanth-forms-macros`. The
+decisions number FB1 on. The owner answered §10 on 2026-12-30 (FB19–FB27),
+after four independent reviews (design fit, rollout, correctness, skeptic);
+their findings are FB28–FB37. No question stays open.
 
 Read first: `docs/input.md` (the entrance, `Sent`, the 422),
 `crates/brocanth-input/src/rerender.rs` (`FieldErrors`, `rerender`),
 `crates/brocanth-input/src/described.rs` (the route table names "a form
-builder" as one of its readers), zod's `src/node.rs` (`Node`, `Field`) and
-`src/give.rs` (`Give`), `crates/brocanth-admin/src/form.rs` and
+builder" as one of its readers), zod's `src/node.rs` (`Node`, `Field`,
+`Pick`), `src/choice.rs` (`Choice`, `OneOf`) and `src/give.rs` (`Give`),
+`crates/brocanth-forms/README.md`, `crates/brocanth-admin/src/form.rs` and
 `templates/form.rsx`, `crates/brocanth-admin/src/inline.rs`,
 `crates/brocanth-test/src/form.rs`, `crates/brocanth-policy/src/mask.rs`,
 `docs/attachments.md` (A8, A11, A12; on its branch until it merges).
@@ -18,50 +23,69 @@ builder" as one of its readers), zod's `src/node.rs` (`Node`, `Field`) and
 |---|---|
 | FB1 | "Form builder" means a typed form: one Rust struct gives the parse, the rules, the markup, the 422 re-render and the test. It does not mean a form designed at run time and stored in the database. |
 | FB2 | The struct that derives `zod::Entry` is the one source of fields, rules, labels and messages. The builder reads `T::describe()` (`zod::Node`). It adds no second rule language. |
-| FB3 | A second derive, `brocanth_forms::Form`, carries what zod cannot know: widget, help, placeholder, `autocomplete`, choices, submit text. It writes one accessor method per field. |
+| FB3 | A second derive, `brocanth_forms::Form`, carries what zod cannot know: widget, help, placeholder, `autocomplete`, `accept`, submit text. It writes one accessor method per field, on `{Struct}Fields`, which `FormView<T>` dereferences to. |
 | FB4 | The builder owns state and attributes, not looks. A `FieldView` gives the name, id, value, errors and every `aria-*` and constraint attribute. A component library spreads them. The crate ships one plain set of rsx components. |
 | FB5 | A refused form keeps the submitted text, never a value rebuilt from the parse or the row. |
-| FB6 | A field's name is its dotted path: `address.city`, `lines.0.qty`. The entrance unflattens a flat form by dots before zod reads it. The name, the `FieldErrors` key and the fault path are one string. |
+| FB6 | A field's name is its dotted path: `address.city`, `lines.0.qty`. The entrance (brocanth-input, on the `ctx.form` path) unflattens a flat form by dots before zod reads it (amended by FB21). The name, the `FieldErrors` key and the fault path are one string. |
 | FB7 | `ctx.form::<T>()` returns `Submitted::Good(T)`, `Refused(FormView<T>)` or `Changed(FormView<T>)`, and `?` answers an unreadable body with 400, 413 or 415. |
 | FB8 | Repeated fields render their rows plus `extra` blank rows. Add and remove are submit buttons; the server re-renders with 200. No script is needed. |
 | FB9 | The `<Form>` component writes the CSRF field, the `_method` field and the `enctype` itself. The struct's field types decide `multipart/form-data`. |
-| FB10 | A policy `FieldMask` locks fields: a locked field renders read-only and a submission that sends it is a 403. The lock is for the screen; the write still checks the mask against the changed columns. |
+| FB10 | A policy `FieldMask` locks fields: a locked field renders read-only, the parse does not read it, and `apply` does not write it. A body that names a field the mask locks at POST time is a 422 that keeps the input (amended by FB32; it was a 403). The lock is for the screen; the write still checks the mask against the changed columns. |
 | FB11 | A model form is an explicit struct with `#[form(model = post::Entity)]`. The derive checks at compile time that each field is a column of a compatible type, and writes `from_model` and `apply`. |
-| FB12 | The admin keeps its runtime descriptor and builds the same `FormView` value. One view layer, one `FieldErrors`, one set of attributes serve typed forms and the admin. |
-| FB13 | A file field holds an `Upload`. With `attachments`, a refused form has already put the file in the indexed store, unclaimed, and the re-render carries a signed token for it. Without `attachments`, the re-render asks for the file again. |
+| FB12 | The admin keeps its runtime descriptor and builds the same `View` value. One view layer, one `FieldErrors` (in `brocanth-input`, FB19), one set of attributes serve typed forms and the admin. |
+| FB13 | A file field holds an `Upload`. With `attachments`, a refused form has already put the file in the indexed store, unclaimed, and the re-render carries a signed token for it in the chrome field `_upload:{path}` (FB31). Without `attachments`, the re-render asks for the file again. |
 | FB14 | Labels and messages go through `brocanth-i18n` when the project has it. A message is built from the fault's code and numbers, not parsed from English. |
 | FB15 | `dp-post` is an attribute on the same form. The form works with no script; with the script, a 422 swaps the form in place. |
 | FB16 | Tests need no new client. `brocanth_test::Form` already submits the page's own form; it learns dotted names, rows and an assertion that finds a field's error through `aria-describedby`. |
-| FB17 | jt (JSON) gets a form description only in the last phase, and only if the owner wants it. |
+| FB17 | ~~jt (JSON) gets a form description only in the last phase.~~ Dropped by FB23. |
 | FB18 | The work lands as a new crate, `brocanth-forms`, and a `forms` module behind its `scaffold` feature. The module needs `input`. |
+| FB19 | §10 Q1: a separate crate `brocanth-forms` (and its derive crate `brocanth-forms-macros`) and a module `forms`. `FieldErrors` stays in `brocanth-input`; `brocanth-forms` re-exports it. The other way round is a cycle (input → forms → input). The admin will need the view without zod: a `brocanth-forms` feature for that, like `brocanth-table`'s `runtime`, is planned for phase 6 and not built now. |
+| FB20 | §10 Q2: forms read zod only. No `Valid<T>` bridge. Whether `validation` (`brocanth-schema`) retires is a separate decision: it is in the JSON API preset and in the CLI registry. |
+| FB21 | §10 Q3: `Choice`, `Node::OneOf` and the refusal of a dot or a leading digit in `#[name]` go in zod. The dotted unflatten and its caps go in brocanth-input's entrance, on the `ctx.form` path only, for a urlencoded and a multipart body. Never inside zod's `Input::form` or `Input::query`: they share `pairs`, so the change would also change how query strings and `ctx.search_params` read, and it would reach generated projects silently through a `cargo update` of zod's git main. A cap answers 413 at the entrance; a count past `#[list(max)]` is zod's `too_big`, a 422. |
+| FB22 | §10 Q4: a rule both the form and the model need is written twice. `refused_after` brings the model's `Errors` back beside each field. It takes the raw submitted input, not the parsed value (a parse normalises ` 013` to `13`, and FB5 keeps ` 013`). A model error on a column the form does not draw goes to the summary as `Column: message`. |
+| FB23 | §10 Q5: no JSON form description. Phase 8 is dropped; jt keeps the `application/problem+json` 422 it has. |
+| FB24 | §10 Q6: the admin keeps Django's `{model}-{n}-{column}` names. `FieldView` takes its `name` string from the builder, so the typed derive and the admin fill one view with two naming rules. Phase 6 writes no `required` on an admin inline row: a blank extra row would then block the submit. |
+| FB25 | §10 Q7: `<Form>` always writes `novalidate`. The constraint attributes stay, as hints for assistive technology and for a script. Only the error summary has `role="alert"`; a field's error element has no role. `View::title` puts `Error: ` before the page title when the form has a message. After a refused `dp-post` swap, dp-mutate moves the focus to `[data-error-summary]` (a dp-mutate change, phase 2). |
+| FB26 | §10 Q8: forms designed at run time are out. A survey module would be a separate design. The view keeps no derive-only assumption: `View` and `FieldView` are plain values with public fields, which the admin builds from its runtime descriptor. |
+| FB27 | §10 Q9: plain semantic markup with `data-` hooks and no class, also in a project with rsx-tailwind (as T27 for tables). brocanth-ui is opt-in: a project spreads `attrs()` into its components. `FieldErrors::render` keeps `class="field-error"` and `role="alert"` byte for byte: it is the contract of hand-written pages with no summary (its README, the admin, the dp tests). The forms components do not call it; they write `data-field-error`. |
+| FB28 | An unknown key (`is_admin=1`) is dropped by zod's read and never reaches the value: the struct has no field to hold it. A `#[entry(strict)]` form refuses it instead, in the summary. A name that starts with `_` is the form's chrome (`_method`, `_form`, the CSRF field, `_upload:`), the derive refuses a field with one, and the read removes such keys before zod sees the body. A `hidden` or `readonly` field is still input the person controls. |
+| FB29 | Widgets keep FB5: a whole number is `type="text" inputmode="numeric"` (a number input clears `12a`), a decimal `inputmode="decimal"`; a date is `type="date"` while its text is `YYYY-MM-DD` or empty, else `type="text"`. A `bool` is never `required`; an unticked box reads as `false` and an unticked group as an empty list. |
+| FB30 | A select whose held value is outside its choices (forged or stale) draws a leading empty option, chosen, and no other; so does a blank required select and every optional one. Radios with such a value check none. |
+| FB31 | A refused upload's token lives in the chrome field `_upload:{path}` (no dot after the prefix is read as a path, and the `_` keeps it out of zod). It binds the storage key, the owner, the expiry, the form struct's name and the field's path, all signed with the application's key. |
+| FB32 | A locked field has no control and posts nothing, so the read must not require it and `apply` must not write it. `ctx.form_locked::<T>(&lock)` takes a `Lock` (the mask and the current value): a locked field is read from the current value, not from the body. A body that names a field the mask now locks is a 422 that keeps the input and says the field can no longer be changed: the mask may have changed between the GET and the POST. |
+| FB33 | A secret (`#[form(secret)]`, `widget = "password"`) is never drawn again, in an edit form or a refused one, and no message holds its text. zod's messages carry counts, never the text; phase 7's `{found}` is never filled for a secret and is off by default. |
+| FB34 | Rows (phase 3) keep each error on its own row: when blank rows drop and gaps close, the read re-indexes the body, and the re-render uses the same new indexes for the text and for the faults. Index syntax, duplicates and conflicts are in §4.4. |
+| FB35 | `testing::round_trip` cannot cover a field the form never draws back: a secret, a file, a locked field. It panics with a `help:` line that names the field; a page test covers those. |
+| FB36 | `FormView`'s builder methods are `at`, `verb`, `csrf`, `enhance`, so an accessor named after a field cannot be hidden behind `method` or `action`; the derive refuses a field named after one of them. |
+| FB37 | Phases in the owner's order: 0 (`Choice` only), 1, 2 (flat structs), then 4. Phases 3, 5, 6 and 7 wait for a real form that needs them. Phase 8 is dropped. |
 
 ## 1. What exists
 
-The parts of a form are all built. Nothing ties them together.
+The parts of a form are all built. Phase 1 ties them together.
 
 | Part | Where | What it does |
 |---|---|---|
 | Parse | `brocanth-input`, `zod::Entry` | A urlencoded, JSON or multipart body becomes `T`, or every fault at once. `Sent::Good`, `Faulty` (422), `Unreadable` (400/415). |
-| Describe | `zod::Node`, `zod::Field` | A struct describes itself: field names, labels, `says`, required, text and number bounds, lists, nested objects. |
+| Describe | `zod::Node`, `zod::Field` | A struct describes itself: field names, labels, `says`, required, text and number bounds, lists, nested objects, and (phase 0) `OneOf` for a unit enum. |
 | Give | `zod::Give` | A struct becomes a `zod::Value`. This is the prefill of an edit form. |
-| Re-render | `brocanth_input::rerender`, `FieldErrors` | The 422 path: the same render function, given the errors. `FieldErrors::render` writes `{field}-error` with `role="alert"`. |
+| Re-render | `brocanth_input::rerender`, `FieldErrors` | The 422 path for a hand-written page: the same render function, given the errors. `FieldErrors::render` writes `{field}-error` with `class="field-error"` and `role="alert"` (FB27). |
 | Rules at build | `zod::accepts!` | A literal is checked against a rule by the compiler. |
-| Second vocabulary | `brocanth-schema` (`validation`) | `Valid<T>`, a typed witness. Not bridged to `Entry` (`docs/input.md` §7). |
+| Second vocabulary | `brocanth-schema` (`validation`) | `Valid<T>`, a typed witness. Not bridged (FB20). |
 | Model rules | `brocanth_model::validates` | Presence, length, format, uniqueness, run in the `ActiveModel` hooks. `Errors::on(field)`. |
 | Admin form | `brocanth-admin` `form.rs`, `inline.rs`, `form.rsx` | A form from a runtime `ModelDescriptor`: twelve widgets, choices, foreign keys, inline rows with Django prefixes, `lock` from the field mask, its own `Submission` and its own `FieldErrors`. |
 | Field mask | `brocanth_policy::FieldMask` | `writable` and `writable_on_create`, checked against `Tracked::changed()`. |
-| CSRF | `brocanth_middleware::Csrf` | `CsrfToken::hidden_field`, `stamp_forms`, the `x-csrf-token` header. |
+| CSRF | `brocanth_middleware::Csrf` | `CsrfToken::hidden_field`, `masked`, `stamp_forms`, the `x-csrf-token` header. |
 | Method override | `brocanth_middleware::MethodOverride` | `_method` in a POST body. |
 | Enhancement | `brocanth_middleware::dp::SCRIPT` (`dp-post`) | Sends the form, swaps a 422 like a 2xx. |
 | Test | `brocanth_test::Form` | Finds a form on a page, fills it as a person can, submits it with the page's cookies. |
 | Uploads | `brocanth-input` multipart, `brocanth-storage`, attachments (branch) | Files beside the struct. A1 to A15 attach a stored file to a record. |
 | Looks | brocanth-ui (sibling repository) | `Input`, `Textarea`, `Checkbox`, `NativeSelect`, `FieldSet`, `FieldError`: rsx components that take `aria-invalid` from the caller. |
+| Typed forms (phase 1) | `brocanth-forms` | `#[derive(Form)]`, `View`, `FieldView::attrs`, `read`, `refused`, `refused_after`, the plain components, `testing::round_trip`. |
 
-So today a page writes each `<label>`, `<input>`, `id`, `aria-describedby`
-and error paragraph by hand, once per field, and keeps them in step with
-the struct by eye. The admin does the same work a second way, from a
-runtime descriptor, with a second `FieldErrors`. `brocanth-schema`'s
-`Valid<T>` is a third way to say the rules.
+Before phase 1 a page wrote each `<label>`, `<input>`, `id`,
+`aria-describedby` and error paragraph by hand, once per field, and kept
+them in step with the struct by eye. The admin does the same work a
+second way, from a runtime descriptor, with a second `FieldErrors`.
 
 PLAN.md §6 already claims the prize: "Forms derived from the schema type,
 where Django's `ModelForm` is the best incumbent and is
@@ -76,7 +100,7 @@ runtime-reflective." This page is how to collect it.
 | Phoenix `<.form>`, `<.input>` | The form is data (`Phoenix.HTML.Form`, `FormField`), the look is a component the application owns (`core_components.ex`). `inputs_for` with `sort_param` and `drop_param`. | A changeset as the only source. LiveView's per-keystroke round trip (PLAN.md §5 declines it). |
 | react-hook-form + zod | One schema for the client and the server. Errors keyed by path. | Validation in the browser as the main path. A client runtime. |
 | Laravel form requests | The request class authorizes and validates before the controller runs. `old()` keeps the input. | A second rule language beside the type. |
-| GOV.UK design system | An error summary at the top, each item a link to its field; `aria-describedby` to the hint and the error. | Nothing: it is the accessible pattern, and we copy it. |
+| GOV.UK design system | An error summary at the top, each item a link to its field; `aria-describedby` to the hint and the error; `novalidate`; `Error: ` in the title; numbers as text with `inputmode`. | Nothing: it is the accessible pattern, and we copy it. |
 
 The common shape: **the form is a value, the look is a component, the
 names are the paths, and the server is the authority.** The design below is
@@ -92,7 +116,7 @@ that shape, typed.
 3. Nested structs and repeated rows, with no script.
 4. A model form from a model, with the model's columns checked at compile
    time and its write rules folded back into the form.
-5. A field the user may not edit is shown read-only and refused on submit.
+5. A field the user may not edit is shown read-only and not written.
 6. File fields, with attachments, that survive a 422.
 7. Progressive enhancement through `dp-post`, with the same markup.
 8. Labels and messages in the request's locale.
@@ -104,24 +128,32 @@ that shape, typed.
 - **A form designed at run time** (a survey or a contact form a person
   builds in a screen and the database stores). PLAN.md §12 declines
   dynamic collections: runtime schema and compile-time types cannot both
-  be the source of truth. §10 Q8 asks whether a separate module should
-  store such answers as JSON.
-- **Client-side validation as a product.** The browser gets the native
-  constraint attributes (`required`, `minlength`, `max`) because they are
-  free. The server stays the authority and every rule runs there.
+  be the source of truth. A survey module would be a separate design
+  (FB26).
+- **Client-side validation as a product.** `<Form>` writes `novalidate`
+  (FB25). The constraint attributes (`required`, `minlength`) stay as
+  hints. The server stays the authority and every rule runs there.
 - **A widget library.** brocanth-ui and the admin own looks. This crate
   owns attributes and state (FB4).
 - **A wizard (multi-step form) or a field shown only when another has a
-  value.** These stay hand-written. §6 says how they compose.
-- **A new rule language.** zod is the one (FB2).
+  value.** These stay hand-written. §4.14 says how they compose.
+- **A new rule language.** zod is the one (FB2, FB20).
+- **A JSON form description** (FB23).
 
 ## 4. The design
 
 ### 4.1 One struct (FB2, FB3)
 
 ```rust
-use brocanth_forms::{Form, Upload};
-use zod::{Entry, Int, Text};
+use brocanth_forms::Form;
+use zod::{Choice, Entry, Int};
+
+#[derive(Choice, Clone, Copy, PartialEq, Debug)]
+pub enum Plan {
+    Free,
+    #[label("Pro, billed monthly")]
+    ProMonthly,                // "pro_monthly" on the wire
+}
 
 #[derive(Entry, Form)]
 #[form(submit = "Create the account")]
@@ -137,26 +169,32 @@ pub struct Signup {
     #[form(autocomplete = "email")]
     pub email: String,
 
+    #[text(min = 8)]
+    #[form(secret, autocomplete = "new-password")]
+    pub password: String,      // never drawn again (FB33)
+
     #[check(Int::new().from(13).to(130))]
     pub age: i64,
 
     #[form(widget = "textarea")]
     pub bio: Option<String>,
 
-    pub plan: Plan,            // a unit enum: a <select> or radios
+    pub plan: Plan,            // a <select>; radios with widget = "radios"
+
+    pub topics: Vec<Topic>,    // a group of checkboxes
 
     pub newsletter: bool,      // a checkbox; unticked sends nothing
 
     #[nested]
-    pub address: Address,      // a <fieldset>, names `address.city`
+    pub address: Address,      // phase 3: a <fieldset>, names `address.city`
 
     #[list(max = 10)]
     #[nested]
     #[form(extra = 1)]
-    pub lines: Vec<Line>,      // rows, names `lines.0.qty`
+    pub lines: Vec<Line>,      // phase 3: rows, names `lines.0.qty`
 
     #[form(accept = "image/*")]
-    pub photo: Option<Upload>, // multipart; see §4.8
+    pub photo: Option<Upload>, // phase 5: multipart; see §4.8
 }
 ```
 
@@ -164,32 +202,45 @@ pub struct Signup {
 struct and adds three things:
 
 1. **The hints.** `#[form(..)]` takes `widget`, `help`, `placeholder`,
-   `autocomplete`, `accept`, `extra`, `choices`, `submit`, `hidden`,
-   `readonly`. Each one is presentation: none changes what the server
-   accepts.
-2. **A widget per field**, from its zod `Node` and its Rust type when no
-   hint names one (the table below). It is the admin's `widget_for`, read
-   off a `Node` instead of a column.
-3. **An accessor per field.** `form.handle()` returns a `FieldView`;
-   `form.address().city()` reaches a nested one. A misspelt field is a
-   compile error, not an empty `<input>` (llm-authoring: mistakes become
-   compile errors).
+   `autocomplete`, `accept`, `hidden`, `secret`, `readonly`, and on the
+   struct `submit`; phase 3 adds `extra`, phase 4 `model` and `choices`.
+   Each one is presentation: none changes what the server accepts. A
+   `hidden` or `readonly` field is still input the person controls (FB28).
+   The derive refuses an unknown hint, an unknown widget, a field whose
+   wire name starts with `_` (FB28) and a field named after a builder
+   method (FB36), each with a `help:` line.
+2. **A widget per field**, from its zod `Node` when no hint names one (the
+   table below). It is the admin's `widget_for`, read off a `Node` instead
+   of a column. A hint that names a widget the field's type cannot fill
+   (radios on a text field) panics on the first render, with a `help:`
+   line.
+3. **An accessor per field.** `form.handle()` returns a `&FieldView`; in
+   phase 3, `form.address().city()` reaches a nested one. The derive
+   writes them on `SignupFields`, which `FormView<Signup>` dereferences to.
+   A misspelt field is a compile error, and rustc's own message suggests
+   the right name (llm-authoring: mistakes become compile errors).
 
-| Node, type | Widget | Attributes it gets |
+| Node | Widget | Attributes it gets |
 |---|---|---|
 | `Text`, shape `Email` | `email` input | `type="email"`, `minlength`, `maxlength` |
 | `Text`, shape `Digits` | text input | `inputmode="numeric"` |
-| `Text`, shape `Date` | `date` input | `type="date"` |
+| `Text`, shape `Date` | `date` input | `type="date"`, or `type="text"` when the text is not `YYYY-MM-DD` (FB29) |
 | `Text`, other | text input | `minlength`, `maxlength` |
-| `Int` | `number` input | `min`, `max`, `step` |
-| `Real` | `number` input | `min`, `max`, `step="any"` |
-| `Bool` | checkbox | `value="on"` |
-| unit enum (`Choice`) | `<select>`, or radios with `widget = "radios"` | one `<option>` per variant |
-| `List` of a unit enum | checkboxes | one per variant, same name |
-| `List` of `Object` | rows (§4.6) | |
-| `Object` (`#[nested]`) | `<fieldset>` with a `<legend>` from the label | |
-| `Upload` | `file` input | `accept`; the form gets `enctype` |
-| `Optional(..)` | the inner widget | no `required` |
+| `Int` | text input | `inputmode="numeric"` (FB29) |
+| `Real` | text input | `inputmode="decimal"` |
+| `Bool` | checkbox | `value="on"`, `checked`; never `required` |
+| `OneOf` (a `Choice`) | `<select>`, or radios with `widget = "radios"` | one `<option>` per pick; an empty one by FB30 |
+| `List` of `OneOf` | checkboxes | one per pick, same name; never `required` |
+| `List` of `Object` | rows (§4.6), phase 3 | |
+| `Object` (`#[nested]`) | `<fieldset>` with a `<legend>` from the label, phase 3 | |
+| `Upload` | `file` input, phase 5 | `accept`; the form gets `enctype` |
+| `Optional(..)`, `Defaulted(..)` | the inner widget | no `required` |
+| any, `secret` | password input | no `value`, ever (FB33) |
+| any, `hidden` | hidden input | `value` only |
+
+`required` comes from zod's `Field::required` and is written only on a
+widget that can carry it: never on a checkbox, a checkbox group or a
+hidden input.
 
 **Why a second derive and not more attributes on `Entry`.** zod is a
 validation crate with its own repository and other users. A widget name in
@@ -198,43 +249,68 @@ read one struct, so they cannot drift on the fields, and `Form` takes the
 rules from `T::describe()` at run time, so they cannot drift on the rules
 either.
 
-**A unit enum** needs zod's help: zod has no enum node today
-(`Code::OutsideSet` exists; no `Node` uses it). Phase 0 adds
-`#[derive(zod::Choice)]` for a unit enum: a `Node::OneOf` with the wire
-values and labels, and a read that refuses any other value with
-`outside_set`.
+**A unit enum** needed zod's help: zod had no enum node (`Code::OutsideSet`
+existed; no `Node` used it). Phase 0 adds `#[derive(zod::Choice)]` for an
+enum of unit variants: `Node::OneOf(Vec<Pick>)` with the wire values (the
+variant in `snake_case`, or `#[name]`) and labels (the variant in words,
+or `#[label]`), in declaration order, and a read that refuses any other
+text with `outside_set`. The derive also writes `Native` (so a field of
+the type needs no attribute, and `Option<T>` and `Vec<T>` work) and
+`Give`. brocanth-openapi describes a `OneOf` as a string `enum`.
 
 ### 4.2 The view (FB4, FB5)
 
-`FormView<T>` is a plain value. It holds, per field: the dotted name, the
-id, the label, the help, the widget, the submitted text (or the given
-value), the choices, the required flag, the facts for the constraint
-attributes, the read-only flag and the messages. It also holds the
-messages at the root (a whole-struct `rule`), the submit text, and the
-form's chrome (§4.7).
+`View` is a plain value with public fields: the fields in drawing order,
+the messages that belong to no field, the submit text, and the chrome
+(`action`, `verb`, the CSRF field, the override field's name, `enhance`,
+the summary's heading). `FieldView` holds, per field: the name, the id
+(`f-` and the name, a dot as `-`), the label, the help, the widget, the
+held texts, the choices, the required flag, `minlength` and `maxlength`,
+the read-only flag and the messages. Neither knows the struct: the admin
+fills them from a runtime descriptor (FB26), with its own names (FB24).
 
-It has three ways in:
+`FormView<T>` wraps a `View` with `T`'s accessors. It has these ways in:
 
 | | Values from | Errors |
 |---|---|---|
-| `Signup::blank()` | the defaults | none |
-| `Signup::edit(&value)` | `value.give()` (`zod::Give`) | none |
+| `Signup::blank()` | nothing: empty text, unticked boxes | none |
+| `Signup::edit(&value)` | `value.give()` (`zod::Give`); for defaults, `edit(&Signup::default())` | none |
 | `Signup::refused(&input, &faults)` | the submitted text, as it arrived | from the faults |
+| `Signup::refused_after(&input, errors)` | the submitted text, as it arrived | the write's `(name, message)` pairs (§4.3) |
+| `brocanth_forms::read::<Signup>(input)` | `Ok(T)` or `Err(refused)` | |
+
+A fault goes on the field its path starts with (`topics.1` is on
+`topics`). A fault at the root (a whole-struct `rule`), or on a name the
+form does not draw, goes to the summary.
 
 **FB5, the admin's first rule, made general.** A refused form holds the
 text the person sent, not a value rebuilt from a parse. `age=12a` comes
 back as `12a`, not as an empty box and not as `12`. The admin's `form.rs`
 says why: a form that loses what was typed is the most-hated bug a form
-can have, and the obvious code rebuilds from the row.
+can have, and the obvious code rebuilds from the row. FB29 keeps the
+browser from undoing it: a number input would clear `12a` on the client.
 
 `FieldView::attrs()` is the heart of FB4. It returns every attribute the
-control needs, as pairs an rsx spread takes:
+control needs, as pairs an rsx spread takes; a boolean attribute has the
+empty value:
 
 ```text
-name="address.city" id="f-address-city" value="Lyon"
-required minlength="2" maxlength="80" autocomplete="address-level2"
-aria-invalid="true" aria-describedby="f-address-city-help f-address-city-error"
+type="text" name="handle" id="f-handle" value="A"
+required="" minlength="3" maxlength="16" autocomplete="username"
+aria-invalid="true" aria-describedby="f-handle-help f-handle-error"
 ```
+
+The pairs depend on the element, because the value is not always an
+attribute:
+
+| Control | `attrs()` | The rest |
+|---|---|---|
+| `<input>` | `type`, `name`, `id`, `value` (not for a password or a file), `inputmode`, the constraints, `placeholder`, `autocomplete`, `accept`, `readonly`, the `aria-` pair | |
+| `<textarea>` | the same without `type` and `value` | the text is `field.value()`, after one newline |
+| `<select>` | `name`, `id`, `required`, `autocomplete`, the `aria-` pair | `field.options()`: each `<option>`'s `value` and `selected` |
+| checkbox (`bool`) | `type`, `name`, `id`, `value="on"`, `checked`, the `aria-` pair | |
+| radios, checkboxes | the `<fieldset>`'s `id` and `aria-describedby` | `field.options()`: each input's `type`, `name`, `id` (`{id}-{n}`), `value`, `checked`, and `required` on radios |
+| hidden | `type`, `name`, `id`, `value` | |
 
 A component library spreads them: `<Input { ...field.attrs() } />` in
 brocanth-ui, the admin's own `<input>` with its Tailwind classes. The
@@ -242,14 +318,14 @@ crate's plain components are the default:
 
 ```rust
 // src/pages/signup.rsx
+use brocanth_forms::views::{ErrorSummary, Field, Form, Submit};
+
 pub fn SignupPage(form: &FormView<Signup>) -> Element {
-    <Form form={form} action="/signup">
+    <Form form={form}>
         <ErrorSummary form={form} />
         <Field field={form.handle()} />
         <Field field={form.email()} />
         <Field field={form.age()} />
-        <Fields form={form.address()} />
-        <Rows rows={form.lines()} />
         <Submit form={form} />
     </Form>
 }
@@ -258,27 +334,38 @@ pub fn SignupPage(form: &FormView<Signup>) -> Element {
 Three levels, as Django has: `<AutoForm form={form} />` draws every field
 in order; `<Field>` draws one with its label, help and errors; and
 `form.handle().attrs()` gives the raw attributes for markup written by
-hand. A page mixes the three.
+hand. A page mixes the three. Each component takes `&View`; a
+`&FormView<T>` coerces to it.
 
 **Accessible markup is not the author's job.** The components and `attrs`
 always write:
 
 - a `<label for>` on every control, and a `<fieldset>` and `<legend>` for
-  a group of radios or checkboxes and for a nested struct;
+  a group of radios or checkboxes (and, phase 3, a nested struct);
+- inside a field, GOV.UK's order: label, help, error, control;
 - `aria-invalid="true"` on a field with a message, and `aria-describedby`
   to the help and the error ids;
-- the error summary at the top, `role="alert"`, with a heading and one
-  link per message to the field's id (the GOV.UK pattern), so a screen
-  reader hears the count and can jump;
-- `required` and the constraint attributes from the zod facts;
-- the error ids `{id}-error`, which is today's `FieldErrors::render`
-  contract with an `f-` prefix added (§10 Q7 asks about `novalidate`).
+- the error summary at the top, with a heading and one link per message
+  to the field's id (to the first box of a group), so a screen reader
+  hears the count and can jump. It alone has `role="alert"` (FB25);
+- `novalidate` on the form, and `required` and the constraint attributes
+  as hints;
+- the ids `{id}-help` and `{id}-error`, the error element
+  `<div id="{id}-error" data-field-error>` with one `<p>` per message
+  and no role.
+
+Hooks for a stylesheet, no class (FB27): `data-form`, `data-field`,
+`data-field-help`, `data-field-error`, `data-option`,
+`data-error-summary`.
 
 ### 4.3 The handler (FB7)
 
+Phase 2 gives the generated `Ctx` the reader. In phase 1, `read` is the
+same thing without a request.
+
 ```rust
 pub fn handle_get(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
-    Ok(page(ctx, Signup::blank()))
+    Ok(page(ctx, Signup::blank_in(ctx)))
 }
 
 pub async fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
@@ -295,33 +382,38 @@ pub async fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
 
 `page` is the project's own render function; it is the same for the
 first render and the re-render, as `rerender` requires today.
-`ctx.form::<T>()` is `ctx.read::<T>()` with the view built in:
+`ctx.form::<T>()` is `ctx.read::<T>()` with the unflatten (§4.4), the
+chrome removed (FB28) and the view built in:
 
 - `Good(T)`: every rule passed. The handler writes.
 - `Refused(FormView<T>)`: rules failed. The view holds the submitted text
-  and the messages. The page renders it with 422.
-- `Changed(FormView<T>)`: the person pressed "add a row" or "remove"
-  (§4.6). No rule ran; the page renders it with 200.
+  and the messages. The page renders it with 422, and `View::title` puts
+  `Error: ` in the page title.
+- `Changed(FormView<T>)`: phase 3, the person pressed "add a row" or
+  "remove" (§4.6). No rule ran; the page renders it with 200.
 - `?` turns `Unreadable` into 400, 413 or 415 through the same
   `unreadable` answer `docs/input.md` §4 uses. This avoids the trap that
   page names: a bare `?` on `Faults` answers 500.
 
-A rule that only the write can check (uniqueness, a foreign row that
-vanished, a model `validates`) folds back into the view:
+`ctx.form::<T>()` keeps the raw input beside the value, so the handler can
+fold back a rule that only the write can check (uniqueness, a foreign row
+that vanished, a model `validates`):
 
 ```rust
 Err(e) if e.is_invalid() => {
-    let form = Signup::refused_after(&signup, e.errors().unwrap());
+    let form = Signup::refused_after(ctx.form_input(), e.errors().unwrap().pairs());
     Ok(page(ctx, form).status(422))
 }
 ```
 
-`refused_after` takes the parsed value (all its fields passed the struct's
-rules, so its text is what was sent) and the model's `Errors`, keyed by
-column name. A model form (§4.9) maps a column to its field; a plain form
-matches by name.
+`refused_after` takes the RAW submitted input (FB22): every field passed
+the struct's rules, but the parse normalised the text (` 013` read as
+`13`), and the form must show what was typed. Its errors are
+`(name, message)` pairs. A model form (§4.9) maps a column to its field;
+a plain form matches by name. A column the form does not draw goes to
+the summary as `Column: message`, so it is never lost.
 
-### 4.4 Names: dotted paths (FB6)
+### 4.4 Names: dotted paths (FB6, FB21)
 
 The name of an input is the path of its value: `handle`, `address.city`,
 `lines.0.qty`, `tags` (repeated for a checkbox group). Three things already
@@ -330,70 +422,97 @@ form field carries"), `Fault::path` and `Faults::by_path`. The fourth, the
 parse, does not: `zod::Input::form` builds a flat map, so `address.city`
 arrives as one key with a dot in it and `#[nested]` cannot read it.
 
-Phase 0 adds the unflatten: before zod reads a flat input, a name with a
-dot becomes a nested map, and a segment that is all digits becomes a list
-index. `lines.0.qty=2&lines.1.qty=5` becomes `{lines: [{qty: 2}, {qty:
-5}]}`. A gap in the indexes (a removed row) closes up, in index order.
+Phase 3 adds the unflatten, in brocanth-input's entrance, on the
+`ctx.form` path only, for a urlencoded and a multipart body (FB21). It
+never goes in zod's `Input::form` or `Input::query`: those share `pairs`
+with the query string and `ctx.search_params`, and a change there would
+reach generated projects silently through a `cargo update` of zod's git
+main. Before zod reads the body, a name with a dot becomes a nested map,
+and a segment that is an index becomes a list position.
+`lines.0.qty=2&lines.1.qty=5` becomes `{lines: [{qty: 2}, {qty: 5}]}`.
 
-Rules that keep it safe:
+The grammar, and what each odd case does:
 
-- The derive refuses a `#[name("..")]` with a dot or a leading digit. A
-  wire name with a dot would be read as a path.
-- A name may nest 8 levels and a list may hold `max` items (default 1000
-  when the struct says none). The entrance answers 413 past either, before
-  zod sees it. A flat body that names `lines.999999999.qty` must not
-  allocate a billion rows.
-- A JSON body is unchanged: it is typed and already nested.
+| Case | Answer |
+|---|---|
+| a segment `0` or `[1-9][0-9]*` | a list index |
+| any other segment | a map key (zod refuses `#[name]` with a dot or a leading digit, phase 0) |
+| a leading zero (`lines.01.qty`), an empty segment (`a..b`, `a.`) | 400: a form never draws it |
+| one key both a leaf and a map (`a=1&a.b=2`) | 400 |
+| one key both a list and a map (`lines.0.qty=1&lines.x=2`) | 400 |
+| a leaf named twice (`lines.0.qty=1&lines.0.qty=2`) | a list of two values, as a repeated flat name is; a scalar field refuses it with `wrong_type` (422) |
+| a gap in the indexes (a removed row) | closes up, in index order (FB34) |
+| deeper than 8 levels | 413, before zod |
+| an index of 1000 or more, or more than 1000 keys in the body | 413, before zod (both caps are entrance settings) |
+| more items than `#[list(max)]`, within the caps | zod's `too_big`, 422, beside the field |
+| a JSON body | unchanged: it is typed and already nested |
 
-### 4.5 Nested structs
+The caps are the body's, not the struct's: a flat body that names
+`lines.999999999.qty` must not allocate a billion rows, whatever the
+struct says. The list's `max` is a rule, so a count past it is a 422 the
+person can act on (§4.6 does not draw "add" at the cap).
+
+**Re-indexing keeps each error on its row (FB34).** Dropping blank rows
+and closing gaps renumbers the rows. The entrance keeps the map from old
+index to new, reads the renumbered body, and the re-render draws each
+row's text under its new index, the same index the faults carry. The text
+and its message cannot land on different rows, because both come from the
+one renumbered body.
+
+### 4.5 Nested structs (phase 3)
 
 A `#[nested]` field renders as `<Fields form={form.address()} />`: a
 `<fieldset>` with its label as the `<legend>`, and its fields inside. Its
 messages are under `address.city`, which the parse already produces. A
 root fault of the nested struct (its own `rule`) shows under the legend.
+Until phase 3, the `Form` derive refuses `#[nested]` with a `help:` line.
 
-### 4.6 Repeated rows (FB8)
+### 4.6 Repeated rows (FB8, phase 3)
 
 A `Vec<Nested>` field renders one row per item, plus `extra` blank rows.
 The rules are the admin's inline rules, which already work without a
 script:
 
 - **A blank row that comes back blank is dropped** before zod reads it. A
-  row is blank when every one of its fields is empty or unticked.
+  row is blank when every one of its fields equals that field in the
+  row type's own blank view: empty text, an unticked box, a select's empty
+  option. The comparison is with the row's defaults, not with "empty": a
+  select with no empty option or a field with a default is never empty.
 - **Add a row:** a submit button `name="_form" value="add:lines"`. The
   server reads the body, appends a blank row, runs no rule, and returns
   `Changed` (200). No script is needed; with `dp-post`, only the form
   swaps.
 - **Remove a row:** a submit button `value="remove:lines.3"`. The same,
-  with that row dropped and the later indexes moved up.
-- **Order:** the order of the indexes. No drag and drop in phase 3.
+  with that row dropped and the later indexes moved up (FB34).
+- **Order:** the order of the indexes. No drag and drop.
 - **A cap:** the list's `max` from zod. "Add" is not drawn at the cap, and
-  the parse refuses past it.
+  the parse refuses past it (422).
 
-The `_form` field is reserved. The derive refuses a field named `_form`.
-`brocanth_test::Form::submit_with("Add a line")` presses the button, as a
-person does.
+`_form` is chrome (FB28). `brocanth_test::Form::submit_with("Add a
+line")` presses the button, as a person does.
 
 ### 4.7 CSRF, method override and encoding (FB9)
 
-`<Form>` writes the opening tag and three hidden things the author must
+`<Form>` writes the opening tag and the hidden things the author must
 never type:
 
 | | From | Why the component and not the author |
 |---|---|---|
-| the CSRF field | `CsrfToken::hidden_field`, when `middleware-csrf` is on | `stamp_forms` exists for markup a project did not template. A form the project templates knows it posts. |
-| `_method` | `FormView::method(Verb::Patch)`; the field name from `MethodOverrideConfig` | A browser sends only GET and POST. A form that says PATCH renders `method="post"` and the field. Without `MethodOverride` in the project, `method(..)` with a verb other than GET or POST is a startup error with a `help:` line. |
-| `enctype` | the struct: any `Upload` field makes it `multipart/form-data` | A file form without it sends the file name and no bytes. Today an author must remember it. |
-| `dp-post` | `FormView::enhance()`, on by default when the project has `dp` | §4.11 |
+| the CSRF field | `FormView::csrf(name, masked)`; phase 2's `Ctx` fills it from `CsrfToken::masked` when `middleware-csrf` is on | `stamp_forms` exists for markup a project did not template. A form the project templates knows it posts. A GET form never carries it. |
+| `_method` | `FormView::verb(Verb::Patch)`; the field name from `View::method_field` (`MethodOverrideConfig` in phase 2) | A browser sends only GET and POST. A form that says PATCH renders `method="post"` and the field. In phase 2, without `MethodOverride` in the project, a verb other than GET or POST is a startup error with a `help:` line. |
+| `enctype` | the fields: a `File` widget makes it `multipart/form-data` | A file form without it sends the file name and no bytes. |
+| `novalidate` | always (FB25) | The server's messages are the one voice. |
+| `dp-post` | `FormView::enhance(true)`; phase 2 turns it on when the project has `dp` | §4.11 |
 
 The generated `Ctx` gives the view its chrome: `ctx.form::<T>()` and
 `T::blank_in(ctx)` fill the token and the override field name from the
-request. A `FormView` built outside a request (a test, a static page) has
-no token, and `<Form>` with `method="post"` and no token in a project with
-`middleware-csrf` panics in debug builds with a `help:` line. A form that
-posts and lacks the token is a 403 a person finds in production.
+request (phase 2). A `FormView` built outside a request (a test, a static
+page) has no token, and in phase 2 `<Form>` with a POST verb and no token
+in a project with `middleware-csrf` panics in debug builds with a `help:`
+line. A form that posts and lacks the token is a 403 a person finds in
+production.
 
-### 4.8 File fields (FB13)
+### 4.8 File fields (FB13, phase 5)
 
 `Upload` is a field type the derive knows. It reads the file part of the
 same name from `Entrance::multipart()`, under `multipart::Limits`. It
@@ -401,7 +520,7 @@ holds one of two things:
 
 - `Upload::Fresh(FilePart)`: the bytes arrived in this request.
 - `Upload::Stored(key)`: a file the files index already has, named by a
-  signed token in the hidden field `{name}.stored`.
+  signed token in the chrome field `_upload:{path}` (FB31).
 
 The problem is the one attachments A11 names: **a browser cannot refill a
 file input.** On the admin edit form, a 422 for another field would lose
@@ -412,12 +531,16 @@ design solves it with the parts the attachments work builds:
    through the indexed store, owned by the request's account, unclaimed
    (attachments A8, `Source::upload`).
 2. The re-render draws the file input empty, the file's name and a remove
-   button beside it, and a hidden `{name}.stored` with a token: the key,
-   the owner and an expiry, signed with the application's key.
-3. The next submit sends the token. The derive checks the signature, the
-   expiry and that the owner is the same account, and gives
-   `Upload::Stored(key)`. The handler attaches it with
-   `Source::stored(key)`.
+   button beside it, and a hidden `_upload:{path}` (`_upload:photo`) with
+   a token: the key, the owner, the expiry, the form struct's name and
+   the field's path, signed with the application's key. The name starts
+   with `_`, so it is chrome and zod never sees it; the colon is not a
+   dot, so the unflatten does not split it.
+3. The next submit sends the token. The entrance checks the signature,
+   the expiry, that the owner is the same account and that the struct and
+   path are this form's and this field's, and gives `Upload::Stored(key)`.
+   A token minted for another form's field is refused, even for the same
+   account. The handler attaches it with `Source::stored(key)`.
 4. If the person leaves, nothing claims the file, and `storage-sweep`
    deletes it after `sweep_after` (attachments A6).
 
@@ -429,7 +552,7 @@ The CSRF field of a multipart form reaches the check through the
 attachments lift (A12) on the paths it names. A form page with an upload
 is one more such path; the `forms` module adds it when it writes the page.
 
-### 4.9 Model forms (FB11)
+### 4.9 Model forms (FB11, phase 4)
 
 ```rust
 #[derive(Entry, Form)]
@@ -452,13 +575,16 @@ The struct is the `fields` list Django asks for, made a type. The derive:
   that names no column fails the build with the column list in the
   message;
 - writes `PostForm::from_model(&post::Model) -> PostForm` for an edit form,
-  and `PostForm::apply(self, &mut post::ActiveModel)`, which sets only these
-  columns;
-- maps a model `Errors` key (a column) to its field for `refused_after`.
+  and `PostForm::apply(self, &mut post::ActiveModel, &lock)`, which sets
+  only these columns, and never a locked one (FB32);
+- maps a model `Errors` key (a column) to its field for `refused_after`; a
+  column with no field goes to the summary (FB22).
 
 The model's `#[validates]` rules run in the `ActiveModel` hooks on the
 write, as PLAN.md §7 requires. The form's zod rules run on the parse. A
-rule in both places is written twice; §10 Q4 asks whether to close that.
+rule in both places is written twice (FB22): presence and length could
+translate, format and uniqueness could not, and a half-bridge is a third
+place to look.
 
 **Choices from rows** (`author_id`): `form.author_id().choices(list)` at
 request time, where `list` comes from a read under the policy's
@@ -467,18 +593,31 @@ cannot check that the submitted id is one of them: it has no database. The
 write must: a foreign key under its own read rule, or a `Verified` read of
 the target row. A forged id is the same attack with or without a form.
 
-### 4.10 Policy (FB10)
+### 4.10 Policy (FB10, FB32, phase 4)
 
 ```rust
 let mask = policy.writable(&subject);          // FieldMask<PostColumn>
-let form = PostForm::edit_in(ctx, &post).lock(&mask);
+let lock = Lock::new(&mask, &PostForm::from_model(&post));
+let form = PostForm::edit_in(ctx, &post).lock(&lock);       // GET
+match ctx.form_locked::<PostForm>(&lock)? { .. }            // POST
 ```
 
-`lock` takes a `FieldMask<C>` (matched by the column's database name, the
-names a model form already shares) or any `Fn(&str) -> bool`. A locked
-field renders as `<output>`, with no input and no name, as the admin's
-`Form::lock` does. `ctx.form::<T>()` given the same mask answers 403 when
-the body carries a locked name: that request was not made with this form.
+`Lock` takes a `FieldMask<C>` (matched by the column's database name, the
+names a model form already shares) or any `Fn(&str) -> bool`, and the
+current value. On the GET, a locked field renders as `<output>`, with no
+input and no name, as the admin's `Form::lock` does.
+
+An `<output>` posts nothing. So on the POST:
+
+- the read does not take a locked field from the body: it takes it from
+  the lock's current value. A required locked field does not fail, and a
+  locked `bool` does not read as `false`;
+- `apply` skips a locked column, so the current value is not written back
+  either;
+- a body that names a locked field gets a 422 that keeps the input, with
+  "Title can no longer be changed" in the summary. It is not a 403: the
+  mask may have changed between the GET and the POST (a role revoked),
+  and the person must not lose what they typed.
 
 **The lock is not the enforcement.** It hides a control. The write still
 runs `mask.check(tracked.changed())` with the `Verified` witness the
@@ -489,54 +628,58 @@ crate doc and in AGENTS.md, because the opposite reading is the hole.
 A create form uses `writable_on_create`, an update form `writable`. The
 helper takes the mask, not the policy, so the page states which one.
 
-### 4.11 Progressive enhancement (FB15)
+### 4.11 Progressive enhancement (FB15, FB25)
 
 The form is plain HTML: `method="post"`, no script needed, and it works
 with JavaScript off. With the `dp` script on the page, `<Form>` adds
 `dp-post`. The script sends the form (urlencoded, or multipart with a
 file, and the token in `x-csrf-token`), and swaps a 422 in place like a
 2xx (G2). "Add a row" and "remove" are submit buttons, so they enhance the
-same way. After a swap, focus moves to the error summary, which carries
-`tabindex="-1"`; the script already settles a swapped node, and this is
-one attribute it reads.
+same way.
+
+After a refused `dp-post` swap, dp-mutate moves the focus to
+`[data-error-summary]`. The summary carries `tabindex="-1"` for that, and
+its links are `href="#<field id>"`. dp-mutate has no focus code today, so
+this is a dp-mutate change, made beside phase 2. Without the script, the
+page is a new page whose title starts with `Error: ` and whose first
+landmark is the summary with `role="alert"`.
 
 `dp::Directive::Redirect` is the success answer to a `dp-post`; a plain
 POST gets a 303. The generated page helper picks by `DpRequest`, so a
 handler writes the redirect once.
 
-### 4.12 Labels and messages in a locale (FB14)
+### 4.12 Labels and messages in a locale (FB14, phase 7)
 
-Labels: `#[label("Handle")]` stays the text in the default locale. With
-the `i18n` module, the view looks up `forms.<Struct>.<field>.label` in the
-request's catalog and falls back to the literal. The `forms` module adds
-the keys of every `Form` struct to the default catalog at build, so the
-build check of `docs/i18n.md` flags a translation that misses one.
+Labels: `#[label("Handle")]` stays the text in the default locale; a field
+with no label reads as its name in words (`first_name` is "First name").
+With the `i18n` module, the view looks up `forms.<Struct>.<field>.label`
+in the request's catalog and falls back to the literal. The `forms` module
+adds the keys of every `Form` struct to the default catalog at build, so
+the build check of `docs/i18n.md` flags a translation that misses one.
 
 Messages: a `zod::Fault` carries a `Code` (`too_small`, `missing`,
-`outside_set`, ..), the limit and the value found. The view builds the
+`outside_set`, ..), the limit and the count found. The view builds the
 message from the key `forms.error.<code>.<node kind>` with `{label}`,
 `{limit}` and `{found}`, and CLDR plurals for counts ("at least 1
-character", "at least 3 characters"). `#[says("..")]` becomes the key
+character", "at least 3 characters"). `{found}` is off by default and
+never filled for a secret (FB33). `#[says("..")]` becomes the key
 `forms.<Struct>.<field>.says`, with the literal as the default-locale
 text. No message is made by parsing English.
 
-Without `i18n`, the view uses zod's English, as today.
+Without `i18n`, the view uses zod's English, as today. The summary line
+is `Label: message`.
 
-### 4.13 jt (FB17)
+### 4.13 jt
 
-jt renders JSON, not HTML. A jt project has no form markup to build. What
-it can use is a form description: `form.json()`, the view as data (fields,
-kinds, rules, values, messages), for a client that draws its own form (a
-mobile application, an island). A JSON 422 already exists:
-`application/problem+json` with one entry per fault. This is the last
-phase and it waits for an owner's yes (§10 Q5).
+Dropped (FB23). jt renders JSON; its 422 is the
+`application/problem+json` body with one entry per fault, which exists.
 
 ### 4.14 What stays hand-written
 
 - **Layout.** Columns, grouping beyond a nested struct, the order of the
   page. The author places `<Field>`s.
 - **Looks.** A project spreads `attrs()` into brocanth-ui or its own
-  components.
+  components (FB27).
 - **Wizards.** One struct per step, each a form; the state between steps
   lives in the session or in a draft row. The builder draws each step.
 - **Conditional fields** ("show the VAT number when the country is in the
@@ -544,23 +687,28 @@ phase and it waits for an owner's yes (§10 Q5).
   `<details>` or a few lines of script hide one.
 - **Rich widgets.** A date picker, a rich text editor, a combobox: a
   component from brocanth-ui that takes `attrs()`.
-- **A GET search form.** The builder can draw it (`method(Verb::Get)`, no
+- **A GET search form.** The builder can draw it (`verb(Verb::Get)`, no
   token), but a filter form is often hand-written beside `brocanth-filters`.
 
-## 5. The admin on the same view (FB12)
+## 5. The admin on the same view (FB12, phase 6)
 
 The admin is dynamic: a model and its columns arrive as strings, at run
 time, from `ModelDescriptor`. It cannot use a derive. What it can share is
-the view.
+the view: `View` and `FieldView` are plain values (FB26).
 
 | Today in the admin | After |
 |---|---|
-| `form::Widget`, `Field`, `Choice` | moved to `brocanth_forms::view`; the admin re-exports them |
-| `data::FieldErrors` and `brocanth_input::FieldErrors` | one type in `brocanth-forms`, re-exported by both |
+| `form::Widget`, `Field`, `Choice` | `brocanth_forms::{Widget, FieldView, ChoiceView}`; the admin re-exports them |
+| `data::FieldErrors` | `brocanth_input::FieldErrors`, which `brocanth-forms` re-exports (FB19) |
 | `widget_for(&ColumnDescriptor)` | stays in the admin, returns the shared `Widget` |
 | `templates/form.rsx` `FormField` | spreads `field.attrs()`; keeps its classes |
-| `Form::accept`, `lock`, `reject` | `FormView`'s, with the same rules (FB5, FB10) |
-| inline names `{model}-{n}-{column}` | unchanged in phase 6; §10 Q6 asks about dotted names |
+| `Form::accept`, `lock`, `reject` | `View`'s, with the same rules (FB5, FB32) |
+| inline names `{model}-{n}-{column}` | unchanged (FB24): the admin sets `FieldView::name` itself |
+| `required` on inline rows | not written (FB24): a blank extra row must not block the submit |
+
+The admin needs the view without zod: phase 6 adds a `brocanth-forms`
+feature that leaves the typed side (zod, the derive, `read`) out, as
+`brocanth-table`'s `runtime` does (FB19).
 
 The gain is one set of accessible attributes and one error contract. The
 admin gets `aria-describedby`, `aria-invalid` and an error summary, which
@@ -572,7 +720,7 @@ they are the proof that the behaviour did not.
 
 `brocanth_test::Form` already reads the action, the method, the hidden
 fields and the cookies from the page. The builder adds no second client.
-It adds:
+Phase 3 adds:
 
 - `Form::fill("address.city", "Lyon")` and `fill("lines.0.qty", "2")`: no
   change; dotted names are names.
@@ -583,22 +731,40 @@ It adds:
 - `TestResponse::error_summary() -> Vec<(String, String)>`: each link's
   text and its target id.
 
-And one property every `Form` struct can run, in `brocanth_forms::testing`:
+And one property every `Form` struct can run, in `brocanth_forms::testing`
+(feature `testing`):
 
 ```rust
 #[test]
 fn a_signup_survives_a_round_trip_through_its_own_form() {
-    brocanth_forms::testing::round_trip(&Signup::example());
+    brocanth_forms::testing::round_trip(&example_signup());
 }
 ```
 
-`round_trip` renders `edit(&value)`, reads the markup back with
-`Form::from_page`, submits it without a change, parses the body, and
-asserts the value it gets equals the one it gave. A widget that drops a
-field, a name that does not unflatten or a checkbox that cannot be
-unticked fails it.
+`round_trip` renders `edit(&value)` with `AutoForm`, reads the markup back
+with `brocanth_test::Form::from_page`, submits it without a change, reads
+the body with `read`, and asserts the value it gets equals the one it
+gave. A widget that drops a field, a choice that does not come back
+selected or a checkbox that cannot be unticked fails it. It cannot cover a
+field the form never draws back (FB35): a secret, a file, a locked field.
+It panics with a `help:` line naming such a field; a page test covers
+those.
 
-The page test the generated project gets:
+Phase 1's own tests (`crates/brocanth-forms/tests/`): the widget table
+row by row; a refused form keeps `12a`; `attrs` links label, help and
+error ids; the summary links each field to a real id and is the only
+`role="alert"`; a group's error links to its first box; an unticked `bool`
+and an unticked group round-trip as `false` and empty; a struct with
+every phase-1 widget round-trips; a secret is never drawn; `round_trip`
+refuses a secret; an unknown key is dropped, and refused by a strict
+struct while the chrome still reads; a forged select value comes back
+with nothing chosen; `refused_after` keeps ` 013` and sends an unknown
+column to the summary; `<Form>` writes `novalidate`, the token and the
+override; the `Error: ` title; the admin's names in a `View` built by
+hand. trybuild: a misspelt accessor, a reserved name, an unknown widget
+(nextest group `trybuild`).
+
+The page test the generated project gets (phase 2):
 
 ```rust
 #[test]
@@ -617,7 +783,7 @@ fn a_refused_signup_keeps_what_was_typed() {
 ## 7. How an LLM author uses it
 
 `docs/llm-authoring.md` gains a section, and the generated `AGENTS.md`
-gains the same rules when `forms` is on:
+gains the same rules when `forms` is on (phase 2):
 
 - **A form is a struct.** Derive `Entry` and `Form`. Read it with
   `ctx.form::<T>()`. Do not parse the body by hand and do not call
@@ -625,17 +791,20 @@ gains the same rules when `forms` is on:
 - **Do not write an `<input>` for a field the struct has.** Use `<Field>`,
   or spread `form.<field>().attrs()` into your own markup. The accessor is
   a method, so a misspelt field does not compile.
-- **Never type the token, `_method` or `enctype`.** `<Form>` writes them.
+- **Never type the token, `_method`, `enctype` or `novalidate`.** `<Form>`
+  writes them. Never name a field with a leading `_`.
 - **A refused form re-renders from the view, with 422.** Never rebuild it
-  from the row.
-- **A locked field is not a security check.** The write checks the mask.
+  from the row. After a write refuses, use `refused_after` with the raw
+  input.
+- **A hidden, read-only or locked field is not a security check.** The
+  write checks the mask.
 - **A test submits the page's own form** (the existing rule), and checks
   that a refused form keeps the typed values.
 
 What moves into the compiler: a field name in a template, a model form
 field that is not a column or has the wrong type, a reserved name
-(`_form`), a wire name with a dot. What stays a test: the round trip, the
-422 page, the 403 on a locked field.
+(`_form`), a wire name with a dot or a leading digit, an unknown hint or
+widget. What stays a test: the round trip, the 422 page, the locked field.
 
 ## 8. Options rejected
 
@@ -651,6 +820,13 @@ field that is not a column or has the wrong type, a reserved name
 - **Bracket names** (`signup[address][city]`, Rails and PHP). A second
   spelling of a path that `FieldErrors` and `Fault` already spell with
   dots. Dots also read better in a test.
+- **The unflatten in zod's `Input::form`.** It would change the query
+  string's reading too, for every zod user and every generated project at
+  the next `cargo update` (FB21).
+- **`type="number"` for numbers.** The browser clears what it cannot
+  parse, which breaks FB5 on the client (FB29).
+- **A 403 for a locked name in the body.** It loses what the person typed
+  when the mask changed under them (FB32).
 - **A model form generated by an attribute on the model**
   (`#[form(fields(title, body))]` on `post::Model`, which sees the column
   types). It writes a struct nobody can read in the source, and
@@ -667,68 +843,65 @@ field that is not a column or has the wrong type, a reserved name
 - **Keep the file in the session on a 422.** Bytes in a session store are
   a size and a privacy problem. The files index already holds unclaimed
   files and already purges them.
+- **Accessors as an extension trait.** A template would have to import a
+  trait per form; a struct the view dereferences to needs no import.
 
 ## 9. Risks
 
 | Risk | What reduces it |
 |---|---|
-| Compile time. A second derive on every form struct, and `round_trip` tests. PLAN.md §6 calls compile time the budget. | The `Form` derive writes accessors and a table, not generic code per field. Measure a 20-field struct in phase 1 and record the number. |
-| zod is a separate, unpublished repository (`docs/input.md` §7). Phase 0 changes it. | Phase 0 is small and lands in zod first, with its own tests. `--brocanth-path` resolves the sibling checkout. |
-| The unflatten changes how a flat body is read. A project that posts a key with a dot today reads it differently. | No zod derive can declare such a name without `#[name]`, and phase 0 refuses a dot there. A golden test covers the old flat case. |
-| A stored-upload token reused by another account. | The token holds the owner; the read compares it with the request's account and refuses with 403. The token expires before `sweep_after`. |
-| The lock read as the enforcement. | §4.10, the crate doc and AGENTS.md say it. A test writes a locked column with a forged body and gets 403, and another posts through a form with no lock and gets the mask violation from the write. |
+| Compile time. A second derive on every form struct, and `round_trip` tests. PLAN.md §6 calls compile time the budget. | The `Form` derive writes a table of hints and one accessor per field, no generic code per field. Measured in phase 1 (crate README): about 0.05 s more than `Entry` alone for a 20-field struct. |
+| zod is a separate, unpublished repository (`docs/input.md` §7). Phase 0 changes it. | Phase 0 is small and lands in zod first, with its own tests. `Node::OneOf` is a new variant: an exhaustive match outside zod (brocanth-openapi's) had to learn it in the same change. |
+| The unflatten changes how a flat body is read. | It runs on the `ctx.form` path only, not in zod (FB21). zod refuses a dot in `#[name]` (phase 0). A golden test covers the old flat case. |
+| A stored-upload token reused by another account or another form. | The token holds the owner, the struct and the field path; the read compares all three and refuses. The token expires before `sweep_after`. |
+| The lock read as the enforcement. | §4.10, the crate doc and AGENTS.md say it. A test writes a locked column with a forged body and gets the 422, and another posts through a form with no lock and gets the mask violation from the write. |
 | An admin regression in phase 6. | The admin's tests do not change in that phase. `mise run standalone` runs before the merge, since the backoffice serves the admin. |
-| Two rule languages stay (`brocanth-schema`, zod). | The builder reads zod only. §10 Q2 asks the owner to choose. |
-| A row bomb: `lines.999999999.qty`. | The entrance caps depth and count before zod (§4.4), and answers 413. |
+| Two rule languages stay (`brocanth-schema`, zod). | The builder reads zod only (FB20). |
+| A row bomb: `lines.999999999.qty`. | The entrance caps depth, index and key count before zod (§4.4), and answers 413. |
 
 ## 10. Questions for the owner
 
-1. **Crate and module name.** `brocanth-forms` and `forms`, as proposed,
-   or the view folded into `brocanth-input`? The proposal keeps
-   `brocanth-input` about bytes and adds rsx only to the new crate.
-2. **`brocanth-schema` and `Valid<T>`.** The builder reads zod only. Is
-   `validation` (`brocanth-schema`) on its way out, or must forms also
-   accept a `Valid<T>` struct?
-3. **Where phase 0 lands.** The enum `Choice` and the dotted unflatten
-   belong in zod (the proposal), or the unflatten in `brocanth-input`
-   only?
-4. **Model rules written twice.** Accept it, or teach
-   `brocanth_model::validates` to emit zod rules for the columns a form
-   names (presence and length translate; format and uniqueness do not)?
-5. **jt.** Is a JSON form description (phase 8) wanted at all?
-6. **Admin inline names.** Move the admin from `{model}-{n}-{column}` to
-   dotted paths (a breaking change for posted names, its goldens and its
-   tests), or keep Django's prefixes in the admin forever?
-7. **`novalidate`.** The proposal renders the constraint attributes and
-   lets the browser check them first. GOV.UK sets `novalidate` and shows
-   only server messages, so the wording is one voice. Which?
-8. **Forms designed at run time.** Confirm they are out (PLAN.md §12). If
-   a survey module is wanted later, it stores answers as JSON against a
-   form definition in a table, and it is a separate module.
-9. **Default looks.** Plain markup with no classes, or brocanth-ui's
-   components when the project has `rsx-tailwind`?
+All answered on 2026-12-30.
+
+1. ~~**Crate and module name.**~~ Answered 2026-12-30: `brocanth-forms`
+   and `forms`; `FieldErrors` stays in `brocanth-input` and the new crate
+   re-exports it (FB19).
+2. ~~**`brocanth-schema` and `Valid<T>`.**~~ Answered 2026-12-30: forms
+   read zod only; retiring `validation` is a separate decision (FB20).
+3. ~~**Where phase 0 lands.**~~ Answered 2026-12-30: `Choice` and the
+   dot refusal in zod; the unflatten and its caps in brocanth-input's
+   entrance, on the `ctx.form` path (FB21).
+4. ~~**Model rules written twice.**~~ Answered 2026-12-30: accepted;
+   `refused_after` with the raw input brings model errors back (FB22).
+5. ~~**jt.**~~ Answered 2026-12-30: no; phase 8 is dropped (FB23).
+6. ~~**Admin inline names.**~~ Answered 2026-12-30: the admin keeps
+   `{model}-{n}-{column}`; `FieldView` takes its name from the builder
+   (FB24).
+7. ~~**`novalidate`.**~~ Answered 2026-12-30: `novalidate` always; the
+   summary is the only alert; an `Error: ` title (FB25).
+8. ~~**Forms designed at run time.**~~ Answered 2026-12-30: out; a survey
+   module would be a separate design (FB26).
+9. ~~**Default looks.**~~ Answered 2026-12-30: plain markup with `data-`
+   hooks and no class, also with rsx-tailwind; brocanth-ui opt-in (FB27).
 
 ## 11. Phases
 
-Each phase merges on its own and leaves `main` green. The gates for every
-phase: `cargo fmt --check` on the files touched, `mise run lint` (clippy
-with `-D warnings`), `cargo nextest run -p <crates touched>`, and the
-doctests of those crates. A phase that changes the generator also runs
+Each phase merges on its own and leaves `main` green. The gate of every
+phase is `mise run gate`. A phase that changes the generator also runs
 `mise run scaffold`, re-blesses the goldens it changes and reads the
-diff, and runs the generated shapes it touches (the scoped run).
+diff, and runs the generated shapes it touches (the scoped run). The order
+is the owner's (FB37): 0, 1, 2, then 4. Phases 3, 5, 6 and 7 wait for a
+real form that needs them.
 
-| # | Ships | Tests | Extra gates |
-|---|---|---|---|
-| 0 | zod: `#[derive(Choice)]` for a unit enum, `Node::OneOf`, `outside_set`; the dotted unflatten with its depth and count caps; the derive refuses a dot in `#[name]`. | zod: an enum reads its variants and refuses others; `lines.0.qty` reads as a list of objects; a gap closes up; a deep or huge index is refused; a JSON body is unchanged. | zod's own CI. brocanth-input's tests against the sibling checkout. |
-| 1 | `brocanth-forms`: `FormView`, `FieldView::attrs`, the `Form` derive (hints, accessors, widget table), `blank`, `edit`, `refused`, `refused_after`; one `FieldErrors` (input re-exports it); plain rsx components `Form`, `Field`, `Fields`, `ErrorSummary`, `Submit`, `AutoForm`; CSRF and `_method` chrome; `testing::round_trip`. | The widget table, row by row. A refused form keeps `12a`. `attrs` links label, help and error ids. The summary links each field. `round_trip` for a struct with every widget. A misspelt accessor fails a trybuild test. | Compile time of a 20-field struct, recorded in the crate README. |
-| 2 | The `forms` module: `scaffold` feature, CLI registry line, `ctx.form::<T>()` with `Submitted`, a generated signup page and its tests, `docs/modules/forms.md`, the AGENTS.md section, the llm-authoring section. | Goldens for `forms` with `rsx`. The generated page test: a good submit redirects, a refused one is 422 and keeps the values, a body with no token is 403. | `BROCANTH_BLESS=1` for the goldens; the scoped generated run of the `forms` shape (it builds and runs the page's tests). |
-| 3 | Nested structs and repeated rows: `Fields`, `Rows`, `extra`, blank-row drop, `_form` add and remove, `Changed`; `TestResponse::field_errors` and `error_summary`. | Add, remove, the cap, a blank row dropped, a nested fault under its legend, through `brocanth_test::Form` only. | none |
-| 4 | Model forms and policy: `#[form(model = ..)]`, the compile-time column check, `from_model`, `apply`, model `Errors` folded in, `lock` with a `FieldMask`, the 403 on a locked name. | trybuild: a field with no column, a field with the wrong type. Postgres, own schema: edit, uniqueness folded back, a locked field refused, a forged body stopped by the write's mask check. | Postgres tests with `BROCANTH_TEST_DATABASE_URL`. |
-| 5 | File fields: `Upload`, `enctype`, the stored-upload token, the re-render that keeps the file, the lift path for a form page. Needs the attachments work on `main`. | Postgres and the disk store: a refused form keeps the file; the token of another account is 403; an expired token is refused; an abandoned upload is swept. A generated page uploads through its own form. | Storage conformance on the disk store; the scoped generated run of the shapes with `attachments`. |
-| 6 | The admin on the shared view: `Widget`, `Field`, `Choice`, `FieldErrors` moved; `form.rsx` spreads `attrs()`; the admin gains the summary and the aria links. | The admin's tests, unchanged, pass. New: a refused admin form links each error through `aria-describedby`. | Admin goldens; `mise run standalone` before the merge (the backoffice serves the admin). |
-| 7 | i18n: label and `says` keys, messages from fault codes with plurals, the default catalog keys written by the module. | A French request gets French labels and messages; a missing key fails the catalog build; plurals for 1 and 3. | Goldens for `forms` with `i18n`. |
-| 8 | jt form description, if §10 Q5 says yes. | The JSON of a refused form, field by field. | Goldens for `forms` with `jt`. |
+| # | Ships | Tests | Extra gates | State |
+|---|---|---|---|---|
+| 0 | zod: `#[derive(Choice)]` for a unit enum, `Node::OneOf` with `Pick`s, `outside_set`; `#[derive(Entry)]` refuses a dot or a leading digit in `#[name]`. brocanth-openapi writes a `OneOf` as a string `enum`. The unflatten is not here: it moved to phase 3, in brocanth-input (FB21). | zod: an enum reads its variants and refuses others; an `Option` and a `Vec` of one; it describes its picks in order; it gives its wire name back; compile-fail doctests for a dotted and a digit name and a variant with data. | zod's own tests. | Built: zod branch `feat/choice`. |
+| 1 | `brocanth-forms`, `brocanth-forms-macros`: `View`, `FormView`, `FieldView::attrs` and `options` for every phase-1 control, the `Form` derive (hints, accessors, widget table), `blank`, `edit`, `refused`, `refused_after`, `read`; `FieldErrors` re-exported; plain rsx components `Form` (with `novalidate`), `Field`, `Fields`, `ErrorSummary` (the only `role="alert"`), `Submit`, `AutoForm`; CSRF and `_method` chrome; the secret widget; `testing::round_trip`. Flat structs only. | §6, phase 1's list. | Compile time of a 20-field struct in the crate README. | Built. |
+| 2 | The `forms` module: `scaffold` feature, CLI registry line, `ctx.form::<T>()` with `Submitted` (`Good`, `Refused`) and the raw input kept for `refused_after`, `blank_in` with the token, a generated signup page and its tests, `docs/modules/forms.md`, the AGENTS.md section, the llm-authoring section; dp-mutate focuses `[data-error-summary]` after a refused swap (FB25). Flat structs. | Goldens for `forms` with `rsx`. The generated page test: a good submit redirects, a refused one is 422 and keeps the values, a body with no token is 403. | `BROCANTH_BLESS=1` for the goldens; the scoped generated run of the `forms` shape. | Next. |
+| 4 | Model forms and policy: `#[form(model = ..)]`, the compile-time column check, `from_model`, `apply` that skips locked columns, model `Errors` folded in (an unknown column to the summary), `Lock`, `ctx.form_locked`, the 422 on a locked name. | trybuild: a field with no column, a field with the wrong type. Postgres, own schema: edit, uniqueness folded back, a locked required field and a locked `bool` that the read does not take from the body, a locked name in the body is a 422 that keeps the input, a forged body stopped by the write's mask check. | Postgres tests with `BROCANTH_TEST_DATABASE_URL`. | After 2. |
+| 3 | Nested structs and repeated rows: the unflatten and its caps in brocanth-input's entrance (FB21, §4.4), `Fields` for a nested view, `Rows`, `extra`, blank-row drop against the row's defaults, re-indexing (FB34), `_form` add and remove, `Changed`; `TestResponse::field_errors` and `error_summary`. | Every row of §4.4's table; add, remove, the cap, a blank row dropped, an error that stays on its row after a gap closes, a nested fault under its legend, through `brocanth_test::Form` only; the query string and `ctx.search_params` read as before. | none | Waits for a real form. |
+| 5 | File fields: `Upload`, `enctype`, the `_upload:{path}` token (FB31), the re-render that keeps the file, the lift path for a form page. Needs the attachments work on `main`. | Postgres and the disk store: a refused form keeps the file; the token of another account, or of another form's field, is refused; an expired token is refused; an abandoned upload is swept. A generated page uploads through its own form. | Storage conformance on the disk store; the scoped generated run of the shapes with `attachments`. | Waits for a real form. |
+| 6 | The admin on the shared view: `Widget`, `FieldView`, `ChoiceView` shared, `FieldErrors` from `brocanth-input`; the feature without zod (FB19); `form.rsx` spreads `attrs()`; the admin gains the summary and the aria links; no `required` on inline rows (FB24). | The admin's tests, unchanged, pass. New: a refused admin form links each error through `aria-describedby`; a blank extra inline row does not block the submit. | Admin goldens; `mise run standalone` before the merge (the backoffice serves the admin). | Waits for a real form. |
+| 7 | i18n: label and `says` keys, messages from fault codes with plurals, `{found}` off by default and never for a secret, the default catalog keys written by the module. | A French request gets French labels and messages; a missing key fails the catalog build; plurals for 1 and 3. | Goldens for `forms` with `i18n`. | Waits for a real form. |
 
-Phases 1 to 3 make the builder useful for a hand-written page. Phase 4 is
-the `ModelForm`. Phase 5 waits for attachments. Phase 6 can run in
-parallel with 5 and 7 once phase 1 is on `main`.
+Phase 8 (jt form description) is dropped (FB23).
