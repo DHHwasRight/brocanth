@@ -1001,6 +1001,16 @@ Wire version 6 adds `Value::Date`, the bound of a filter on a SQL `date`
 column (docs/tanstack.md T139). An application on 5 cannot read it, and
 the two refuse each other at `Hello`.
 
+The jobs panel's `JobsOverview` gains `outbox`, the outbox's pending count
+and oldest age (brocanth-queue `DECISIONS.md` Part 8). It needed no
+version bump: the field is additive and `#[serde(default)]`. A backoffice
+that reads an answer from an older application gets `None` and shows no
+outbox line, and an older backoffice ignores the field. A bump makes each
+end refuse the other at `Hello` (W7), which forces the two to deploy in
+lockstep. Bump only for a change that one end cannot read.
+(`crates/brocanth-jobs/tests/panel_wire.rs` decodes an answer without the
+field.)
+
 **S9. The third contract: the tabs that stay.** See §8.4.
 
 **S10. The journal.** `Journal::record` is synchronous and
