@@ -64,11 +64,14 @@ pub(crate) enum FilterKind {
     /// A date-time column: a range of days, in UTC, read as
     /// `brocanth-filters` reads `Kind::Date` (T103–T107, T119).
     Date,
+    /// A SQL `date` column: a range of days, compared day with day, with no
+    /// time zone, as `brocanth-filters` reads `Kind::SqlDate` (T125, T139).
+    SqlDate,
 }
 
 impl FilterKind {
-    /// The filter a column takes, or `None`: a long text, a SQL `date`, a
-    /// time, JSON, binary and an unknown kind take none (T52, T103).
+    /// The filter a column takes, or `None`: a long text, a time, JSON,
+    /// binary and an unknown kind take none (T52, T103).
     pub(crate) fn of(column: &ColumnDescriptor) -> Option<FilterKind> {
         if !column.variants.is_empty() {
             return Some(FilterKind::Choice(column.variants.clone()));
@@ -79,8 +82,8 @@ impl FilterKind {
             ColumnKind::Boolean => Some(FilterKind::Bool),
             ColumnKind::Text | ColumnKind::Uuid | ColumnKind::Enumeration => Some(FilterKind::Text),
             ColumnKind::DateTime => Some(FilterKind::Date),
+            ColumnKind::Date => Some(FilterKind::SqlDate),
             ColumnKind::LongText
-            | ColumnKind::Date
             | ColumnKind::Time
             | ColumnKind::Json
             | ColumnKind::Binary
@@ -100,15 +103,26 @@ impl FilterKind {
             FilterKind::Int | FilterKind::Float => Compare::ALL,
             FilterKind::Bool => &[Compare::Eq],
             FilterKind::Text | FilterKind::Choice(_) => &[Compare::Eq, Compare::Ne],
-            FilterKind::Date => &[Compare::Lt, Compare::Le, Compare::Gt, Compare::Ge],
+            FilterKind::Date | FilterKind::SqlDate => {
+                &[Compare::Lt, Compare::Le, Compare::Gt, Compare::Ge]
+            }
         }
     }
 
-    /// The span of days a date value names, in microseconds since
-    /// 1970-01-01 UTC: its first instant and the next day's (T105).
-    fn span(&self, raw: &str) -> Option<(i64, i64)> {
+    /// The day a date value names, read with `brocanth-filters`' calendar
+    /// (T119): for a date-time column, its span in microseconds since
+    /// 1970-01-01 UTC, its first instant and the next day's (T105); for a
+    /// SQL `date` column, the day itself.
+    fn day(&self, raw: &str) -> Option<Day> {
+        use brocanth_table::filters::Kind;
         match self {
-            FilterKind::Date => brocanth_table::filters::Kind::Date.span(raw),
+            FilterKind::Date => Kind::Date
+                .span(raw)
+                .map(|(start, end)| Day::Span(start, end)),
+            FilterKind::SqlDate => Kind::SqlDate
+                .span(raw)
+                .and_then(|(start, _)| i32::try_from(start.div_euclid(DAY)).ok())
+                .map(Day::Date),
             _ => None,
         }
     }
@@ -117,8 +131,10 @@ impl FilterKind {
         let raw_trimmed = raw.trim();
         match self {
             // The day as it was written, for the links and the form; the
-            // filter reads its span (`ListState::filters`).
-            FilterKind::Date => self.span(raw).map(|_| Value::Text(raw_trimmed.to_string())),
+            // filter reads its day (`ListState::filters`).
+            FilterKind::Date | FilterKind::SqlDate => {
+                self.day(raw).map(|_| Value::Text(raw_trimmed.to_string()))
+            }
             FilterKind::Int => raw_trimmed.parse().ok().map(Value::Int),
             FilterKind::Float => raw_trimmed
                 .parse::<f64>()
@@ -167,24 +183,39 @@ pub(crate) struct Field<'a> {
     pub(crate) kind: FilterKind,
 }
 
+/// A day, in microseconds.
+const DAY: i64 = 86_400_000_000;
+
+/// The day a date filter names, as its data source compares with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Day {
+    /// For a date-time column: the day's first instant and the next day's,
+    /// in microseconds since 1970-01-01 UTC (T105, T120).
+    Span(i64, i64),
+    /// For a SQL `date` column: the day, as days since 1970-01-01 (T139).
+    Date(i32),
+}
+
 /// One filter the URL set.
 #[derive(Clone, Debug, PartialEq)]
 struct Active {
     column: String,
     compare: Compare,
     value: Value,
-    /// The span a date value names: the filter compares with its ends.
-    span: Option<(i64, i64)>,
+    /// The day a date value names: the filter compares with it.
+    day: Option<Day>,
 }
 
 impl Active {
-    /// What the data source compares with: the value, or for a date the
-    /// instant that keeps or leaves out its day (T105). `__le` is `<` the
-    /// next day, `__gt` is `>=` it.
+    /// What the data source compares with: the value; for a date-time
+    /// column the instant that keeps or leaves out its day (T105), `__le`
+    /// `<` the next day and `__gt` `>=` it; for a SQL `date` column the day
+    /// itself, with the comparison asked for (T125, T139).
     fn compared(&self) -> (Compare, Value) {
-        match self.span {
+        match self.day {
             None => (self.compare, self.value.clone()),
-            Some((start, end)) => match self.compare {
+            Some(Day::Date(day)) => (self.compare, Value::Date(day)),
+            Some(Day::Span(start, end)) => match self.compare {
                 Compare::Lt => (Compare::Lt, Value::Instant(start)),
                 Compare::Le => (Compare::Lt, Value::Instant(end)),
                 Compare::Gt => (Compare::Ge, Value::Instant(end)),
@@ -196,7 +227,7 @@ impl Active {
     /// Whether the filter form draws this one in a field of its own: an
     /// equal value, or an end of a date range.
     fn drawn(&self) -> bool {
-        match self.span {
+        match self.day {
             None => self.compare == Compare::Eq,
             Some(_) => matches!(self.compare, Compare::Ge | Compare::Le),
         }
@@ -306,7 +337,7 @@ impl ListState {
             let new = Active {
                 column: name.to_string(),
                 compare,
-                span: field.kind.span(raw),
+                day: field.kind.day(raw),
                 value,
             };
             if room && !active.contains(&new) {
@@ -697,9 +728,10 @@ pub(crate) fn view(state: &ListState, parts: Parts<'_>) -> TableView {
             let kind = match (&f.field.kind, &f.counts) {
                 (FilterKind::Int | FilterKind::Float, _) => FieldKind::Number,
                 (FilterKind::Text, _) => FieldKind::Text,
-                // Days, as the table draws `Kind::Date` (T108): from is
-                // `__ge`, to is `__le`, and both days are kept.
-                (FilterKind::Date, _) => FieldKind::Range(RangeView {
+                // Days, as the table draws `Kind::Date` and `Kind::SqlDate`
+                // (T108, T125): from is `__ge`, to is `__le`, and both days
+                // are kept.
+                (FilterKind::Date | FilterKind::SqlDate, _) => FieldKind::Range(RangeView {
                     input: "date",
                     from: end(Compare::Ge, "from", &words.from),
                     to: end(Compare::Le, "to", &words.to),

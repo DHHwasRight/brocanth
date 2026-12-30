@@ -69,12 +69,20 @@ fn every_call_and_answer_survives_json() {
             search: Search {
                 term: "a\"b".into(),
                 columns: vec!["title".into()],
-                // A date range's bound crosses as an instant (wire 4).
-                filters: vec![brocanth_admin::data::Filter {
-                    column: "published_at".into(),
-                    compare: brocanth_admin::data::Compare::Lt,
-                    values: vec![Value::Instant(1_798_502_400_000_000)],
-                }],
+                // A date range's bound crosses as an instant (wire 4), and
+                // a SQL date's as a day (wire 6).
+                filters: vec![
+                    brocanth_admin::data::Filter {
+                        column: "published_at".into(),
+                        compare: brocanth_admin::data::Compare::Lt,
+                        values: vec![Value::Instant(1_798_502_400_000_000)],
+                    },
+                    brocanth_admin::data::Filter {
+                        column: "due".into(),
+                        compare: brocanth_admin::data::Compare::Le,
+                        values: vec![Value::Date(20_816)],
+                    },
+                ],
             },
             sort: Some(Sort {
                 column: "views".into(),

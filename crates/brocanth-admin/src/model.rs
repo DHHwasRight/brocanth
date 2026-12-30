@@ -294,9 +294,10 @@ impl ModelDescriptor {
 /// type here would mean choosing a date library, and §8 says the core of a
 /// thing ships nothing it was not asked for.
 ///
-/// [`Value::Instant`] is the one exception, and it chooses no library: an
-/// instant is a count of microseconds. Only a filter of the list carries
-/// one (docs/tanstack.md T120); a row's date is still text.
+/// [`Value::Instant`] and [`Value::Date`] are the two exceptions, and they
+/// choose no library: an instant is a count of microseconds, a date a count
+/// of days. Only a filter of the list carries one (docs/tanstack.md T120,
+/// T139); a row's date is still text.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Value {
@@ -315,6 +316,12 @@ pub enum Value {
     /// holds its rows in memory compares it with
     /// [`Value::as_instant`] of the cell.
     Instant(i64),
+    /// A day, as days since 1970-01-01: the bound of a filter on a SQL
+    /// `date` column, which compares day with day (docs/tanstack.md T139).
+    /// A SQL source binds it as a `date`, so no time zone takes part; a
+    /// source that holds its rows in memory compares it with
+    /// [`Value::as_date`] of the cell.
+    Date(i32),
 }
 
 impl Value {
@@ -324,7 +331,8 @@ impl Value {
     }
 
     /// The value as a form field would carry it. `NULL` is the empty string;
-    /// an instant is RFC 3339 in UTC, `2026-12-29T14:30:00Z`.
+    /// an instant is RFC 3339 in UTC, `2026-12-29T14:30:00Z`; a date is
+    /// `2026-12-29`.
     pub fn as_input(&self) -> String {
         match self {
             Value::Null => String::new(),
@@ -333,6 +341,21 @@ impl Value {
             Value::Float(f) => f.to_string(),
             Value::Bool(b) => b.to_string(),
             Value::Instant(at) => rfc3339(*at),
+            Value::Date(days) => day_text(*days),
+        }
+    }
+
+    /// The day this value names, as days since 1970-01-01, or `None`.
+    ///
+    /// Text is read as a data source spells a SQL `date`: `2026-12-29`,
+    /// nothing before or after it.
+    pub fn as_date(&self) -> Option<i32> {
+        match self {
+            Value::Date(days) => Some(*days),
+            Value::Text(text) => brocanth_table::filters::Kind::SqlDate
+                .span(text)
+                .and_then(|(start, _)| i32::try_from(start.div_euclid(DAY)).ok()),
+            _ => None,
         }
     }
 
@@ -374,11 +397,20 @@ impl fmt::Display for Value {
             Value::Bool(true) => f.write_str("yes"),
             Value::Bool(false) => f.write_str("no"),
             Value::Instant(at) => f.write_str(&rfc3339(*at)),
+            Value::Date(days) => f.write_str(&day_text(*days)),
         }
     }
 }
 
 const MICROS: i64 = 1_000_000;
+/// A day, in microseconds.
+const DAY: i64 = 86_400 * MICROS;
+
+/// A day as `2026-12-29`.
+fn day_text(days: i32) -> String {
+    let (year, month, day) = civil(i64::from(days));
+    format!("{year:04}-{month:02}-{day:02}")
+}
 
 /// `text` as an instant: a date, or a date and a clock with an optional
 /// fraction and offset. See [`Value::as_instant`].
@@ -695,8 +727,6 @@ pub(crate) fn humanise(name: &str) -> String {
 mod tests {
     use super::*;
 
-    const DAY: i64 = 86_400 * MICROS;
-
     #[test]
     fn text_reads_as_the_instant_a_source_spells() {
         let at = |text: &str| Value::Text(text.into()).as_instant();
@@ -724,6 +754,32 @@ mod tests {
         }
         assert_eq!(Value::Int(3).as_instant(), None);
         assert_eq!(Value::Instant(7).as_instant(), Some(7));
+    }
+
+    #[test]
+    fn a_date_reads_and_writes_as_its_day() {
+        assert_eq!(Value::Date(0).as_input(), "1970-01-01");
+        assert_eq!(Value::Date(20_816).to_string(), "2026-12-29");
+        assert_eq!(Value::Date(-1).as_input(), "1969-12-31");
+        assert_eq!(Value::Text("2026-12-29".into()).as_date(), Some(20_816));
+        assert_eq!(Value::Text(" 1970-01-02 ".into()).as_date(), Some(1));
+        assert_eq!(Value::Date(7).as_date(), Some(7));
+        for bad in [
+            "",
+            "2026-02-30",
+            "2026-12-29T00:00",
+            "2026-12-29 00:00:00",
+            "today",
+        ] {
+            assert_eq!(Value::Text(bad.into()).as_date(), None, "{bad}");
+        }
+        assert_eq!(Value::Int(3).as_date(), None);
+        assert_eq!(Value::Instant(0).as_date(), None);
+        // Each week of eight centuries reads back as it was written.
+        for days in (-146_097..146_097).step_by(7) {
+            let text = Value::Date(days).as_input();
+            assert_eq!(Value::Text(text.clone()).as_date(), Some(days), "{text}");
+        }
     }
 
     #[test]

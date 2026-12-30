@@ -97,9 +97,10 @@ pub fn search_of<E: EntityTrait>(search: Search<'_>) -> Result<Condition, DataEr
 /// The column went through `FromStr` and each value is a bind. A text value
 /// compares with the column cast to `TEXT`, so an enum, a `uuid` and a
 /// `varchar` column take one bind type; a number or a boolean binds as
-/// itself, and an instant (a date filter) binds as the column's own time
-/// type ([`instant_of`]). `Ne` keeps a `NULL` cell, as `IS DISTINCT FROM`
-/// does.
+/// itself, an instant (a date filter) binds as the column's own time
+/// type ([`instant_of`]), and a day (a filter on a SQL `date` column) binds
+/// as a `date` ([`value_of`]). `Ne` keeps a `NULL` cell, as `IS DISTINCT
+/// FROM` does.
 pub fn filter_of<E: EntityTrait>(filter: &Filter) -> Result<Condition, DataError> {
     let column = columns_of::<E>(&filter.column)?;
     let text = matches!(
@@ -174,6 +175,12 @@ pub fn value_of(value: &brocanth_admin::model::Value) -> brocanth_model::sea_orm
         Value::Float(f) => (*f).into(),
         Value::Bool(b) => (*b).into(),
         Value::Instant(at) => ChronoDateTimeUtc::from_timestamp_micros(*at).into(),
+        // A `date`, so PostgreSQL compares day with day and the session's
+        // `TimeZone` takes no part (docs/tanstack.md T139). Outside
+        // chrono's range, a typed `NULL`, which no row passes.
+        Value::Date(days) => ChronoDateTimeUtc::from_timestamp(i64::from(*days) * 86_400, 0)
+            .map(|at| at.date_naive())
+            .into(),
     }
 }
 

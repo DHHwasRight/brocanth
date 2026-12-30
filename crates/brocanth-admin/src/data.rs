@@ -226,8 +226,10 @@ impl Compare {
 /// (`CAST(<column> AS TEXT)`), so an enum, a `uuid` and a `varchar` column
 /// compare alike. A [`Value::Instant`] value (a date filter, T120) compares
 /// with a date-time column as a `timestamptz`, never as text: the text of a
-/// `timestamptz` depends on the session's `TimeZone`. `NULL` passes no
-/// comparison but [`Compare::Ne`].
+/// `timestamptz` depends on the session's `TimeZone`. A [`Value::Date`]
+/// value (a filter on a SQL `date` column, T139) compares with the column
+/// as a `date`, day with day. `NULL` passes no comparison but
+/// [`Compare::Ne`].
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Filter {
@@ -253,6 +255,7 @@ impl Filter {
             match (cell, wanted) {
                 (_, Value::Text(text)) => Some(cell.as_input().as_str().cmp(text.as_str())),
                 (_, Value::Instant(at)) => Some(cell.as_instant()?.cmp(at)),
+                (_, Value::Date(day)) => Some(cell.as_date()?.cmp(day)),
                 (Value::Int(a), Value::Int(b)) => Some(a.cmp(b)),
                 (Value::Bool(a), Value::Bool(b)) => Some(a.cmp(b)),
                 (a, b) => number(a)?.partial_cmp(&number(b)?),

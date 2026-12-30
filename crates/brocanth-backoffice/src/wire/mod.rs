@@ -61,8 +61,10 @@ pub const PATH: &str = "/_backoffice/wire";
 /// (docs/tanstack.md T120); an application on 3 cannot read one. 5: the
 /// application takes the columns the caller's read mask hides out of each
 /// row it answers, and refuses a call that searches, filters or sorts by
-/// one (docs/tanstack.md T129); an application on 4 would send them.
-pub const VERSION: u32 = 5;
+/// one (docs/tanstack.md T129); an application on 4 would send them. 6: a
+/// filter's value may be a `Date`, the bound of a range on a SQL `date`
+/// column (docs/tanstack.md T139); an application on 5 cannot read one.
+pub const VERSION: u32 = 6;
 
 /// The header that carries the time of signing, in Unix seconds.
 pub const TIME_HEADER: &str = "x-backoffice-time";

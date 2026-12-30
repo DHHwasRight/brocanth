@@ -120,7 +120,9 @@ The list screen draws `brocanth-table`'s `TableView`
 - A date-time column named in `filterable` filters by days, in UTC:
   `joined_at__ge=2026-12-01&joined_at__le=2026-12-31` is all of December,
   both days kept, from two date fields "From" and "To". `__gt` and `__lt`
-  leave their day out.
+  leave their day out. A SQL `date` column named there takes the same
+  fields and keys, and compares day with day, with no time zone: the data
+  source gets a `Value::Date`.
 - `q`, the search, over `ModelAdmin::searchable`.
 - The sort, `sort=views` or `sort=-views` (largest first), as every list
   writes it. The old form, `sort=views&dir=desc`, still sorts the same,

@@ -997,6 +997,10 @@ A panel call (`Ask::Panel`) runs `PanelServe::serve_masked` with the
 server's own mask for the resolved principal (`remote::Masks`); the
 history's answer loses each hidden column there (docs/tanstack.md T131).
 
+Wire version 6 adds `Value::Date`, the bound of a filter on a SQL `date`
+column (docs/tanstack.md T139). An application on 5 cannot read it, and
+the two refuse each other at `Hello`.
+
 **S9. The third contract: the tabs that stay.** See §8.4.
 
 **S10. The journal.** `Journal::record` is synchronous and

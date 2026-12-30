@@ -162,6 +162,9 @@ PLAN.md §5 and §9.
 | T136 | (Owner, 2026-12-30.) §16 Q4: a search param that breaks its rule stays a 400 with its `help:` line (T17, T47). No code change. Reason: a page that shows the default in silence does not match its URL, and nobody sees the mistake; the 400 names the key and links to the page without it. The admin keeps its drop (T56): a 400 on a column the read mask hides would say that the column exists (T128). |
 | T137 | (Owner, 2026-12-30.) §16 Q6: `dp-optimistic` (E9, phase 7) is dropped. Reasons: dp-mutate already shows a pending state (`aria-busy`, the `dp-request` class, one request in flight per element; `brocanth-middleware/assets/dpmutate.js`). A guess shows a write that the server can refuse (403, 409). As designed it breaks: with `dp-target="this" dp-swap="outerHTML"` the real answer swaps into a detached element; a network error or a timeout reverts nothing; a redirect to sign-in arrives as a 200 and swaps in. An application that wants a guess listens to dp-mutate's `dp:beforeRequest`, `dp:responseError` and `dp:sendError`. |
 | T138 | (Owner, 2026-12-30.) §16 Q7: server-side `GROUP BY` grouping is out, and waits for a user, as multi-column sort does (T8). Reasons: a group row has no key, and the morph needs one (T22). Groups break keyset and window paging (T8, T20, T66) and the one row type of `TableState::load`. An aggregate or a group key over a masked column is a new leak path (T129). In the admin it needs a new wire op and wire version 6, so applications and a standalone backoffice must then deploy together. Facet counts and a filter link per value already give "how many per value" and the drill-down. A future design runs the `GROUP BY` under the rule, and refuses a masked column as a group key or as the input of an aggregate. |
+| T139 | A filter on a SQL `date` column reaches the admin's data source as `Value::Date(i32)`, days since 1970-01-01, the shape of `brocanth_policy::Value::Date` (T123). Not the UTC day of a `Value::Instant`: (a) an application on wire 5 binds an instant for a `date` column as a `timestamptz` (`instant_of`'s other arm), so PostgreSQL casts the column in the session's `TimeZone` and a new backoffice would get wrong rows from an old application with no error; a new variant makes the two refuse each other at `Hello`. (b) An instant inside a day needs a rounding rule per comparison (up for `>=` and `<`, down for `<=` and `>`) that each source must get right; a day needs none. (c) The table and the policy already say "a day" for this type. Cost: each exhaustive `match` on `brocanth_admin::model::Value` needs an arm; every one in the workspace names it. The backoffice's wire is version 6. |
+| T140 | The admin reads a `ColumnKind::Date` column as `FilterKind::SqlDate`, only when `ModelAdmin::filterable` names it (T118), with `brocanth_filters::Kind::SqlDate` (one calendar, T119). It compares day with day, as T125: `__ge` is `Ge`, `__le` `Le`, `__gt` `Gt`, `__lt` `Lt`, each on the day itself, not shifted to the next day's first instant as T120 does for a date-time. The rest is T118–T119 unchanged: the two labelled `type="date"` fields, the hidden `__lt` or `__gt`, the URL as written, a bad day, a date-time, `=` and `ne` dropped (T56, T136). The read mask needs nothing new: `filters_for` takes the masked model (T128), so a hidden `date` column draws no field and its keys are dropped. |
+| T141 | The sources: `Fixture` compares a `Value::Date` with `Value::as_date` of the cell, which reads only `YYYY-MM-DD`; `brocanth-admin-model` binds it as a SeaORM `ChronoDate` in `value_of`, beside the column itself, not cast to text. Its Postgres test sets the session to `Pacific/Kiritimati` after the connection and checks it and that the zone moves a day; bound as a `timestamptz` instead, each range there loses its first day. |
 
 ## 1. The model in one paragraph
 
@@ -1430,11 +1433,10 @@ params; the admin drops a refused value in `ListState::read`, as it
 always did (T56).
 
 What waits: "apply to all matching rows" (the admin's actions take
-keys), a filter on a SQL `date` column (T103, T118), and a `GROUP BY`
-for facets. The columns menu, `cols=` and the `<caption>` are built
-(below), and so are a date-time range filter, the select-all box and the
-read mask that hides a column from a reader (at the end of this
-section).
+keys), and a `GROUP BY` for facets. The columns menu, `cols=` and the
+`<caption>` are built (below), and so are a date-time range filter, the
+select-all box, the read mask that hides a column from a reader, and a
+filter on a SQL `date` column (at the end of this section).
 
 Tests: `crates/brocanth-admin/tests/query.rs`, with `brocanth-test`: an
 old sort URL still sorts, and its header turns it round in the same form;
@@ -1649,6 +1651,56 @@ key shows no entry; a write by an author who may not read the column
 records no value before. `read_mask.rs` in brocanth-admin: the index
 count. The data layer does not change, so no new Postgres test:
 `brocanth-admin-model` still gets the same calls.
+
+### Admin SQL date filter, as built (2026-12-30)
+
+The last date item of "What waits" above: a SQL `date` column filters
+the admin's list by a range of days, day with day (T139–T141).
+
+```rust
+// An application: a `date` column, named, filters by days.
+AdminConfig::new().model("task", |m| m.filterable(["due"]))
+// /admin/task?due__ge=2026-12-01&due__le=2026-12-31
+// → Filter { column: "due", compare: Ge, values: [Date(<Dec 1>)] }
+//   Filter { column: "due", compare: Le, values: [Date(<Dec 31>)] }
+```
+
+What works now:
+
+- **The filter.** A `ColumnKind::Date` column named in `filterable` draws
+  the date range of T118: `admin-filter-due-from` and `-to`, labelled
+  "Due From" and "Due To", `__ge` and `__le`, both days kept; `__gt` and
+  `__lt` from a link leave their day out. Unnamed, it takes no filter.
+- **Bad values** (T136): a day that is not one, a date-time, `=`
+  and `ne` are dropped, and the list shows without them.
+- **The data contract** carries the bound as `Value::Date(i32)`, days
+  since 1970-01-01 (T139). `Fixture` compares it with the cell's day
+  (`Value::as_date`); `brocanth-admin-model` binds it as a `date`, so
+  PostgreSQL compares day with day and the session's `TimeZone` takes no
+  part (T141).
+- **The wire** is version 6: a backoffice and an application on 5 refuse
+  each other at `Hello`, with the `help:` line of any version mismatch.
+- **The read mask** applies as to any column: a viewer who may not read
+  the column gets no field, and its keys leave the rows as they were.
+- No module revision: no template or generated file changes.
+
+What breaks for a caller: a `match` on `brocanth_admin::model::Value`
+with no catch-all needs an arm for `Value::Date`.
+
+Tests: `crates/brocanth-admin/tests/sql_dates.rs`, with `brocanth-test`
+on the fixture: the two labelled day fields; December filled in the
+page's own form keeps its first and last day and leaves out the days
+around it, shows in the fields, and stays in a header and the columns
+form; an emptied field; each lookup; the hidden `__lt`; the bad values;
+no filter when unnamed. `read_mask.rs`: a masked viewer gets no field
+and the same rows for each key, a reader gets each one applied.
+`src/model.rs`: a day reads and writes as `YYYY-MM-DD`.
+`crates/brocanth-admin-model/tests/sql_dates.rs`, Postgres in a schema
+of its own with a `date` column, in a session set to
+`Pacific/Kiritimati` after the connection and checked: December through
+the form, each lookup, the bad values.
+`brocanth-backoffice/tests/contract.rs` sends a day through the
+contract.
 
 ## 22. The live filter form, as built (2026-12-28)
 
@@ -2079,7 +2131,8 @@ through the page's own form with the values kept after it, a field
 emptied, and the columns form that carries the range; the bad values.
 
 What waits: a zone other than UTC (T104). The admin's list filters a
-date-time column by days (§21, T118). A SQL `date` column has its own
+date-time column by days (§21, T118), and a SQL `date` column too (§21,
+T139–T141). A SQL `date` column has its own
 kind since T123–T125: see below.
 
 ### SQL date columns, as built (2026-12-29)

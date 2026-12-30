@@ -407,3 +407,51 @@ fn the_index_counts_only_the_columns_a_viewer_may_read() {
     let reader = page(&admin, &READER, "/admin", "");
     assert!(reader.contains("7 columns"), "{reader}");
 }
+
+/// [`admin`], with the SQL `date` column `published_at` filterable too
+/// (docs/tanstack.md T139).
+fn admin_with_days() -> Admin {
+    let source: SharedData = Arc::new(Trusting(Arc::new(Fixture::blog())));
+    Admin::new(
+        source,
+        AdminConfig::new()
+            .at("/admin")
+            .discovering(Discovery::new().under("blog::models"))
+            .with_policy(AllowAllUnsafeForDevelopment)
+            .model("post", |m| {
+                m.filterable(["published", "views", "published_at"])
+            })
+            .resource(Posts {
+                policy: Masked { hide_key: false },
+            }),
+    )
+}
+
+#[test]
+fn a_masked_sql_date_column_draws_no_range_and_filters_nothing() {
+    let admin = admin_with_days();
+    let default = titles(&page(&admin, &MASKED, "/admin/post", ""));
+    assert_eq!(default, ["On the Analytical Engine", "Compilers"]);
+
+    // The reader gets the two day fields, and each end acts.
+    let html = page(&admin, &READER, "/admin/post", "");
+    assert!(html.contains("name=\"published_at__ge\""), "{html}");
+    for (query, read) in [
+        (
+            "published_at__ge=1843-10-01",
+            &["On the Analytical Engine"][..],
+        ),
+        ("published_at__ge=1843-10-02", &[]),
+        ("published_at__lt=1843-10-01", &[]),
+    ] {
+        let html = page(&admin, &READER, "/admin/post", query);
+        assert_eq!(titles(&html), read, "{query}: the reader's rows");
+
+        // The masked viewer: no field, the same rows, and no trace.
+        let html = page(&admin, &MASKED, "/admin/post", query);
+        assert_eq!(titles(&html), default, "{query}: the masked viewer's rows");
+        let html = html.replace(query, "");
+        assert_no_trace(&html);
+        assert!(!html.contains("published_at"), "{query}:\n{html}");
+    }
+}
