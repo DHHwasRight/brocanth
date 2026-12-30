@@ -1,0 +1,47 @@
+[package]
+name = "brocanth-forms"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "Typed forms: one struct gives the parse, the rules, the markup, the 422 re-render and the test."
+
+# A form joins what exists (docs/form-builder.md §1): zod's description of
+# a struct, `brocanth-input`'s `FieldErrors`, and rsx. It adds the view, the
+# derive and the plain components.
+[dependencies]
+zod.workspace = true
+brocanth-forms-macros = { path = "../brocanth-forms-macros", version = "0.1.0" }
+# `FieldErrors` stays in `brocanth-input` (input -> forms -> input would be
+# a cycle) and this crate re-exports it. `brocanth` for `routing::Verb`,
+# which the entrance and the test client already share.
+brocanth-input.workspace = true
+brocanth.workspace = true
+
+# `rsx`: the shipped components. The same git source as `brocanth-table`
+# and a generated project, so one copy of the renderer is in the tree.
+rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version = "0.1.0", optional = true }
+
+# `testing`: `round_trip` draws the form and submits it with the test
+# client's own form reader.
+brocanth-test = { workspace = true, optional = true }
+
+[dev-dependencies]
+brocanth-forms = { path = ".", features = ["testing"] }
+brocanth-test.workspace = true
+trybuild = "1"
+
+[features]
+default = ["rsx"]
+rsx = ["dep:rsx"]
+testing = ["rsx", "dep:brocanth-test"]
+
+[[example]]
+name = "twenty"
+
+[[example]]
+name = "twenty_entry_only"
+
+[lints.rust]
+missing_docs = "warn"

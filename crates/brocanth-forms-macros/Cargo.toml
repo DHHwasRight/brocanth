@@ -1,0 +1,22 @@
+[package]
+name = "brocanth-forms-macros"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+readme = "README.md"
+description = "The Form derive. Not used directly; brocanth-forms re-exports it."
+
+[lib]
+proc-macro = true
+
+# A derive, because the accessors are methods named after the fields: a
+# misspelt field in a template is then a compile error. Only a derive reads
+# the field names.
+[dependencies]
+syn = { version = "2", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
+quote = "1"
+proc-macro2 = "1"
+
+[lints.rust]
+missing_docs = "deny"

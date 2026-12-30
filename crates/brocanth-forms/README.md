@@ -1,0 +1,101 @@
+# brocanth-forms
+
+Typed forms: one struct gives the parse, the rules, the markup, the 422
+re-render and the test. The design is `docs/form-builder.md`; this crate is
+its phase 1.
+
+```rust
+use brocanth_forms::Form;
+use zod::{Choice, Entry};
+
+#[derive(Choice, Clone, Copy, PartialEq, Debug)]
+pub enum Plan { Free, Pro }
+
+#[derive(Entry, Form)]
+#[form(submit = "Create the account")]
+pub struct Signup {
+    #[text(min = 3, max = 16, slug)]
+    #[label("Handle")]
+    #[form(help = "Shown on your profile", autocomplete = "username")]
+    pub handle: String,
+    #[int(min = 13, max = 130)]
+    pub age: i64,
+    pub plan: Plan,
+    pub newsletter: bool,
+}
+
+match brocanth_forms::read::<Signup>(input) {
+    Ok(signup) => { /* write, then 303 */ }
+    Err(form) => { /* draw `form` again, with 422 */ }
+}
+```
+
+```rust
+// src/pages/signup.rsx
+use brocanth_forms::views::{ErrorSummary, Field, Form, Submit};
+
+pub fn SignupPage(form: &FormView<Signup>) -> Element {
+    <Form form={form}>
+        <ErrorSummary form={form} />
+        <Field field={form.handle()} />
+        <Field field={form.age()} />
+        <Submit form={form} />
+    </Form>
+}
+```
+
+## What is here
+
+- `#[derive(Form)]`: presentation hints (`widget`, `help`, `placeholder`,
+  `autocomplete`, `accept`, `hidden`, `secret`, `readonly`, `submit`) and
+  one accessor per field. The rules, labels and messages are zod's.
+- `Signup::blank()`, `Signup::edit(&value)`, `Signup::refused(&input,
+  &faults)`, `Signup::refused_after(&raw_input, errors)`, and `read`.
+- `View`, `FieldView::attrs()`, `FieldView::options()`: the form as plain
+  values. A component library spreads the attributes. The admin can build
+  the same `View` from its runtime descriptor.
+- `views` (feature `rsx`, default): `AutoForm`, `Form`, `ErrorSummary`,
+  `Fields`, `Field`, `Submit`. No class; `data-` hooks
+  (`data-form`, `data-field`, `data-field-help`, `data-field-error`,
+  `data-error-summary`, `data-option`).
+- `testing::round_trip` (feature `testing`).
+- `FieldErrors`, re-exported from `brocanth-input`.
+
+Not yet: nested structs and rows (phase 3), model forms and locks
+(phase 4), files that survive a 422 (phase 5), the admin (phase 6), i18n
+(phase 7), the `forms` module and `ctx.form` (phase 2).
+
+## Markup decisions
+
+- `<form novalidate>` always. The constraint attributes (`required`,
+  `minlength`, `maxlength`) stay as hints for assistive technology; the
+  server's messages are the one voice.
+- Only the error summary has `role="alert"`. It also has `tabindex="-1"`,
+  so dp-mutate can focus `[data-error-summary]` after a refused `dp-post`
+  swap.
+- Numbers are `type="text"` with `inputmode`: a number input clears text it
+  cannot parse, and a refused `12a` must come back as `12a`.
+- A date is `type="date"` while its text is `YYYY-MM-DD` or empty, and
+  `type="text"` otherwise, for the same reason.
+- A password is never drawn again, in an edit form or a refused one.
+- A name that starts with `_` is the form's chrome (`_method`, `_form`, the
+  CSRF token). The derive refuses such a field, and `read` removes such
+  keys before zod reads the body.
+
+## Compile time
+
+PLAN.md §6 calls compile time the budget. Measured 2026-12-30 on the
+example crates `examples/twenty.rs` (a 20-field struct with `Entry` and
+`Form`) and `examples/twenty_entry_only.rs` (the same struct with `Entry`
+alone): a rebuild after `touch`, debug, warm, three runs each, on a
+laptop with a 1-minute load near 11.
+
+| Example | Rebuild, compile and link |
+|---|---|
+| `twenty` (`Entry` + `Form`) | 0.51 to 0.55 s |
+| `twenty_entry_only` (`Entry`) | 0.44 to 0.54 s |
+
+The `Form` derive adds about 0.05 s to a 20-field struct: it writes a
+table of hints and one accessor per field, and no generic code per field.
+To measure again: `touch crates/brocanth-forms/examples/twenty.rs && time
+cargo build -p brocanth-forms --example twenty`.

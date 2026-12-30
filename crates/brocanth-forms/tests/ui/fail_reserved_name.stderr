@@ -1,0 +1,6 @@
+error: `_form` starts with `_`, and a name that starts with `_` belongs to the form's chrome (`_method`, `_form`, the CSRF token)
+       help: rename the field, or give it `#[name("..")]` without the `_`
+ --> tests/ui/fail_reserved_name.rs:3:5
+  |
+3 |     #[name("_form")]
+  |     ^

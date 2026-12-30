@@ -1433,6 +1433,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "brocanth-forms"
+version = "0.1.0"
+dependencies = [
+ "brocanth",
+ "brocanth-forms",
+ "brocanth-forms-macros",
+ "brocanth-input",
+ "brocanth-test",
+ "rsx",
+ "trybuild",
+ "zod",
+]
+
+[[package]]
+name = "brocanth-forms-macros"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "brocanth-gtag"
 version = "0.1.0"
 dependencies = [

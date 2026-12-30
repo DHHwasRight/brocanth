@@ -1,0 +1,6 @@
+error: `slider` is not a widget
+       help: the widgets are text, email, search, tel, url, password, number, decimal, date, textarea, checkbox, select, radios, checkboxes, hidden, file
+ --> tests/ui/fail_unknown_widget.rs:3:21
+  |
+3 |     #[form(widget = "slider")]
+  |                     ^^^^^^^^

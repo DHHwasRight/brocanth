@@ -1,0 +1,11 @@
+error[E0599]: no method named `handel` found for struct `FormView<Signup>` in the current scope
+  --> tests/ui/fail_misspelt_accessor.rs:10:18
+   |
+10 |     let _ = form.handel();
+   |                  ^^^^^^
+   |
+help: there is a method `handle` with a similar name
+   |
+10 -     let _ = form.handel();
+10 +     let _ = form.handle();
+   |

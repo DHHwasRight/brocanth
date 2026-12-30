@@ -1,0 +1,372 @@
+//! A struct drawn as a form: the widget table, the refused form that keeps
+//! what was typed, the accessible links, the chrome and the round trip.
+
+#![allow(missing_docs)]
+
+use brocanth::routing::Verb;
+use brocanth_forms::views::{AutoForm, ErrorSummary, Field, Form as FormTag};
+use brocanth_forms::{read, Form, FormView, View, Widget};
+use brocanth_test::{Form as PageForm, Html};
+use rsx::Template as _;
+use zod::{Choice, Entry, Input};
+
+#[derive(Choice, Clone, Copy, PartialEq, Debug)]
+pub enum Plan {
+    Free,
+    #[label("Pro, billed monthly")]
+    ProMonthly,
+}
+
+#[derive(Choice, Clone, Copy, PartialEq, Debug)]
+pub enum Topic {
+    News,
+    Offers,
+}
+
+#[derive(Entry, Form, Clone, PartialEq, Debug)]
+#[form(submit = "Create the account")]
+pub struct Signup {
+    #[text(min = 3, max = 16, slug)]
+    #[label("Handle")]
+    #[form(help = "Shown on your profile", autocomplete = "username")]
+    pub handle: String,
+    #[text(email)]
+    #[label("Email")]
+    pub email: String,
+    #[int(min = 13, max = 130)]
+    pub age: i64,
+    #[real(min = 0.0, max = 10.0)]
+    pub ratio: f64,
+    #[text(digits, len = 5)]
+    pub postcode: String,
+    #[text(date)]
+    pub born: Option<String>,
+    #[form(widget = "textarea")]
+    pub bio: Option<String>,
+    pub plan: Plan,
+    #[form(widget = "radios")]
+    pub second: Option<Plan>,
+    pub topics: Vec<Topic>,
+    pub newsletter: bool,
+    #[form(hidden)]
+    pub source: Option<String>,
+}
+
+#[derive(Entry, Form, Clone, PartialEq, Debug)]
+pub struct Login {
+    pub email: String,
+    #[text(min = 8)]
+    #[form(secret, autocomplete = "current-password")]
+    pub password: String,
+}
+
+#[derive(Entry, Form, Clone, PartialEq, Debug)]
+#[entry(strict)]
+pub struct Strict {
+    pub title: String,
+}
+
+fn example() -> Signup {
+    Signup {
+        handle: "ada-lovelace".into(),
+        email: "ada@example.com".into(),
+        age: 36,
+        ratio: 2.5,
+        postcode: "75001".into(),
+        born: Some("1815-12-10".into()),
+        bio: Some("Line one\nLine \"two\" & <three>".into()),
+        plan: Plan::ProMonthly,
+        second: Some(Plan::Free),
+        topics: vec![Topic::Offers],
+        newsletter: true,
+        source: Some("ad".into()),
+    }
+}
+
+fn attr<'a>(attrs: &'a [(&'static str, String)], name: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, v)| v.as_str())
+}
+
+fn html(view: &View) -> String {
+    AutoForm { form: view }.render_to_string().expect("renders")
+}
+
+const BAD: &str = "handle=A&email=ada%40example.com&age=12a&ratio=1&postcode=75001&plan=free";
+
+#[test]
+fn the_widget_table_row_by_row() {
+    let form = Signup::blank();
+    let rows: Vec<(&str, Widget, Option<&str>)> = vec![
+        ("handle", Widget::Text, Some("text")),
+        ("email", Widget::Email, Some("email")),
+        ("age", Widget::Number, Some("text")),
+        ("ratio", Widget::Decimal, Some("text")),
+        ("postcode", Widget::Number, Some("text")),
+        ("born", Widget::Date, Some("date")),
+        ("bio", Widget::Textarea, None),
+        ("plan", Widget::Select, None),
+        ("second", Widget::Radios, None),
+        ("topics", Widget::Checkboxes, None),
+        ("newsletter", Widget::Checkbox, Some("checkbox")),
+        ("source", Widget::Hidden, Some("hidden")),
+    ];
+    for (name, widget, kind) in rows {
+        let field = form.field(name).expect(name);
+        assert_eq!(field.widget, widget, "{name}");
+        let attrs = field.attrs();
+        if widget.control() != brocanth_forms::Control::Group {
+            assert_eq!(attr(&attrs, "type"), kind, "{name}");
+        }
+    }
+    let age = form.age().attrs();
+    assert_eq!(attr(&age, "inputmode"), Some("numeric"));
+    assert_eq!(attr(&age, "min"), None, "min is not valid on a text input");
+    assert_eq!(attr(&form.ratio().attrs(), "inputmode"), Some("decimal"));
+    assert_eq!(attr(&form.postcode().attrs(), "inputmode"), Some("numeric"));
+    let handle = form.handle().attrs();
+    assert_eq!(attr(&handle, "minlength"), Some("3"));
+    assert_eq!(attr(&handle, "maxlength"), Some("16"));
+    assert_eq!(attr(&handle, "required"), Some(""));
+    assert_eq!(attr(&handle, "autocomplete"), Some("username"));
+    assert_eq!(attr(&form.bio().attrs(), "required"), None, "an Option");
+    assert_eq!(attr(&form.newsletter().attrs(), "required"), None, "a bool");
+    assert_eq!(attr(&form.newsletter().attrs(), "value"), Some("on"));
+    assert_eq!(attr(&form.source().attrs(), "required"), None, "hidden");
+    assert_eq!(form.plan().choices.len(), 2);
+    assert_eq!(form.plan().choices[1].label, "Pro, billed monthly");
+    assert_eq!(
+        form.topics().options()[1].attrs()[0],
+        ("type", "checkbox".to_string())
+    );
+    assert_eq!(
+        form.second().options()[0].attrs()[0],
+        ("type", "radio".to_string())
+    );
+    assert_eq!(
+        form.age().label,
+        "Age",
+        "a field with no label is humanized"
+    );
+    assert_eq!(form.view().submit, "Create the account");
+}
+
+#[test]
+fn a_refused_form_keeps_12a_and_every_other_byte_typed() {
+    let refused = read::<Signup>(Input::form(&format!("{BAD}&postcode=+013"))).unwrap_err();
+    assert_eq!(refused.age().value(), "12a");
+    assert!(refused.age().is_invalid());
+    assert_eq!(refused.handle().value(), "A");
+    assert_eq!(refused.email().value(), "ada@example.com");
+    assert!(!refused.email().is_invalid());
+    let markup = html(refused.view());
+    assert!(markup.contains(r#"value="12a""#), "{markup}");
+}
+
+#[test]
+fn attrs_link_the_label_the_help_and_the_error() {
+    let refused = read::<Signup>(Input::form(BAD)).unwrap_err();
+    let handle = refused.handle();
+    let attrs = handle.attrs();
+    assert_eq!(attr(&attrs, "id"), Some("f-handle"));
+    assert_eq!(attr(&attrs, "aria-invalid"), Some("true"));
+    assert_eq!(
+        attr(&attrs, "aria-describedby"),
+        Some("f-handle-help f-handle-error")
+    );
+    let markup = Field { field: handle }.render_to_string().unwrap();
+    assert!(
+        markup.contains(r#"<label for="f-handle">Handle</label>"#),
+        "{markup}"
+    );
+    assert!(
+        markup.contains(r#"<p id="f-handle-help" data-field-help>"#),
+        "{markup}"
+    );
+    assert!(
+        markup.contains(r#"<div id="f-handle-error" data-field-error>"#),
+        "{markup}"
+    );
+    assert!(
+        !markup.contains("role="),
+        "only the summary has a role: {markup}"
+    );
+    assert!(!markup.contains("class="), "no class: {markup}");
+}
+
+#[test]
+fn the_summary_links_each_field_and_carries_the_only_alert() {
+    let refused = read::<Signup>(Input::form(BAD)).unwrap_err();
+    let summary = refused.view().summary();
+    assert!(summary
+        .iter()
+        .any(|i| i.href.as_deref() == Some("#f-handle") && i.text.starts_with("Handle: ")));
+    assert!(summary.iter().any(|i| i.href.as_deref() == Some("#f-age")));
+    let markup = html(refused.view());
+    assert_eq!(markup.matches("role=\"alert\"").count(), 1, "{markup}");
+    assert!(
+        markup.contains(r#"<div data-error-summary role="alert" tabindex="-1""#),
+        "{markup}"
+    );
+    let page = Html::new(markup.clone());
+    for item in &summary {
+        let href = item.href.as_deref().unwrap();
+        assert!(page.has_link_to(href), "{href} in {markup}");
+        let id = &href[1..];
+        assert!(
+            markup.contains(&format!(r#"id="{id}""#)),
+            "{id} is a real id"
+        );
+    }
+    let blank = html(Signup::blank().view());
+    assert!(
+        !blank.contains("data-error-summary"),
+        "no summary on a blank form"
+    );
+}
+
+#[test]
+fn a_group_error_links_to_its_first_box() {
+    let refused = read::<Signup>(Input::form(&format!("{BAD}&topics=spam"))).unwrap_err();
+    assert!(refused.topics().is_invalid(), "topics.0 belongs to topics");
+    assert!(refused
+        .view()
+        .summary()
+        .iter()
+        .any(|i| i.href.as_deref() == Some("#f-topics-0")));
+}
+
+#[test]
+fn a_bool_and_a_checkbox_group_unticked_read_as_false_and_empty() {
+    let mut value = example();
+    value.newsletter = false;
+    value.topics = vec![];
+    brocanth_forms::testing::round_trip(&value);
+}
+
+#[test]
+fn a_struct_with_every_widget_survives_a_round_trip_through_its_own_form() {
+    brocanth_forms::testing::round_trip(&example());
+}
+
+#[test]
+fn a_secret_is_never_drawn_again() {
+    let edit = Login::edit(&Login {
+        email: "ada@example.com".into(),
+        password: "correct horse".into(),
+    });
+    assert_eq!(edit.password().value(), "");
+    let refused = read::<Login>(Input::form("email=a&password=short")).unwrap_err();
+    assert_eq!(refused.password().value(), "");
+    let markup = html(refused.view());
+    assert!(!markup.contains(r#"value="short""#), "{markup}");
+    assert_eq!(attr(&refused.password().attrs(), "type"), Some("password"));
+    assert_eq!(attr(&refused.password().attrs(), "value"), None);
+}
+
+#[test]
+#[should_panic(expected = "round_trip cannot cover a secret")]
+fn round_trip_says_it_cannot_cover_a_secret() {
+    brocanth_forms::testing::round_trip(&Login {
+        email: "ada@example.com".into(),
+        password: "correct horse".into(),
+    });
+}
+
+#[test]
+fn an_unknown_key_is_dropped_and_never_reaches_the_value() {
+    let body =
+        "handle=ada&email=ada%40example.com&age=36&ratio=1&postcode=75001&plan=free&is_admin=1";
+    let read = read::<Signup>(Input::form(body)).expect("an unknown key is ignored");
+    assert_eq!(read.handle, "ada");
+    // A strict form refuses it, in the summary, and still reads the chrome.
+    let refused = brocanth_forms::read::<Strict>(Input::form(
+        "title=x&is_admin=1&_csrf_token=abc&_method=patch&_form=add",
+    ))
+    .unwrap_err();
+    assert_eq!(
+        refused.view().errors,
+        vec!["Is admin: unknown field".to_string()]
+    );
+    assert_eq!(refused.title().value(), "x");
+    let ok = brocanth_forms::read::<Strict>(Input::form("title=x&_csrf_token=abc&_method=patch"));
+    assert_eq!(ok.unwrap().title, "x");
+}
+
+#[test]
+fn a_select_with_a_forged_value_comes_back_with_nothing_chosen() {
+    let refused = read::<Signup>(Input::form(&BAD.replace("plan=free", "plan=gold"))).unwrap_err();
+    let options = refused.plan().options();
+    assert!(options[0].chosen && options[0].value.is_empty());
+    assert!(options[1..].iter().all(|o| !o.chosen));
+}
+
+#[test]
+fn refused_after_takes_the_raw_input_and_sends_an_unknown_column_to_the_summary() {
+    let body = "handle=ada&email=ada%40example.com&age=+013&ratio=1&postcode=75001&plan=free";
+    let input = Input::form(body);
+    let value = read::<Signup>(input.clone()).expect("the parse accepts it");
+    assert_eq!(value.age, 13);
+    let form = Signup::refused_after(
+        &input,
+        [("email", "is already taken"), ("account_id", "is gone")],
+    );
+    assert_eq!(
+        form.age().value(),
+        " 013",
+        "FB5: what was typed, not the parse"
+    );
+    assert_eq!(form.email().errors, vec!["is already taken".to_string()]);
+    assert_eq!(form.view().errors, vec!["Account id: is gone".to_string()]);
+}
+
+#[test]
+fn the_form_tag_writes_novalidate_the_token_and_the_override() {
+    let form: FormView<Signup> = Signup::edit(&example())
+        .at("/accounts/1")
+        .verb(Verb::Patch)
+        .csrf("_csrf_token", "masked")
+        .enhance(true);
+    let markup = FormTag {
+        form: form.view(),
+        children: rsx::from_fn(|_| Ok(())),
+    }
+    .render_to_string()
+    .unwrap();
+    assert!(markup.starts_with(r#"<form method="post" action="/accounts/1" novalidate="" dp-post="/accounts/1" data-form="">"#), "{markup}");
+    assert!(markup.contains(r#"<input type="hidden" name="_csrf_token" value="masked""#));
+    assert!(markup.contains(r#"<input type="hidden" name="_method" value="patch""#));
+    let page = PageForm::from_page(&Html::new(html(form.view())), "/", "/accounts/1");
+    assert_eq!(page.method_override(), Some("patch"));
+}
+
+#[test]
+fn the_error_title_hook_and_a_root_message() {
+    let blank = Signup::blank();
+    assert_eq!(blank.view().title("Sign up"), "Sign up");
+    let refused = read::<Signup>(Input::form(BAD)).unwrap_err();
+    assert_eq!(refused.view().title("Sign up"), "Error: Sign up");
+    let summary = ErrorSummary {
+        form: refused.view(),
+    }
+    .render_to_string()
+    .unwrap();
+    assert!(summary.contains("<h2 id=\"form-error-summary-title\">There is a problem</h2>"));
+}
+
+#[test]
+fn the_admin_builds_the_same_view_with_its_own_names() {
+    use brocanth_forms::FieldView;
+    let mut title = FieldView::new("post-0-title", "Title", Widget::Text);
+    title.values = vec!["Hello".into()];
+    title.errors = vec!["is too long".into()];
+    let view = View::new(vec![title], "Save");
+    let markup = html(&view);
+    assert!(
+        markup.contains(r#"name="post-0-title" id="f-post-0-title" value="Hello""#),
+        "{markup}"
+    );
+    assert_eq!(view.summary()[0].href.as_deref(), Some("#f-post-0-title"));
+}

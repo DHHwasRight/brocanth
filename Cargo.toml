@@ -43,6 +43,8 @@ members = [
     "crates/brocanth-content",
     "crates/brocanth-pagination",
     "crates/brocanth-filters",
+    "crates/brocanth-forms",
+    "crates/brocanth-forms-macros",
     "crates/brocanth-search",
     "crates/brocanth-table",
     "crates/brocanth-errors",
@@ -142,6 +144,7 @@ brocanth-middleware = { path = "crates/brocanth-middleware", version = "0.1.0" }
 brocanth-gtag = { path = "crates/brocanth-gtag", version = "0.1.0", default-features = false }
 brocanth-migrate = { path = "crates/brocanth-migrate", version = "0.1.0" }
 brocanth-input = { path = "crates/brocanth-input", version = "0.1.0" }
+brocanth-forms = { path = "crates/brocanth-forms", version = "0.1.0" }
 brocanth-input-macros = { path = "crates/brocanth-input-macros", version = "0.1.0" }
 brocanth-client = { path = "crates/brocanth-client", version = "0.1.0" }
 
