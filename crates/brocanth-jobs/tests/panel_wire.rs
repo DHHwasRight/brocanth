@@ -145,6 +145,10 @@ fn each_call_and_answer_survives_json() {
                 ..Stats::default()
             },
             depths: Vec::new(),
+            outbox: Some(brocanth_jobs::Backlog {
+                pending: 2,
+                oldest: Some(Duration::from_secs(9)),
+            }),
         }),
         JobsAnswer::Done,
         JobsAnswer::Outbox(true),
@@ -153,6 +157,11 @@ fn each_call_and_answer_survives_json() {
         let text = serde_json::to_string(&answer).expect("it encodes");
         assert_eq!(serde_json::from_str::<JobsAnswer>(&text).unwrap(), answer);
     }
+    // An application of the version before the outbox's backlog sends no
+    // `outbox`; the panel reads that as no outbox.
+    let old = r#"{"stats":{"ready":0,"running":0,"retrying":0,"scheduled":0,"dead":0,"oldest_ready":null},"depths":[]}"#;
+    let read: JobsOverview = serde_json::from_str(old).expect("an older answer decodes");
+    assert_eq!(read.outbox, None);
 }
 
 async fn every_screen_is_the_same_over_the_wire(queue: Queue) {

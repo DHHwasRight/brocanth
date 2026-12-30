@@ -142,6 +142,8 @@ fn the_queue_depth_is_scraped_and_the_queue_is_a_readiness_check() {
             r#"brocanth_jobs_ready{queue="mailers"} 2"#,
             "brocanth_jobs_dead 0",
             "# TYPE brocanth_jobs_oldest_ready_age_seconds gauge",
+            "brocanth_jobs_outbox_pending 0",
+            "# TYPE brocanth_jobs_outbox_oldest_age_seconds gauge",
         ] {
             assert!(text.contains(expected), "missing `{expected}` in:\n{text}");
         }

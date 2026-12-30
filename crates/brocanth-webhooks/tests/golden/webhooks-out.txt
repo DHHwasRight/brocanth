@@ -1787,6 +1787,16 @@ pub const SETTINGS: &[Setting] = &[
         list: false,
     },
     Setting {
+        path: "jobs.relay",
+        help: "Move jobs enqueued in a transaction to the queue.",
+        flag: true,
+        file: "src/modules/jobs.rs",
+        flags: crate::modules::jobs::MODULE.flags,
+        none_as: None,
+        text: false,
+        list: false,
+    },
+    Setting {
         path: "jobs.queues",
         help: "Which queues the worker claims from.",
         flag: true,
@@ -2253,6 +2263,7 @@ fn defaults() -> Vec<(&'static str, String)> {
         ("db.ca_file", format!("{:?}", db.ca_file)),
         ("jobs.migrate", format!("{:?}", jobs.migrate)),
         ("jobs.worker", format!("{:?}", jobs.worker)),
+        ("jobs.relay", format!("{:?}", jobs.relay)),
         ("jobs.queues", format!("{:?}", jobs.queues)),
         ("jobs.concurrency", format!("{:?}", jobs.concurrency)),
         (
@@ -2429,7 +2440,7 @@ mod flag_tests {
     }
 }
 
-// brocanth-digest: bf7c5c815b3dca34
+// brocanth-digest: d3d18ac511b885aa
 ===== src/plugins/shape.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! Your choices go in src/modules/<module>.rs; this file is their shape.
@@ -2599,6 +2610,7 @@ pub mod jobs {
     pub enum Key {
         Migrate,
         Worker,
+        Relay,
         Queues,
         Concurrency,
     }
@@ -2609,6 +2621,7 @@ pub mod jobs {
             match self {
                 Key::Migrate => "jobs.migrate",
                 Key::Worker => "jobs.worker",
+                Key::Relay => "jobs.relay",
                 Key::Queues => "jobs.queues",
                 Key::Concurrency => "jobs.concurrency",
             }
@@ -2784,7 +2797,7 @@ pub mod webhooks_out {
     }
 }
 
-// brocanth-digest: 3224c563cb1192cc
+// brocanth-digest: b1168166d8c83545
 ===== src/modules/mod.rs =====
 //! Written by `brocanth`. Do not edit -- `brocanth add` and `brocanth remove` rewrite this file.
 //! A choice of yours goes in the module's own file, beside this one.
@@ -3103,6 +3116,10 @@ migrate = true
 # A busy application moves this to a separate deployment, so that a job
 # pegging a core is not pegging the core answering requests.
 worker = true
+# Move jobs enqueued in a transaction to the queue.
+# Leave on in every process that enqueues with `in_tx`, also with
+# worker = false: with no relay running, those jobs wait in the outbox.
+relay = true
 # Which queues the worker claims from.
 queues = ["default"]
 # How many jobs the worker runs at once.
@@ -3779,6 +3796,16 @@ mod tests {
 //! pool, and a running job never holds a connection its heartbeat needs.
 //! `[db] max_connections` sizes the pages and the jobs; add ten for the queue.
 //!
+//! # The outbox relay
+//!
+//! A job enqueued with `.in_tx(tx)` goes to the outbox in your transaction,
+//! and the relay moves it to the queue after the commit. This plugin starts
+//! the relay in every process that serves, with a worker or without one, so
+//! a web process with `worker = false` moves its own jobs. `relay = false`
+//! turns it off; do that only in a process that never calls `in_tx`. The
+//! relay stops last, after the requests and the worker, and drains what
+//! they wrote.
+//!
 //! The crate also ships `JobsPlugin`, and this is not that. `JobsPlugin` is
 //! handed a queue that is already open, which is what an application that
 //! builds its queue in `main` wants. This one builds it from the settings.
@@ -3786,7 +3813,9 @@ mod tests {
 use brocanth::plugin_api::{Lifecycle, Plugin, PluginError};
 use brocanth::plugin_context::{ContextBuilder, ProvidesContext};
 use brocanth::plugin_shutdown::ShutdownCx;
-use brocanth_jobs::{Finish, Job, JobContext, JobRegistry, Queue, Worker, WorkerHandle};
+use brocanth_jobs::{
+    Finish, Job, JobContext, JobRegistry, Queue, RelayHandle, Worker, WorkerHandle,
+};
 use serde::{Deserialize, Serialize};
 
 // ---------------------------------------------------------------------------
@@ -3839,6 +3868,9 @@ pub struct Settings {
     pub migrate: bool,
     /// Run a worker in this process, as well as enqueuing from it.
     pub worker: bool,
+    /// Run the outbox relay in this process, which moves the jobs enqueued
+    /// with `in_tx` to the queue. A worker relays anyway.
+    pub relay: bool,
     /// Which queues that worker claims from.
     pub queues: Vec<String>,
     /// How many jobs it runs at once.
@@ -3850,6 +3882,7 @@ impl Default for Settings {
         Self {
             migrate: true,
             worker: true,
+            relay: true,
             queues: vec!["default".to_string()],
             concurrency: 5,
         }
@@ -3864,6 +3897,8 @@ pub struct Jobs {
     /// Kept so `shutdown` can wait for the worker to give back what it
     /// holds.
     worker: Option<WorkerHandle>,
+    /// This process's outbox relay, stopped last in `shutdown`.
+    relay: Option<RelayHandle>,
 }
 
 /// What the worker keeps of the grace period to give back the jobs that did
@@ -3880,6 +3915,7 @@ impl Plugin for Jobs {
             settings: config,
             queue: None,
             worker: None,
+            relay: None,
         }
     }
 
@@ -3932,11 +3968,22 @@ impl Plugin for Jobs {
         // Here and not in `before_start`: `serve` runs this after its
         // startup gate, so the tables exist, and inside the runtime, so the
         // worker has somewhere to spawn. A build that never serves -- a test,
-        // a command -- starts no worker. On Postgres an enqueue wakes the
-        // worker (`LISTEN/NOTIFY`) rather than a poll.
-        let (Some(queue), true) = (&self.queue, self.settings.worker) else {
+        // a command -- starts no worker and no relay. On Postgres an enqueue
+        // wakes the worker (`LISTEN/NOTIFY`) rather than a poll.
+        let Some(queue) = &self.queue else {
             return Ok(());
         };
+        // The relay first, and with or without a worker: a page's `in_tx`
+        // needs it in this process when no worker runs anywhere.
+        if self.settings.relay {
+            let relay = queue
+                .relay()
+                .map_err(|e| PluginError::new(format!("[jobs] starting the outbox relay: {e}")))?;
+            self.relay = Some(relay);
+        }
+        if !self.settings.worker {
+            return Ok(());
+        }
         let worker = Worker::builder(queue)
             .registry(registry())
             .queues(self.settings.queues.clone())
@@ -3964,6 +4011,30 @@ impl Plugin for Jobs {
     }
 
     fn shutdown(&mut self, sd: &mut ShutdownCx<'_>) -> Result<(), PluginError> {
+        let stopped = self.stop_worker(sd);
+        // Last: the requests drained and the worker stopped, and either
+        // could enqueue in a transaction on its way out. The relay drains
+        // what they wrote, inside what is left of the grace.
+        if let Some(relay) = self.relay.take() {
+            relay
+                .stop_blocking(sd.remaining())
+                .map_err(|e| PluginError::new(format!("[jobs] stopping the outbox relay: {e}")))?;
+        }
+        stopped
+    }
+
+    fn provide(&self, cx: &mut ContextBuilder) {
+        // `before_start` runs before the server is handed the application,
+        // so the queue is here by the time any request builds a context.
+        if let Some(queue) = &self.queue {
+            cx.insert(queue.clone());
+        }
+    }
+}
+
+impl Jobs {
+    /// Waits for the worker to give back what it holds.
+    fn stop_worker(&mut self, sd: &mut ShutdownCx<'_>) -> Result<(), PluginError> {
         let Some(worker) = self.worker.take() else {
             return Ok(());
         };
@@ -3986,14 +4057,6 @@ impl Plugin for Jobs {
                 "[jobs] the worker was still giving jobs back at the deadline\n\
                  help: raise `shutdown_grace_secs` under [server], so the worker has time to give them back",
             )),
-        }
-    }
-
-    fn provide(&self, cx: &mut ContextBuilder) {
-        // `before_start` runs before the server is handed the application,
-        // so the queue is here by the time any request builds a context.
-        if let Some(queue) = &self.queue {
-            cx.insert(queue.clone());
         }
     }
 }
@@ -4179,6 +4242,17 @@ ctx.db()
 
 A `brocanth_db::DbError` goes through `?` as a 500. Its message goes to the
 log, never to the client.
+## Jobs enqueued in a transaction
+
+`queue.enqueue(job).in_tx(tx)` writes the job to the outbox, `queue_outbox`,
+in your transaction. After the commit, the outbox relay moves it to the
+queue. Every process that serves runs the relay, also with
+`[jobs] worker = false`, so a web process moves its own jobs when no worker
+runs anywhere. Set `[jobs] relay = false` only in a process that never calls
+`in_tx`. A worker then runs the job. `Queue::stats` and the admin's jobs
+dashboard show how many jobs wait in the outbox and the age of the oldest:
+an age that grows means that no process relays. The outbox refuses writes at
+100,000 rows.
 
 ## Outgoing webhooks
 
@@ -4271,7 +4345,7 @@ adapted_to = ["config"]
 
 [modules.jobs]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["enhancer"]
 files = ["src/modules/jobs.rs", "src/plugins/jobs/"]
 config = ["jobs"]
@@ -4305,7 +4379,7 @@ config = ["webhooks_out"]
 crates = ["brocanth-webhooks", "serde_json"]
 adapted_to = []
 
-# brocanth-digest: 0764080f789c4239
+# brocanth-digest: 81c6652a67fe6422
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -4331,9 +4405,9 @@ generator = "0.1.0"
 "src/pages/users/[id].rs" = { hash = "9879af1cdee5cb44", by = ["brocanth"] }
 "src/plugins/admin/mod.rs" = { hash = "eded35c79b6d8134", by = ["config", "admin"] }
 "src/plugins/db/mod.rs" = { hash = "a97a56a3e6ea279e", by = ["config", "db"] }
-"src/plugins/jobs/mod.rs" = { hash = "0da8e0425b2d8f2e", by = ["config", "jobs"] }
+"src/plugins/jobs/mod.rs" = { hash = "652afd1da695e05f", by = ["config", "jobs"] }
 "src/plugins/webhooks_out/mod.rs" = { hash = "57f73e5df80c046f", by = ["webhooks-out"] }
 
 [pending]
 
-# brocanth-digest: c4e3eddcf9469e80
+# brocanth-digest: 4aeda11bcf91760c

@@ -188,6 +188,8 @@ pub mod plugin;
 pub mod queue;
 #[cfg(feature = "runtime")]
 pub mod registry;
+#[cfg(feature = "runtime")]
+pub mod relay;
 
 /// The panel's screens, compiled in by rsx at macro expansion: nothing is
 /// read from disk at run time.
@@ -220,6 +222,10 @@ mod schedule;
 
 #[cfg(feature = "runtime")]
 pub use backoff::{Backoff, Prng};
+/// The outbox relay's settings and the outbox's backlog, for
+/// [`Queue::relay_with`] and the admin.
+#[cfg(feature = "runtime")]
+pub use brocanth_queue::{Backlog, RelayConfig};
 /// The engine's rows, which the read side of [`Queue`] returns.
 #[cfg(feature = "runtime")]
 pub use brocanth_queue::{DeadId, DeadRow, JobRow};
@@ -243,6 +249,8 @@ pub use queue::{
 };
 #[cfg(feature = "runtime")]
 pub use registry::JobRegistry;
+#[cfg(feature = "runtime")]
+pub use relay::RelayHandle;
 #[cfg(feature = "runtime")]
 pub use worker::{Finish, ShutdownReport, Worker, WorkerBuilder, WorkerConfig, WorkerHandle};
 

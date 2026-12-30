@@ -20,6 +20,13 @@
 //! [`WorkerConfig`] in the configuration, and it hands the
 //! [`WorkerHandle`] straight back so the application owns the shutdown.
 //!
+//! **Every process that serves relays.** The plugin starts the queue's
+//! outbox relay ([`Queue::relay`]) at `start`, with a worker or without
+//! one, so a job a page enqueued with `in_tx` reaches the queue when no
+//! worker runs anywhere. [`JobsConfig::relay`] turns it off for a process
+//! that never calls `in_tx`. It stops last, after the requests and the
+//! jobs: either can still enqueue on its way out.
+//!
 //! ```no_run
 //! # use brocanth_jobs::{Job, JobContext, JobRegistry, JobsConfig, JobsPlugin, Queue};
 //! # use serde::{Deserialize, Serialize};
@@ -59,6 +66,7 @@ use brocanth::plugin_shutdown::ShutdownCx;
 
 use crate::queue::Queue;
 use crate::registry::JobRegistry;
+use crate::relay::RelayHandle;
 use crate::worker::{Finish, WorkerConfig, WorkerHandle};
 
 /// What the worker keeps of the grace period to give back the jobs that did
@@ -78,6 +86,7 @@ pub struct JobsConfig {
     worker: Option<(JobRegistry, WorkerConfig)>,
     migrate: bool,
     grace: Duration,
+    relay: bool,
 }
 
 impl JobsConfig {
@@ -93,7 +102,21 @@ impl JobsConfig {
             worker: None,
             migrate: false,
             grace: DEFAULT_GRACE,
+            relay: true,
         }
+    }
+
+    /// Whether this process runs the outbox relay without a worker. On by
+    /// default.
+    ///
+    /// Turn it off only in a process that never calls
+    /// [`Enqueue::in_tx`](crate::Enqueue::in_tx). A worker in this process
+    /// relays anyway. [`Queue::stats`] shows the outbox, so a fleet where
+    /// no process relays is seen before the outbox refuses writes.
+    #[must_use]
+    pub fn relay(mut self, on: bool) -> Self {
+        self.relay = on;
+        self
     }
 
     /// The server's shutdown grace period, so the worker stops claiming
@@ -148,7 +171,9 @@ pub struct JobsPlugin {
     worker: Option<(JobRegistry, WorkerConfig)>,
     migrate: bool,
     grace: Duration,
+    relay_on: bool,
     handle: Option<WorkerHandle>,
+    relay: Option<RelayHandle>,
 }
 
 impl JobsPlugin {
@@ -187,7 +212,9 @@ impl Plugin for JobsPlugin {
             worker: config.worker,
             migrate: config.migrate,
             grace: config.grace,
+            relay_on: config.relay,
             handle: None,
+            relay: None,
         }
     }
 
@@ -202,7 +229,16 @@ impl Plugin for JobsPlugin {
 
     fn start(&mut self, lc: &mut Lifecycle<'_>) -> Result<(), PluginError> {
         // In `start`, after the server's startup gate created the tables,
-        // and inside the runtime the server runs on.
+        // and inside the runtime the server runs on. The relay first, and
+        // in every process that serves: a page's `in_tx` needs it with or
+        // without a worker here.
+        if self.relay_on {
+            let relay = self
+                .queue
+                .relay()
+                .map_err(|e| PluginError::new(format!("starting the outbox relay: {e}")))?;
+            self.relay = Some(relay);
+        }
         if let Some((registry, config)) = self.worker.take() {
             let mut builder = crate::worker::Worker::builder(&self.queue).registry(registry);
             builder = builder
@@ -247,17 +283,26 @@ impl Plugin for JobsPlugin {
     }
 
     fn shutdown(&mut self, sd: &mut ShutdownCx<'_>) -> Result<(), PluginError> {
-        let Some(handle) = self.handle.take() else {
-            return Ok(());
+        let worker = match self.handle.take() {
+            None => Ok(()),
+            Some(handle) => match handle.finish_blocking(sd.remaining()) {
+                Ok(Finish::Stopped(_) | Finish::NotWaited) => Ok(()),
+                Ok(Finish::Deadline) => Err(PluginError::new(
+                    "the job workers were still giving jobs back at the deadline\n\
+                     help: give the shutdown a longer grace period, so the workers have time to give them back",
+                )),
+                Err(e) => Err(PluginError::new(format!("stopping the job workers: {e}"))),
+            },
         };
-        match handle.finish_blocking(sd.remaining()) {
-            Ok(Finish::Stopped(_) | Finish::NotWaited) => Ok(()),
-            Ok(Finish::Deadline) => Err(PluginError::new(
-                "the job workers were still giving jobs back at the deadline\n\
-                 help: give the shutdown a longer grace period, so the workers have time to give them back",
-            )),
-            Err(e) => Err(PluginError::new(format!("stopping the job workers: {e}"))),
+        // Last: the requests have drained and the jobs have stopped, and
+        // either could enqueue on its way out. The relay drains what they
+        // wrote.
+        if let Some(relay) = self.relay.take() {
+            relay
+                .stop_blocking(sd.remaining())
+                .map_err(|e| PluginError::new(format!("stopping the outbox relay: {e}")))?;
         }
+        worker
     }
 
     fn provide(&self, cx: &mut ContextBuilder) {

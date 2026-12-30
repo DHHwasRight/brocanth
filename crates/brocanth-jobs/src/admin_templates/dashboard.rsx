@@ -29,6 +29,13 @@ pub fn Dashboard(ctx: &DashboardCtx) -> Element {
     // hour are not. This is the number that does.
     <p class="text-sm text-ink-soft">Oldest runnable job: {&ctx.oldest}</p>
 
+    // Jobs enqueued in a transaction wait here until a relay moves them.
+    // An age that grows means no process relays, long before the outbox
+    // refuses writes at 100,000 rows.
+    if let Some(outbox) = &ctx.outbox {
+        <p class="text-sm text-ink-soft">Outbox: {outbox}</p>
+    }
+
     <h2 class="mt-6 mb-2 text-base font-semibold text-ink">Queues</h2>
     if ctx.queues.is_empty() {
         <div class={parts::card()}><div class={parts::empty()}>Nothing on any queue.</div></div>

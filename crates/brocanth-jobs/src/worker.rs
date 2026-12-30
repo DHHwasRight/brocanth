@@ -31,11 +31,13 @@
 //!
 //! The claim loop, the lease and its heartbeat, the retry and the dead letter
 //! are `brocanth_queue::Worker`'s. This worker maps its settings onto the
-//! engine's, gives it the registry, and adds three things:
+//! engine's, gives it the registry, and adds four things:
 //!
 //! * the upkeep: the recurring schedules and the store's sweep, every
-//!   `maintenance_interval`, and on Postgres the outbox relay, so a job
-//!   enqueued with `in_tx` reaches the queue after its transaction commits;
+//!   `maintenance_interval`;
+//! * on Postgres, a share of the process's outbox relay ([`Queue::relay`]),
+//!   so a job enqueued with `in_tx` reaches the queue after its transaction
+//!   commits, also in a worker process with no jobs plugin;
 //! * on Postgres, a listener, so an enqueue wakes the worker
 //!   (`LISTEN/NOTIFY`);
 //! * the [`JobEvent`]s, from the engine's observer.
@@ -46,9 +48,9 @@
 //! starts one, and a module with jobs of its own (the mailer, the webhooks)
 //! may start another. They claim side by side, but the upkeep runs once:
 //! the first worker to start holds the queue's upkeep token and runs the
-//! ticker, the sweep and the relay; the others check every
-//! `maintenance_interval` and take over when it stops. The workers share
-//! one `LISTEN` connection.
+//! ticker and the sweep; the others check every `maintenance_interval` and
+//! take over when it stops. The workers share one `LISTEN` connection and
+//! one outbox relay.
 //!
 //! # The pool
 //!
@@ -474,18 +476,30 @@ impl Worker {
             }
         }
 
-        // The relay stops after the jobs: one of them may enqueue in a
-        // transaction on its way out.
-        let (relay_stop_tx, relay_stop_rx) = watch::channel(false);
+        // A share of the process's relay, for a worker process with no
+        // jobs plugin. It is given back after the jobs: one of them may
+        // enqueue in a transaction on its way out. The last share stops the
+        // relay and waits while it drains.
+        let relay = match queue.relay() {
+            Ok(relay) => Some(relay),
+            Err(error) => {
+                events.handle(JobEvent::InternalError {
+                    during: "starting the outbox relay",
+                    error: &error,
+                });
+                None
+            }
+        };
         let mut upkeep = AbortOnDrop(tokio::spawn(maintain(
             queue.clone(),
             config.maintenance_interval,
             shutdown.clone(),
-            relay_stop_rx,
         )));
         let report = engine.drain(shutdown).await;
-        let _ = relay_stop_tx.send(true);
         let _ = (&mut upkeep.0).await;
+        if let Some(relay) = relay {
+            relay.stop().await;
+        }
 
         let finished = report.finished as usize;
         let returned = report.returned;
@@ -518,16 +532,11 @@ async fn changed_or_pending<T>(rx: &mut watch::Receiver<T>) {
 }
 
 /// The queue's upkeep, run by one worker per queue at a time: the schedule
-/// ticker, the sweep and, on Postgres, the outbox relay.
+/// ticker and the sweep.
 ///
 /// A worker that does not get the token checks again every `every`, so the
 /// upkeep moves to another worker when its holder stops.
-async fn maintain(
-    queue: Queue,
-    every: Duration,
-    mut stop: watch::Receiver<Option<Duration>>,
-    relay_stop: watch::Receiver<bool>,
-) {
+async fn maintain(queue: Queue, every: Duration, mut stop: watch::Receiver<Option<Duration>>) {
     let _token = loop {
         if let Some(token) = queue.try_lead() {
             break token;
@@ -541,27 +550,7 @@ async fn maintain(
         }
     };
 
-    // The relay moves what `in_tx` wrote to the outbox into the queue. The
-    // outbox claim takes rows with `SKIP LOCKED` under a lease, so the relays
-    // of several processes share the work without a leader.
-    #[cfg(feature = "postgres")]
-    let relay = queue.pg_pool().map(|pool| {
-        let mut relay = brocanth_queue::Relay::new(
-            Arc::new(brocanth_queue_postgres::PgOutbox::new(pool.clone())),
-            Arc::clone(queue.engine()),
-            brocanth_queue::RelayConfig::default(),
-        );
-        AbortOnDrop(tokio::spawn(async move { relay.run(relay_stop).await }))
-    });
-    #[cfg(not(feature = "postgres"))]
-    let _ = relay_stop;
-
     tick_loop(&queue, every, stop).await;
-
-    #[cfg(feature = "postgres")]
-    if let Some(mut relay) = relay {
-        let _ = (&mut relay.0).await;
-    }
 }
 
 /// Ticks the schedules and sweeps the store every `every`, from the first
@@ -736,35 +725,62 @@ impl WorkerHandle {
     /// stops by itself, by its own deadline. Outside a runtime it does the
     /// same.
     pub fn finish_blocking(self, within: Option<Duration>) -> Result<Finish> {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return Ok(Finish::NotWaited);
-        };
-        if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread {
-            return Ok(Finish::NotWaited);
-        }
-        let finished = async move {
-            match within {
-                Some(left) => tokio::time::timeout(left, self.finished()).await.ok(),
-                None => Some(self.finished().await),
-            }
-        };
-        let ended = std::thread::scope(|scope| {
-            scope
-                .spawn(|| runtime.block_on(finished))
-                .join()
-                .map_err(|_| {
-                    Error::NoRuntime(
-                        "the thread that waits for the worker panicked; \
-                         read the panic message above, it names the cause"
-                            .to_string(),
-                    )
-                })
-        })?;
-        match ended {
-            Some(report) => Ok(Finish::Stopped(report?)),
-            None => Ok(Finish::Deadline),
+        match block_within(self.finished(), within)? {
+            Waited::Done(report) => Ok(Finish::Stopped(report?)),
+            Waited::NotWaited => Ok(Finish::NotWaited),
+            Waited::Deadline => Ok(Finish::Deadline),
         }
     }
+}
+
+/// How [`block_within`] ended.
+pub(crate) enum Waited<T> {
+    Done(T),
+    NotWaited,
+    Deadline,
+}
+
+/// Waits for `future` from synchronous code that runs inside a Tokio
+/// runtime, for at most `within` (`None`: as long as it takes).
+///
+/// On a multi-thread runtime a scoped thread blocks on the future, so the
+/// wait holds none of the runtime's threads. On a current-thread runtime
+/// this thread drives the I/O, so a wait would never end; outside a runtime
+/// there is nothing to wait on. Both answer [`Waited::NotWaited`] at once,
+/// and `future` is dropped unpolled.
+pub(crate) fn block_within<F>(future: F, within: Option<Duration>) -> Result<Waited<F::Output>>
+where
+    F: std::future::Future + Send,
+    F::Output: Send,
+{
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        return Ok(Waited::NotWaited);
+    };
+    if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread {
+        return Ok(Waited::NotWaited);
+    }
+    let bounded = async move {
+        match within {
+            Some(left) => tokio::time::timeout(left, future).await.ok(),
+            None => Some(future.await),
+        }
+    };
+    let ended = std::thread::scope(|scope| {
+        scope
+            .spawn(|| runtime.block_on(bounded))
+            .join()
+            .map_err(|_| {
+                Error::NoRuntime(
+                    "the thread that waits for the worker panicked; \
+                     read the panic message above, it names the cause"
+                        .to_string(),
+                )
+            })
+    })?;
+    Ok(match ended {
+        Some(out) => Waited::Done(out),
+        None => Waited::Deadline,
+    })
 }
 
 /// How [`WorkerHandle::finish_blocking`] ended.

@@ -3,5 +3,5 @@
 # After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
 # then run the test with BROCANTH_BLESS=1, which records the fingerprint.
 
-jobs = { revision = 1, fingerprint = "e348fb6cd70f7421" }
-jobs-memory = { revision = 1, fingerprint = "d206c11bd3b79ede" }
+jobs = { revision = 2, fingerprint = "6455a5e5fb366f9d" }
+jobs-memory = { revision = 2, fingerprint = "ffa8d175655bd78a" }

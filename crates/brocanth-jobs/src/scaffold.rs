@@ -43,7 +43,7 @@
 use brocanth_scaffold::snippet::{configurable, integration, redact_secrets, settings_derive};
 use brocanth_scaffold::{
     AdminPanel, AgentsSection, Category, ConfigCheck, Contribution, Dep, JobQueue, Manifest,
-    Module, PgPool, Project, Scaffold, Setting, Slot, Tab,
+    Module, PgPool, Project, Scaffold, Setting, Slot, Tab, Upgrade,
 };
 
 /// Where the generated queue keeps its jobs.
@@ -105,6 +105,21 @@ impl Module for Jobs {
             "behaviour",
             "Background jobs, with retries and a dead letter",
         )
+        // 2: every process that serves runs the outbox relay, also with
+        // `worker = false` (`[jobs] relay`), and AGENTS.md says so
+        // (brocanth-queue DECISIONS.md Part 8).
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "every process that serves runs the outbox relay, also with `worker = false`: `[jobs] relay`, on by default",
+        ))
+        .contributes::<AgentsSection>(
+            Contribution::new(
+                "jobs",
+                "where a job enqueued in a transaction waits, and which process moves it",
+            ),
+            true,
+        )
         .recommends(
             "observability-health",
             "its readiness check, one read of the queue, is read only by /readyz; without it a deploy cannot tell that the queue is unreachable",
@@ -132,6 +147,9 @@ impl Module for Jobs {
         );
         s.at(Slot::PluginsMod).line("pub mod jobs;");
         configurable(s, project, "jobs", "Jobs", settings(store));
+        if store == Store::Db {
+            s.at(Slot::AgentsSections).block(RELAY_AGENTS.to_string());
+        }
         if project.collector::<AdminPanel>().is_some() {
             integration(s, "jobs", "admin", Slot::AdminPanels, ADMIN_TAB);
         }
@@ -148,6 +166,20 @@ impl Module for Jobs {
 const ADMIN_TAB: &str = "// The queue the jobs plugin runs, as a tab.
 let queue = late.cell(|ctx| ctx.provided::<brocanth_jobs::Queue, _>().cloned());
 config = config.panel(brocanth_jobs::admin::JobsPanel::late(queue));";
+
+/// What an agent reading AGENTS.md needs to know about the outbox relay.
+const RELAY_AGENTS: &str = "## Jobs enqueued in a transaction
+
+`queue.enqueue(job).in_tx(tx)` writes the job to the outbox, `queue_outbox`,
+in your transaction. After the commit, the outbox relay moves it to the
+queue. Every process that serves runs the relay, also with
+`[jobs] worker = false`, so a web process moves its own jobs when no worker
+runs anywhere. Set `[jobs] relay = false` only in a process that never calls
+`in_tx`. A worker then runs the job. `Queue::stats` and the admin's jobs
+dashboard show how many jobs wait in the outbox and the age of the oldest:
+an age that grows means that no process relays. The outbox refuses writes at
+100,000 rows.
+";
 
 /// `jobs-memory`: the queue in the process, for development and tests.
 pub struct JobsMemory;
@@ -175,6 +207,13 @@ impl Module for JobsMemory {
                 .feature("memory")
                 .note("the queue in memory, for development"),
         )
+        // 2: the jobs plugin it shapes has the `relay` setting; in memory
+        // the relay runs nothing, as there is no outbox.
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "the jobs plugin has a `relay` setting; in memory there is no outbox, so it does nothing",
+        ))
         .development_only(
             "the jobs live in the process: a restart loses every waiting and every dead job, \
              and two processes do not share one queue",
@@ -222,6 +261,15 @@ fn settings(store: Store) -> Vec<Setting> {
         Setting::bool("worker", true, "Run a worker in this process.").note(
             "A busy application moves this to a separate deployment, so that a job\n\
              pegging a core is not pegging the core answering requests.",
+        ),
+        Setting::bool(
+            "relay",
+            true,
+            "Move jobs enqueued in a transaction to the queue.",
+        )
+        .note(
+            "Leave on in every process that enqueues with `in_tx`, also with\n\
+             worker = false: with no relay running, those jobs wait in the outbox.",
         ),
         Setting::list(
             "queues",
@@ -289,6 +337,16 @@ fn plugin_rs(project: &Project, store: Store) -> String {
 //!
 {store_doc}
 //!
+//! # The outbox relay
+//!
+//! A job enqueued with `.in_tx(tx)` goes to the outbox in your transaction,
+//! and the relay moves it to the queue after the commit. This plugin starts
+//! the relay in every process that serves, with a worker or without one, so
+//! a web process with `worker = false` moves its own jobs. `relay = false`
+//! turns it off; do that only in a process that never calls `in_tx`. The
+//! relay stops last, after the requests and the worker, and drains what
+//! they wrote.
+//!
 //! The crate also ships `JobsPlugin`, and this is not that. `JobsPlugin` is
 //! handed a queue that is already open, which is what an application that
 //! builds its queue in `main` wants. This one builds it from the settings.
@@ -296,7 +354,9 @@ fn plugin_rs(project: &Project, store: Store) -> String {
 use brocanth::plugin_api::{{Lifecycle, Plugin, PluginError}};
 use brocanth::plugin_context::{{ContextBuilder, ProvidesContext}};
 use brocanth::plugin_shutdown::ShutdownCx;
-use brocanth_jobs::{{Finish, Job, JobContext, JobRegistry, Queue, Worker, WorkerHandle}};
+use brocanth_jobs::{{
+    Finish, Job, JobContext, JobRegistry, Queue, RelayHandle, Worker, WorkerHandle,
+}};
 use serde::{{Deserialize, Serialize}};
 
 // ---------------------------------------------------------------------------
@@ -344,6 +404,9 @@ fn registry() -> JobRegistry {{
 pub struct Settings {{
 {fields}    /// Run a worker in this process, as well as enqueuing from it.
     pub worker: bool,
+    /// Run the outbox relay in this process, which moves the jobs enqueued
+    /// with `in_tx` to the queue. A worker relays anyway.
+    pub relay: bool,
     /// Which queues that worker claims from.
     pub queues: Vec<String>,
     /// How many jobs it runs at once.
@@ -354,6 +417,7 @@ impl Default for Settings {{
     fn default() -> Self {{
         Self {{
 {defaults}            worker: true,
+            relay: true,
             queues: vec!["default".to_string()],
             concurrency: 5,
         }}
@@ -368,6 +432,8 @@ pub struct Jobs {{
     /// Kept so `shutdown` can wait for the worker to give back what it
     /// holds.
     worker: Option<WorkerHandle>,
+    /// This process's outbox relay, stopped last in `shutdown`.
+    relay: Option<RelayHandle>,
 }}
 
 /// What the worker keeps of the grace period to give back the jobs that did
@@ -384,6 +450,7 @@ impl Plugin for Jobs {{
             settings: config,
             queue: None,
             worker: None,
+            relay: None,
         }}
     }}
 
@@ -412,11 +479,22 @@ impl Plugin for Jobs {{
         // Here and not in `before_start`: `serve` runs this after its
         // startup gate, so the tables exist, and inside the runtime, so the
         // worker has somewhere to spawn. A build that never serves -- a test,
-        // a command -- starts no worker. On Postgres an enqueue wakes the
-        // worker (`LISTEN/NOTIFY`) rather than a poll.
-        let (Some(queue), true) = (&self.queue, self.settings.worker) else {{
+        // a command -- starts no worker and no relay. On Postgres an enqueue
+        // wakes the worker (`LISTEN/NOTIFY`) rather than a poll.
+        let Some(queue) = &self.queue else {{
             return Ok(());
         }};
+        // The relay first, and with or without a worker: a page's `in_tx`
+        // needs it in this process when no worker runs anywhere.
+        if self.settings.relay {{
+            let relay = queue
+                .relay()
+                .map_err(|e| PluginError::new(format!("[jobs] starting the outbox relay: {{e}}")))?;
+            self.relay = Some(relay);
+        }}
+        if !self.settings.worker {{
+            return Ok(());
+        }}
         let worker = Worker::builder(queue)
             .registry(registry())
             .queues(self.settings.queues.clone())
@@ -444,6 +522,30 @@ impl Plugin for Jobs {{
     }}
 
     fn shutdown(&mut self, sd: &mut ShutdownCx<'_>) -> Result<(), PluginError> {{
+        let stopped = self.stop_worker(sd);
+        // Last: the requests drained and the worker stopped, and either
+        // could enqueue in a transaction on its way out. The relay drains
+        // what they wrote, inside what is left of the grace.
+        if let Some(relay) = self.relay.take() {{
+            relay
+                .stop_blocking(sd.remaining())
+                .map_err(|e| PluginError::new(format!("[jobs] stopping the outbox relay: {{e}}")))?;
+        }}
+        stopped
+    }}
+
+    fn provide(&self, cx: &mut ContextBuilder) {{
+        // `before_start` runs before the server is handed the application,
+        // so the queue is here by the time any request builds a context.
+        if let Some(queue) = &self.queue {{
+            cx.insert(queue.clone());
+        }}
+    }}
+}}
+
+impl Jobs {{
+    /// Waits for the worker to give back what it holds.
+    fn stop_worker(&mut self, sd: &mut ShutdownCx<'_>) -> Result<(), PluginError> {{
         let Some(worker) = self.worker.take() else {{
             return Ok(());
         }};
@@ -466,14 +568,6 @@ impl Plugin for Jobs {{
                 "[jobs] the worker was still giving jobs back at the deadline\n\
                  help: raise `shutdown_grace_secs` under [server], so the worker has time to give them back",
             )),
-        }}
-    }}
-
-    fn provide(&self, cx: &mut ContextBuilder) {{
-        // `before_start` runs before the server is handed the application,
-        // so the queue is here by the time any request builds a context.
-        if let Some(queue) = &self.queue {{
-            cx.insert(queue.clone());
         }}
     }}
 }}

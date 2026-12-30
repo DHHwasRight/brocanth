@@ -91,8 +91,8 @@ use brocanth_admin::view::render;
 // implementor has both through the blanket impl, and a panel chooses its
 // queue at run time. Importing the pair makes every call ambiguous.
 use brocanth_queue::{
-    Bucket, DeadId, DynInspect, DynOutboxInspect, Finished, JobId, JobRow, OutboxError, Page,
-    QueueDepth, Stats, View,
+    Backlog, Bucket, DeadId, DynInspect, DynOutboxInspect, Finished, JobId, JobRow, OutboxError,
+    Page, QueueDepth, Stats, View,
 };
 use serde::{Deserialize, Serialize};
 
@@ -222,6 +222,10 @@ pub struct JobsOverview {
     pub stats: Stats,
     /// Each queue's depths.
     pub depths: Vec<QueueDepth>,
+    /// What waits in the outbox for a relay. `None` when the queue has no
+    /// outbox; absent on the wire from an older application.
+    #[serde(default)]
+    pub outbox: Option<Backlog>,
 }
 
 /// One button of the jobs tab.
@@ -354,9 +358,14 @@ impl JobsData for Inspected {
     async fn overview(&self, _who: &Principal<'_>) -> Result<JobsOverview, String> {
         // Two statements and not five: the counts are one aggregate and
         // the per-queue table is one grouping.
+        let outbox = match self.outbox.get() {
+            Some(outbox) => Some(outbox.backlog().await.map_err(outbox_failed)?),
+            None => None,
+        };
         Ok(JobsOverview {
             stats: self.queue.stats().await.map_err(queue_failed)?,
             depths: self.queue.depths().await.map_err(queue_failed)?,
+            outbox,
         })
     }
 
@@ -780,8 +789,11 @@ impl JobsPanel {
         // one grouping. The old screen counted the retry and scheduled
         // cards by listing a hundred rows and taking the length, which
         // stopped being true at a hundred and one.
-        let JobsOverview { stats, depths } =
-            self.data.overview(&r.principal).await.map_err(failed)?;
+        let JobsOverview {
+            stats,
+            depths,
+            outbox,
+        } = self.data.overview(&r.principal).await.map_err(failed)?;
 
         let ctx = DashboardCtx {
             tabs: self.tabs(r, "", shown),
@@ -796,6 +808,12 @@ impl JobsPanel {
                 Some(age) => ago(age),
                 None => "nothing waiting".to_string(),
             },
+            outbox: outbox.map(|b| match b.oldest {
+                Some(age) if b.pending > 0 => {
+                    format!("{} waiting for the relay; oldest: {}", b.pending, ago(age))
+                }
+                _ => "empty".to_string(),
+            }),
             queues: depths
                 .iter()
                 .map(|q| QueueRow {
@@ -1293,6 +1311,9 @@ pub struct DashboardCtx {
     pub counts: Vec<CountCard>,
     /// How long the oldest runnable job anywhere has waited.
     pub oldest: String,
+    /// What waits in the outbox for a relay, as a sentence. `None` when
+    /// the queue has no outbox.
+    pub outbox: Option<String>,
     /// One row per queue.
     pub queues: Vec<QueueRow>,
 }

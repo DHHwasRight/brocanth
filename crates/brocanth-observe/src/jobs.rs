@@ -275,6 +275,8 @@ pub(crate) fn watch_queue(metrics: &Metrics, queue: brocanth_jobs::Queue) {
     let running: Family<QueueLabel, Gauge> = Family::default();
     let dead: Gauge = Gauge::default();
     let oldest: FloatGauge = FloatGauge::default();
+    let outbox: Gauge = Gauge::default();
+    let outbox_oldest: FloatGauge = FloatGauge::default();
 
     metrics.register(
         "brocanth_jobs_ready",
@@ -306,6 +308,16 @@ pub(crate) fn watch_queue(metrics: &Metrics, queue: brocanth_jobs::Queue) {
         "How long the oldest runnable job has waited; the number that says a queue fell behind",
         oldest.clone(),
     );
+    metrics.register(
+        "brocanth_jobs_outbox_pending",
+        "Jobs enqueued in a transaction that no relay has moved to the queue yet",
+        outbox.clone(),
+    );
+    metrics.register(
+        "brocanth_jobs_outbox_oldest_age_seconds",
+        "How long ago the oldest of them was written; a growing age means no process relays",
+        outbox_oldest.clone(),
+    );
 
     metrics.on_scrape(move || {
         let queue = queue.clone();
@@ -317,6 +329,7 @@ pub(crate) fn watch_queue(metrics: &Metrics, queue: brocanth_jobs::Queue) {
             dead.clone(),
             oldest.clone(),
         );
+        let (outbox, outbox_oldest) = (outbox.clone(), outbox_oldest.clone());
         async move {
             let stats = match queue.stats().await {
                 Ok(stats) => stats,
@@ -343,6 +356,8 @@ pub(crate) fn watch_queue(metrics: &Metrics, queue: brocanth_jobs::Queue) {
             }
             dead.set(clamp(stats.dead));
             oldest.set(stats.oldest_ready_age.map_or(0.0, |age| age.as_secs_f64()));
+            outbox.set(clamp(stats.outbox_pending));
+            outbox_oldest.set(stats.outbox_oldest_age.map_or(0.0, |age| age.as_secs_f64()));
         }
     });
 }

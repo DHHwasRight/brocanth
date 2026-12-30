@@ -232,8 +232,14 @@ queue
 
 On Postgres, `in_tx` writes the job in the caller's transaction, to the
 engine's outbox. The job commits with the data it refers to, or not at
-all. After the commit, the relay that every worker runs moves it to the
-queue.
+all. After the commit, the outbox relay moves it to the queue. Every
+process that holds the queue runs one: the jobs plugin starts it in each
+process that serves, also with no worker, and every worker holds a share.
+`in_tx` wakes the relay of its own process, so the job reaches the queue a
+few hundred milliseconds after the commit. An idle relay looks every five
+seconds. `Queue::stats` counts what waits in the outbox and dates the
+oldest row (`outbox_pending`, `outbox_oldest_age`), and the admin's
+dashboard and `/metrics` show both.
 
 ```rust,no_run
 # use brocanth_jobs::{Job, JobContext, Queue};
@@ -258,6 +264,18 @@ tx.commit().await?;
 A `sqlx::Transaction` coerces to it, as above. A `brocanth_db::Tx`, with
 the role and settings `transact_as` set, hands it out:
 `.in_tx(tx.connection())`.
+
+An application that runs no plugin and no worker starts the relay itself,
+inside its runtime, and stops it last:
+
+```rust,no_run
+# async fn demo(queue: brocanth_jobs::Queue) -> Result<(), Box<dyn std::error::Error>> {
+let relay = queue.relay()?;
+// ... serve ...
+relay.stop().await; // drains what is left, for up to five seconds
+# Ok(())
+# }
+```
 
 ### Register the plugin and the admin tab
 

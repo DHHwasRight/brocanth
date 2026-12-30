@@ -672,3 +672,167 @@ async fn in_tx_takes_any_transaction_s_connection() {
         .expect("count");
     assert_eq!(pending, 1);
 }
+
+// ---------------------------------------------------------------------------
+// The outbox relay in every process (DECISIONS.md Part 8)
+// ---------------------------------------------------------------------------
+
+/// Writes `n` jobs with `in_tx` in one committed transaction.
+async fn in_tx_committed(queue: &Queue, t: &str, n: u32) {
+    let pool = queue_pool(queue).await;
+    let mut tx = pool.begin().await.expect("begin");
+    for i in 0..n {
+        queue
+            .enqueue(Echo {
+                token: t.to_string(),
+                n: i,
+            })
+            .in_tx(&mut tx)
+            .await
+            .expect("enqueue in the transaction");
+    }
+    tx.commit().await.expect("commit");
+}
+
+/// A web process: the jobs plugin with no worker, as `JobsConfig::new`
+/// builds it. Its relay moves what a page enqueued in a transaction to the
+/// queue, though no worker runs anywhere.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_web_process_with_no_worker_moves_what_in_tx_wrote() {
+    use brocanth::plugin_api::Plugin as _;
+    queue_or_skip!(queue);
+    let t = token("web-relay");
+    let mut app = brocanth::plugin_app::AppBuilder::new()
+        .plugin(brocanth_jobs::JobsPlugin::new(
+            brocanth_jobs::JobsConfig::new(queue.clone()),
+        ))
+        .build()
+        .expect("builds");
+    app.start().expect("starts");
+
+    in_tx_committed(&queue, &t, 3).await;
+    wait_for("the outbox to reach the queue", || async {
+        let stats = queue.stats().await.expect("stats");
+        stats.ready == 3 && stats.outbox_pending == 0
+    })
+    .await;
+    assert!(log(&t).is_empty(), "no worker runs here: {:?}", log(&t));
+
+    let report = app.shutdown(
+        brocanth::plugin_shutdown::ShutdownReason::Requested,
+        Some(Duration::from_secs(10)),
+    );
+    assert!(report.failures().is_empty(), "{report}");
+}
+
+/// Two processes, each with its own relay, on one outbox. Each relay takes
+/// rows with `SKIP LOCKED` under a lease, so every job reaches the queue
+/// exactly once and neither relay waits for the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_processes_relaying_at_once_move_each_job_once() {
+    queue_or_skip!(first);
+    let t = token("two-relays");
+    // A second process: its own pool and its own queue on the same schema.
+    let other_pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(4)
+        .connect_with((*queue_pool(&first).await.connect_options()).clone())
+        .await
+        .expect("a second pool");
+    let second = Queue::from_pool(other_pool);
+
+    in_tx_committed(&first, &t, 300).await;
+    // Small batches, so both relays have work in the same moment.
+    let config = brocanth_jobs::RelayConfig {
+        batch: 7,
+        idle: Duration::from_millis(5),
+        ..brocanth_jobs::RelayConfig::default()
+    };
+    let a = first.relay_with(config.clone()).expect("relay a");
+    let b = second.relay_with(config).expect("relay b");
+    assert!(a.is_running() && b.is_running());
+
+    wait_for("every row to reach the queue", || async {
+        let stats = first.stats().await.expect("stats");
+        stats.outbox_pending == 0 && stats.ready == 300
+    })
+    .await;
+    let pool = queue_pool(&first).await;
+    let (rows, distinct): (i64, i64) =
+        sqlx::query_as("SELECT count(*), count(DISTINCT payload) FROM queue_bulk")
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+    assert_eq!(
+        (rows, distinct),
+        (300, 300),
+        "a job reached the queue twice"
+    );
+    a.stop().await;
+    b.stop().await;
+}
+
+/// The claim about the wake, stated so it cannot pass by accident: the
+/// relay's idle poll is an hour, far past [`common::HANG`], so the only way
+/// the job reaches the queue is that `in_tx` woke the relay of its process.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn in_tx_wakes_the_relay_of_its_process() {
+    queue_or_skip!(queue);
+    let t = token("relay-wake");
+    let relay = queue
+        .relay_with(brocanth_jobs::RelayConfig {
+            idle: Duration::from_millis(20),
+            idle_max: Duration::from_secs(3600),
+            ..brocanth_jobs::RelayConfig::default()
+        })
+        .expect("the relay started");
+    // Let its first look find nothing and the hour-long wait begin, which
+    // is the case the wake exists for.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+
+    in_tx_committed(&queue, &t, 1).await;
+    wait_for("the woken relay to move the job", || async {
+        queue.stats().await.expect("stats").ready == 1
+    })
+    .await;
+    relay.stop().await;
+}
+
+/// `Queue::stats` counts the outbox and dates its oldest row by the
+/// database's clock, so an outbox that no relay moves is seen long before
+/// the 100,000-row refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stats_count_the_outbox_and_date_its_oldest_row() {
+    queue_or_skip!(queue);
+    let t = token("outbox-stats");
+    let pool = queue_pool(&queue).await;
+
+    let empty = queue.stats().await.expect("stats");
+    assert_eq!((empty.outbox_pending, empty.outbox_oldest_age), (0, None));
+
+    // No relay runs here.
+    in_tx_committed(&queue, &t, 3).await;
+    // The oldest row was written 90 s ago, by the database's clock.
+    sqlx::query(
+        "UPDATE queue_outbox SET enqueued_at = now() - interval '90 seconds' \
+          WHERE id = (SELECT min(id) FROM queue_outbox)",
+    )
+    .execute(&pool)
+    .await
+    .expect("age the oldest row");
+    let stuck = queue.stats().await.expect("stats");
+    assert_eq!(stuck.outbox_pending, 3);
+    let age = stuck.outbox_oldest_age.expect("an age");
+    assert!(
+        age >= Duration::from_secs(90) && age < Duration::from_secs(150),
+        "{age:?}"
+    );
+    assert_eq!(stuck.total(), 0, "an outbox row is not on the queue");
+
+    let relay = queue.relay().expect("the relay started");
+    wait_for("the relay to empty the outbox", || async {
+        let stats = queue.stats().await.expect("stats");
+        stats.ready == 3 && stats.outbox_pending == 0 && stats.outbox_oldest_age.is_none()
+    })
+    .await;
+    relay.stop().await;
+}

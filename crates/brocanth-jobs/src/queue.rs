@@ -132,11 +132,18 @@ struct Inner {
     schedules: Schedules,
     store: Store,
     /// Held by the one worker that runs this queue's upkeep: the schedule
-    /// ticker, the sweep and the outbox relay. See [`Queue::try_lead`].
+    /// ticker and the sweep. See [`Queue::try_lead`].
     lead: std::sync::Mutex<std::sync::Weak<()>>,
     /// The one `LISTEN` connection the workers on this queue share, while
     /// any of them runs.
     wakeups: tokio::sync::Mutex<std::sync::Weak<tokio::sync::watch::Receiver<u64>>>,
+    /// This process's outbox relay for the queue, while a share of it is
+    /// held. See [`Queue::relay`].
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    relay: std::sync::Mutex<std::sync::Weak<crate::relay::Running>>,
+    /// Notified by [`Enqueue::in_tx`], so the relay looks at once.
+    #[cfg_attr(not(feature = "postgres"), allow(dead_code))]
+    wake: Arc<tokio::sync::Notify>,
 }
 
 impl Inner {
@@ -153,6 +160,8 @@ impl Inner {
             store,
             lead: Default::default(),
             wakeups: Default::default(),
+            relay: Default::default(),
+            wake: Default::default(),
         }
     }
 }
@@ -483,6 +492,47 @@ impl Queue {
         }
     }
 
+    // -- the relay ----------------------------------------------------------
+
+    /// Starts this process's outbox relay for the queue, or hands out a
+    /// share of the one that runs. See [`crate::relay`].
+    ///
+    /// The relay moves what [`Enqueue::in_tx`] wrote to the queue. Every
+    /// process that enqueues in a transaction runs one: the jobs plugin
+    /// starts it in each process that serves, and each [`Worker`](crate::Worker)
+    /// holds a share. It runs on the queue's pool and needs one connection
+    /// of it ([`brocanth_queue::Budget::for_relay`]). On the memory backend
+    /// there is no outbox, and the handle runs nothing.
+    ///
+    /// # Errors
+    ///
+    /// No Tokio runtime is running, or the queue's pool is smaller than
+    /// [`brocanth_queue::Budget::for_relay`] needs.
+    pub fn relay(&self) -> Result<crate::RelayHandle> {
+        self.relay_with(brocanth_queue::RelayConfig::default())
+    }
+
+    /// [`Queue::relay`], with the relay's settings. A relay that already
+    /// runs in this process keeps its own settings, and the handle is a
+    /// share of it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Queue::relay`].
+    pub fn relay_with(&self, config: brocanth_queue::RelayConfig) -> Result<crate::RelayHandle> {
+        match &self.inner.store {
+            #[cfg(feature = "postgres")]
+            Store::Postgres(pool) => {
+                crate::relay::start(self, pool, &self.inner.relay, &self.inner.wake, config)
+            }
+            #[cfg(feature = "memory")]
+            Store::Memory => {
+                let _ = config;
+                Ok(crate::RelayHandle::none())
+            }
+        }
+    }
+
     // -- enqueue ------------------------------------------------------------
 
     /// Puts a job on its queue.
@@ -540,10 +590,17 @@ impl Queue {
     // -- inspection ---------------------------------------------------------
 
     /// Counts by state, per queue and in total, plus the age of the oldest
-    /// runnable job.
+    /// runnable job, and what waits in the outbox for a relay.
     pub async fn stats(&self) -> Result<Stats> {
         let total = self.inner.inspect.stats().await?;
         let depths = self.inner.inspect.depths().await?;
+        let outbox = match self.outbox_reader() {
+            Some(outbox) => outbox
+                .backlog()
+                .await
+                .map_err(|e| Error::Backend(format!("reading the outbox's backlog: {e}")))?,
+            None => brocanth_queue::Backlog::default(),
+        };
         Ok(Stats {
             ready: total.ready,
             retrying: total.retrying,
@@ -551,6 +608,8 @@ impl Queue {
             running: total.running,
             dead: total.dead,
             oldest_ready_age: total.oldest_ready,
+            outbox_pending: outbox.pending,
+            outbox_oldest_age: outbox.oldest,
             queues: depths
                 .into_iter()
                 .map(|d| QueueDepth {
@@ -844,11 +903,13 @@ impl Queue {
 
     /// The upkeep token, if no other worker on this queue holds it.
     ///
-    /// Every worker on a queue would otherwise run its own schedule ticker,
-    /// sweep and outbox relay, and an application with a worker per module
-    /// (the jobs plugin, the mailer, the webhooks) ran three of each. The
-    /// worker that holds the token runs them; the others claim jobs only,
-    /// and take the token over when its holder stops.
+    /// Every worker on a queue would otherwise run its own schedule ticker
+    /// and sweep, and an application with a worker per module (the jobs
+    /// plugin, the mailer, the webhooks) ran three of each. The worker that
+    /// holds the token runs them; the others claim jobs only, and take the
+    /// token over when its holder stops. The outbox relay is not part of
+    /// it: it runs once per process, with or without a worker
+    /// ([`Queue::relay`]).
     pub(crate) fn try_lead(&self) -> Option<Arc<()>> {
         let mut lead = self.inner.lead.lock().unwrap_or_else(|e| e.into_inner());
         if lead.upgrade().is_some() {
@@ -947,6 +1008,15 @@ pub struct Stats {
     pub dead: u64,
     /// How long the oldest ready job has waited.
     pub oldest_ready_age: Option<Duration>,
+    /// Jobs [`Enqueue::in_tx`] wrote that no relay has moved to the queue
+    /// yet. Not in [`Stats::total`]: they are not on the queue. Zero on the
+    /// memory backend, which has no outbox.
+    pub outbox_pending: u64,
+    /// How long ago the oldest of them was written, by the database's
+    /// clock. A relay keeps it under a few seconds; an age that grows means
+    /// no relay runs. The outbox refuses writes at 100,000 rows, and this
+    /// says so long before.
+    pub outbox_oldest_age: Option<Duration>,
     /// The same counts, per queue.
     pub queues: Vec<QueueDepth>,
 }
@@ -1104,9 +1174,11 @@ impl<'a, J: Job> Enqueue<'a, J> {
     /// data it refers to, or not at all.
     ///
     /// The job goes to the engine's outbox, `queue_outbox`, in the same
-    /// transaction. After the commit, the relay that every
-    /// [`Worker`](crate::Worker) runs moves it to the queue, within a few
-    /// hundred milliseconds. A rollback takes the job with it.
+    /// transaction. After the commit, the relay that every process holding
+    /// the queue runs ([`Queue::relay`]) moves it to the queue, within a few
+    /// hundred milliseconds: this call wakes the relay of this process. A
+    /// rollback takes the job with it. [`Queue::stats`] counts what waits
+    /// in the outbox.
     ///
     /// ```no_run
     /// # use brocanth_jobs::{Job, JobContext, Queue};
@@ -1159,6 +1231,9 @@ impl<'a, J: Job> Enqueue<'a, J> {
         brocanth_queue_postgres::Tx::new(tx)
             .enqueue_in_tx(brocanth_queue::Lane::Bulk, new)
             .await?;
+        // Before the commit, which this call cannot see: the relay looks
+        // at once, then again one idle later, and finds the row then.
+        self.queue.inner.wake.notify_one();
         Ok(())
     }
 }
