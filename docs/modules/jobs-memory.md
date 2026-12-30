@@ -61,6 +61,14 @@ Postgres again.
 
 None.
 
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done jobs-memory@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: the jobs plugin has a `relay` setting; in memory there is no outbox, so it does nothing.
+<!-- end generated: upgrading -->
+
 ## Read more
 
 - [`jobs`](jobs.md)

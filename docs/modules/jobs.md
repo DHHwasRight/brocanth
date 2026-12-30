@@ -30,12 +30,12 @@ An option is set at build time in `src/modules/jobs.rs`. A setting is read at ru
 | Requires | `PgPool` (a Postgres pool): the queue's tables live in the project's database, beside the pages' pool; providers: [`db`](db.md); not with [`jobs-memory`](jobs-memory.md) |
 | Uses | none |
 | Adapts to | [`jobs-memory`](jobs-memory.md): the queue lives in the process, and [jobs] has no migrate; [`observability`](observability.md): each job run gets a span, a log line and a counter from the `Observer`; [`observability-metrics`](observability-metrics.md): /metrics shows the queue's depth and the age of its oldest job |
-| Contributes | `ConfigCheck` `jobs`: `deploy/migrate` for `[jobs]`, while the queue is on Postgres; `AdminPanel` `jobs`, on: a `jobs` tab in the admin: the queues, what runs, the retries and the dead letter |
+| Contributes | `ConfigCheck` `jobs`: `deploy/migrate` for `[jobs]`, while the queue is on Postgres; `AdminPanel` `jobs`, on: a `jobs` tab in the admin: the queues, what runs, the retries and the dead letter; `AgentsSection` `jobs`: where a job enqueued in a transaction waits, and which process moves it |
 | Collects | none |
 | Exports | none |
 | Hooks | none |
 | Options (build time) | none |
-| Settings (run time) | `[jobs]`: `migrate`, `worker`, `queues`, `concurrency` |
+| Settings (run time) | `[jobs]`: `migrate`, `worker`, `relay`, `queues`, `concurrency` |
 <!-- end generated: capabilities -->
 
 ## What it writes
@@ -79,6 +79,14 @@ Declared in the manifest. `src/modules/jobs.rs` turns them on or off.
 | Choice | Kind | Default | What it does |
 |---|---|---|---|
 | `admin` | integration | on | A tab at `/admin/jobs`: the queues, what runs, the retries and the dead letter (`JobsPanel`). |
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done jobs@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: every process that serves runs the outbox relay, also with `worker = false`: `[jobs] relay`, on by default.
+<!-- end generated: upgrading -->
 
 ## Read more
 

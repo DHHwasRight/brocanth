@@ -37,7 +37,7 @@
     {
       "key": "jobs",
       "version": "0.1.0",
-      "revision": 1,
+      "revision": 2,
       "why": [
         "chosen"
       ]
@@ -173,6 +173,15 @@
       "module": "db",
       "name": "db",
       "what": "how a page reads the pool, and how a migration is written",
+      "collected_by": "the `AGENTS.md` generator",
+      "toggle": null
+    },
+    {
+      "source": "contribution",
+      "kind": "AgentsSection",
+      "module": "jobs",
+      "name": "jobs",
+      "what": "where a job enqueued in a transaction waits, and which process moves it",
       "collected_by": "the `AGENTS.md` generator",
       "toggle": null
     },
@@ -758,6 +767,25 @@
         "config/<env>.toml [jobs]",
         "$MY_APP_JOBS__WORKER",
         "--jobs.worker"
+      ]
+    },
+    {
+      "module": "jobs",
+      "section": "jobs",
+      "key": "relay",
+      "type": "bool",
+      "value": "true",
+      "secret": false,
+      "env": "MY_APP_JOBS__RELAY",
+      "flags": [
+        "--jobs.relay"
+      ],
+      "layers": [
+        "default",
+        "src/modules/jobs.rs",
+        "config/<env>.toml [jobs]",
+        "$MY_APP_JOBS__RELAY",
+        "--jobs.relay"
       ]
     },
     {
