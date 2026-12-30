@@ -727,7 +727,7 @@ impl WorkerHandle {
     pub fn finish_blocking(self, within: Option<Duration>) -> Result<Finish> {
         match block_within(self.finished(), within)? {
             Waited::Done(report) => Ok(Finish::Stopped(report?)),
-            Waited::NotWaited => Ok(Finish::NotWaited),
+            Waited::Skipped => Ok(Finish::NotWaited),
             Waited::Deadline => Ok(Finish::Deadline),
         }
     }
@@ -736,7 +736,7 @@ impl WorkerHandle {
 /// How [`block_within`] ended.
 pub(crate) enum Waited<T> {
     Done(T),
-    NotWaited,
+    Skipped,
     Deadline,
 }
 
@@ -746,7 +746,7 @@ pub(crate) enum Waited<T> {
 /// On a multi-thread runtime a scoped thread blocks on the future, so the
 /// wait holds none of the runtime's threads. On a current-thread runtime
 /// this thread drives the I/O, so a wait would never end; outside a runtime
-/// there is nothing to wait on. Both answer [`Waited::NotWaited`] at once,
+/// there is nothing to wait on. Both answer [`Waited::Skipped`] at once,
 /// and `future` is dropped unpolled.
 pub(crate) fn block_within<F>(future: F, within: Option<Duration>) -> Result<Waited<F::Output>>
 where
@@ -754,10 +754,10 @@ where
     F::Output: Send,
 {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        return Ok(Waited::NotWaited);
+        return Ok(Waited::Skipped);
     };
     if runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::CurrentThread {
-        return Ok(Waited::NotWaited);
+        return Ok(Waited::Skipped);
     }
     let bounded = async move {
         match within {

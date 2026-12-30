@@ -72,6 +72,7 @@ pub struct RelayHandle {
 
 impl RelayHandle {
     /// A share in nothing: the queue has no outbox (the memory backend).
+    #[cfg_attr(not(feature = "memory"), allow(dead_code))]
     pub(crate) fn none() -> Self {
         RelayHandle { share: None }
     }
@@ -114,7 +115,7 @@ impl RelayHandle {
     /// not move stay in the outbox, and the next relay moves them.
     pub fn stop_blocking(self, within: Option<Duration>) -> Result<()> {
         match crate::worker::block_within(self.stop(), within)? {
-            crate::worker::Waited::Done(()) | crate::worker::Waited::NotWaited => Ok(()),
+            crate::worker::Waited::Done(()) | crate::worker::Waited::Skipped => Ok(()),
             crate::worker::Waited::Deadline => Err(Error::Backend(
                 "the outbox relay was still draining at the deadline\n\
                  help: the rows it did not move stay in the outbox, and the next \
