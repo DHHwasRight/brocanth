@@ -1872,6 +1872,9 @@ impl Admin {
             true => format!("Add {}", name.to_lowercase()),
             false => format!("Edit {}", name.to_lowercase()),
         };
+        // `Error: ` before the page title when the form has a message
+        // (FB25): the title is the first thing a screen reader reads.
+        let heading = context.view().title(&heading);
         let body = view::render(
             entry
                 .admin

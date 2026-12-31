@@ -566,6 +566,41 @@ impl InlineRow {
         self.key.is_some()
             && (self.can_delete || self.form.fields.iter().any(|f| f.widget.is_editable()))
     }
+
+    /// A field of this row as the shared view draws it: posted as
+    /// [`InlineRow::name`], and never `required` (FB24). A blank row for a
+    /// new child is left blank on purpose, and the browser would refuse to
+    /// send a form whose blank row holds a required control.
+    pub fn view(&self, field: &crate::form::Field) -> crate::form::FieldView {
+        let mut view = field.view_named(&self.name(&field.name));
+        view.required = false;
+        view
+    }
+}
+
+impl FormCtx {
+    /// The whole screen as the shared view: the form's fields, then every
+    /// inline row's, and the messages of the form and of each row. The
+    /// screen draws the error summary and the `<form>` tag from it, so the
+    /// summary links to an inline row's field as to the parent's.
+    pub fn view(&self) -> brocanth_forms::View {
+        let mut fields: Vec<_> = self.form.fields.iter().map(|f| f.view()).collect();
+        let mut errors = self.form.errors.clone();
+        for set in &self.inlines {
+            for row in &set.rows {
+                fields.extend(row.form.fields.iter().map(|f| row.view(f)));
+                let name = match row.label.is_empty() {
+                    true => format!("New {}", set.model.name.to_lowercase()),
+                    false => row.label.clone(),
+                };
+                errors.extend(row.form.errors.iter().map(|e| format!("{name}: {e}")));
+            }
+        }
+        let mut view = brocanth_forms::View::new(fields, self.submit_label.clone());
+        view.errors = errors;
+        view.action = self.action.clone();
+        view
+    }
 }
 
 /// The delete confirmation's context.

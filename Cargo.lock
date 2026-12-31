@@ -946,6 +946,7 @@ dependencies = [
  "brocanth",
  "brocanth-admin",
  "brocanth-cli",
+ "brocanth-forms",
  "brocanth-middleware",
  "brocanth-pagination",
  "brocanth-policy",

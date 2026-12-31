@@ -6,7 +6,8 @@
 // contain have no effect: add a stylesheet of your own for those
 // (`AdminConfig::stylesheet`).
 
-use brocanth_admin::form::{Field, Widget};
+use brocanth_admin::form::{Control, Field, FieldView, Widget};
+use brocanth_admin::forms::View;
 use brocanth_admin::parts;
 use brocanth_admin::view::{FormCtx, InlineRow, InlineSet};
 
@@ -15,7 +16,17 @@ use brocanth_admin::view::{FormCtx, InlineRow, InlineSet};
 /// Every input is filled from `field.value`, which holds what was submitted
 /// after a rejected write — never a value read back from the database. That is
 /// the whole reason this screen takes a built `Form` rather than a row.
+///
+/// The screen draws through the shared form view (docs/form-builder.md §5):
+/// each control spreads its `FieldView::attrs()`, so a refused field carries
+/// `aria-invalid` and an `aria-describedby` to its help and its messages,
+/// and the error summary at the top links each message to its field.
 pub fn FormPage(ctx: &FormCtx) -> Element {
+    <FormScreen ctx={ctx} view={&ctx.view()} />
+}
+
+/// The screen, with its shared view built once.
+pub fn FormScreen(ctx: &FormCtx, view: &View) -> Element {
     <p class={parts::crumbs()}>
         <a class={parts::action()} href={&ctx.chrome.base_path} dp-boost>{&ctx.chrome.title}</a>
         <span>/</span>
@@ -25,15 +36,16 @@ pub fn FormPage(ctx: &FormCtx) -> Element {
     </p>
     <h1 class={parts::heading()}>{heading(ctx)}</h1>
 
-    for message in &ctx.form.errors {
-        <div class="mt-4 max-w-2xl rounded-control border border-danger/30 bg-danger/5 px-3.5 py-2.5 text-sm text-danger">
-            {message}
-        </div>
-    }
+    <Summary view={view} />
 
     // No `dp-` anything on this form. dp-swap enhances navigation and
     // leaves mutating verbs to the server, so this posts and reloads.
-    <form class="mt-5" method="post" action={&ctx.action}>
+    // `novalidate` (FB25): the server's messages are the one voice; the
+    // constraint attributes stay as hints.
+    <form class="mt-5" { ...view.form_attrs() }>
+        for (name, value) in view.chrome() {
+            <input type="hidden" name={name} value={value} />
+        }
         for field in &ctx.form.fields {
             <FormField field={field} />
         }
@@ -47,66 +59,92 @@ pub fn FormPage(ctx: &FormCtx) -> Element {
     </form>
 }
 
-/// One labelled input, with its errors under it.
+/// The error summary (the GOV.UK pattern): a heading and one line per
+/// message, each linking to its field. The only `role="alert"` on the page,
+/// so a screen reader announces a refused form once. `tabindex="-1"` so
+/// dp-mutate can focus it after a swap (M14), `autofocus` so a refused page
+/// that loads whole lands on it. Nothing on a form with no message.
+pub fn Summary(view: &View) -> Element {
+    if view.has_errors() {
+        <div class="mt-4 max-w-2xl rounded-control border border-danger/30 bg-danger/5 px-3.5 py-2.5 text-sm text-danger" data-error-summary role="alert" tabindex="-1" aria-labelledby={view.summary_title_id()} autofocus>
+            <h2 class="font-medium" id={view.summary_title_id()}>{&view.summary_title}</h2>
+            <ul class="mt-1">
+                for item in view.summary() {
+                    <li>
+                        if let Some(href) = &item.href {
+                            <a class="text-danger hover:underline" href={href}>{&item.text}</a>
+                        } else {
+                            {&item.text}
+                        }
+                    </li>
+                }
+            </ul>
+        </div>
+    }
+}
+
+/// One labelled input, with its help and its errors under it.
 pub fn FormField(field: &Field) -> Element {
-    <div class="mb-4 max-w-2xl">
-        <label class="block mb-1 text-sm font-medium text-ink" for={&field.name}>
-            {&field.label}
-            if field.required {
-                <span class="text-danger" aria-hidden="true"> *</span>
-            }
-        </label>
-        match field.widget {
-            Widget::Textarea => {
-                <textarea class={control_class(field)} id={&field.name} name={&field.name} rows="6">{&field.value}</textarea>
-            }
-            Widget::Json => {
-                <textarea class={json_class(field)} id={&field.name} name={&field.name} rows="6" spellcheck="false">{&field.value}</textarea>
-            }
-            Widget::Checkbox => {
-                <input class="size-4 rounded border-line text-accent accent-[var(--color-accent)]" type="checkbox" id={&field.name} name={&field.name} value="on" checked?={field.checked} />
-            }
-            Widget::Select => <Options field={field} />,
-            Widget::ForeignKey => <Options field={field} />,
-            Widget::ReadOnly => {
-                <output class="block rounded-control border border-line bg-stage px-2.5 py-2 text-sm text-ink-soft" id={&field.name}>{readonly_text(field)}</output>
-            }
-            Widget::Hidden => {
-                <input type="hidden" name={&field.name} value={&field.value} />
-            }
-            _ => {
-                <input
-                    class={control_class(field)}
-                    type={field.widget.input_type()}
-                    id={&field.name}
-                    name={&field.name}
-                    value={&field.value}
-                    required?={field.required}
-                />
-            }
+    <FieldBox field={field} view={&field.view()} />
+}
+
+/// One field of the parent's form, drawn from its shared view.
+pub fn FieldBox(field: &Field, view: &FieldView) -> Element {
+    <div class="mb-4 max-w-2xl" data-field={&view.name}>
+        if view.control() != Control::Hidden {
+            <label class="block mb-1 text-sm font-medium text-ink" for={&view.id}>
+                {&view.label}
+                if view.required {
+                    <span class="text-danger" aria-hidden="true"> *</span>
+                }
+            </label>
         }
-        if !field.help.is_empty() {
-            <p class="mt-1 text-xs text-ink-faint">{&field.help}</p>
+        match view.control() {
+            Control::Textarea => {
+                if field.widget == Widget::Json {
+                    <textarea class={json_class(field)} { ...view.attrs() } rows="6" spellcheck="false">{"\n"}{view.value()}</textarea>
+                } else {
+                    <textarea class={control_class(field)} { ...view.attrs() } rows="6">{"\n"}{view.value()}</textarea>
+                }
+            }
+            Control::Checkbox => {
+                <input class="size-4 rounded border-line text-accent accent-[var(--color-accent)]" { ...view.attrs() } />
+            }
+            Control::Select => {
+                <select class={control_class(field)} { ...view.attrs() }>
+                    for option in view.options() {
+                        <option { ...option.attrs() }>{option_label(&option.label)}</option>
+                    }
+                </select>
+            }
+            Control::Output => {
+                <output class="block rounded-control border border-line bg-stage px-2.5 py-2 text-sm text-ink-soft" { ...view.attrs() }>{readonly_text(view)}</output>
+            }
+            Control::Hidden => {
+                <input { ...view.attrs() } />
+            }
+            Control::Input => {
+                <input class={control_class(field)} { ...view.attrs() } />
+            }
+            Control::Group | Control::Withheld => {}
         }
-        for message in &field.errors {
-            <p class="mt-1 text-xs text-danger">{message}</p>
+        if let Some(help) = &view.help {
+            <p class="mt-1 text-xs text-ink-faint" id={view.help_id()} data-field-help>{help}</p>
         }
+        <Messages view={view} />
     </div>
 }
 
-/// A `<select>`, used by both an enum column and a foreign key.
-///
-/// A foreign key's options carry the target record's label, which is the one
-/// thing an admin must never render as an integer.
-pub fn Options(field: &Field) -> Element {
-    <select class={control_class(field)} id={&field.name} name={&field.name} required?={field.required}>
-        if !field.required {
-            <option value="">—</option>
-        }
-        for choice in &field.choices {
-            <option value={&choice.value} selected?={choice.value == field.value}>{&choice.label}</option>
-        }
-    </select>
+/// A field's messages: `{id}-error`, the element its `aria-describedby`
+/// names. No `role`: the summary announces them.
+pub fn Messages(view: &FieldView) -> Element {
+    if view.is_invalid() {
+        <div class="mt-1 text-xs text-danger" id={view.error_id()} data-field-error>
+            for message in &view.errors {
+                <p>{message}</p>
+            }
+        </div>
+    }
 }
 
 /// One inline: a child model's rows, a table inside the parent's form.
@@ -161,9 +199,6 @@ pub fn InlineLine(row: &InlineRow) -> Element {
         for field in &row.form.fields {
             <td class={parts::td()}>
                 <InlineInput row={row} field={field} />
-                for message in &field.errors {
-                    <p class="mt-1 text-xs text-danger">{message}</p>
-                }
             </td>
         }
         <td class={parts::td()}>
@@ -174,46 +209,44 @@ pub fn InlineLine(row: &InlineRow) -> Element {
     </tr>
 }
 
-/// One field of a child row. The column header is its visible label, so
-/// the input carries an `aria-label`.
+/// One field of a child row, with its messages under it.
 pub fn InlineInput(row: &InlineRow, field: &Field) -> Element {
-    match field.widget {
-        Widget::Textarea => {
-            <textarea class={control_class(field)} name={row.name(&field.name)} aria-label={&field.label} rows="2">{&field.value}</textarea>
-        }
-        Widget::Json => {
-            <textarea class={json_class(field)} name={row.name(&field.name)} aria-label={&field.label} rows="2" spellcheck="false">{&field.value}</textarea>
-        }
-        Widget::Checkbox => {
-            <input class="size-4" type="checkbox" name={row.name(&field.name)} aria-label={&field.label} value="on" checked?={field.checked} />
-        }
-        Widget::Select => <InlineOptions row={row} field={field} />,
-        Widget::ForeignKey => <InlineOptions row={row} field={field} />,
-        Widget::ReadOnly => {
-            <output class="text-sm text-ink-soft">{readonly_text(field)}</output>
-        }
-        Widget::Hidden => {}
-        _ => {
-            <input
-                class={control_class(field)}
-                type={field.widget.input_type()}
-                name={row.name(&field.name)}
-                aria-label={&field.label}
-                value={&field.value}
-            />
-        }
-    }
+    <InlineControl field={field} view={&row.view(field)} />
 }
 
-/// A child row's `<select>`. It always offers the empty choice: a blank
-/// row for a new child must post nothing, or it would add one.
-pub fn InlineOptions(row: &InlineRow, field: &Field) -> Element {
-    <select class={control_class(field)} name={row.name(&field.name)} aria-label={&field.label}>
-        <option value="">—</option>
-        for choice in &field.choices {
-            <option value={&choice.value} selected?={choice.value == field.value}>{&choice.label}</option>
+/// One field of a child row, drawn from its shared view: posted as
+/// `{model}-{n}-{column}`, and never `required` (FB24). The column header
+/// is its visible label, so the control carries an `aria-label`. A select
+/// always offers the empty choice: a blank row for a new child must post
+/// nothing, or it would add one.
+pub fn InlineControl(field: &Field, view: &FieldView) -> Element {
+    match view.control() {
+        Control::Textarea => {
+            if field.widget == Widget::Json {
+                <textarea class={json_class(field)} { ...view.attrs() } aria-label={&view.label} rows="2" spellcheck="false">{"\n"}{view.value()}</textarea>
+            } else {
+                <textarea class={control_class(field)} { ...view.attrs() } aria-label={&view.label} rows="2">{"\n"}{view.value()}</textarea>
+            }
         }
-    </select>
+        Control::Checkbox => {
+            <input class="size-4" { ...view.attrs() } aria-label={&view.label} />
+        }
+        Control::Select => {
+            <select class={control_class(field)} { ...view.attrs() } aria-label={&view.label}>
+                for option in view.options() {
+                    <option { ...option.attrs() }>{option_label(&option.label)}</option>
+                }
+            </select>
+        }
+        Control::Output => {
+            <output class="text-sm text-ink-soft" { ...view.attrs() } aria-label={&view.label}>{readonly_text(view)}</output>
+        }
+        Control::Input => {
+            <input class={control_class(field)} { ...view.attrs() } aria-label={&view.label} />
+        }
+        Control::Hidden | Control::Group | Control::Withheld => {}
+    }
+    <Messages view={view} />
 }
 
 fn more_line(set: &InlineSet) -> String {
@@ -246,11 +279,19 @@ fn json_class(field: &Field) -> &'static str {
     }
 }
 
-fn readonly_text(field: &Field) -> &str {
-    if field.value.is_empty() {
+/// The empty option reads as a dash, not as nothing.
+fn option_label(label: &str) -> &str {
+    if label.is_empty() {
         "—"
     } else {
-        &field.value
+        label
+    }
+}
+
+fn readonly_text(view: &FieldView) -> String {
+    match view.shown() {
+        text if text.is_empty() => "—".to_string(),
+        text => text,
     }
 }
 

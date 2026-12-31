@@ -32,6 +32,7 @@ runtime = [
     "dep:brocanth-middleware",
     "dep:brocanth-pagination",
     "dep:brocanth-table",
+    "dep:brocanth-forms",
 ]
 # The module `brocanth create` lists under the key `admin`, and `admin-model`
 # beside it. Off by default: the one program that wants it is the CLI, which
@@ -73,6 +74,11 @@ brocanth-pagination = { workspace = true, optional = true, features = ["runtime"
 # from its descriptor and loads rows through its own `AdminData`, so it
 # links no driver and no rsx component of that crate.
 brocanth-table = { workspace = true, optional = true, default-features = false, features = ["runtime"] }
+# The forms draw through the shared view (docs/form-builder.md §5, FB12):
+# `View`, `FieldView` and their attributes. Its `view` side only: the admin
+# builds the view from its runtime descriptor, so it links no zod and no
+# derive (FB19, FB63).
+brocanth-forms = { path = "../brocanth-forms", version = "0.1.0", optional = true, default-features = false, features = ["view"] }
 
 # Optional, and off. See the `scaffold` feature.
 brocanth-scaffold = { workspace = true, optional = true }

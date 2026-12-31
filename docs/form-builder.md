@@ -4,7 +4,8 @@ Status: accepted 2026-12-30; phases 0–2 (flat) and 4 first. Phase 0
 (`Choice` only) is built in zod; phase 1 is built: `crates/brocanth-forms`
 and `crates/brocanth-forms-macros`; phase 2 (flat structs) is built: the
 `forms` module and `ctx.form` (§12); phase 4 (flat structs) is built:
-model forms, `Lock` and `ctx.form_locked` (§13). The decisions number
+model forms, `Lock` and `ctx.form_locked` (§13); phase 6 is built: the
+admin on the shared view (§15). The decisions number
 FB1 on. The owner answered §10 on 2026-12-30 (FB19–FB27),
 after four independent reviews (design fit, rollout, correctness, skeptic);
 their findings are FB28–FB37. No question stays open.
@@ -75,6 +76,14 @@ builder" as one of its readers), zod's `src/node.rs` (`Node`, `Field`,
 | FB50 | No generated model form example. The `model` module writes no table, and a generated project's page tests run with no database; an example table would be a migration every project with `forms` and `model` carries. The worked example is `crates/brocanth-forms/tests/model.rs`: Postgres, a schema of its own, a policy, and the write a page makes (the admission, the `Verified` witness released to a row lock taken under its condition, `apply`, `mask.check(tracked.changed())`, the save through the model's hooks), as `brocanth-admin-model`'s `update_locked_of` writes under its scope. |
 | FB51 | The column check is the field access itself: `model.<field>` in `from_model` and `active.<field>` in `apply`, spanned on the form's field, so rustc names the field and lists the model's. The type check is `Into` both ways. trybuild pins the missing column only: rustc's message for a wrong type lists every `From` impl in the dependency graph, and its text changes with a `cargo update`. |
 | FB52 | `from_model` and `apply` are inherent methods the derive writes, not a trait: a page calls them with no import (as the accessors, §8). The derive's code names `::brocanth_forms::model::sea_orm`, so a project names one crate. `apply` sets each open field's column, even to the same value: `Tracked::changed()` counts only a different value, so the mask check sees real changes. `refused_after` matches a name by wire name, then by the name in the struct, so a model `Errors` lands on its field; `brocanth_forms::model::pairs(&errors)` turns one into pairs, with no change to `brocanth-model`. |
+| FB63 | Phase 6: brocanth-forms has a `view` feature: `View`, `FieldView`, `attrs`, `options`, the summary and the chrome, and with `rsx` the plain components. No zod, no derive, no input entrance, no policy. It takes the core `brocanth` for `routing::Verb`; the admin's tree already holds it through `brocanth-table`, so the admin gains one crate and no zod. `FormView<T>` stays in `runtime`: it is generic over a zod `Entry`. `runtime` and `rsx` each take `view`, and `rsx` no longer takes `runtime`, so the default is `runtime` and `rsx` (amends FB45). The admin takes `view` alone. |
+| FB64 | The shared `Widget` gains `Time` and `DateTime`, with the date's rule (FB29): `type="time"` while the text is `HH:MM` or `HH:MM:SS`, `type="datetime-local"` while it is `YYYY-MM-DDTHH:MM` with or without seconds, else `type="text"`. Reason: the admin draws time and date-time columns, and an instant it writes as RFC 3339 with an offset (`…Z`) shows as an empty `datetime-local` input, which then posts the empty text and clears the column. The derive picks neither (no zod node is a time) and its `widget` names do not change. The admin's widgets map onto the shared ones: a number is `Number` or `Decimal` by the column (FB29: `type="text"` and an `inputmode`, not `type="number"`), an enum and a foreign key are `Select` (FB30's empty option), JSON is `Textarea`, and `ReadOnly` is a locked field, an `<output>` with no name. |
+| FB65 | The admin keeps its builder: `form::Form`, `Field`, `Widget`, `Choice`, with `accept`, `validate`, `reject` and `values`. It builds the shared view from them (`Field::view`, `Field::view_named`, `InlineRow::view`, `FormCtx::view`); §5's table had the shared types replace them. Reason: the admin's `Widget` says what the shared one has no use for (a foreign key apart from an enum, JSON, a column read-only by configuration), it is public in `ModelAdmin::widget`, in ejected templates and in tests, and `Field` carries the column kind and the box state that `values` reads to write. The gain FB12 names, one set of attributes and one error contract, is in the drawing, and that is now shared. |
+| FB66 | `FieldErrors` stays `brocanth_admin::data::FieldErrors`; it does not become `brocanth_input::FieldErrors` (FB12 and §5 said it would). Reasons: `brocanth-input`'s `runtime` links zod and `brocanth-server`, which the admin must not; and the admin's `FieldErrors` is serde data that crosses the backoffice wire, so a change of type is a wire change. `Form::reject` folds it into the fields as before, and the view reads the fields. No wire change: version 6 stays. |
+| FB67 | The admin draws its own markup from the view and does not call the shared rsx components: they have no class (FB27), and the admin's stylesheet is built from its own templates. It spreads `attrs()` and `OptionView::attrs()` and writes the same ids and hooks (`f-{name}`, `{id}-help`, `{id}-error`, `data-field`, `data-field-help`, `data-field-error`, `data-error-summary`, `data-form`). It keeps its visual order, label, control, help, messages; `aria-describedby` links them whatever the order. The summary has the attributes of the shared one: `role="alert"`, `tabindex="-1"`, `autofocus`, `aria-labelledby`. |
+| FB68 | A control's id is `id_for(name)`: `f-title` on the parent's form, `f-post-0-title` on an inline row. It was the bare column (`title`) on the parent's form and nothing on an inline row; the summary needs a target on both. The names a form posts do not change (FB24). An inline row's controls carry no `required` (FB24) and keep their `aria-label`, the column header being their visible label; the parent's keep `required` as a hint. `maxlength` now comes from the column's length, and `novalidate` keeps it a hint. |
+| FB69 | One summary for the whole screen. `FormCtx::view` holds the parent's fields, then every inline row's, in drawing order, so the summary links to a refused child field as to a parent's. A row's own messages (a vanished child, a forged key) go in the summary as `{row label}: message` (`New post: …` for a blank row), with no link, and stay in the row's first cell. The page title gets `Error: ` (FB25). The admin's form posts without `dp-post`, so `autofocus` brings the focus to the summary (FB41); `tabindex="-1"` keeps M14 working if a screen enhances it. |
+| FB70 | `brocanth-admin-model`'s attachments page (`file_page`) is not drawn through the view in phase 6. It is a panel body of hand-written HTML with no field message: its messages are about the whole form, in its one `role="alert"` paragraph. Its names `{field}-{n}-pk`, `{field}-{n}-delete` and `{field}-new` stay. It moves with phase 5, when a file field has a `FieldView`. |
 
 ## 1. What exists
 
@@ -919,7 +928,7 @@ real form that needs them.
 | 4 | Model forms and policy: `#[form(model = ..)]`, the compile-time column check, `from_model`, `apply` that skips locked columns, model `Errors` folded in (an unknown column to the summary), `Lock`, `ctx.form_locked`, the 422 on a locked name. | trybuild: a field with no column, a field with the wrong type. Postgres, own schema: edit, uniqueness folded back, a locked required field and a locked `bool` that the read does not take from the body, a locked name in the body is a 422 that keeps the input, a forged body stopped by the write's mask check. | Postgres tests with `BROCANTH_TEST_DATABASE_URL`. | Built (§13); the wrong-type trybuild case is not pinned (FB51). |
 | 3 | Nested structs and repeated rows: the unflatten and its caps in brocanth-input's entrance (FB21, §4.4), `Fields` for a nested view, `Rows`, `extra`, blank-row drop against the row's defaults, re-indexing (FB34), `_form` add and remove, `Changed`; `TestResponse::field_errors` and `error_summary`. | Every row of §4.4's table; add, remove, the cap, a blank row dropped, an error that stays on its row after a gap closes, a nested fault under its legend, through `brocanth_test::Form` only; the query string and `ctx.search_params` read as before. | none | Waits for a real form. |
 | 5 | File fields: `Upload`, `enctype`, the `_upload:{path}` token (FB31), the re-render that keeps the file, the lift path for a form page. Needs the attachments work on `main`. | Postgres and the disk store: a refused form keeps the file; the token of another account, or of another form's field, is refused; an expired token is refused; an abandoned upload is swept. A generated page uploads through its own form. | Storage conformance on the disk store; the scoped generated run of the shapes with `attachments`. | Waits for a real form. |
-| 6 | The admin on the shared view: `Widget`, `FieldView`, `ChoiceView` shared, `FieldErrors` from `brocanth-input`; the feature without zod (FB19); `form.rsx` spreads `attrs()`; the admin gains the summary and the aria links; no `required` on inline rows (FB24). | The admin's tests, unchanged, pass. New: a refused admin form links each error through `aria-describedby`; a blank extra inline row does not block the submit. | Admin goldens; `mise run standalone` before the merge (the backoffice serves the admin). | Waits for a real form. |
+| 6 | The admin on the shared view: `Widget`, `FieldView`, `ChoiceView` shared, `FieldErrors` from `brocanth-input`; the feature without zod (FB19); `form.rsx` spreads `attrs()`; the admin gains the summary and the aria links; no `required` on inline rows (FB24). | The admin's tests, unchanged, pass. New: a refused admin form links each error through `aria-describedby`; a blank extra inline row does not block the submit. | Admin goldens; `mise run standalone` before the merge (the backoffice serves the admin). | Built (§15); the admin keeps its builder and its `FieldErrors` (FB65, FB66). |
 | 7 | i18n: label and `says` keys, messages from fault codes with plurals, `{found}` off by default and never for a secret, the default catalog keys written by the module. | A French request gets French labels and messages; a missing key fails the catalog build; plurals for 1 and 3. | Goldens for `forms` with `i18n`. | Waits for a real form. |
 
 Phase 8 (jt form description) is dropped (FB23).
@@ -1033,3 +1042,66 @@ nextest group `trybuild`. `mise run database` runs the crate now
 - A model form for a create: it works (`Lock::new(&writable_on_create,
   &defaults)`, `apply` on a fresh `ActiveModel`), but no test or example
   covers it yet.
+
+## 15. Phase 6 as built
+
+Built 2026-12-31. Decisions FB63 to FB70.
+
+**In brocanth-forms:**
+
+| Item | What it does |
+|---|---|
+| feature `view` | `View`, `FieldView`, `ChoiceView`, `OptionView`, `Control`, `SummaryItem`, `id_for`: the view with no zod and no derive (FB63). `runtime` and `rsx` take it; the default is `runtime` and `rsx`. |
+| `Widget::Time`, `Widget::DateTime` | `type="time"` and `type="datetime-local"`, or `type="text"` when the held text is not one the input keeps (FB64). |
+
+**In brocanth-admin** (it takes `brocanth-forms` with `view` alone, and
+re-exports it as `brocanth_admin::forms`):
+
+| Item | What it does |
+|---|---|
+| `Field::view`, `Field::view_named(name)` | The field as a `FieldView`, named by its column or by the name the builder gives (FB24). The widget maps by FB64; the values are the field's own text (FB5). |
+| `InlineRow::view(&field)` | A child row's field, named `{model}-{n}-{column}`, never `required` (FB24). |
+| `FormCtx::view()` | The whole screen: the parent's fields, then each inline row's, the form's messages and each row's (FB69). |
+| `templates/form.rsx` | Spreads `attrs()` into the admin's own controls, with its classes (FB67); draws the summary and `<form { ...view.form_attrs() }>` with `novalidate`. |
+| `form_page` | `Error: ` before the page title when the form has a message (FB25). |
+
+**What changed in the markup** (the names a form posts did not):
+
+| Before | After |
+|---|---|
+| a control's id: the column (`title`); none on an inline row | `f-title`, `f-post-0-title` (FB68) |
+| a field's messages: one `<p class="… text-danger">` each | `<div id="{id}-error" data-field-error>` with one `<p>` each, named by the control's `aria-describedby`, and `aria-invalid="true"` on the control |
+| help: a `<p>` with no id | `<p id="{id}-help" data-field-help>`, in `aria-describedby` |
+| the form's messages: a red `<div>` each, no role | one summary, `data-error-summary`, `role="alert"` (the only one), `tabindex="-1"`, `autofocus`, a link per refused field, inline rows included |
+| `<form method="post" action>` | the same, with `novalidate` and `data-form` |
+| a number: `type="number"` | `type="text"` with `inputmode="numeric"` or `"decimal"` (FB29) |
+| a date-time the input cannot read: `type="datetime-local"`, drawn empty | `type="text"` with the text (FB64) |
+| a select with a required value it does not hold: the first choice shown chosen | an empty option, chosen (FB30) |
+| a textarea's text right after the tag | after one newline, which the parser drops, so a text that starts with a newline keeps it |
+| no `maxlength` | `maxlength` from the column's length, a hint (FB68) |
+| a read-only field's `<output id="{column}">` | `<output id="f-{column}">`, no name, `aria-describedby` when it has a message |
+| the page title `Edit post · Admin` on a refused form | `Error: Edit post · Admin` |
+
+**The read mask and locks still apply.** `Admin::lock` drops a column the
+read mask refuses before the view is built (T128), so it has no field, no
+id and no summary line; a column the write mask refuses is `ReadOnly`, a
+locked `FieldView`, an `<output>` with no name (T126–T134).
+
+**Tests.** The admin's tests did not change, and pass. New,
+`crates/brocanth-admin/tests/shared_view.rs`: a refused form links each
+message to its control through `aria-describedby`, on the parent's form
+and on an inline row; the summary is the one `role="alert"`, carries
+`tabindex="-1"` and `autofocus`, and each link reaches a control; the
+page title starts with `Error: `; the form says `novalidate` and posts
+the names it did; no inline control is `required`, and a blank extra row
+does not stop a save (303); a read-only column is an `<output>` with no
+name and a label. brocanth-forms' `view.rs`: a time and a date-time the
+input cannot keep are drawn as text. `tests/ejected/form.rsx` is the new
+template, rewritten for an outside crate.
+
+**Not in phase 6, and where it goes:**
+
+- The attachments page through the view: phase 5 (FB70).
+- One `FieldErrors` for the admin and the typed forms (FB66): when the
+  backoffice wire next changes version, if a reason to merge them comes.
+- The admin's messages in the request's locale: phase 7.

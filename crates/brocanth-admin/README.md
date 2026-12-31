@@ -162,6 +162,32 @@ and a write is guarded by its condition. A model with no resource answers
 [`docs/backoffice.md`](../../docs/backoffice.md) §2a has the table of
 screens and refusals.
 
+### The form draws through the shared form view
+
+The create and edit form, and its inline rows, draw through
+`brocanth-forms`' view (`brocanth_admin::forms`, docs/form-builder.md
+§5 and §15): the same attributes a typed form gets.
+
+- Each control has the id `f-` and its name (`f-title`,
+  `f-post-0-title`), a `<label for>` or an `aria-label`, and, when it is
+  refused, `aria-invalid="true"` and `aria-describedby` to its messages
+  (`f-title-error`, `data-field-error`) and its help (`data-field-help`).
+- A refused form draws an error summary at the top
+  (`data-error-summary`): the one `role="alert"` on the page, with a link
+  to each refused control, inline rows included. The page title starts
+  with `Error: `.
+- The form says `novalidate`: the server's messages are the one voice.
+  `required` stays as a hint, never on an inline row: a blank row for a
+  new child must not stop the save.
+- A number is `type="text"` with an `inputmode`, so a browser keeps `12a`
+  to be refused. A field the policy locks is an `<output>` with no name.
+- The names do not change: the column on the parent's form, and Django's
+  `{model}-{n}-{column}`, `-pk` and `-delete` on an inline row.
+
+`Field::view` gives one field's `FieldView`, `InlineRow::view` a row's,
+and `FormCtx::view` the whole screen's `View`, for a replaced or ejected
+form screen.
+
 ## Tuning the admin
 
 Use the lowest level that does the job. Each level up costs more to keep in
@@ -710,6 +736,9 @@ implements `panel::Panel`, whose `render` is async.
 - The CSS custom properties listed above.
 - `aria-current="page"` on the current navigation item, and
   `dp-layout="admin"` on the main region.
+- On the form: the names it posts, the ids `f-{name}`, `{id}-error` and
+  `{id}-help`, `aria-describedby`, and the `data-` hooks of the shared
+  form view (`data-error-summary`, `data-field-error`).
 
 The markup and the class names inside the shipped templates are not stable.
 Assert on behaviour and on the context, not on a class name.

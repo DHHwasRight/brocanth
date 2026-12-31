@@ -11,10 +11,23 @@
 //! here never does: [`Form::accept`] puts the submission into the fields,
 //! validation and the data source only ever *add* errors, and nothing reads
 //! the row again.
+//!
+//! # Drawn through the shared view
+//!
+//! The screens draw a form through `brocanth-forms`' [`View`](brocanth_forms::View) and
+//! [`FieldView`] (docs/form-builder.md §5, FB12): [`Field::view`] gives the
+//! one set of attributes a typed form also gets, `aria-describedby` and
+//! `aria-invalid` included, and the form screen draws the error summary
+//! from [`View::summary`](brocanth_forms::View::summary). The fields stay this module's: a column arrives
+//! at run time, so the admin builds the view from its descriptor, with its
+//! own names (FB24), and keeps [`Form::accept`], [`Form::validate`],
+//! [`Form::reject`] and [`Form::values`] (FB65).
 
 use crate::config::ModelAdmin;
 use crate::data::FieldErrors;
 use crate::model::{ColumnDescriptor, ColumnKind, ModelDescriptor, PrimaryKey, Row, Value};
+
+pub use brocanth_forms::{id_for, ChoiceView, Control, FieldView, OptionView, SummaryItem};
 
 /// How one field is edited.
 ///
@@ -162,6 +175,56 @@ impl Field {
     /// Whether the field is shown but not submitted.
     pub fn is_readonly(&self) -> bool {
         self.widget == Widget::ReadOnly
+    }
+
+    /// The field as the shared view draws it, named by its column.
+    pub fn view(&self) -> FieldView {
+        self.view_named(&self.name)
+    }
+
+    /// The field as the shared view draws it, posted under `name`: an
+    /// inline row's `{model}-{n}-{column}` (FB24). The id is
+    /// [`id_for`]`(name)`.
+    ///
+    /// The widget maps onto the shared one: a number is text with an
+    /// `inputmode` (FB29), a foreign key and an enum are a select, JSON is
+    /// a textarea, and a read-only field is a locked one, drawn as an
+    /// `<output>` with no name (FB64). The values are the field's own: the
+    /// submitted text after [`Form::accept`] (FB5).
+    pub fn view_named(&self, name: &str) -> FieldView {
+        use brocanth_forms::Widget as Shared;
+        let widget = match self.widget {
+            Widget::Text | Widget::ReadOnly => Shared::Text,
+            Widget::Textarea | Widget::Json => Shared::Textarea,
+            Widget::Number if self.kind == ColumnKind::Integer => Shared::Number,
+            Widget::Number => Shared::Decimal,
+            Widget::Checkbox => Shared::Checkbox,
+            Widget::Date => Shared::Date,
+            Widget::Time => Shared::Time,
+            Widget::DateTime => Shared::DateTime,
+            Widget::Select | Widget::ForeignKey => Shared::Select,
+            Widget::Hidden => Shared::Hidden,
+        };
+        let mut view = FieldView::new(name, self.label.clone(), widget);
+        view.help = (!self.help.is_empty()).then(|| self.help.clone());
+        view.values = match self.widget {
+            Widget::Checkbox if self.checked => vec!["on".to_string()],
+            Widget::Checkbox => Vec::new(),
+            _ => vec![self.value.clone()],
+        };
+        view.choices = self
+            .choices
+            .iter()
+            .map(|c| ChoiceView {
+                value: c.value.clone(),
+                label: c.label.clone(),
+            })
+            .collect();
+        view.required = self.required && widget.may_require();
+        view.maxlength = self.max_length.map(|n| n as usize);
+        view.locked = self.widget == Widget::ReadOnly;
+        view.errors = self.errors.clone();
+        view
     }
 }
 

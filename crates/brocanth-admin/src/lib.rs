@@ -256,6 +256,11 @@ pub use policy::{policy_fn, Action, DenyAll, Level, Policy, Principal};
 #[cfg(feature = "runtime")]
 pub use query::{Direction, Sort};
 
+/// The shared form view the form screen draws: `View`, `FieldView` and
+/// their attributes (docs/form-builder.md §5). Re-exported so an ejected
+/// `form.rsx` names one crate, as [`table`] is.
+#[cfg(feature = "runtime")]
+pub use brocanth_forms as forms;
 /// The headless table the list screen draws: `TableView` and its parts.
 /// Re-exported so an ejected `list.rsx` names one crate (docs/tanstack.md
 /// T7).
