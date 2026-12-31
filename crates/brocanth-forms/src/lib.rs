@@ -52,6 +52,9 @@
 //! - `scaffold` (feature `scaffold`, off): the `forms` module of
 //!   `brocanth create`, with `ctx.form::<T>()`.
 //! - `views` (feature `rsx`): plain components, no class, `data-` hooks.
+//! - feature `view` (under `runtime` and `rsx`): [`View`] and
+//!   [`FieldView`] alone, with no zod and no derive. The admin builds its
+//!   forms from its runtime descriptor on this side (FB12, FB63).
 //! - `testing::round_trip` (feature `testing`).
 //! - [`FieldErrors`], re-exported from `brocanth-input`, where it stays.
 //!
@@ -71,7 +74,7 @@ pub mod message;
 pub mod model;
 #[cfg(feature = "runtime")]
 mod typed;
-#[cfg(feature = "runtime")]
+#[cfg(feature = "view")]
 mod view;
 
 #[cfg(feature = "testing")]
@@ -91,7 +94,7 @@ pub use typed::{
     humanize, read, read_in, read_locked, read_locked_in, refused_after_in, Chrome, FieldSet, Form,
     FormView, Hint,
 };
-#[cfg(feature = "runtime")]
+#[cfg(feature = "view")]
 pub use view::{id_for, ChoiceView, Control, FieldView, OptionView, SummaryItem, View, Widget};
 
 /// The shipped components: plain semantic markup, no class, `data-` hooks.

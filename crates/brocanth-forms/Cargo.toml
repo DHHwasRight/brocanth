@@ -60,17 +60,25 @@ brocanth-scaffold = { workspace = true, features = ["testing"] }
 brocanth-cli = { path = "../brocanth-cli" }
 
 [features]
-default = ["rsx"]
-# The forms themselves: everything but the scaffold module.
+default = ["runtime", "rsx"]
+# The view alone: `View`, `FieldView`, `attrs`, the summary, the chrome.
+# No zod, no derive, no input entrance. The admin builds its forms from a
+# runtime descriptor and takes this side only (FB19, FB63), as it takes
+# `brocanth-table`'s `runtime`. `brocanth` (the core: `wayfind`, `http`,
+# `thiserror`) for `routing::Verb`.
+view = ["dep:brocanth"]
+# The typed forms: zod, the derive, the input entrance, the lock.
 runtime = [
+    "view",
     "dep:zod",
     "dep:brocanth-forms-macros",
     "dep:brocanth-input",
-    "dep:brocanth",
     "dep:brocanth-policy",
 ]
-rsx = ["runtime", "dep:rsx"]
-testing = ["rsx", "dep:brocanth-test"]
+# The shipped components. They draw a `View`, so they need the view, not
+# zod.
+rsx = ["view", "dep:rsx"]
+testing = ["runtime", "rsx", "dep:brocanth-test"]
 scaffold = ["dep:brocanth-scaffold"]
 # `#[form(model = Entity)]`: a form over a model's columns (FB11). The
 # generated project turns it on when it has `model`.

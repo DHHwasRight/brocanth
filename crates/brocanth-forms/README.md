@@ -52,8 +52,8 @@ pub fn SignupPage(form: &FormView<Signup>) -> Element {
 - `Signup::blank()`, `Signup::edit(&value)`, `Signup::refused(&input,
   &faults)`, `Signup::refused_after(&raw_input, errors)`, and `read`.
 - `View`, `FieldView::attrs()`, `FieldView::options()`: the form as plain
-  values. A component library spreads the attributes. The admin can build
-  the same `View` from its runtime descriptor.
+  values. A component library spreads the attributes. The admin builds
+  the same `View` from its runtime descriptor (phase 6, feature `view`).
 - `views` (feature `rsx`, default): `AutoForm`, `Form`, `ErrorSummary`,
   `Fields`, `Field`, `Submit`. No class; `data-` hooks
   (`data-form`, `data-field`, `data-field-help`, `data-field-error`,
@@ -82,11 +82,13 @@ pub fn SignupPage(form: &FormView<Signup>) -> Element {
   `/forms/profile` with their tests, and the AGENTS.md section
   (`docs/modules/forms.md`).
 
-The default feature is `rsx`, which takes `runtime`. The CLI takes `scaffold`
+The default features are `runtime` and `rsx`. `view` alone gives `View`,
+`FieldView` and their attributes with no zod and no derive; with `rsx`,
+the components too. The admin takes `view` alone. The CLI takes `scaffold`
 alone, with `default-features = false`.
 
 Not yet: nested structs and rows (phase 3), choices from rows, files that
-survive a 422 (phase 5), the admin (phase 6), i18n (phase 7).
+survive a 422 (phase 5), i18n (phase 7).
 
 ## Markup decisions
 

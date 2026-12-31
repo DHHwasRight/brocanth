@@ -35,6 +35,14 @@ pub enum Widget {
     /// `<input type="date">`, or `type="text"` when the held text is not a
     /// `YYYY-MM-DD` date: a date input clears what it cannot read.
     Date,
+    /// `<input type="time">`, or `type="text"` when the held text is not
+    /// `HH:MM` or `HH:MM:SS`, for the same reason as [`Widget::Date`]. The
+    /// derive does not pick it; the admin does, for a time column (FB64).
+    Time,
+    /// `<input type="datetime-local">`, or `type="text"` when the held text
+    /// is not `YYYY-MM-DDTHH:MM`, with seconds or without. The admin picks
+    /// it for a date-time column (FB64).
+    DateTime,
     /// `<textarea>`. The value is the element's text, not an attribute.
     Textarea,
     /// One `<input type="checkbox" value="on">`: a `bool`. Never
@@ -337,6 +345,10 @@ impl FieldView {
             Widget::Url => "url",
             Widget::Password => "password",
             Widget::Date if self.value().is_empty() || iso_date(self.value()) => "date",
+            Widget::Time if self.value().is_empty() || iso_time(self.value()) => "time",
+            Widget::DateTime if self.value().is_empty() || iso_local(self.value()) => {
+                "datetime-local"
+            }
             Widget::Checkbox => "checkbox",
             Widget::Hidden => "hidden",
             Widget::File => "file",
@@ -531,6 +543,26 @@ fn iso_date(text: &str) -> bool {
             .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
+/// `HH:MM` or `HH:MM:SS`, the texts a time input keeps.
+fn iso_time(text: &str) -> bool {
+    let b = text.as_bytes();
+    let digits = |at: &[usize]| at.iter().all(|&i| b[i].is_ascii_digit());
+    match b.len() {
+        5 => b[2] == b':' && digits(&[0, 1, 3, 4]),
+        8 => b[2] == b':' && b[5] == b':' && digits(&[0, 1, 3, 4, 6, 7]),
+        _ => false,
+    }
+}
+
+/// `YYYY-MM-DDTHH:MM`, with seconds or without: the texts a
+/// `datetime-local` input keeps. Not an RFC 3339 instant with its offset.
+fn iso_local(text: &str) -> bool {
+    match text.split_once('T') {
+        Some((day, time)) => iso_date(day) && iso_time(time),
+        None => false,
+    }
+}
+
 /// One line of the error summary: the text, and the link to the field when
 /// the message belongs to one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -716,6 +748,22 @@ mod tests {
         field.values = vec!["30/12/2026".into()];
         assert_eq!(field.input_type(), "text");
         assert_eq!(attr(&field.attrs(), "value"), Some("30/12/2026"));
+    }
+
+    #[test]
+    fn a_time_or_a_moment_that_the_input_cannot_keep_is_drawn_as_text() {
+        let mut field = FieldView::new("at", "At", Widget::Time);
+        assert_eq!(field.input_type(), "time");
+        field.values = vec!["14:30:05".into()];
+        assert_eq!(field.input_type(), "time");
+        field.values = vec!["2pm".into()];
+        assert_eq!(field.input_type(), "text");
+        let mut field = FieldView::new("at", "At", Widget::DateTime);
+        assert_eq!(field.input_type(), "datetime-local");
+        field.values = vec!["2026-12-30T14:30".into()];
+        assert_eq!(field.input_type(), "datetime-local");
+        field.values = vec!["2026-12-30T14:30:00Z".into()];
+        assert_eq!(field.input_type(), "text", "an offset clears the input");
     }
 
     #[test]
