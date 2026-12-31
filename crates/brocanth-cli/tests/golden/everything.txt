@@ -2175,18 +2175,10 @@ impl Ctx {
 // parse, the rules, the markup and the re-render. `src/pages/forms/signup.rs`
 // is the example.
 
-/// What `ctx.form::<T>()` found in the body.
-///
-/// `allow(dead_code)`: written for the first page with a form.
-#[allow(dead_code)]
-pub enum Submitted<T: brocanth_forms::Form> {
-    /// Every rule passed. Write, then answer 303.
-    Good(T),
-    /// A rule failed. Draw the page again from this view, with 422: it
-    /// holds the text as it was typed, each field's messages and the error
-    /// summary. Never rebuild it from the row or from a parse.
-    Refused(brocanth_forms::FormView<T>),
-}
+/// What `ctx.form::<T>()` found in the body: `Good(value)`, write and
+/// answer 303; `Refused(form)`, draw it again with 422; `Changed(form)`,
+/// an add or remove button of a rows field, draw it again with 200.
+pub use brocanth_forms::Submitted;
 
 /// The chrome a form takes from the request, so `T::blank_in(ctx)`,
 /// `T::edit_in(ctx, &value)` and `ctx.form::<T>()` draw the CSRF field
@@ -2195,6 +2187,37 @@ impl brocanth_forms::Chrome for Ctx {
     fn form_csrf(&self) -> Option<(String, String)> {
         self.hooked::<brocanth_middleware::CsrfToken>()
             .map(|token| (token.field.clone(), token.masked()))
+    }
+
+    /// A word with no number, by its key: a label, the summary's heading,
+    /// a message. A key the catalogs lack keeps the English text, or the
+    /// struct's own literal.
+    fn form_text(&self, key: &str) -> Option<String> {
+        use brocanth_i18n::Locales as _;
+        crate::plugins::i18n::locale(self).message(key)
+    }
+
+    /// A message that takes the rule's limit: never the value, never what
+    /// was found. Each key is a function the compiler checks against
+    /// `locales/en.toml`.
+    fn form_number(&self, key: &str, number: i64) -> Option<String> {
+        use crate::plugins::i18n::t::forms::error as e;
+        let locale = crate::plugins::i18n::locale(self);
+        // A plural counts characters or choices: never below zero.
+        let count = u64::try_from(number).ok();
+        Some(match key {
+            "forms.error.too_small.text" => e::too_small::text(locale, count?),
+            "forms.error.too_small.list" => e::too_small::list(locale, count?),
+            "forms.error.too_small.number" => e::too_small::number(locale, number),
+            "forms.error.too_big.text" => e::too_big::text(locale, count?),
+            "forms.error.too_big.list" => e::too_big::list(locale, count?),
+            "forms.error.too_big.number" => e::too_big::number(locale, number),
+            "forms.error.not_multiple" => e::not_multiple(locale, number),
+            "forms.error.too_short" => e::too_short(locale, count?),
+            "forms.error.too_long" => e::too_long(locale, count?),
+            "forms.error.wrong_length" => e::wrong_length(locale, count?),
+            _ => return None,
+        })
     }
 }
 
@@ -2206,21 +2229,19 @@ impl Ctx {
     /// A name that starts with `_` is the form's chrome (`_method`, the
     /// CSRF field) and never reaches zod. Any other name `T` does not
     /// declare is dropped, or refused in the summary when `T` is
-    /// `#[entry(strict)]`. A body nobody can read is a 400, 413 or 415
-    /// through `?`.
+    /// `#[entry(strict)]`. A dotted name (`address.city`, `lines.0.qty`)
+    /// is a nested field or a row. A body nobody can read is a 400, 413 or
+    /// 415 through `?`.
     ///
     /// ```ignore
     /// match ctx.form::<Signup>()? {
     ///     Submitted::Good(signup) => { /* write */ Ok(Response::empty(303).with_header("location", "/")) }
     ///     Submitted::Refused(form) => page(ctx, &form, 422),
+    ///     Submitted::Changed(form) => page(ctx, &form, 200),
     /// }
     /// ```
     pub fn form<T: brocanth_forms::Form>(&self) -> Result<Submitted<T>, Error> {
-        let read = brocanth_forms::read_in::<T>(self, self.form_input()?);
-        Ok(match read {
-            Ok(value) => Submitted::Good(value),
-            Err(refused) => Submitted::Refused(refused),
-        })
+        Ok(brocanth_forms::submitted_in::<T>(self, self.form_input()?))
     }
 
     /// [`Ctx::form`] under a lock (FB32): the fields the lock locks have no
@@ -2235,29 +2256,33 @@ impl Ctx {
         &self,
         lock: &brocanth_forms::Lock<T>,
     ) -> Result<Submitted<T>, Error> {
-        let read = brocanth_forms::read_locked_in::<T>(self, self.form_input()?, lock);
-        Ok(match read {
-            Ok(value) => Submitted::Good(value),
-            Err(refused) => Submitted::Refused(refused),
-        })
+        Ok(brocanth_forms::submitted_locked_in::<T>(
+            self,
+            self.form_input()?,
+            lock,
+        ))
     }
 
     /// The body as it arrived, before any rule: the raw text a refused
-    /// form draws again.
+    /// form draws again, with its dotted names read as paths
+    /// (`address.city`, `lines.0.qty`). A name no form draws is a 400; a
+    /// body over the entrance's caps (1000 fields, an index of 1000, 8
+    /// steps) is a 413.
     pub fn form_input(&self) -> Result<zod::Input, Error> {
         self.entrance()
-            .input()
+            .form_input()
             .map_err(|why| Error::new(why.status(), why.to_string()))
     }
 
     /// The form again after the write refused a value every rule passed:
     /// a handle already taken, a row that vanished. `errors` is
-    /// `(field, message)`; a name the form does not draw goes to the
-    /// summary. It draws the raw input, not the parsed value: a parse
-    /// reads ` 013` as `13`, and the person typed ` 013`.
+    /// `(field, message)`, the message as words or a model rule's
+    /// (`brocanth_forms::model::messages`); a name the form does not draw
+    /// goes to the summary. It draws the raw input, not the parsed value:
+    /// a parse reads ` 013` as `13`, and the person typed ` 013`.
     pub fn refused_after<'a, T: brocanth_forms::Form>(
         &self,
-        errors: impl IntoIterator<Item = (&'a str, &'a str)>,
+        errors: impl IntoIterator<Item = (&'a str, impl Into<brocanth_forms::message::Said<'a>>)>,
     ) -> Result<brocanth_forms::FormView<T>, Error> {
         let input = self.form_input()?;
         Ok(brocanth_forms::refused_after_in(self, &input, errors))
@@ -2315,6 +2340,7 @@ mod tests {
             "/account/verify/{token}".to_string(),
             "/api/token".to_string(),
             "/feed.xml".to_string(),
+            "/forms/order".to_string(),
             "/forms/profile".to_string(),
             "/forms/signup".to_string(),
             "/greeting".to_string(),
@@ -15533,6 +15559,156 @@ body = "Post"
 status = "Status"
 author = "Author"
 id = "Number"
+
+# The words of the `forms` module's forms, in the request's locale. A key
+# left out keeps the English text, or the struct's own literal.
+# `brocanth_forms::message` lists every key. A message takes the rule's
+# limit, never the value: do not add one.
+[forms]
+summary_title = "There is a problem"
+error_prefix = "Error: "
+separator = ": "
+yes = "Yes"
+no = "No"
+add = "Add"
+remove = "Remove"
+
+[forms.error]
+not_multiple = "Enter a multiple of {limit:number}"
+not_finite = "Enter a finite number"
+outside_set = "Choose one of the options"
+unexpected = "Not a field of this form"
+locked = "Can no longer be changed"
+# A model's own rules, when the model gave no words of its own.
+blank = "can't be blank"
+invalid = "is invalid"
+taken = "has already been taken"
+
+[forms.error.missing]
+value = "Enter a value"
+choice = "Choose an option"
+
+[forms.error.too_small]
+number = "Enter {limit:number} or more"
+
+[forms.error.too_small.text]
+one = "Enter at least {count} character"
+other = "Enter at least {count} characters"
+
+[forms.error.too_small.list]
+one = "Choose at least {count}"
+other = "Choose at least {count}"
+
+[forms.error.too_big]
+number = "Enter {limit:number} or less"
+
+[forms.error.too_big.text]
+one = "Enter at most {count} character"
+other = "Enter at most {count} characters"
+
+[forms.error.too_big.list]
+one = "Choose at most {count}"
+other = "Choose at most {count}"
+
+[forms.error.wrong_type]
+whole = "Enter a whole number"
+number = "Enter a number"
+list = "Choose from the options"
+value = "Enter a valid value"
+
+[forms.error.bad_shape]
+ascii = "Enter ASCII only"
+alnum = "Enter letters and digits only"
+digits = "Enter digits only"
+hex = "Enter hexadecimal only"
+lower = "Enter lowercase only"
+upper = "Enter uppercase only"
+slug = "Enter a slug: lowercase, digits, inner hyphens"
+email = "Enter an email address"
+uuid = "Enter a UUID"
+date = "Enter a date, YYYY-MM-DD"
+prefix = "Wrong prefix"
+suffix = "Wrong suffix"
+part = "Missing part"
+
+[forms.error.too_short]
+one = "is too short (minimum is {count} character)"
+other = "is too short (minimum is {count} characters)"
+
+[forms.error.too_long]
+one = "is too long (maximum is {count} character)"
+other = "is too long (maximum is {count} characters)"
+
+[forms.error.wrong_length]
+one = "is the wrong length (should be {count} character)"
+other = "is the wrong length (should be {count} characters)"
+
+# The examples' words: /forms/signup, /forms/profile and /forms/order. A
+# form of your own takes `forms.<struct in snake_case>.<path>.label`, the
+# path with no row index (`order.lines.qty`), and `help`, `placeholder`,
+# `says`, `choices.<value>`, `row` (on rows), `submit` the same way.
+[forms.signup]
+submit = "Create the account"
+
+[forms.signup.handle]
+label = "Handle"
+help = "Shown on your profile"
+
+[forms.signup.email]
+label = "Email"
+
+[forms.signup.password]
+label = "Password"
+
+[forms.signup.age]
+label = "Age"
+
+[forms.signup.plan]
+label = "Plan"
+
+[forms.signup.plan.choices]
+free = "Free"
+pro_monthly = "Pro, billed monthly"
+
+[forms.signup.newsletter]
+label = "Send me the newsletter"
+
+[forms.profile]
+submit = "Save the profile"
+
+[forms.profile.handle]
+label = "Handle"
+
+[forms.profile.display_name]
+label = "Display name"
+
+[forms.profile.verified]
+label = "Verified"
+
+[forms.order]
+submit = "Place the order"
+
+[forms.order.name]
+label = "Name"
+
+[forms.order.address]
+label = "Delivery address"
+
+[forms.order.address.street]
+label = "Street"
+
+[forms.order.address.city]
+label = "City"
+
+[forms.order.lines]
+label = "Lines"
+row = "Line"
+
+[forms.order.lines.product]
+label = "Product"
+
+[forms.order.lines.qty]
+label = "Quantity"
 ===== locales/fr.toml =====
 # French. A key left out here shows the English text, and the build
 # says which.
@@ -15591,6 +15767,147 @@ body = "Article"
 status = "Statut"
 author = "Auteur"
 id = "Numéro"
+
+[forms]
+summary_title = "Il y a un problème"
+error_prefix = "Erreur : "
+separator = " : "
+yes = "Oui"
+no = "Non"
+add = "Ajouter"
+remove = "Retirer"
+
+[forms.error]
+not_multiple = "Saisissez un multiple de {limit:number}"
+not_finite = "Saisissez un nombre fini"
+outside_set = "Choisissez l’une des options"
+unexpected = "Ce champ n’appartient pas au formulaire"
+locked = "Ne peut plus être modifié"
+blank = "doit être rempli"
+invalid = "n’est pas valide"
+taken = "est déjà utilisé"
+
+[forms.error.missing]
+value = "Saisissez une valeur"
+choice = "Choisissez une option"
+
+[forms.error.too_small]
+number = "Saisissez {limit:number} ou plus"
+
+[forms.error.too_small.text]
+one = "Saisissez au moins {count} caractère"
+other = "Saisissez au moins {count} caractères"
+
+[forms.error.too_small.list]
+one = "Choisissez-en au moins {count}"
+other = "Choisissez-en au moins {count}"
+
+[forms.error.too_big]
+number = "Saisissez {limit:number} ou moins"
+
+[forms.error.too_big.text]
+one = "Saisissez au plus {count} caractère"
+other = "Saisissez au plus {count} caractères"
+
+[forms.error.too_big.list]
+one = "Choisissez-en au plus {count}"
+other = "Choisissez-en au plus {count}"
+
+[forms.error.wrong_type]
+whole = "Saisissez un nombre entier"
+number = "Saisissez un nombre"
+list = "Choisissez parmi les options"
+value = "Saisissez une valeur valide"
+
+[forms.error.bad_shape]
+ascii = "Saisissez des caractères ASCII seulement"
+alnum = "Saisissez des lettres et des chiffres seulement"
+digits = "Saisissez des chiffres seulement"
+hex = "Saisissez des chiffres hexadécimaux seulement"
+lower = "Saisissez des minuscules seulement"
+upper = "Saisissez des majuscules seulement"
+slug = "Saisissez des minuscules, des chiffres et des tirets intérieurs"
+email = "Saisissez une adresse e-mail"
+uuid = "Saisissez un UUID"
+date = "Saisissez une date, AAAA-MM-JJ"
+prefix = "Le début ne convient pas"
+suffix = "La fin ne convient pas"
+part = "Une partie manque"
+
+[forms.error.too_short]
+one = "est trop court (au moins {count} caractère)"
+other = "est trop court (au moins {count} caractères)"
+
+[forms.error.too_long]
+one = "est trop long (au plus {count} caractère)"
+other = "est trop long (au plus {count} caractères)"
+
+[forms.error.wrong_length]
+one = "n’a pas la bonne longueur ({count} caractère attendu)"
+other = "n’a pas la bonne longueur ({count} caractères attendus)"
+
+[forms.signup]
+submit = "Créer le compte"
+
+[forms.signup.handle]
+label = "Pseudo"
+help = "Affiché sur votre profil"
+
+[forms.signup.email]
+label = "E-mail"
+
+[forms.signup.password]
+label = "Mot de passe"
+
+[forms.signup.age]
+label = "Âge"
+
+[forms.signup.plan]
+label = "Formule"
+
+[forms.signup.plan.choices]
+free = "Gratuite"
+pro_monthly = "Pro, facturée au mois"
+
+[forms.signup.newsletter]
+label = "M’envoyer la lettre d’information"
+
+[forms.profile]
+submit = "Enregistrer le profil"
+
+[forms.profile.handle]
+label = "Pseudo"
+
+[forms.profile.display_name]
+label = "Nom affiché"
+
+[forms.profile.verified]
+label = "Vérifié"
+
+[forms.order]
+submit = "Passer la commande"
+
+[forms.order.name]
+label = "Nom"
+
+[forms.order.address]
+label = "Adresse de livraison"
+
+[forms.order.address.street]
+label = "Rue"
+
+[forms.order.address.city]
+label = "Ville"
+
+[forms.order.lines]
+label = "Lignes"
+row = "Ligne"
+
+[forms.order.lines.product]
+label = "Produit"
+
+[forms.order.lines.qty]
+label = "Quantité"
 ===== migrations/m20260101_000000_search_documents.rs =====
 //! The site index of the `search` module: one row per thing a visitor can
 //! find. `brocanth_search::documents::upsert` writes a row; /search reads
@@ -20962,6 +21279,360 @@ pub fn handle(_ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
         ],
     ))
 }
+===== src/pages/forms/order.rs =====
+//! `/forms/order` -- the example of a nested struct and repeated rows
+//! (phase 3). Written by the `forms` module: copy it for the next form
+//! with rows, and delete it when the project has its own. It writes
+//! nothing: a good order redirects to `/`.
+//!
+//! A nested field is named by its path (`address.city`) and a row by its
+//! index (`lines.0.qty`). "Add line" and "Remove line 2" are submit
+//! buttons: the server adds or removes the row and draws the page again
+//! with 200 (`Submitted::Changed`); no script is needed. A row nobody
+//! filled is dropped before the rules run, and the later rows move up
+//! with their text and their messages.
+
+use brocanth_forms::{Form as _, FormView};
+
+use crate::pages::{html, views, Ctx, Error, IntoResponse, Response, Submitted};
+
+/// Where the order goes: drawn as a `<fieldset>` of its fields.
+#[derive(zod::Entry, brocanth_forms::Form, Debug)]
+pub struct Address {
+    #[text(min = 1, max = 80)]
+    #[label("Street")]
+    #[form(autocomplete = "street-address")]
+    pub street: String,
+    #[text(min = 1, max = 40)]
+    #[label("City")]
+    #[form(autocomplete = "address-level2")]
+    pub city: String,
+}
+
+/// One line of the order: one row.
+#[derive(zod::Entry, brocanth_forms::Form, Debug)]
+pub struct Line {
+    #[text(min = 1, max = 40)]
+    #[label("Product")]
+    pub product: String,
+    #[int(min = 1, max = 99)]
+    #[label("Quantity")]
+    pub qty: i64,
+}
+
+/// The form: a name, a nested address, and one to five lines.
+#[derive(zod::Entry, brocanth_forms::Form, Debug)]
+#[form(submit = "Place the order")]
+pub struct Order {
+    #[text(min = 1, max = 80)]
+    #[label("Name")]
+    #[form(autocomplete = "name")]
+    pub name: String,
+    /// `#[nested]`: both derives read it.
+    #[nested]
+    #[label("Delivery address")]
+    pub address: Address,
+    /// The count is zod's rule: past 5 is a 422, and "Add line" is not
+    /// drawn at 5. One blank row is drawn after the rows (`extra`).
+    #[list(min = 1, max = 5)]
+    #[label("Lines")]
+    #[form(rows, extra = 1, row = "Line")]
+    pub lines: Vec<Line>,
+}
+
+/// GET: the blank order, with one blank line.
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let form = Order::blank_in(ctx);
+    page(ctx, &form, 200)
+}
+
+/// POST: write and redirect; the same page with 422 when a rule failed;
+/// the same page with 200 when a line was added or removed.
+pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    match ctx.form::<Order>()? {
+        Submitted::Good(_order) => {
+            // Write `_order` here: `_order.lines` holds the filled rows
+            // only, in the order they were drawn.
+            Ok(Response::empty(303).with_header("location", "/"))
+        }
+        Submitted::Refused(form) => page(ctx, &form, 422),
+        Submitted::Changed(form) => page(ctx, &form, 200),
+    }
+}
+
+/// The page, for the first render and every render after.
+fn page(ctx: &mut Ctx, form: &FormView<Order>, status: u16) -> Result<Response, Error> {
+    ctx.meta().title(form.view().title("Your order"));
+    let mut response = html!(ctx, views::forms::order::OrderPage { form })?;
+    response.status = status;
+    Ok(response)
+}
+
+/// The page, through the application, with its own form and its own
+/// buttons: the add and remove buttons are pressed as a person presses
+/// them (`submit_with`).
+#[cfg(test)]
+mod tests {
+    use brocanth::routing::Verb;
+    use brocanth_server::{Body, Request, Response};
+    use brocanth_test::{Form, Html, TestRequest};
+
+    const PATH: &str = "/en/forms/order";
+    /// Where a good form lands: the page writes `/`, the root of the
+    /// request's locale when the project routes by locale.
+    const HOME: &str = "/en";
+    const SUBMIT: &str = "Place the order";
+
+    /// One application and its cookies, as in `signup.rs`.
+    struct Browser {
+        app: crate::app::App,
+        jar: Vec<(String, String)>,
+    }
+
+    impl Browser {
+        fn new() -> Self {
+            Self {
+                app: crate::app::build().expect("the application builds"),
+                jar: Vec::new(),
+            }
+        }
+
+        async fn send(&mut self, mut request: Request) -> (Response, Html) {
+            if !self.jar.is_empty() {
+                let line: Vec<String> = self.jar.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                request = request.with_header("cookie", &line.join("; "));
+            }
+            let response = crate::app::handle(&self.app, request).await;
+            for (name, line) in response.headers() {
+                if !name.eq_ignore_ascii_case("set-cookie") {
+                    continue;
+                }
+                let pair = line.split(';').next().unwrap_or_default();
+                if let Some((key, value)) = pair.split_once('=') {
+                    self.jar.retain(|(k, _)| k != key);
+                    self.jar.push((key.to_string(), value.to_string()));
+                }
+            }
+            let page = match &response.body {
+                Body::Bytes(bytes) => Html::new(String::from_utf8_lossy(bytes).into_owned()),
+                Body::Stream(_) => panic!("a page, not a stream"),
+            };
+            (response, page)
+        }
+
+        /// The form on the page, as the GET draws it.
+        async fn open(&mut self) -> Form {
+            let (answer, page) = self.send(Request::new(Verb::Get, PATH)).await;
+            assert_eq!(answer.status, 200);
+            Form::from_page(&page, PATH, SUBMIT)
+        }
+
+        /// A request a `Form` built, sent with this browser's cookies.
+        async fn submit(&mut self, sent: TestRequest) -> (Response, Html) {
+            let mut request = Request::new(sent.verb(), sent.target());
+            for (name, value) in sent.headers() {
+                request = request.with_header(name, value);
+            }
+            request.body = sent.body_bytes().to_vec().into();
+            self.send(request).await
+        }
+
+        /// Press `button` and read the form the answer draws.
+        async fn press(&mut self, form: Form, button: &str) -> Form {
+            let (answer, page) = self.submit(form.submit_with(button)).await;
+            assert_eq!(answer.status, 200, "{button}: {}", page.source());
+            Form::from_page(&page, PATH, SUBMIT)
+        }
+    }
+
+    fn addressed(form: Form) -> Form {
+        form.fill("name", "Ada")
+            .fill("address.street", "12 Analytical Row")
+            .fill("address.city", "London")
+    }
+
+    #[tokio::test]
+    async fn a_good_order_redirects_and_its_blank_line_is_dropped() {
+        let mut browser = Browser::new();
+        let form = addressed(browser.open().await)
+            .fill("lines.0.product", "Pen")
+            .fill("lines.0.qty", "2");
+        let form = browser.press(form, "Add line").await;
+        // `lines.1` stays blank: nobody filled it, so it is no line.
+        let (answer, page) = browser.submit(form.submit_with(SUBMIT)).await;
+        assert_eq!(answer.status, 303, "{}", page.source());
+        assert_eq!(answer.header("location"), Some(HOME));
+    }
+
+    #[tokio::test]
+    async fn add_and_remove_redraw_the_rows_with_what_was_typed() {
+        let mut browser = Browser::new();
+        let form = addressed(browser.open().await).fill("lines.0.product", "Pen");
+        let form = browser.press(form, "Add line").await;
+        assert_eq!(form.value("lines.0.product").as_deref(), Some("Pen"));
+        let form = form.fill("lines.1.product", "Ink");
+        let form = browser.press(form, "Remove line 1").await;
+        assert_eq!(
+            form.value("lines.0.product").as_deref(),
+            Some("Ink"),
+            "the later line moves up"
+        );
+        assert_eq!(form.value("lines.1.product"), None);
+        assert_eq!(form.value("name").as_deref(), Some("Ada"), "kept as typed");
+    }
+
+    #[tokio::test]
+    async fn an_error_stays_on_its_line_after_a_blank_line_is_dropped() {
+        let mut browser = Browser::new();
+        let form = addressed(browser.open().await)
+            .fill("lines.0.product", "Pen")
+            .fill("lines.0.qty", "2");
+        let form = browser.press(form, "Add line").await;
+        let form = browser.press(form, "Add line").await;
+        // Line 2 stays blank; line 3 has a quantity that is no number.
+        let form = form
+            .fill("lines.2.product", "Ink")
+            .fill("lines.2.qty", "12a");
+        let (answer, page) = browser.submit(form.submit_with(SUBMIT)).await;
+        assert_eq!(answer.status, 422, "{}", page.source());
+        let again = Form::from_page(&page, PATH, SUBMIT);
+        assert_eq!(again.value("lines.1.product").as_deref(), Some("Ink"));
+        assert_eq!(
+            again.value("lines.1.qty").as_deref(),
+            Some("12a"),
+            "as typed"
+        );
+        assert_eq!(page.field_errors("lines.1.qty"), ["Enter a whole number"]);
+        assert!(page.field_errors("lines.0.qty").is_empty());
+        let summary = page.error_summary();
+        assert_eq!(summary.len(), 1, "{summary:?}");
+        assert_eq!(summary[0].0, "Line 2, Quantity: Enter a whole number");
+        let id = page
+            .field("lines.1.qty")
+            .and_then(|f| f.attr("id").map(str::to_string));
+        assert_eq!(
+            id.as_deref(),
+            Some(summary[0].1.as_str()),
+            "the link reaches it"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_city_is_refused_inside_its_fieldset() {
+        let mut browser = Browser::new();
+        let form = addressed(browser.open().await)
+            .fill("address.city", "")
+            .fill("lines.0.product", "Pen")
+            .fill("lines.0.qty", "1");
+        let (answer, page) = browser.submit(form.submit_with(SUBMIT)).await;
+        assert_eq!(answer.status, 422);
+        assert_eq!(page.field_errors("address.city"), ["Enter a value"]);
+        assert!(page.field_errors("address.street").is_empty());
+    }
+
+    #[tokio::test]
+    async fn no_line_at_all_is_refused_on_the_lines() {
+        let mut browser = Browser::new();
+        let form = addressed(browser.open().await);
+        let (answer, page) = browser.submit(form.submit_with(SUBMIT)).await;
+        assert_eq!(answer.status, 422);
+        assert_eq!(page.field_errors("lines"), ["Choose at least 1"]);
+    }
+
+    #[tokio::test]
+    async fn add_is_not_drawn_at_five_lines() {
+        let mut browser = Browser::new();
+        let mut form = browser.open().await;
+        for _ in 0..3 {
+            form = browser.press(form, "Add line").await;
+        }
+        let (answer, page) = browser.submit(form.submit_with("Add line")).await;
+        assert_eq!(answer.status, 200);
+        let form = Form::from_page(&page, PATH, SUBMIT);
+        assert_eq!(form.value("lines.4.product").as_deref(), Some(""));
+        assert!(page.button("Add line").is_none(), "five lines is the cap");
+    }
+
+    #[tokio::test]
+    async fn a_name_no_form_draws_is_a_400_and_a_huge_index_a_413() {
+        let mut browser = Browser::new();
+        let form = browser.open().await;
+        for (name, status) in [("lines.01.qty", 400), ("lines.1000.qty", 413)] {
+            let mut pairs = form.values();
+            pairs.push((name.to_string(), "1".to_string()));
+            let pairs: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let (answer, _) = browser.submit(TestRequest::post(PATH).form(&pairs)).await;
+            assert_eq!(answer.status, status, "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_french_order_names_its_rows_in_french() {
+        const FRENCH: &str = "/fr/forms/order";
+        const SEND: &str = "Passer la commande";
+        let mut browser = Browser::new();
+        let mut request = Request::new(Verb::Get, FRENCH);
+        request.query = "".to_string();
+        let (answer, page) = browser.send(request).await;
+        assert_eq!(answer.status, 200);
+        assert!(page.button("Ajouter ligne").is_some(), "{}", page.source());
+        let form = Form::from_page(&page, FRENCH, SEND)
+            .fill("name", "Ada")
+            .fill("address.street", "12 Analytical Row")
+            .fill("address.city", "London")
+            .fill("lines.0.product", "Pen")
+            .fill("lines.0.qty", "12a");
+        let (answer, page) = browser.submit(form.submit_with("Ajouter ligne")).await;
+        assert_eq!(answer.status, 200, "{}", page.source());
+        assert!(
+            page.button("Retirer ligne 2").is_some(),
+            "{}",
+            page.source()
+        );
+        let form = Form::from_page(&page, FRENCH, SEND);
+        let (answer, page) = browser.submit(form.submit_with(SEND)).await;
+        assert_eq!(answer.status, 422, "{}", page.source());
+        let summary = page.error_summary();
+        assert_eq!(
+            summary[0].0,
+            "Ligne 1, Quantité : Saisissez un nombre entier"
+        );
+    }
+}
+===== src/pages/forms/order.rsx =====
+// The order form. `<Field>` draws the nested address whole: a
+// `<fieldset>` with its legend and its fields. The lines are laid out by
+// hand, to show the parts: `<Fieldset>` for the rows' legend and
+// messages, `<Row>` for each row (its legend, its marker, its remove
+// button), `<AddRow>` for the add button. `line.qty()` is an accessor the
+// `Form` derive writes on `Line`: a misspelt field does not compile.
+
+use brocanth_forms::views::{AddRow, ErrorSummary, Field, Fieldset, Form, Row, Submit};
+use brocanth_forms::FormView;
+
+use crate::pages::forms::order::Order;
+
+pub fn OrderPage(form: &FormView<Order>) -> Element {
+    <h1>Your order</h1>
+    <Form form={form}>
+        <ErrorSummary form={form} />
+        <Field field={form.name()} />
+        <Field field={form.address().view()} />
+        <Fieldset field={form.lines().view()}>
+            for line in form.lines().rows() {
+                <Row field={line.view()}>
+                    <Field field={line.product()} />
+                    <Field field={line.qty()} />
+                </Row>
+            }
+            <AddRow field={form.lines().view()} />
+        </Fieldset>
+        <Submit form={form} />
+    </Form>
+}
 ===== src/pages/forms/profile.rs =====
 //! `/forms/profile` -- the example of a form with locked fields (FB32).
 //! Written by the `forms` module: copy it for the next edit page, and
@@ -21038,6 +21709,8 @@ pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
             Ok(Response::empty(303).with_header("location", "/"))
         }
         Submitted::Refused(form) => page(ctx, &form, 422),
+        // A form with rows: an add or remove button. This one has none.
+        Submitted::Changed(form) => page(ctx, &form, 200),
     }
 }
 
@@ -21180,6 +21853,42 @@ mod tests {
             again.source()
         );
     }
+
+    /// The French page: the locked box says `Oui`, and a locked name in
+    /// the body is refused in French.
+    #[tokio::test]
+    async fn a_french_page_says_the_lock_in_french() {
+        const FRENCH: &str = "/fr/forms/profile";
+        let mut browser = Browser::new();
+        let mut request = Request::new(Verb::Get, FRENCH);
+        request.query = "".to_string();
+        let (answer, page) = browser.send(request).await;
+        assert_eq!(answer.status, 200);
+        assert_eq!(outputs(&page), ["ada-lovelace", "Oui"]);
+        let pairs = [("display_name", "Ada L."), ("handle", "grace")];
+        let mut values = Form::from_page(&page, FRENCH, "Enregistrer le profil").values();
+        for (name, value) in pairs {
+            values.retain(|(n, _)| n != name);
+            values.push((name.to_string(), value.to_string()));
+        }
+        let values: Vec<(&str, &str)> = values
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let sent = TestRequest::post(FRENCH).form(&values);
+        let mut request = Request::new(sent.verb(), sent.target());
+        for (name, value) in sent.headers() {
+            request = request.with_header(name, value);
+        }
+        request.body = sent.body_bytes().to_vec().into();
+        let (answer, again) = browser.send(request).await;
+        assert_eq!(answer.status, 422);
+        let source = again.source();
+        assert!(
+            source.contains("Pseudo : Ne peut plus être modifié"),
+            "{source}"
+        );
+    }
 }
 ===== src/pages/forms/profile.rsx =====
 // The profile form. A locked field is drawn by `<Field>` as an
@@ -21269,6 +21978,9 @@ pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
             Ok(Response::empty(303).with_header("location", "/"))
         }
         Submitted::Refused(form) => page(ctx, &form, 422),
+        // A form with rows: an add or remove button. This one has none;
+        // `src/pages/forms/order.rs` has.
+        Submitted::Changed(form) => page(ctx, &form, 200),
     }
 }
 
@@ -21374,23 +22086,6 @@ mod tests {
             .find(|div| div.has_attr("data-error-summary"))
     }
 
-    /// The messages a person hears for the control named `name`: the
-    /// element its `aria-describedby` names last, read as text.
-    fn errors_of(page: &Html, name: &str) -> String {
-        let control = page
-            .field(name)
-            .unwrap_or_else(|| panic!("a control named {name}"));
-        let ids = control.attr("aria-describedby").unwrap_or_default();
-        let Some(id) = ids.split_whitespace().find(|id| id.ends_with("-error")) else {
-            return String::new();
-        };
-        page.tags("div")
-            .into_iter()
-            .find(|div| div.attr("id") == Some(id))
-            .map(|div| div.text())
-            .unwrap_or_default()
-    }
-
     #[tokio::test]
     async fn a_good_form_redirects() {
         let mut browser = Browser::new();
@@ -21414,10 +22109,11 @@ mod tests {
         assert_eq!(again.value("age").as_deref(), Some("12a"), "as typed");
         assert_eq!(again.value("email").as_deref(), Some("ada@example.com"));
         assert_eq!(again.value("plan").as_deref(), Some("pro_monthly"));
-        assert!(!errors_of(&page, "handle").is_empty());
-        assert!(!errors_of(&page, "age").is_empty());
+        // Each message is found through the control's aria-describedby.
+        assert!(!page.field_errors("handle").is_empty());
+        assert_eq!(page.field_errors("age"), ["Enter a whole number"]);
         assert!(
-            errors_of(&page, "email").is_empty(),
+            page.field_errors("email").is_empty(),
             "a good field has no message"
         );
 
@@ -21425,13 +22121,14 @@ mod tests {
         assert_eq!(page.source().matches("role=\"alert\"").count(), 1);
         let summary = summary(&page).expect("an error summary");
         assert!(summary.has_attr("autofocus"), "the focus lands on it");
-        let links = summary.html().links();
+        let links = page.error_summary();
         assert_eq!(links.len(), 2, "{}", page.source());
-        for link in links {
-            let id = link.href().and_then(|h| h.strip_prefix('#')).expect("#id");
+        for (text, id) in links {
             assert!(
-                page.fields().iter().any(|f| f.attr("id") == Some(id)),
-                "{id} is a control"
+                page.fields()
+                    .iter()
+                    .any(|f| f.attr("id") == Some(id.as_str())),
+                "{text}: {id} is a control"
             );
         }
     }
@@ -21447,7 +22144,7 @@ mod tests {
         assert!(!page.source().contains("hunter2"));
         let again = Form::from_page(&page, PATH, SUBMIT);
         assert_eq!(again.value("password").as_deref(), Some(""));
-        assert!(!errors_of(&page, "password").is_empty(), "too short");
+        assert!(!page.field_errors("password").is_empty(), "too short");
     }
 
     #[tokio::test]
@@ -21530,6 +22227,69 @@ mod tests {
             .map(|t| t.text())
             .unwrap_or_default();
         assert!(title.starts_with("Error: Sign up"), "{title}");
+    }
+
+    /// The French page and what it posts: what a French browser sees.
+    async fn french(browser: &mut Browser) -> (Response, Html) {
+        const FRENCH: &str = "/fr/forms/signup";
+        let mut request = Request::new(Verb::Get, FRENCH);
+        request.query = "".to_string();
+        let page = browser.send(request).await;
+        assert_eq!(page.status, 200);
+        let form = Form::from_page(&Html::new(text(&page)), FRENCH, "Créer le compte");
+        let form = good(form)
+            .fill("handle", "ab")
+            .fill("age", "12a")
+            .fill("password", "hunter2");
+        browser.submit(form.submit_with("Créer le compte")).await
+    }
+
+    #[tokio::test]
+    async fn a_french_request_gets_french_labels_and_messages() {
+        let mut browser = Browser::new();
+        let (answer, page) = french(&mut browser).await;
+        assert_eq!(answer.status, 422, "{}", page.source());
+        assert_eq!(
+            page.field_errors("handle")[0],
+            "Saisissez au moins 3 caractères"
+        );
+        assert_eq!(page.field_errors("age"), ["Saisissez un nombre entier"]);
+        let heading = summary(&page).expect("an error summary").text();
+        assert!(heading.contains("Il y a un problème"), "{heading}");
+        let lines = page.error_summary();
+        assert_eq!(lines[0].0, "Pseudo : Saisissez au moins 3 caractères");
+        assert!(
+            page.source().contains("Affiché sur votre profil"),
+            "the help"
+        );
+        assert!(page.source().contains("Gratuite"), "a choice's label");
+    }
+
+    #[tokio::test]
+    async fn a_french_message_never_says_the_secret() {
+        let mut browser = Browser::new();
+        let (answer, page) = french(&mut browser).await;
+        assert_eq!(answer.status, 422);
+        assert!(!page.source().contains("hunter2"));
+        let said = page.field_errors("password").join(" ");
+        assert!(said.contains("Saisissez au moins 8 caractères"), "{said}");
+        assert!(
+            !said.contains('7'),
+            "the length found is never said: {said}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_french_page_title_starts_with_erreur() {
+        let mut browser = Browser::new();
+        let (answer, page) = french(&mut browser).await;
+        assert_eq!(answer.status, 422);
+        let title = page
+            .tags("title")
+            .first()
+            .map(|t| t.text())
+            .unwrap_or_default();
+        assert!(title.starts_with("Erreur : Sign up"), "{title}");
     }
 }
 ===== src/pages/forms/signup.rsx =====
@@ -38151,8 +38911,10 @@ and the presentation in `#[form(..)]` (`help`, `widget`, `secret`,
 `autocomplete`). `src/pages/forms/signup.rs` is the example.
 
 - Read the body with `ctx.form::<T>()?`. It answers
-  `Submitted::Good(value)` or `Submitted::Refused(form)`. Do not parse
-  the body by hand, and do not write `?` on a `zod::Faults` (500).
+  `Submitted::Good(value)`, `Submitted::Refused(form)` (draw it with
+  422) or `Submitted::Changed(form)` (an add or remove button: draw it
+  with 200). Match all three. Do not parse the body by hand, and do
+  not write `?` on a `zod::Faults` (500).
 - Draw the GET with `T::blank_in(ctx)` or `T::edit_in(ctx, &value)`,
   never `T::blank()`: the `_in` forms carry the CSRF field.
 - A refused form re-renders from the view it came with, with status
@@ -38186,8 +38948,20 @@ and the presentation in `#[form(..)]` (`help`, `widget`, `secret`,
 - A page test submits the page's own form (`brocanth_test::Form`) and
   checks that a refused form keeps the typed values and that a secret
   is not drawn again. Assert on names, ids and text, not on markup.
-- Nested structs and repeated rows are not built yet: the derive
-  refuses them with a `help:` line.
+- A nested struct is a field with `#[nested]` whose type derives
+  `Entry` and `Form`; repeated rows are a `Vec` of such a struct with
+  `#[form(rows, extra = 1, row = "Line")]` and zod's
+  `#[list(max = ..)]`. `src/pages/forms/order.rs` is the example. Draw
+  them with `<Field field={form.address().view()} />`, or lay them out
+  with `<Fieldset>`, `<Row>` (once per `form.lines().rows()`) and
+  `<AddRow>`. Their names are paths (`address.city`, `lines.0.qty`);
+  never write a name or a row index by hand.
+- Add and remove are the rows' own submit buttons; never add a row with
+  script. A row nobody filled is dropped before the rules run. A row of
+  an edit form is kept: clearing it does not delete it, its remove
+  button does.
+- In a test, read a field's messages with `page.field_errors("lines.1.qty")`
+  and the summary with `page.error_summary()`.
 - A form that edits a model is a model form:
   `#[form(model = crate::models::post::Entity)]` on the struct. Name
   only the columns the screen edits; a field that is not a column does
@@ -38197,8 +38971,16 @@ and the presentation in `#[form(..)]` (`help`, `widget`, `secret`,
   the model by hand.
 - The model's `#[validates]` rules still run on the save. When the save
   refuses (`e.is_invalid()`), draw the form again with
-  `ctx.refused_after::<T>(brocanth_forms::model::pairs(e.errors().unwrap()))?.lock(&lock)`
+  `ctx.refused_after::<T>(brocanth_forms::model::messages(e.errors().unwrap()))?.lock(&lock)`
   and 422: each message lands beside its column's field.
+- A form's words come from the `[forms]` tables of `locales/<tag>.toml`
+  in the request's locale: `forms.<struct>.<path>.label` (`help`,
+  `placeholder`, `says`, `choices.<value>`, and `row` on rows) and
+  `forms.<struct>.submit`, the struct's name in `snake_case` and the
+  field's path with no row index (`order.lines.qty`). Add the keys of
+  a new form to `en.toml` and each translation; a key left out keeps
+  the struct's literal. The messages (`forms.error.*`) are built from
+  the rule's code and limit: never add the value to one.
 
 ## Errors
 
@@ -38681,7 +39463,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 6babffe582ce716e -->
+<!-- brocanth-digest: cd661e53879e5af7 -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -39426,21 +40208,21 @@ adapted_to = ["model", "i18n", "i18n-routing", "rsx-htmx"]
 
 [modules.forms]
 version = "0.1.0"
-revision = 2
+revision = 4
 kind = ["renderer", "enhancer", "routes"]
-files = ["src/modules/forms.rs", "src/pages/forms/profile.rs", "src/pages/forms/profile.rsx", "src/pages/forms/signup.rs", "src/pages/forms/signup.rsx"]
+files = ["src/modules/forms.rs", "src/pages/forms/order.rs", "src/pages/forms/order.rsx", "src/pages/forms/profile.rs", "src/pages/forms/profile.rsx", "src/pages/forms/signup.rs", "src/pages/forms/signup.rsx"]
 config = []
 crates = ["brocanth-forms", "brocanth-test"]
-adapted_to = ["middleware-csrf", "meta", "i18n-routing", "model"]
+adapted_to = ["middleware-csrf", "meta", "i18n-routing", "model", "i18n"]
 
 [modules.i18n]
 version = "0.1.0"
-revision = 6
+revision = 7
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "content/posts/hello.fr.md", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/"]
 config = ["i18n"]
 crates = ["brocanth-i18n"]
-adapted_to = ["gtag", "table", "rsx", "jt", "i18n-routing"]
+adapted_to = ["forms", "gtag", "table", "rsx", "jt", "i18n-routing"]
 
 [modules.i18n-routing]
 version = "0.1.0"
@@ -39559,7 +40341,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 2adae9134d261710
+# brocanth-digest: 35b88fbb16899ba2
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -39579,8 +40361,8 @@ generator = "0.1.0"
 "content/posts/hello.md" = { hash = "3c996861876101c9", by = ["content"] }
 "deny.toml" = { hash = "2f25a748be9d29df", by = ["ci-security"] }
 "deploy/kubernetes.yaml" = { hash = "cd805fec020ae00f", by = ["observability-metrics", "backoffice", "docker-kubernetes"] }
-"locales/en.toml" = { hash = "c61a9043492f84eb", by = ["gtag", "table", "i18n"] }
-"locales/fr.toml" = { hash = "8a87d1ddce749ec0", by = ["gtag", "table", "i18n"] }
+"locales/en.toml" = { hash = "cdce940c2db51272", by = ["gtag", "table", "forms", "i18n"] }
+"locales/fr.toml" = { hash = "9766ff42d2df9695", by = ["gtag", "table", "forms", "i18n"] }
 "migrations/m20260101_000000_search_documents.rs" = { hash = "de478c4cf2dc6284", by = ["model", "search"] }
 "migrations/m20260101_000001_posts.rs" = { hash = "7d42eda37d49147c", by = ["model", "table"] }
 "mise.toml" = { hash = "867ee043ddce6173", by = ["brocanth", "backoffice", "commands", "rsx-tailwind"] }
@@ -39739,9 +40521,11 @@ generator = "0.1.0"
 "src/pages/api/token.rs" = { hash = "1a8c7a3d89344813", by = ["auth-api-tokens", "i18n-routing"] }
 "src/pages/error.rsx" = { hash = "2ce4a2f721e9dcf8", by = ["rsx", "i18n-routing", "errors"] }
 "src/pages/feed.xml.rs" = { hash = "d813c0ff8109408a", by = ["feed"] }
-"src/pages/forms/profile.rs" = { hash = "62b3a867bb9741fa", by = ["forms", "i18n-routing", "meta"] }
+"src/pages/forms/order.rs" = { hash = "ac88e799f1de9be0", by = ["forms", "i18n", "i18n-routing", "meta"] }
+"src/pages/forms/order.rsx" = { hash = "38c52819717755bc", by = ["forms"] }
+"src/pages/forms/profile.rs" = { hash = "1420f5eaf1639cdd", by = ["forms", "i18n", "i18n-routing", "meta"] }
 "src/pages/forms/profile.rsx" = { hash = "bcf76c1f88ad6ec2", by = ["forms"] }
-"src/pages/forms/signup.rs" = { hash = "0e549a09e8ded43e", by = ["middleware-csrf", "forms", "i18n-routing", "meta"] }
+"src/pages/forms/signup.rs" = { hash = "694290d412a3f2fd", by = ["middleware-csrf", "forms", "i18n", "i18n-routing", "meta"] }
 "src/pages/forms/signup.rsx" = { hash = "97ae3535776aade9", by = ["forms"] }
 "src/pages/greeting.rs" = { hash = "d6b316d7f815896e", by = ["input", "rsx", "i18n-routing"] }
 "src/pages/greeting.rsx" = { hash = "d998e7da6cf18b72", by = ["input", "rsx"] }
@@ -39752,7 +40536,7 @@ generator = "0.1.0"
 "src/pages/index.rsx" = { hash = "84363cc1c84b8262", by = ["rsx", "rsx-htmx", "i18n-routing"] }
 "src/pages/layout.rsx" = { hash = "50704cedfa560199", by = ["flash", "rsx", "rsx-tailwind", "rsx-htmx", "feed", "i18n-routing", "meta"] }
 "src/pages/link.rsx" = { hash = "7d2802384bbc8744", by = ["rsx-htmx", "i18n-routing"] }
-"src/pages/mod.rs" = { hash = "4ed5994155dad31c", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "middleware", "middleware-csrf", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "attachments", "orgs", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "table", "forms", "i18n", "i18n-routing", "meta", "errors"] }
+"src/pages/mod.rs" = { hash = "a922d9a655965d56", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "middleware", "middleware-csrf", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "attachments", "orgs", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "table", "forms", "i18n", "i18n-routing", "meta", "errors"] }
 "src/pages/not-found.rsx" = { hash = "c3208bf737b9d486", by = ["rsx", "i18n-routing", "errors"] }
 "src/pages/notifications.rs" = { hash = "f9134412756c34c0", by = ["policy", "rls", "notifications"] }
 "src/pages/openapi.json.rs" = { hash = "bc7c96783bc39672", by = ["openapi"] }
@@ -39841,4 +40625,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 78116a5365f75dfd
+# brocanth-digest: 256261d7cfecc96b

@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/forms.rs`. A setting is read at r
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`middleware-csrf`](middleware-csrf.md): every form the request draws carries the CSRF field, and the example's tests check the 403 without it; [`meta`](meta.md): a refused page's title starts with `Error: `; [`i18n-routing`](i18n-routing.md): the examples' tests open their pages under the locale segment; [`model`](model.md): `brocanth-forms` gets its `model` feature: `#[form(model = Entity)]` writes `from_model` and `apply`, and AGENTS.md says how to use them |
+| Adapts to | [`middleware-csrf`](middleware-csrf.md): every form the request draws carries the CSRF field, and the example's tests check the 403 without it; [`meta`](meta.md): a refused page's title starts with `Error: `; [`i18n-routing`](i18n-routing.md): the examples' tests open their pages under the locale segment; [`model`](model.md): `brocanth-forms` gets its `model` feature: `#[form(model = Entity)]` writes `from_model` and `apply`, and AGENTS.md says how to use them; [`i18n`](i18n.md): a form's labels, messages, summary, row buttons and `Error: ` title come from the `[forms]` keys of the catalogs in the request's locale, and the examples' tests check French pages |
 | Contributes | `AgentsSection` `forms`: how a page draws and reads a form |
 | Collects | none |
 | Exports | none |
@@ -85,8 +85,12 @@ None.
 <!-- generated: upgrading -->
 ## Upgrading
 
-Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done forms@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done forms@<revision>`. This module writes revision 4; revision 1 covers a project from before revisions.
 
+- **Revision 4**: a form's labels and messages follow the request's locale with `i18n`; `ctx.refused_after` takes a model rule's message, which `brocanth_forms::model::messages` gives.
+  - **By hand**: in `src/pages/mod.rs`, change the `errors` parameter of `Ctx::refused_after` to `impl IntoIterator<Item = (&'a str, impl Into<brocanth_forms::message::Said<'a>>)>`, as a new project writes it. Why: a model's own messages come back translated through `brocanth_forms::model::messages`; `pairs` still works, in English.
+  - **By hand** (only with [`i18n`](i18n.md)): copy `form_text` and `form_number` of `impl brocanth_forms::Chrome for Ctx` in a new project's `src/pages/mod.rs` into yours. Why: they read the `[forms]` keys the `i18n` module writes into the catalogs; without them every form stays English.
+- **Revision 3**: nested structs (`#[nested]`) and rows (`#[form(rows)]`): `ctx.form` reads dotted names (`lines.0.qty`), and `Submitted` is `brocanth_forms::Submitted` with a third arm: add `Submitted::Changed(form) => page(ctx, &form, 200)` to each `match ctx.form::<T>()?` and `ctx.form_locked`; `/forms/order` is the example.
 - **Revision 2**: `ctx.form_locked::<T>(&lock)` reads a form whose locked fields come from the row; `/forms/profile` is its example; with `model`, `#[form(model = Entity)]`.
 <!-- end generated: upgrading -->
 
