@@ -77,6 +77,55 @@ pub fn Index(table: &TableView) -> Element {
 }
 ```
 
+## Rows that are not in Postgres
+
+`TableState::load_from(rows, rule)` reads the page from rows the process
+already holds: a CLI's output, a fixture, another service's answer. It
+returns the same `Loaded`, so the view and the components are the same.
+The row answers each column of the entity with `RowView::get`; the rule,
+the filters, the sort and the facets read it through that, never through
+its cells.
+
+```rust,ignore
+impl RowView<WorkloadColumn> for Workload {
+    fn get(&self, column: WorkloadColumn) -> Value {
+        match column {
+            WorkloadColumn::Name => Value::Text(self.name.clone()),
+            WorkloadColumn::Replicas => Value::Int(self.replicas),
+        }
+    }
+}
+
+let workloads = Table::new("workloads", "Workloads")
+    .search_rows(|row: &Workload, q| row.name.contains(q));  // `q` in memory
+let loaded = ctx.table(&workloads)?.load_from(fleet, WorkloadPolicy.list(&who))?;
+```
+
+The rule runs on every row before the count, with SQL's three-valued
+logic (`Pred::admits`). Text sorts in byte order, PostgreSQL's `C`
+collation (T146). A rule that needs the database (`EXISTS`), or `q` on a
+table that searches with a Postgres index, is a 500 with a `help:` line.
+`Selection::pick(rows, rule)` and `pick_for_update(rows, rule, mask,
+columns)` give the rows an actions form names, with the same denial as a
+SQL write (T147).
+
+Column ids and choices can come from the data:
+
+```rust,ignore
+for site in &sites {   // "north-1", "south-2"
+    table = table.try_column(
+        Col::try_new(site.clone(), site.to_uppercase())?
+            .text(..)
+            .filter_choice(Column::State, states.clone()),  // a Vec<String>
+    )?;
+}
+```
+
+An id is lower-case letters and digits with one `_` or `-` between them,
+from a letter. `try_new` and `try_column` return a 500 error with a
+`help:` line that gives the id it could be; `new` and `column` panic with
+it.
+
 ## The URL
 
 | Key | Means |
@@ -90,7 +139,8 @@ pub fn Index(table: &TableView) -> Element {
 | `move=up:status`, `move=down:status` | the columns form's move buttons: one shown column, one place |
 
 A refused value is a 400 with a `help:` line. A key the table does not read
-is kept in its links. `cols=` that names an unknown or masked column drops
+is kept in its links, and in its filter and columns forms as a hidden
+field, so a page's own search params survive a filter (T145). `cols=` that names an unknown or masked column drops
 that name, and a `move` that cannot apply changes nothing. The links the
 table writes never hold `move`. `after` and `before` are a 400 on a
 numbered table, and `page` past the first is a 400 on a "load more" table.
@@ -170,9 +220,16 @@ Three tiers (`docs/tanstack.md` §7, §23):
 
 ## Decisions
 
-- **`load` is the only way to rows, and it takes the rule.** There is no
-  constructor from rows loaded elsewhere: a list filtered after it was read
-  lies about its total (PLAN.md §9).
+- **A load is the only way to rows, and it takes the rule.** `load` runs
+  it in SQL; `load_from` evaluates it on each row in memory, before the
+  count (T142). There is no constructor from rows filtered elsewhere: a
+  list filtered after it was paged lies about its total (PLAN.md §9).
+- **One filter language.** Both sources read the same `Pred`, the rule
+  AND the filters; `Pred::admits` is the policy crate's interpretation
+  that agrees with SQL. Only `q` differs per source (T143).
+- **Ids from data are refused at declaration.** `Col::try_new` and
+  `Table::try_column` return the error a literal id panics with, so a
+  column per value of the data is never a 500 per request (T144).
 - **One `WHERE` for the count and the page.** The rule, the filters and the
   search; the sort ends with the primary key.
 - **Selection is form state.** A list of keys writes `WHERE key = ANY(..)

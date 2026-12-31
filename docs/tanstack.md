@@ -27,7 +27,7 @@ PLAN.md §5 and §9.
 | T1 | No `tanstack` crate and no `tanstack` module key. Each idea lands where its seam already is: a new crate `brocanth-table` and a `table` module; a `dp-query` script inside `rsx-htmx`; search params in the core, `brocanth-input` and `pages!`; Form is the form builder. |
 | T2 | The server owns the data, the URL holds the state, rsx renders, dp-swap moves the HTML. No JSON endpoint and no client store is added for any of the four. |
 | T3 | Every page works with no script. A script makes it faster or keeps state; it never makes it correct. |
-| T4 | A table loads its rows only through `TableState::load`, which takes the policy's list rule and puts the rule, the filters and the sort into one `WHERE`. There is no in-memory table and no API that takes rows loaded elsewhere. |
+| T4 | A table loads its rows only through `TableState::load`, which takes the policy's list rule and puts the rule, the filters and the sort into one `WHERE`. There is no in-memory table and no API that takes rows loaded elsewhere. (Amended by T142: `TableState::load_from` is a second source, under the same rule and filters.) |
 | T5 | Table state uses the query keys `brocanth-filters` and `brocanth-pagination` already read (`name__ge=`, `sort=-name`, `page`, `per_page`, `after`, `before`), plus `q` and `cols`. One vocabulary for every list. |
 | T6 | The table is headless in the FB4 sense: `TableView` holds state, links and attributes; the crate ships plain rsx components; a project or the admin draws its own from the same view. |
 | T7 | The admin's list screen is built from `TableView`. Its runtime descriptor is a second producer of the view, as FB12 makes the admin a second producer of `FormView`. |
@@ -165,6 +165,12 @@ PLAN.md §5 and §9.
 | T139 | A filter on a SQL `date` column reaches the admin's data source as `Value::Date(i32)`, days since 1970-01-01, the shape of `brocanth_policy::Value::Date` (T123). Not the UTC day of a `Value::Instant`: (a) an application on wire 5 binds an instant for a `date` column as a `timestamptz` (`instant_of`'s other arm), so PostgreSQL casts the column in the session's `TimeZone` and a new backoffice would get wrong rows from an old application with no error; a new variant makes the two refuse each other at `Hello`. (b) An instant inside a day needs a rounding rule per comparison (up for `>=` and `<`, down for `<=` and `>`) that each source must get right; a day needs none. (c) The table and the policy already say "a day" for this type. Cost: each exhaustive `match` on `brocanth_admin::model::Value` needs an arm; every one in the workspace names it. The backoffice's wire is version 6. |
 | T140 | The admin reads a `ColumnKind::Date` column as `FilterKind::SqlDate`, only when `ModelAdmin::filterable` names it (T118), with `brocanth_filters::Kind::SqlDate` (one calendar, T119). It compares day with day, as T125: `__ge` is `Ge`, `__le` `Le`, `__gt` `Gt`, `__lt` `Lt`, each on the day itself, not shifted to the next day's first instant as T120 does for a date-time. The rest is T118–T119 unchanged: the two labelled `type="date"` fields, the hidden `__lt` or `__gt`, the URL as written, a bad day, a date-time, `=` and `ne` dropped (T56, T136). The read mask needs nothing new: `filters_for` takes the masked model (T128), so a hidden `date` column draws no field and its keys are dropped. |
 | T141 | The sources: `Fixture` compares a `Value::Date` with `Value::as_date` of the cell, which reads only `YYYY-MM-DD`; `brocanth-admin-model` binds it as a SeaORM `ChronoDate` in `value_of`, beside the column itself, not cast to text. Its Postgres test sets the session to `Pacific/Kiritimati` after the connection and checks it and that the zone moves a day; bound as a `timestamptz` instead, each range there loses its first day. |
+| T142 | (Decided without the owner, 2026-12-31.) A table has a second source: `TableState::load_from(rows, rule)`, for rows that are not in Postgres (a CLI's output, a fixture, another service's answer), with `R: RowView<E::Column>`. It returns the same `Loaded`, so `Loaded::view` and the shipped components work unchanged. The rule AND the filters are one `Pred`, as the SQL path compiles it, evaluated on each row with `Pred::admits` (brocanth-policy's interpretation that agrees with SQL, `NULL` included): no second filter language. It applies the filters, the sort with the primary key last, pages, "load more" (the cursor compares as the SQL path's does), windows, `q` (T143), facets and the read mask (`Table::mask`, on the declaration). Reasons: an application wrote about 330 lines to do this outside the crate, with each column declared twice. T4's worry, a list filtered after it was read lies about its total, does not hold here: the rule runs on every row before the count, so the total counts the rows the pages show. The total is always a count, never an estimate. A rule that needs the database (`EXISTS`, an opaque fragment with no evaluator) is `TableError::Source`, a 500 with a `help:` line. |
+| T143 | (Decided without the owner, 2026-12-31.) `q` over rows in memory runs through `Table::search_rows(|row, q| ..)`, the project's own test of a row against the term. Each source refuses the other's search with `TableError::Source`, a 500 with a `help:` line: a `brocanth_search::Index` on `load_from` with a term, and `search_rows` alone on `load` with a term. Reasons: the index is PostgreSQL full-text search (`websearch_to_tsquery`, stemming, trigram similarity); an approximation in Rust would disagree with it silently, and a search that matches other rows than the page claims is worse than an error. A closure cannot run in SQL. With no term nothing searches, so a table with both kinds loads from either source. |
+| T144 | (Decided without the owner, 2026-12-31.) A column id, a table id, a sort name and a choice can be built at run time: `Col::new(impl Into<Cow<'static, str>>, ..)`, `Col::filter_choice(column, impl Into<Choices>)` (a literal `&["a", "b"]` or a `Vec<String>`), and in `brocanth-filters` `Name = Cow<'static, str>` and `Kind::Choice(Choices)`. A column id is lower-case ASCII letters and digits with one `_` or `-` between two of them, from a letter: `north-1` is an id. Hyphens are safe: the lookup separator is `__` (and two separators in a row are refused), the `-` of `sort=-id` is only a prefix and an id starts with a letter, `cols=` splits on `,` and a move on `:`, and `{table}-filter-{id}` already holds hyphens. The one clash, a date range's `{table}-filter-{id}-from` and `-to` against a column called `{id}-from`, is refused at declaration. `Col::try_new` and `Table::try_column` return `TableError::Declaration` (500) for a column made from data, with a `help:` line that gives the id it could be (`North 1/A` → `north-1-a`); `Col::new` and `Table::column` panic with the same text, as before. Reasons: a column per value of the data (a cluster) needed an interner that leaked each word, and a hyphenated id was a 500 at request time. Cost: `Kind` and `filters::Sort` are no longer `Copy`, and `Col::id`, `Table::id` return `&str`. |
+| T145 | The filter form and the columns form carry the keys the table does not read as hidden fields, after their own, as the links do (T34): a GET form sends only its fields, so a page's own search params (`cluster=`) were lost on a filter. The keys a form writes (each filter, `q`, `cols`, `move`) and `page` are not among them, so none is sent twice. |
+| T146 | (Decided without the owner, 2026-12-31.) Rows in memory sort as PostgreSQL does with the `C` collation: text in byte order, `NULL` last ascending and first descending, ties broken by the primary key in the same direction. PostgreSQL under another collation (`en_US`) can order text otherwise, so the two sources agree on text sorts only where the collations agree. Reasons: one row does not say which collation a database uses (brocanth-policy's `eval` refuses `<` on text for the same reason), and byte order is the one order that needs no locale data. A sort column holds no `NULL` anyway (`Filters::sort`). |
+| T147 | (Decided without the owner, 2026-12-31.) The selection has an in-memory side: `Selection::pick(rows, rule)` returns the rows a list of keys or "every matching row" names under the write's rule, and `Selection::pick_for_update(rows, rule, mask, columns)` checks the writable mask first, as `Selection::update` does. Fewer rows picked than keys sent is `TableError::Denied` (403), and the project changes nothing, as the SQL write rolls back. Reasons: the masks and the rule of a write must hold for rows in memory too, or `load_from` would be the read half of a table only. |
 
 ## 1. The model in one paragraph
 
@@ -2240,3 +2246,41 @@ checks the block's own guard.
 What waits: a selection kept across pages is not planned: it is form
 state on one screen (T9). The admin's own grid draws the box too (§21,
 T122).
+
+### Gaps from a real app, as built (2026-12-31)
+
+An application on brocanth, whose rows come from a CLI and not from
+Postgres, hit three gaps of the table.
+Decisions T142–T147.
+
+- **Rows in memory** (T142, T143, T146, T147). `TableState::load_from(rows,
+  rule)` is the second source: the same state, the same predicates, the
+  same `Loaded` and view.
+
+  ```rust,ignore
+  let state = ctx.table(&workloads)?;
+  let loaded = state.load_from(fleet.workloads(), WorkloadPolicy.list(&who))?;
+  html!(ctx, views::workloads::Index { table: &loaded.view() })
+  ```
+
+  `q` runs through `Table::search_rows`; `Selection::pick` and
+  `pick_for_update` are the write side. Tests: `tests/memory.rs` repeats
+  the Postgres cases with no database, and
+  `postgres_and_memory_agree_on_one_data_set` (`tests/postgres.rs`) loads
+  each of 5 tables, 19 queries and 4 rules from both sources and compares
+  the rows, the page, the cursors, the facets and the drawn HTML.
+- **The forms keep the page's keys** (T145). `?cluster=a&cluster=b` above
+  a table survives a filter and a column toggle. Test:
+  `the_forms_keep_the_page_s_own_keys`, through brocanth-test's `Form`.
+- **Ids made from data** (T144). `Col::try_new(cluster.clone(), ..)` and
+  `Table::try_column`, with `north-1` a valid id and choices from a
+  `Vec<String>`. A bad id is refused at declaration with a `help:` line.
+  Tests: `columns_and_choices_made_from_data_work_through_the_whole_table`
+  and `a_bad_column_id_is_refused_when_it_is_declared_with_help`.
+
+The generated `table` module is unchanged: its example reads Postgres.
+The admin builds `TableView` by hand and needs nothing new: no field was
+added.
+
+What waits: that application can drop its own in-memory table and its
+interner for `load_from` and owned ids; that is its own change.
