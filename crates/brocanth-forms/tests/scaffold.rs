@@ -59,6 +59,17 @@ fn a_form_with_the_model_layer() {
     shape("forms-model", &["rsx", "input", "forms", "db", "model"]);
 }
 
+/// With locale routing: the examples' tests open their pages under
+/// `/en`, and a good form lands on `/en`, the locale's root, because the
+/// i18n plugin rewrites the page's bare `location: /`.
+#[test]
+fn a_form_with_locale_routing() {
+    shape(
+        "forms-i18n-routing",
+        &["rsx", "input", "forms", "i18n", "i18n-routing"],
+    );
+}
+
 /// Each module of this crate holds its revision to its output
 /// (`docs/module-versions.md`, MV3). `tests/revisions.toml` records the
 /// revision and a fingerprint of what each one writes. After an output

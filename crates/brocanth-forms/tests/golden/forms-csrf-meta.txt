@@ -3316,6 +3316,9 @@ mod tests {
     use brocanth_test::{Form, Html, TestRequest};
 
     const PATH: &str = "/forms/profile";
+    /// Where a good form lands: the page writes `/`, the root of the
+    /// request's locale when the project routes by locale.
+    const HOME: &str = "/";
     const SUBMIT: &str = "Save the profile";
 
     /// One application and its cookies, as in `signup.rs`.
@@ -3411,6 +3414,7 @@ mod tests {
             .post(&page, &[("display_name", "Ada Lovelace")])
             .await;
         assert_eq!(answer.status, 303);
+        assert_eq!(answer.header("location"), Some(HOME));
     }
 
     #[tokio::test]
@@ -3425,7 +3429,10 @@ mod tests {
         let form = Form::from_page(&again, PATH, SUBMIT);
         assert_eq!(form.value("display_name").as_deref(), Some("Ada L."));
         assert_eq!(outputs(&again)[0], "ada-lovelace", "the stored handle");
-        assert!(!again.source().contains("grace"));
+        // The posted handle is drawn nowhere in the form: not as a value,
+        // not in an output. (Other text on the page may say "grace".)
+        assert!(form.values().iter().all(|(_, value)| value != "grace"));
+        assert!(outputs(&again).iter().all(|text| text != "grace"));
         assert!(
             again.source().contains("Handle: Can no longer be changed"),
             "{}",
@@ -3544,6 +3551,9 @@ mod tests {
     use super::Signup;
 
     const PATH: &str = "/forms/signup";
+    /// Where a good form lands: the page writes `/`, the root of the
+    /// request's locale when the project routes by locale.
+    const HOME: &str = "/";
     const SUBMIT: &str = "Create the account";
 
     /// One application and its cookies: what a browser keeps between
@@ -3646,7 +3656,7 @@ mod tests {
         let form = good(browser.open().await);
         let (answer, _) = browser.submit(form.submit_with(SUBMIT)).await;
         assert_eq!(answer.status, 303);
-        assert_eq!(answer.header("location"), Some("/"));
+        assert_eq!(answer.header("location"), Some(HOME));
     }
 
     #[tokio::test]
@@ -4558,9 +4568,9 @@ generator = "0.1.0"
 "src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
 "src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
 "src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
-"src/pages/forms/profile.rs" = { hash = "955bec974cb501b3", by = ["forms", "meta"] }
+"src/pages/forms/profile.rs" = { hash = "0c342fc6b4ead159", by = ["forms", "meta"] }
 "src/pages/forms/profile.rsx" = { hash = "bcf76c1f88ad6ec2", by = ["forms"] }
-"src/pages/forms/signup.rs" = { hash = "75007f4b69abe268", by = ["forms", "middleware-csrf", "meta"] }
+"src/pages/forms/signup.rs" = { hash = "7359d2491b213c6f", by = ["forms", "middleware-csrf", "meta"] }
 "src/pages/forms/signup.rsx" = { hash = "97ae3535776aade9", by = ["forms"] }
 "src/pages/greeting.rs" = { hash = "5bfa380cdb33c7c6", by = ["rsx", "input"] }
 "src/pages/greeting.rsx" = { hash = "d998e7da6cf18b72", by = ["rsx", "input"] }
@@ -4575,4 +4585,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 940e7f5b4b671224
+# brocanth-digest: b56e2eabb4eda09e

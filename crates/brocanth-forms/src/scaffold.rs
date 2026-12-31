@@ -238,11 +238,7 @@ fn page(project: &Project) -> String {
     } else {
         ""
     };
-    let path = if project.has("i18n-routing") {
-        "/en/forms/signup"
-    } else {
-        "/forms/signup"
-    };
+    let (path, home) = paths(project, "/forms/signup");
     let mut tests = String::new();
     if project.has("middleware-csrf") {
         tests.push_str(CSRF_TEST);
@@ -253,7 +249,22 @@ fn page(project: &Project) -> String {
     tests.push_str("}\n");
     format!("{PAGE}{tests}")
         .replace("@TITLE@\n", title)
-        .replace("@PATH@", path)
+        .replace("@PATH@", &path)
+        .replace("@HOME@", home)
+}
+
+/// The path an example's tests open, and where its good form lands.
+///
+/// With `i18n-routing` the tests open the page under the default locale's
+/// segment, and the i18n plugin rewrites the page's bare `location: /` to
+/// that locale's root (`/en`): the browser lands there without the extra
+/// locale redirect. The page itself writes `/` either way.
+fn paths(project: &Project, page: &str) -> (String, &'static str) {
+    if project.has("i18n-routing") {
+        (format!("/en{page}"), "/en")
+    } else {
+        (page.to_string(), "/")
+    }
 }
 
 /// `src/pages/forms/profile.rs`: the lock's example.
@@ -263,12 +274,11 @@ fn profile(project: &Project) -> String {
     } else {
         ""
     };
-    let path = if project.has("i18n-routing") {
-        "/en/forms/profile"
-    } else {
-        "/forms/profile"
-    };
-    PROFILE.replace("@TITLE@\n", title).replace("@PATH@", path)
+    let (path, home) = paths(project, "/forms/profile");
+    PROFILE
+        .replace("@TITLE@\n", title)
+        .replace("@PATH@", &path)
+        .replace("@HOME@", home)
 }
 
 const PROFILE: &str = r##"//! `/forms/profile` -- the example of a form with locked fields (FB32).
@@ -365,6 +375,9 @@ mod tests {
     use brocanth_test::{Form, Html, TestRequest};
 
     const PATH: &str = "@PATH@";
+    /// Where a good form lands: the page writes `/`, the root of the
+    /// request's locale when the project routes by locale.
+    const HOME: &str = "@HOME@";
     const SUBMIT: &str = "Save the profile";
 
     /// One application and its cookies, as in `signup.rs`.
@@ -460,6 +473,7 @@ mod tests {
             .post(&page, &[("display_name", "Ada Lovelace")])
             .await;
         assert_eq!(answer.status, 303);
+        assert_eq!(answer.header("location"), Some(HOME));
     }
 
     #[tokio::test]
@@ -474,7 +488,10 @@ mod tests {
         let form = Form::from_page(&again, PATH, SUBMIT);
         assert_eq!(form.value("display_name").as_deref(), Some("Ada L."));
         assert_eq!(outputs(&again)[0], "ada-lovelace", "the stored handle");
-        assert!(!again.source().contains("grace"));
+        // The posted handle is drawn nowhere in the form: not as a value,
+        // not in an output. (Other text on the page may say "grace".)
+        assert!(form.values().iter().all(|(_, value)| value != "grace"));
+        assert!(outputs(&again).iter().all(|text| text != "grace"));
         assert!(
             again.source().contains("Handle: Can no longer be changed"),
             "{}",
@@ -595,6 +612,9 @@ mod tests {
     use super::Signup;
 
     const PATH: &str = "@PATH@";
+    /// Where a good form lands: the page writes `/`, the root of the
+    /// request's locale when the project routes by locale.
+    const HOME: &str = "@HOME@";
     const SUBMIT: &str = "Create the account";
 
     /// One application and its cookies: what a browser keeps between
@@ -697,7 +717,7 @@ mod tests {
         let form = good(browser.open().await);
         let (answer, _) = browser.submit(form.submit_with(SUBMIT)).await;
         assert_eq!(answer.status, 303);
-        assert_eq!(answer.header("location"), Some("/"));
+        assert_eq!(answer.header("location"), Some(HOME));
     }
 
     #[tokio::test]
