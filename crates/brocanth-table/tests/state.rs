@@ -18,7 +18,7 @@ fn a_request_reads_its_filters_sort_page_and_columns() {
         .unwrap();
     let sort = state.sort().unwrap();
     assert_eq!(
-        (sort.name, sort.direction),
+        (sort.name.as_ref(), sort.direction),
         ("score", brocanth_table::Direction::Descending)
     );
     assert_eq!(state.page(), 2);

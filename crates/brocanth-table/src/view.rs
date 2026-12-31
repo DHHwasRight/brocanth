@@ -453,7 +453,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
         &self,
         rows: &[R],
         page: Page,
-        facets: &[(&'static str, Vec<(String, u64)>)],
+        facets: &[(String, Vec<(String, u64)>)],
         estimated: bool,
         more: Option<&More>,
     ) -> TableView {
@@ -469,7 +469,9 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
             .iter()
             .zip(&layout)
             .map(|(col, place)| {
-                let sorted = sort.filter(|s| col.sort.is_some() && s.name == col.id);
+                let sorted = sort
+                    .as_ref()
+                    .filter(|s| col.sort.is_some() && s.name == col.id);
                 HeaderView {
                     id: col.id.to_string(),
                     label: col.label.clone(),
@@ -477,7 +479,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                         Direction::Ascending => "ascending",
                         Direction::Descending => "descending",
                     }),
-                    sort_href: col.sort.map(|_| self.sort_href(col.id)),
+                    sort_href: col.sort.map(|_| self.sort_href(&col.id)),
                     align: col.align.as_str(),
                     pin: col.pin.map(Pin::as_str),
                     width: col.width,
@@ -570,14 +572,14 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
             .columns
             .iter()
             .filter_map(|col| {
-                let (_, kind) = col.filter?;
+                let (_, kind) = col.filter.as_ref()?;
                 let mut kind = match kind {
                     Kind::Int | Kind::Float => FieldKind::Number,
                     Kind::Text => FieldKind::Text,
                     Kind::Choice(words) => FieldKind::Choice(
                         words
                             .iter()
-                            .map(|w| ((*w).to_string(), (*w).to_string()))
+                            .map(|w| (w.to_string(), w.to_string()))
                             .collect(),
                     ),
                     Kind::Bool => FieldKind::Choice(vec![
@@ -591,12 +593,12 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                             label: label.to_string(),
                             value: self
                                 .applied
-                                .value(col.id, lookup)
+                                .value(&col.id, lookup)
                                 .unwrap_or_default()
                                 .to_string(),
                         };
                         FieldKind::Range(RangeView {
-                            input: if kind == Kind::DateTime {
+                            input: if *kind == Kind::DateTime {
                                 "datetime-local"
                             } else {
                                 "date"
@@ -632,7 +634,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                     counts,
                     value: self
                         .applied
-                        .value(col.id, Lookup::Eq)
+                        .value(&col.id, Lookup::Eq)
                         .unwrap_or_default()
                         .to_string(),
                 })
@@ -664,7 +666,7 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
                 let col = &table.columns[i];
                 let at = shown.iter().position(|s| *s == i);
                 let button = |up: bool, label: &dyn Fn(&str) -> String| MoveButton {
-                    value: move_value(up, col.id),
+                    value: move_value(up, &col.id),
                     label: label(&col.label),
                 };
                 ColumnOption {
@@ -724,20 +726,6 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
             more,
             window,
         }
-    }
-}
-
-#[cfg(feature = "postgres")]
-impl<E: Entity, R: 'static> crate::Loaded<'_, E, R> {
-    /// The view of this page, for a template.
-    pub fn view(&self) -> TableView {
-        self.state.view_of(
-            &self.rows,
-            self.page,
-            &self.facets,
-            self.estimated,
-            self.more.as_ref(),
-        )
     }
 }
 

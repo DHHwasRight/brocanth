@@ -13,9 +13,12 @@
 //!   back in one canonical order.
 //! - [`Window`]: a long table as a window over the whole count, which
 //!   `dpwindow.js` (in `brocanth-middleware`) scrolls (T19, T20).
-//! - With `postgres`: [`TableState::load`], the only way to rows (T4). It
+//! - With `postgres`: `TableState::load`, the rows from Postgres (T4). It
 //!   takes the policy's list rule and puts the rule, the filters, the search
 //!   and the sort into one statement. [`Loaded`] holds the page it read.
+//! - [`TableState::load_from`]: the rows the process already holds (T142),
+//!   under the same rule and filters, evaluated on each row. The same
+//!   [`Loaded`] and the same view.
 //! - [`TableView`]: the headless view (T6): headers, rows, the pager, the
 //!   forms' fields and hidden state. A project or the admin draws it.
 //! - With `rsx`: [`views`], the shipped components, with plain semantic
@@ -28,14 +31,15 @@
 //! `docs/tanstack.md` §4 is the design.
 
 #![forbid(unsafe_code)]
-// Without `postgres` nothing loads rows, so the view half is unread: a
-// view is only ever drawn from loaded rows (T4).
-#![cfg_attr(not(feature = "postgres"), allow(dead_code))]
 
 #[cfg(feature = "runtime")]
 mod error;
 #[cfg(feature = "postgres")]
 mod load;
+#[cfg(feature = "runtime")]
+mod loaded;
+#[cfg(feature = "runtime")]
+mod memory;
 #[cfg(feature = "runtime")]
 mod select;
 #[cfg(feature = "runtime")]
@@ -76,8 +80,8 @@ pub mod views {
 
 #[cfg(feature = "runtime")]
 pub use error::TableError;
-#[cfg(feature = "postgres")]
-pub use load::Loaded;
+#[cfg(feature = "runtime")]
+pub use loaded::Loaded;
 #[cfg(feature = "runtime")]
 pub use select::{Action, Scope, Selection, MAX_SELECTED};
 #[cfg(feature = "runtime")]

@@ -310,7 +310,8 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
         let default = self
             .table
             .default_sort
-            .is_some_and(|(name, _, d)| name == column && d == way);
+            .as_ref()
+            .is_some_and(|(name, _, d)| name == column && *d == way);
         let param = (!default).then(|| match way {
             Direction::Ascending => column.to_string(),
             Direction::Descending => format!("-{column}"),
@@ -408,17 +409,18 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
     /// filter form carries in hidden fields so it keeps the sort, the columns
     /// and the page size. A filter with a lookup the form has no field for
     /// (`score__ge`, `created__lt`) is carried too; a date range's `__ge`
-    /// and `__le` have their fields, so emptying one drops it.
+    /// and `__le` have their fields, so emptying one drops it. Last, each
+    /// key the table does not read (`cluster=`), as the links keep it
+    /// (T34, T145): a GET form sends only its fields.
     pub(crate) fn kept_by_filter_form(&self) -> Vec<(String, String)> {
-        let drawn =
-            |key: &str| {
-                key.split_once("__").is_some_and(|(name, lookup)| {
-                    (lookup == "ge" || lookup == "le")
-                        && self.table.columns.iter().any(|c| {
-                            c.id == name && c.filter.is_some_and(|(_, kind)| kind.is_time())
-                        })
-                })
-            };
+        let drawn = |key: &str| {
+            key.split_once("__").is_some_and(|(name, lookup)| {
+                (lookup == "ge" || lookup == "le")
+                    && self.table.columns.iter().any(|c| {
+                        c.id == name && c.filter.as_ref().is_some_and(|(_, kind)| kind.is_time())
+                    })
+            })
+        };
         let mut pairs: Vec<(String, String)> = self
             .filter_pairs()
             .into_iter()
@@ -433,11 +435,12 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
         if let Some(per_page) = self.per_page_param() {
             pairs.push((PER_PAGE.to_string(), per_page));
         }
+        pairs.extend(self.extra.iter().cloned());
         pairs
     }
 
     /// What a columns form carries in hidden fields: everything but `cols`
-    /// and the page.
+    /// and the page, with the keys the table does not read last.
     pub(crate) fn kept_by_columns_form(&self) -> Vec<(String, String)> {
         let mut pairs = self.filter_pairs();
         if !self.q.is_empty() {
@@ -449,6 +452,7 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
         if let Some(per_page) = self.per_page_param() {
             pairs.push((PER_PAGE.to_string(), per_page));
         }
+        pairs.extend(self.extra.iter().cloned());
         pairs
     }
 
@@ -462,7 +466,7 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
 
     fn cols_value(&self, cols: &[usize]) -> String {
         cols.iter()
-            .map(|i| self.table.columns[*i].id)
+            .map(|i| self.table.columns[*i].id.as_ref())
             .collect::<Vec<_>>()
             .join(",")
     }

@@ -73,6 +73,37 @@ impl<'r> brocanth_db::sqlx::FromRow<'r, brocanth_db::sqlx::postgres::PgRow> for 
     }
 }
 
+/// The row as the rule, the filters and the sort read it in memory
+/// (`TableState::load_from`).
+impl brocanth_policy::RowView<PostColumn> for PostRow {
+    fn get(&self, column: PostColumn) -> brocanth_policy::Value {
+        use brocanth_policy::Value;
+        match column {
+            PostColumn::Id => Value::Int(self.id),
+            PostColumn::AuthorId => Value::Int(self.author_id),
+            PostColumn::Title => Value::Text(self.title.clone()),
+            PostColumn::Status => Value::Text(self.status.clone()),
+            PostColumn::Score => Value::Int(self.score),
+        }
+    }
+}
+
+/// The ten posts every test reads, in Postgres or in memory. Authors 1 and
+/// 2 take turns (author 1 wrote the even ids); rows 1, 4, 7 and 10 are
+/// drafts; scores repeat (`id % 3`), so a sort on the score needs the key
+/// to break ties.
+pub fn rows() -> Vec<PostRow> {
+    (1..=10_i64)
+        .map(|id| PostRow {
+            id,
+            author_id: 1 + id % 2,
+            title: format!("Post {id:02}"),
+            status: if id % 3 == 1 { "draft" } else { "published" }.to_string(),
+            score: id % 3,
+        })
+        .collect()
+}
+
 /// Title (sorts, links), status (a choice filter), score (sorts, filters,
 /// hidden), author (filters), newest first by default, 3 rows a page.
 pub fn posts() -> Table<Post, PostRow> {

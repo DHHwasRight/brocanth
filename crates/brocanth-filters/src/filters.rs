@@ -1,6 +1,8 @@
 //! The declaration, the parse, and what a request asked for.
 
+use std::borrow::Cow;
 use std::fmt;
+use std::sync::Arc;
 
 use brocanth_pagination::{query, Direction, Keyset};
 use brocanth_policy::{Column, CompileError, Condition, Dialect, Entity, Pred, Value};
@@ -15,8 +17,77 @@ pub const SORT: &str = "sort";
 /// 500. A form never sends this many.
 pub const MAX_VALUES: usize = 100;
 
+/// A filter's or a sort's name in the query string: a literal, or text
+/// built at run time (a column per value of the data).
+pub type Name = Cow<'static, str>;
+
+/// The words a [`Kind::Choice`] filter takes: a literal list, or one built
+/// at run time from the data. Cheap to clone.
+///
+/// ```
+/// use brocanth_filters::Choices;
+/// let fixed = Choices::from(&["draft", "published"]);
+/// let built = Choices::from(vec!["north-1".to_string()]);
+/// assert!(fixed.contains("draft"));
+/// assert_eq!(built.iter().collect::<Vec<_>>(), ["north-1"]);
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choices(Arc<[Name]>);
+
+impl Choices {
+    /// The words, in order.
+    pub fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0.iter().map(|w| w.as_ref())
+    }
+
+    /// Whether `word` is one of them.
+    pub fn contains(&self, word: &str) -> bool {
+        self.iter().any(|w| w == word)
+    }
+
+    /// How many words there are.
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    /// Whether there is no word.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<&'static [&'static str]> for Choices {
+    fn from(words: &'static [&'static str]) -> Self {
+        Choices(words.iter().map(|w| Cow::Borrowed(*w)).collect())
+    }
+}
+
+impl<const N: usize> From<&'static [&'static str; N]> for Choices {
+    fn from(words: &'static [&'static str; N]) -> Self {
+        Choices::from(&words[..])
+    }
+}
+
+impl From<Vec<String>> for Choices {
+    fn from(words: Vec<String>) -> Self {
+        Choices(words.into_iter().map(Cow::Owned).collect())
+    }
+}
+
+impl From<Vec<&'static str>> for Choices {
+    fn from(words: Vec<&'static str>) -> Self {
+        Choices(words.into_iter().map(Cow::Borrowed).collect())
+    }
+}
+
+impl FromIterator<String> for Choices {
+    fn from_iter<I: IntoIterator<Item = String>>(words: I) -> Self {
+        Choices(words.into_iter().map(Cow::Owned).collect())
+    }
+}
+
 /// What a filter's value is parsed into before it becomes a bind.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     /// A whole number.
     Int,
@@ -26,8 +97,8 @@ pub enum Kind {
     Bool,
     /// Any text.
     Text,
-    /// One of a fixed list of words: a status, a role.
-    Choice(&'static [&'static str]),
+    /// One of a list of words: a status, a role.
+    Choice(Choices),
     /// A day, `2026-12-29`, read in UTC, over a `timestamptz` column.
     ///
     /// The value names the whole day, so each lookup compares with the
@@ -61,7 +132,9 @@ impl Kind {
             Kind::Float => "a number".to_string(),
             Kind::Bool => "true or false".to_string(),
             Kind::Text => "text".to_string(),
-            Kind::Choice(words) => format!("one of {}", words.join(", ")),
+            Kind::Choice(words) => {
+                format!("one of {}", words.iter().collect::<Vec<_>>().join(", "))
+            }
             Kind::Date | Kind::SqlDate => "a date, `YYYY-MM-DD`".to_string(),
             Kind::DateTime => {
                 "a date and time in UTC, `YYYY-MM-DDTHH:MM` or `YYYY-MM-DDTHH:MM:SS`".to_string()
@@ -96,8 +169,8 @@ impl Kind {
                 .map(|raw| Value::Text(raw.to_string())),
             Kind::Choice(words) => words
                 .iter()
-                .find(|word| **word == raw)
-                .map(|word| Value::Text((*word).to_string())),
+                .find(|word| *word == raw)
+                .map(|word| Value::Text(word.to_string())),
             // The start of the span. Only a declaration that allows `=`,
             // `ne` or `in` with `only` reads it: the default lookups compare
             // with the span (`Kind::span`).
@@ -278,17 +351,17 @@ impl Lookup {
 
 #[derive(Clone, Debug)]
 struct Field<C> {
-    name: &'static str,
+    name: Name,
     column: C,
     kind: Kind,
     lookups: Vec<Lookup>,
 }
 
 /// A sort a request asked for: a declared column and a direction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sort<C> {
     /// The query-string name: `created_at`.
-    pub name: &'static str,
+    pub name: Name,
     /// The column.
     pub column: C,
     /// Which way.
@@ -304,7 +377,7 @@ pub struct Sort<C> {
 #[derive(Clone, Debug)]
 pub struct Filters<C: Column> {
     fields: Vec<Field<C>>,
-    sorts: Vec<(&'static str, C)>,
+    sorts: Vec<(Name, C)>,
     default_sort: Option<Sort<C>>,
 }
 
@@ -332,65 +405,67 @@ impl<C: Column> Filters<C> {
     /// When `name` holds `__`, which separates the name from the lookup in
     /// the query string: `created__at` would be read as `created` with the
     /// lookup `at`, and the filter could never match.
-    pub fn field(mut self, name: &'static str, column: C, kind: Kind) -> Self {
+    pub fn field(mut self, name: impl Into<Name>, column: C, kind: Kind) -> Self {
+        let name = name.into();
         assert!(
             !name.contains("__"),
             "the filter name `{name}` holds `__`, which separates a name from its lookup\n\
              help: name the filter with one `_` at most between words, for example `{}`",
             name.replace("__", "_")
         );
+        let lookups = kind.lookups().to_vec();
         self.fields.push(Field {
             name,
             column,
             kind,
-            lookups: kind.lookups().to_vec(),
+            lookups,
         });
         self
     }
 
     /// A whole-number filter: `=`, `ne`, `lt`, `le`, `gt`, `ge`, `in`.
-    pub fn int(self, name: &'static str, column: C) -> Self {
+    pub fn int(self, name: impl Into<Name>, column: C) -> Self {
         self.field(name, column, Kind::Int)
     }
 
     /// A number filter, with the lookups of [`Filters::int`].
-    pub fn float(self, name: &'static str, column: C) -> Self {
+    pub fn float(self, name: impl Into<Name>, column: C) -> Self {
         self.field(name, column, Kind::Float)
     }
 
     /// A text filter: `=`, `ne`, `in`. Exact: a word inside the text is a
     /// search, and `brocanth-search` does it with an index.
-    pub fn text(self, name: &'static str, column: C) -> Self {
+    pub fn text(self, name: impl Into<Name>, column: C) -> Self {
         self.field(name, column, Kind::Text)
     }
 
     /// A filter whose value is one of `choices`: `=`, `ne`, `in`. Any other
     /// value is refused, so a select box cannot be edited into a query.
-    pub fn choice(self, name: &'static str, column: C, choices: &'static [&'static str]) -> Self {
-        self.field(name, column, Kind::Choice(choices))
+    pub fn choice(self, name: impl Into<Name>, column: C, choices: impl Into<Choices>) -> Self {
+        self.field(name, column, Kind::Choice(choices.into()))
     }
 
     /// A yes-or-no filter: `=`.
-    pub fn boolean(self, name: &'static str, column: C) -> Self {
+    pub fn boolean(self, name: impl Into<Name>, column: C) -> Self {
         self.field(name, column, Kind::Bool)
     }
 
     /// A day filter on a `timestamptz` column, in UTC: `lt`, `le`, `gt`,
     /// `ge`. See [`Kind::Date`].
-    pub fn date(self, name: &'static str, column: C) -> Self {
+    pub fn date(self, name: impl Into<Name>, column: C) -> Self {
         self.field(name, column, Kind::Date)
     }
 
     /// A date-and-time filter on a `timestamptz` column, in UTC, with the
     /// lookups of [`Filters::date`]. See [`Kind::DateTime`].
-    pub fn datetime(self, name: &'static str, column: C) -> Self {
+    pub fn datetime(self, name: impl Into<Name>, column: C) -> Self {
         self.field(name, column, Kind::DateTime)
     }
 
     /// A day filter on a SQL `date` column, with the lookups and the input
     /// of [`Filters::date`]. The value binds as a `date`, so no time zone
     /// plays a part. See [`Kind::SqlDate`].
-    pub fn sql_date(self, name: &'static str, column: C) -> Self {
+    pub fn sql_date(self, name: impl Into<Name>, column: C) -> Self {
         self.field(name, column, Kind::SqlDate)
     }
 
@@ -406,13 +481,14 @@ impl<C: Column> Filters<C> {
                 .sorts
                 .iter()
                 .find(|(_, c)| *c == column)
-                .map(|(n, _)| *n);
+                .map(|(n, _)| n);
             let sorted = sorted.or(self
                 .default_sort
+                .as_ref()
                 .filter(|s| s.column == column)
-                .map(|s| s.name));
+                .map(|s| &s.name));
             if let Some(sort) = sorted {
-                nullable_sort(sort, field.name);
+                nullable_sort(sort, &field.name);
             }
         }
         if let Some(field) = self.fields.last_mut() {
@@ -441,8 +517,9 @@ impl<C: Column> Filters<C> {
     ///
     /// When a filter on the same column is declared [`Filters::nullable`]:
     /// that says the column holds `NULL`.
-    pub fn sort(mut self, name: &'static str, column: C) -> Self {
-        self.refuse_nullable(name, column);
+    pub fn sort(mut self, name: impl Into<Name>, column: C) -> Self {
+        let name = name.into();
+        self.refuse_nullable(&name, column);
         self.sorts.push((name, column));
         self
     }
@@ -454,8 +531,9 @@ impl<C: Column> Filters<C> {
     /// # Panics
     ///
     /// When a filter on the same column is declared [`Filters::nullable`].
-    pub fn default_sort(mut self, name: &'static str, column: C, direction: Direction) -> Self {
-        self.refuse_nullable(name, column);
+    pub fn default_sort(mut self, name: impl Into<Name>, column: C, direction: Direction) -> Self {
+        let name = name.into();
+        self.refuse_nullable(&name, column);
         self.default_sort = Some(Sort {
             name,
             column,
@@ -497,7 +575,7 @@ impl<C: Column> Filters<C> {
             else {
                 return Err(FilterError::Lookup {
                     key: key.clone(),
-                    allowed: field.lookups.iter().map(|l| l.key(field.name)).collect(),
+                    allowed: field.lookups.iter().map(|l| l.key(&field.name)).collect(),
                 });
             };
             if raw.is_empty() {
@@ -581,7 +659,7 @@ impl<C: Column> Filters<C> {
             };
             parts.extend(pred);
             active.push(Active {
-                name: field.name,
+                name: field.name.clone(),
                 lookup,
                 value: raw,
             });
@@ -599,8 +677,8 @@ impl<C: Column> Filters<C> {
         Ok(Applied {
             pred: Pred::all(parts),
             active,
-            sort: sort.or(self.default_sort),
             asked_sort: sort.is_some(),
+            sort: sort.or_else(|| self.default_sort.clone()),
         })
     }
 
@@ -610,7 +688,7 @@ impl<C: Column> Filters<C> {
             .iter()
             .find(|f| f.column == column && f.lookups.contains(&Lookup::Null));
         if let Some(field) = nullable {
-            nullable_sort(sort, field.name);
+            nullable_sort(sort, &field.name);
         }
     }
 
@@ -620,7 +698,7 @@ impl<C: Column> Filters<C> {
             .iter()
             .find(|(declared, _)| *declared == name)
             .map(|(declared, column)| Sort {
-                name: declared,
+                name: declared.clone(),
                 column: *column,
                 direction,
             })
@@ -644,7 +722,7 @@ fn nullable_sort(sort: &str, filter: &str) -> ! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Active {
     /// The declared name.
-    pub name: &'static str,
+    pub name: Name,
     /// How it compares.
     pub lookup: Lookup,
     /// The raw value, decoded.
@@ -699,13 +777,13 @@ impl<C: Column> Applied<C> {
 
     /// The sort the request asked for, or the declared default.
     pub fn sort(&self) -> Option<Sort<C>> {
-        self.sort
+        self.sort.clone()
     }
 
     /// The keyset order for this sort, with `key` (the primary key) as the
     /// tie-breaker. The key alone, ascending, when there is no sort.
     pub fn keyset(&self, key: C) -> Keyset<C> {
-        match self.sort {
+        match &self.sort {
             Some(sort) => Keyset::new(sort.column, key, sort.direction),
             None => Keyset::by_key(key, Direction::Ascending),
         }
@@ -750,7 +828,7 @@ impl<C: Column> Applied<C> {
     /// The `sort` value to write back into a link: `-created_at`. `None`
     /// when the request named none, so a link keeps the default implicit.
     pub fn sort_param(&self) -> Option<String> {
-        let sort = self.sort.filter(|_| self.asked_sort)?;
+        let sort = self.sort.as_ref().filter(|_| self.asked_sort)?;
         Some(match sort.direction {
             Direction::Ascending => sort.name.to_string(),
             Direction::Descending => format!("-{}", sort.name),

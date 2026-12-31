@@ -46,6 +46,15 @@ pub enum TableError {
     /// A column or table name that is not a bare SQL identifier: the
     /// declaration's bug, 500.
     Compile(CompileError),
+    /// A column the declaration refuses: an id that cannot name a column,
+    /// one declared twice, or a reserved query key. `Col::new` and
+    /// `Table::column` panic with it; `Col::try_new` and
+    /// `Table::try_column` return it, for columns made from data: 500.
+    Declaration(String),
+    /// The rows' source cannot run what the table or the rule asks: a rule
+    /// that needs the database over rows in memory, or a search of the
+    /// other source (T143): 500.
+    Source(String),
     /// The table's search cannot be written: 500.
     #[cfg(feature = "search")]
     Search(brocanth_search::SearchError),
@@ -70,7 +79,7 @@ impl TableError {
             | TableError::Selection(_) => 400,
             TableError::Cursor(e) => e.status(),
             TableError::Denied { .. } | TableError::Mask(_) => 403,
-            TableError::Compile(_) => 500,
+            TableError::Compile(_) | TableError::Declaration(_) | TableError::Source(_) => 500,
             #[cfg(feature = "search")]
             TableError::Search(_) => 500,
             #[cfg(feature = "postgres")]
@@ -109,6 +118,7 @@ impl fmt::Display for TableError {
                 f,
                 "{e}\nhelp: name each column of the entity with letters, digits and `_`"
             ),
+            TableError::Declaration(e) | TableError::Source(e) => f.write_str(e),
             #[cfg(feature = "search")]
             TableError::Search(e) => e.fmt(f),
             #[cfg(feature = "postgres")]

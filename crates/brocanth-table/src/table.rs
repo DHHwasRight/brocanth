@@ -4,10 +4,11 @@
 use std::fmt::Display;
 use std::sync::Arc;
 
-use brocanth_filters::{Filters, Kind};
+use brocanth_filters::{Choices, Filters, Kind, Name};
 use brocanth_pagination::{Cursor, CursorError, Direction, Keyset, Limits};
 use brocanth_policy::{Column, Entity, FieldMask, Pred, SortKind, Sortable};
 
+use crate::error::TableError;
 use crate::select::Action;
 
 /// The query keys a table reads for itself (T5). A column whose id is one of
@@ -17,6 +18,60 @@ pub const RESERVED: &[&str] = &[
 ];
 
 type Text<R> = Arc<dyn Fn(&R) -> String + Send + Sync>;
+
+/// `q` over rows in memory: whether the row matches the term.
+pub(crate) type Matcher<R> = Arc<dyn Fn(&R, &str) -> bool + Send + Sync>;
+
+/// Why `id` cannot name a column, or `None` when it can (T144).
+///
+/// Lower-case ASCII letters and digits, with one `_` or `-` between two of
+/// them, starting with a letter: `created_at`, `north-1`. The id goes
+/// into a query key (`north-1__ge`, where `__` starts the lookup), a
+/// `cols` list (`,` between ids), a move value (`up:id`) and element ids
+/// (`posts-filter-north-1`).
+fn bad_id(id: &str) -> Option<String> {
+    let mut previous = None;
+    for (at, c) in id.chars().enumerate() {
+        let separator = c == '_' || c == '-';
+        if !(c.is_ascii_lowercase() || c.is_ascii_digit() || separator) {
+            return Some(format!(
+                "`{c}` is not a lower-case letter, a digit, `_` or `-`"
+            ));
+        }
+        if at == 0 && !c.is_ascii_lowercase() {
+            return Some("it does not start with a lower-case letter".to_string());
+        }
+        if separator && previous.is_some_and(|p: char| p == '_' || p == '-') {
+            return Some("it has two separators in a row: `__` starts a lookup".to_string());
+        }
+        previous = Some(c);
+    }
+    match previous {
+        None => Some("it is empty".to_string()),
+        Some('_' | '-') => Some("it ends with a separator".to_string()),
+        Some(_) => None,
+    }
+}
+
+/// `id` as a column id would be written: lower case, each run of other
+/// characters one `-`. For an id made from data, before
+/// [`Col::try_new`]: `North 1/A` is `north-1-a`.
+fn suggest(id: &str) -> String {
+    let mut out = String::new();
+    for c in id.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_end_matches('-').to_string();
+    if out.starts_with(|c: char| c.is_ascii_lowercase()) {
+        out
+    } else {
+        format!("col-{out}")
+    }
+}
 
 /// How a cell's text sits in its column.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -61,7 +116,9 @@ impl Pin {
 pub(crate) enum Render<R> {
     /// Text, escaped when it is drawn.
     Text(Text<R>),
-    /// Markup a template rendered, already escaped by it.
+    /// Markup a template rendered, already escaped by it (`Col::cell`, feature
+    /// `rsx`).
+    #[cfg_attr(not(feature = "rsx"), allow(dead_code))]
     Markup(Text<R>),
 }
 
@@ -80,7 +137,7 @@ impl<R> Clone for Render<R> {
 /// The id is the column's name in the URL: in `sort=-score`, in a filter
 /// `score__ge=3`, and in `cols=title,score`.
 pub struct Col<E: Entity, R> {
-    pub(crate) id: &'static str,
+    pub(crate) id: Name,
     pub(crate) label: String,
     pub(crate) render: Render<R>,
     pub(crate) link: Option<Text<R>>,
@@ -97,12 +154,12 @@ pub struct Col<E: Entity, R> {
 impl<E: Entity, R> Clone for Col<E, R> {
     fn clone(&self) -> Self {
         Col {
-            id: self.id,
+            id: self.id.clone(),
             label: self.label.clone(),
             render: self.render.clone(),
             link: self.link.clone(),
             sort: self.sort,
-            filter: self.filter,
+            filter: self.filter.clone(),
             reads: self.reads.clone(),
             hidden: self.hidden,
             align: self.align,
@@ -118,23 +175,40 @@ impl<E: Entity, R: 'static> Col<E, R> {
     /// empty until [`Col::text`], [`Col::number`] or `Col::cell` says what
     /// it shows.
     ///
+    /// The id is lower-case letters and digits, with one `_` or `-` between
+    /// them, from a letter: `created_at`, `north-1`. A literal, or a
+    /// `String` built at run time.
+    ///
     /// # Panics
     ///
-    /// When `id` is not lower-case letters, digits and single `_`: it goes
-    /// into a query key, a `cols` list and an element id.
-    pub fn new(id: &'static str, label: impl Into<String>) -> Self {
-        let plain = !id.is_empty()
-            && id.starts_with(|c: char| c.is_ascii_lowercase())
-            && id
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-            && !id.contains("__");
-        assert!(
-            plain,
-            "the column id `{id}` is not lower-case letters, digits and single `_`\n\
-             help: name the column like a Rust field: `created_at`, `score`"
-        );
-        Col {
+    /// When `id` is not such an id: it goes into a query key, a `cols`
+    /// list and an element id. For an id made from data, use
+    /// [`Col::try_new`], which returns the same message.
+    pub fn new(id: impl Into<Name>, label: impl Into<String>) -> Self {
+        match Self::try_new(id, label) {
+            Ok(col) => col,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// [`Col::new`] for an id made from data: a column per value.
+    ///
+    /// # Errors
+    ///
+    /// [`TableError::Declaration`] when `id` is not lower-case letters and
+    /// digits with one `_` or `-` between them, from a letter. Its `help:`
+    /// line gives the id it could be.
+    pub fn try_new(id: impl Into<Name>, label: impl Into<String>) -> Result<Self, TableError> {
+        let id = id.into();
+        if let Some(reason) = bad_id(&id) {
+            return Err(TableError::Declaration(format!(
+                "the column id `{id}` cannot name a column: {reason}\n\
+                 help: use lower-case letters and digits with one `_` or `-` between them, \
+                 from a letter: `{}`",
+                suggest(&id)
+            )));
+        }
+        Ok(Col {
             id,
             label: label.into(),
             render: Render::Text(Arc::new(|_| String::new())),
@@ -147,7 +221,7 @@ impl<E: Entity, R: 'static> Col<E, R> {
             facet: false,
             width: None,
             pin: None,
-        }
+        })
     }
 
     /// The cell is this text. It is escaped when it is drawn.
@@ -206,9 +280,10 @@ impl<E: Entity, R: 'static> Col<E, R> {
     }
 
     /// The rows may be filtered on `column` by one of `choices`, which the
-    /// filter form offers as a select.
-    pub fn filter_choice(self, column: E::Column, choices: &'static [&'static str]) -> Self {
-        self.filter(column, Kind::Choice(choices))
+    /// filter form offers as a select: a literal (`&["draft",
+    /// "published"]`) or a list built from the data (`Vec<String>`).
+    pub fn filter_choice(self, column: E::Column, choices: impl Into<Choices>) -> Self {
+        self.filter(column, Kind::Choice(choices.into()))
     }
 
     /// The rows may be filtered on `column` by yes or no.
@@ -269,7 +344,7 @@ impl<E: Entity, R: 'static> Col<E, R> {
     /// the values the filter offers.
     pub fn facet(mut self) -> Self {
         assert!(
-            matches!(self.filter, Some((_, Kind::Choice(_) | Kind::Bool))),
+            matches!(&self.filter, Some((_, Kind::Choice(_) | Kind::Bool))),
             "the column `{}` has no choice to count\n\
              help: call `.facet()` after `.filter_choice(..)` or `.filter_bool(..)`",
             self.id
@@ -309,8 +384,8 @@ impl<E: Entity, R: 'static> Col<E, R> {
     }
 
     /// The id: the column's name in the URL.
-    pub fn id(&self) -> &'static str {
-        self.id
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// The label on the page.
@@ -502,10 +577,10 @@ impl std::fmt::Debug for Labels {
 /// assert_eq!(state.sort_href("score"), "/posts?status=published&sort=score");
 /// ```
 pub struct Table<E: Entity, R> {
-    pub(crate) id: &'static str,
+    pub(crate) id: Name,
     pub(crate) caption: String,
     pub(crate) columns: Vec<Col<E, R>>,
-    pub(crate) default_sort: Option<(&'static str, E::Column, Direction)>,
+    pub(crate) default_sort: Option<(Name, E::Column, Direction)>,
     pub(crate) limits: Limits,
     pub(crate) key: Text<R>,
     pub(crate) labels: Labels,
@@ -514,6 +589,7 @@ pub struct Table<E: Entity, R> {
     pub(crate) paging: Paging<E::Column>,
     #[cfg(feature = "search")]
     pub(crate) search: Option<brocanth_search::Index<E>>,
+    pub(crate) matcher: Option<Matcher<R>>,
 }
 
 impl<E: Entity, R: 'static> Table<E, R> {
@@ -524,7 +600,8 @@ impl<E: Entity, R: 'static> Table<E, R> {
     /// # Panics
     ///
     /// When `id` is not lower-case letters, digits, `_` and `-`.
-    pub fn new(id: &'static str, caption: impl Into<String>) -> Self {
+    pub fn new(id: impl Into<Name>, caption: impl Into<String>) -> Self {
+        let id = id.into();
         let plain = !id.is_empty()
             && id
                 .chars()
@@ -547,6 +624,7 @@ impl<E: Entity, R: 'static> Table<E, R> {
             paging: Paging::Numbered,
             #[cfg(feature = "search")]
             search: None,
+            matcher: None,
         }
     }
 
@@ -561,28 +639,70 @@ impl<E: Entity, R: 'static> Table<E, R> {
     ///
     /// # Panics
     ///
-    /// When its id is a reserved query key ([`RESERVED`]) or the id of a
-    /// column already declared.
-    pub fn column(mut self, column: Col<E, R>) -> Self {
-        let id = column.id;
-        assert!(
-            !RESERVED.contains(&id),
-            "the column id `{id}` is a query key the table reads for itself ({})\n\
-             help: name the column otherwise: `{id}_value`",
-            RESERVED.join(", ")
-        );
-        assert!(
-            !self.columns.iter().any(|c| c.id == id),
-            "the column id `{id}` is declared twice\n\
-             help: give each column its own id"
-        );
+    /// When its id is a reserved query key ([`RESERVED`]), the id of a
+    /// column already declared, or would give an element id another column
+    /// has: see [`Table::try_column`].
+    pub fn column(self, column: Col<E, R>) -> Self {
+        match self.try_column(column) {
+            Ok(table) => table,
+            Err(e) => panic!("{e}"),
+        }
+    }
+
+    /// [`Table::column`] for a column made from data: a column per value.
+    ///
+    /// # Errors
+    ///
+    /// [`TableError::Declaration`] when the column's id is a reserved query
+    /// key ([`RESERVED`]), the id of a column already declared, or would
+    /// give an element id another column has: a date range draws
+    /// `{table}-filter-{id}-from` and `-to`, so `created` with a date
+    /// filter and `created-from` cannot both be declared.
+    pub fn try_column(mut self, column: Col<E, R>) -> Result<Self, TableError> {
+        let id = column.id.clone();
+        if RESERVED.contains(&id.as_ref()) {
+            return Err(TableError::Declaration(format!(
+                "the column id `{id}` is a query key the table reads for itself ({})\n\
+                 help: name the column otherwise: `{id}_value`",
+                RESERVED.join(", ")
+            )));
+        }
+        if self.columns.iter().any(|c| c.id == id) {
+            return Err(TableError::Declaration(format!(
+                "the column id `{id}` is declared twice\n\
+                 help: give each column its own id"
+            )));
+        }
+        let ends = |col: &Col<E, R>| -> Vec<String> {
+            if col.filter.as_ref().is_some_and(|(_, kind)| kind.is_time()) {
+                vec![format!("{}-from", col.id), format!("{}-to", col.id)]
+            } else {
+                Vec::new()
+            }
+        };
+        let clash = self.columns.iter().find(|c| {
+            ends(c).iter().any(|end| *end == *id) || ends(&column).iter().any(|end| *end == *c.id)
+        });
+        if let Some(other) = clash {
+            return Err(TableError::Declaration(format!(
+                "the column ids `{}` and `{id}` give one element id: a date range draws \
+                 `-from` and `-to` after its column's id\n\
+                 help: name one of them otherwise: `{id}_value`",
+                other.id
+            )));
+        }
         self.columns.push(column);
-        self
+        Ok(self)
     }
 
     /// The sort when the request names none. The column need not be shown.
-    pub fn default_sort(mut self, name: &'static str, column: E::Column, way: Direction) -> Self {
-        self.default_sort = Some((name, column, way));
+    pub fn default_sort(
+        mut self,
+        name: impl Into<Name>,
+        column: E::Column,
+        way: Direction,
+    ) -> Self {
+        self.default_sort = Some((name.into(), column, way));
         self
     }
 
@@ -630,6 +750,33 @@ impl<E: Entity, R: 'static> Table<E, R> {
     #[cfg(feature = "search")]
     pub fn search(mut self, index: brocanth_search::Index<E>) -> Self {
         self.search = Some(index);
+        self
+    }
+
+    /// `q` narrows rows in memory ([`TableState::load_from`](crate::TableState::load_from))
+    /// with this test: whether the row matches the term, which is trimmed
+    /// and never empty. The search of rows from Postgres is
+    /// `Table::search` (feature `search`), and each source refuses the
+    /// other's: a full-text index cannot run on a `Vec`, and a closure
+    /// cannot run in SQL (T143).
+    ///
+    /// ```
+    /// # use brocanth_policy::{Column, Entity, Ident};
+    /// # #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    /// # pub enum C { Id }
+    /// # impl Column for C { const ALL: &'static [Self] = &[Self::Id]; fn name(&self) -> &'static str { "id" } }
+    /// # pub struct E;
+    /// # impl Entity for E { type Column = C; const TABLE: Ident = Ident::must("e"); const PRIMARY_KEY: C = C::Id; }
+    /// use brocanth_table::Table;
+    /// struct Workload { name: String }
+    /// let table: Table<E, Workload> = Table::new("workloads", "Workloads")
+    ///     .search_rows(|row: &Workload, q| row.name.to_lowercase().contains(&q.to_lowercase()));
+    /// ```
+    pub fn search_rows(
+        mut self,
+        matches: impl Fn(&R, &str) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.matcher = Some(Arc::new(matches));
         self
     }
 
@@ -707,8 +854,8 @@ impl<E: Entity, R: 'static> Table<E, R> {
     }
 
     /// The id the page knows the table by.
-    pub fn id(&self) -> &'static str {
-        self.id
+    pub fn id(&self) -> &str {
+        &self.id
     }
 
     /// The columns, in declaration order.
@@ -717,6 +864,11 @@ impl<E: Entity, R: 'static> Table<E, R> {
     }
 
     pub(crate) fn searchable(&self) -> bool {
+        self.matcher.is_some() || self.indexed()
+    }
+
+    /// Whether `q` runs through a `brocanth_search::Index`, in SQL.
+    pub(crate) fn indexed(&self) -> bool {
         #[cfg(feature = "search")]
         {
             self.search.is_some()
@@ -731,15 +883,15 @@ impl<E: Entity, R: 'static> Table<E, R> {
     pub(crate) fn filters(&self) -> Filters<E::Column> {
         let mut filters = Filters::new();
         for col in &self.columns {
-            if let Some((column, kind)) = col.filter {
-                filters = filters.field(col.id, column, kind);
+            if let Some((column, kind)) = &col.filter {
+                filters = filters.field(col.id.clone(), *column, kind.clone());
             }
             if let Some(column) = col.sort {
-                filters = filters.sort(col.id, column);
+                filters = filters.sort(col.id.clone(), column);
             }
         }
-        if let Some((name, column, way)) = self.default_sort {
-            filters = filters.default_sort(name, column, way);
+        if let Some((name, column, way)) = &self.default_sort {
+            filters = filters.default_sort(name.clone(), *column, *way);
         }
         filters
     }

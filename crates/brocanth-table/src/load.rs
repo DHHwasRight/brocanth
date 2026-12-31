@@ -1,4 +1,6 @@
-//! The load: the only way to a table's rows (T4). Behind `postgres`.
+//! The load from Postgres (T4): the rule, the filters, the search and the
+//! sort in one statement. Behind `postgres`. Rows in memory load in
+//! `memory.rs` (T142).
 
 use brocanth_db::sqlx::postgres::{PgArguments, PgRow};
 use brocanth_db::sqlx::query::{Query, QueryAs, QueryScalar};
@@ -8,72 +10,11 @@ use brocanth_pagination::{Cursor, Key, KeysetPage, Page};
 use brocanth_policy::{Entity, Pred, SortKind, Value};
 
 use crate::error::TableError;
+use crate::loaded::{Facets, Loaded};
 use crate::sql::{Statements, KEY_ALIAS};
 use crate::state::{TableState, Way};
 use crate::table::Paging;
 use crate::view::More;
-
-/// One page of a table, read under a rule: the rows, where the page sits,
-/// and the state that asked for it.
-///
-/// Only [`TableState::load`] makes one. There is no constructor from rows
-/// loaded elsewhere, because a list filtered after it was read lies about
-/// its total (PLAN.md §9).
-pub struct Loaded<'t, E: Entity, R> {
-    pub(crate) state: TableState<'t, E, R>,
-    pub(crate) rows: Vec<R>,
-    pub(crate) page: Page,
-    pub(crate) facets: Vec<(&'static str, Vec<(String, u64)>)>,
-    pub(crate) estimated: bool,
-    pub(crate) more: Option<More>,
-}
-
-impl<'t, E: Entity, R: 'static> Loaded<'t, E, R> {
-    /// The rows, in the table's order.
-    pub fn rows(&self) -> &[R] {
-        &self.rows
-    }
-
-    /// The page: its number (clamped to the last page), its size and the
-    /// total under the same `WHERE`. On a "load more" table the number is
-    /// always one; the total is still every matching row.
-    pub fn page(&self) -> Page {
-        self.page
-    }
-
-    /// The cursor of the next keyset page, on a "load more" table that has
-    /// one.
-    pub fn next(&self) -> Option<&Cursor> {
-        self.more.as_ref()?.next.as_ref()
-    }
-
-    /// The cursor of the previous keyset page, on a "load more" table read
-    /// with a cursor that has rows before it.
-    pub fn previous(&self) -> Option<&Cursor> {
-        self.more.as_ref()?.previous.as_ref()
-    }
-
-    /// The state the rows were read for.
-    pub fn state(&self) -> &TableState<'t, E, R> {
-        &self.state
-    }
-
-    /// The rows of each value of a faceted column (`Col::facet`), under the
-    /// rule and the other filters. A value with no row is not listed.
-    pub fn facet(&self, column: &str) -> Option<&[(String, u64)]> {
-        self.facets
-            .iter()
-            .find(|(id, _)| *id == column)
-            .map(|(_, counts)| counts.as_slice())
-    }
-
-    /// Whether the page's total is the planner's estimate, not a count:
-    /// the table declares [`Table::estimate_count`](crate::Table) and the
-    /// estimate reached it.
-    pub fn estimated(&self) -> bool {
-        self.estimated
-    }
-}
 
 impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
     /// Reads the page this state asks for, under `rule`: the policy's list
@@ -153,11 +94,7 @@ impl<'t, E: Entity, R: 'static> TableState<'t, E, R> {
     }
 
     /// One `GROUP BY` per faceted column (§4.8).
-    async fn count_facets(
-        &self,
-        db: &Db,
-        rule: &Pred<E::Column>,
-    ) -> Result<Vec<(&'static str, Vec<(String, u64)>)>, TableError> {
+    async fn count_facets(&self, db: &Db, rule: &Pred<E::Column>) -> Result<Facets, TableError> {
         let mut out = Vec::new();
         for facet in self.facets(rule)? {
             let mut select: QueryAs<'_, Postgres, (Option<String>, i64), PgArguments> =

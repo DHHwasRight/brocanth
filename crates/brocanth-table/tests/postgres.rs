@@ -87,14 +87,13 @@ async fn scoped() -> Option<Scoped> {
     .execute(&pool)
     .await
     .expect("the posts table");
-    for id in 1..=10_i64 {
-        let status = if id % 3 == 1 { "draft" } else { "published" };
+    for row in common::rows() {
         sqlx::query("INSERT INTO posts VALUES ($1, $2, $3, $4, $5)")
-            .bind(id)
-            .bind(1 + id % 2)
-            .bind(format!("Post {id:02}"))
-            .bind(status)
-            .bind(id % 3)
+            .bind(row.id)
+            .bind(row.author_id)
+            .bind(row.title)
+            .bind(row.status)
+            .bind(row.score)
             .execute(&pool)
             .await
             .expect("a post");
@@ -881,5 +880,106 @@ async fn a_window_draws_its_rows_in_their_place_in_the_whole_count() {
     );
     page.assert_link_to("/posts");
     assert!(!page.source().contains("page=3"), "{}", page.source());
+    scoped.drop_schema().await;
+}
+
+/// The two sources agree (T142): for one data set, each table, query and
+/// rule gives the same rows, page, cursors, facets and drawn table from
+/// Postgres (`load`) and from memory (`load_from`). A query a table
+/// refuses is refused by its state, before either source runs.
+#[tokio::test]
+async fn postgres_and_memory_agree_on_one_data_set() {
+    use brocanth_table::Window;
+
+    let Some(scoped) = scoped().await else { return };
+    let tables = [
+        ("numbered", posts()),
+        ("faceted", faceted()),
+        ("more", posts().more()),
+        ("window", posts().window(Window::rows(2).max_offset(6))),
+        ("pinned", common::pinned()),
+    ];
+    let queries = [
+        "",
+        "per_page=10",
+        "status=draft",
+        "status=published&author=1",
+        "status__ne=draft&per_page=10",
+        "status=draft&status=published&per_page=4",
+        "score__ge=1&sort=-score",
+        "score__in=0,2&sort=score&per_page=10",
+        "author=1&sort=-score&page=2",
+        "author__in=1,2&page=2",
+        "sort=title",
+        "sort=-title&page=3",
+        "page=99",
+        "author=99",
+        "cols=score,title&sort=score",
+        "after=i6",
+        "before=i5",
+        "sort=-score&after=i1.i7",
+        // "Post 06", in the cursor's hexadecimal.
+        "sort=-title&after=t506f7374203036",
+    ];
+    let rules = [
+        ("published", published()),
+        ("reader", reader()),
+        ("always", Pred::Always),
+        ("never", Pred::Never),
+    ];
+    let ids = |rows: &[PostRow]| rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    let counts = |loaded: &brocanth_table::Loaded<'_, Post, PostRow>| {
+        let mut counts = loaded.facet("status").unwrap_or_default().to_vec();
+        counts.sort();
+        counts
+    };
+    let draw = |view: brocanth_table::TableView| {
+        brocanth_table::views::DataTable { table: &view }
+            .render_to_string()
+            .expect("the components render")
+    };
+    let mut compared = 0;
+    for (name, table) in &tables {
+        for query in queries {
+            for (rule_name, rule) in &rules {
+                let Ok(state) = table.state("/posts", query) else {
+                    continue;
+                };
+                let what = format!("{name} `{query}` under {rule_name}");
+                let sql = state
+                    .load(&scoped.db, rule.clone())
+                    .await
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                let memory = table
+                    .state("/posts", query)
+                    .unwrap()
+                    .load_from(common::rows(), rule.clone())
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(ids(sql.rows()), ids(memory.rows()), "{what}");
+                assert_eq!(sql.page(), memory.page(), "{what}");
+                assert_eq!(sql.next(), memory.next(), "{what}");
+                assert_eq!(sql.previous(), memory.previous(), "{what}");
+                assert_eq!(counts(&sql), counts(&memory), "{what}");
+                assert_eq!(draw(sql.view()), draw(memory.view()), "{what}");
+                compared += 1;
+            }
+        }
+    }
+    assert!(compared > 200, "only {compared} cases ran");
+    scoped.drop_schema().await;
+}
+
+/// `q` of a table that searches rows in memory cannot run in SQL: a 500
+/// with a `help:` line, never a list that ignores the term.
+#[tokio::test]
+async fn a_search_of_rows_in_memory_is_refused_in_postgres() {
+    let Some(scoped) = scoped().await else { return };
+    let table = posts().search_rows(|row: &PostRow, q| row.title.contains(q));
+    let state = table.state("/posts", "q=Post").unwrap();
+    let Err(e) = state.load(&scoped.db, published()).await else {
+        panic!("a search the database cannot run");
+    };
+    assert_eq!(e.status(), 500);
+    assert!(e.to_string().contains("help: give the table a"), "{e}");
     scoped.drop_schema().await;
 }

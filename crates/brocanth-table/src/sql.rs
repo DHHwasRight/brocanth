@@ -37,7 +37,7 @@ pub struct Statements {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Facet {
     /// The column's id.
-    pub column: &'static str,
+    pub column: String,
     /// `SELECT <column>::text, count(*) ... GROUP BY 1`.
     pub select: String,
     /// Its binds, in placeholder order.
@@ -54,6 +54,16 @@ pub(crate) fn condition<E: Entity, R: 'static>(
     let (sql, binds) = applied
         .condition::<E>(rule, Dialect::Postgres)?
         .into_parts();
+    if !q.is_empty() && !table.indexed() {
+        // `q` was read for `Table::search_rows`, a test of rows in memory.
+        return Err(TableError::Source(format!(
+            "the table `{}` searches rows in memory (`Table::search_rows`), and these rows \
+             come from Postgres\n\
+             help: give the table a `brocanth_search::Index` with `Table::search`, or load \
+             the rows with `TableState::load_from`",
+            table.id
+        )));
+    }
     search(table, sql, binds, q)
 }
 
@@ -114,14 +124,14 @@ impl<E: Entity, R: 'static> TableState<'_, E, R> {
         let table = E::TABLE.as_str();
         let mut out = Vec::new();
         for col in self.table.columns.iter().filter(|c| c.facet) {
-            let Some((column, _)) = col.filter else {
+            let Some((column, _)) = &col.filter else {
                 continue;
             };
-            let applied = self.applied_without(col.id)?;
+            let applied = self.applied_without(&col.id)?;
             let (filter, binds) = condition(self.table, &applied, &self.q, rule.clone())?;
             let name = column.ident()?;
             out.push(Facet {
-                column: col.id,
+                column: col.id.to_string(),
                 select: format!(
                     "SELECT \"{table}\".\"{}\"::text, count(*) FROM \"{table}\" WHERE {filter} GROUP BY 1",
                     name.as_str()
