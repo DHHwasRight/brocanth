@@ -91,6 +91,8 @@ pub use described::Described;
 #[cfg(feature = "runtime")]
 pub use multipart::{FilePart, Limits, Multipart};
 #[cfg(feature = "runtime")]
+pub use paths::PathLimits;
+#[cfg(feature = "runtime")]
 pub use rerender::{rerender, FieldErrors};
 #[cfg(feature = "runtime")]
 pub use zod;
@@ -102,6 +104,8 @@ use zod::{Faults, Input, Refusal, Value};
 pub mod described;
 #[cfg(feature = "runtime")]
 pub mod multipart;
+#[cfg(feature = "runtime")]
+pub mod paths;
 #[cfg(feature = "runtime")]
 pub mod rerender;
 #[cfg(feature = "runtime")]
@@ -121,6 +125,7 @@ pub struct Entrance<'r> {
     query: &'r str,
     body: &'r [u8],
     limits: Limits,
+    paths: PathLimits,
 }
 
 /// What the body is written in.
@@ -152,6 +157,7 @@ impl<'r> Entrance<'r> {
             query,
             body,
             limits: Limits::DEFAULT,
+            paths: PathLimits::DEFAULT,
         }
     }
 
@@ -166,6 +172,17 @@ impl<'r> Entrance<'r> {
     /// The caps this entrance reads a multipart body under.
     pub const fn limits(&self) -> Limits {
         self.limits
+    }
+
+    /// The same entrance, with the caps [`Entrance::form_input`] reads a
+    /// form's dotted names under.
+    pub const fn with_paths(self, paths: PathLimits) -> Entrance<'r> {
+        Entrance { paths, ..self }
+    }
+
+    /// The caps [`Entrance::form_input`] reads a form's dotted names under.
+    pub const fn paths(&self) -> PathLimits {
+        self.paths
     }
 
     /// What the body is written in.
@@ -257,6 +274,49 @@ impl<'r> Entrance<'r> {
         }
     }
 
+    /// Read the body of a form drawn from a struct: [`Entrance::input`],
+    /// with the dotted names read as paths (`docs/form-builder.md` §4.4).
+    ///
+    /// `address.city=Lyon&lines.0.qty=2` becomes
+    /// `{address: {city: "Lyon"}, lines: [{qty: "2"}]}`, so a struct with a
+    /// nested field and rows reads it. A urlencoded and a multipart body
+    /// are read so; a JSON body is already nested and comes back as
+    /// [`Entrance::input`] gives it. The query string is never read here:
+    /// [`Entrance::input`] and [`Entrance::asked`] do not change (FB21).
+    ///
+    /// The `ctx.form` path of the `forms` module reads through this.
+    /// [`paths`] has the grammar.
+    ///
+    /// # Errors
+    ///
+    /// As [`Entrance::input`]; and [`Unreadable::Path`] for a name no form
+    /// draws (400: `a..b`, `lines.01.qty`, one name both a value and a
+    /// group) or a body over a cap of [`PathLimits`] (413).
+    pub fn form_input(&self) -> Result<Input, Unreadable> {
+        if self.body.is_empty() {
+            return self.input();
+        }
+        let input = match self.carrier() {
+            Carrier::Form => {
+                // Counted before a byte is decoded: a forged body of a
+                // million pairs costs one pass, not a million inserts.
+                let text = self.text()?;
+                let count = paths::pairs_in(text);
+                if count > self.paths.keys {
+                    return Err(Unreadable::Path(paths::Fault::TooManyKeys {
+                        count,
+                        limit: self.paths.keys,
+                    }));
+                }
+                Input::form(text)
+            }
+            Carrier::Multipart => self.input()?,
+            _ => return self.input(),
+        };
+        let value = paths::unflatten(input.value, self.paths).map_err(Unreadable::Path)?;
+        Ok(Input::flat(value))
+    }
+
     /// Read the body as a form, whatever it says it is.
     ///
     /// For a client that posts a form without the header, which is a thing
@@ -308,6 +368,9 @@ pub enum Unreadable {
     /// A `multipart/form-data` body this crate could not follow, or one over
     /// a cap.
     Multipart(multipart::Fault),
+    /// A form's name [`Entrance::form_input`] cannot read as a path, or a
+    /// body over a cap of [`PathLimits`].
+    Path(paths::Fault),
 }
 
 #[cfg(feature = "runtime")]
@@ -316,12 +379,14 @@ impl Unreadable {
     ///
     /// 415 when the type is the problem and the client can pick another
     /// one; 400 when the bytes are the problem and no type would help; 413
-    /// when the body is over a cap, which only a multipart body can be.
+    /// when the body is over a cap: a multipart body's, or a form's names
+    /// on the `ctx.form` path.
     pub const fn status(&self) -> u16 {
         match self {
             Unreadable::NoReader(_) | Unreadable::Unsaid => 415,
             Unreadable::NotText | Unreadable::BadJson(_) => 400,
             Unreadable::Multipart(fault) => fault.status(),
+            Unreadable::Path(fault) => fault.status(),
         }
     }
 }
@@ -348,6 +413,7 @@ impl fmt::Display for Unreadable {
             ),
             // The fault carries its own help line.
             Unreadable::Multipart(fault) => write!(f, "the upload could not be read: {fault}"),
+            Unreadable::Path(fault) => write!(f, "the form could not be read: {fault}"),
         }
     }
 }
@@ -404,6 +470,7 @@ mod tests {
             Unreadable::NoReader("text/csv".into()),
             Unreadable::Unsaid,
             Unreadable::Multipart(multipart::Fault::Truncated),
+            Unreadable::Path(paths::Fault::Conflict("a".into())),
         ];
         for why in all {
             let text = why.to_string();
@@ -702,5 +769,82 @@ mod tests {
         const HANDLE: Text = Text::new().min(3).max(16).slug();
         zod::accepts!(HANDLE, "ada-lovelace");
         assert!(HANDLE.accepts("ada-lovelace"));
+    }
+
+    // -- the form path -----------------------------------------------------
+
+    #[test]
+    fn the_form_path_reads_dotted_names_and_the_other_paths_do_not() {
+        let body = b"address.city=Lyon&lines.0.qty=2";
+        let at = Entrance::new(Some(FORM), "?address.city=Paris", body);
+        let nested = at.form_input().unwrap().value;
+        let Value::Map(fields) = &nested else {
+            panic!("a map")
+        };
+        assert_eq!(fields[0].0, "address");
+        assert!(matches!(&fields[1].1, Value::List(rows) if rows.len() == 1));
+
+        // `input`, the query string and `asked` read as before (FB21).
+        assert_eq!(
+            at.input().unwrap(),
+            Input::form("address.city=Lyon&lines.0.qty=2")
+        );
+        assert_eq!(at.asked(), Input::query("address.city=Paris"));
+    }
+
+    #[test]
+    fn a_multipart_body_is_unflattened_too() {
+        let body = b"--x\r\n\
+          Content-Disposition: form-data; name=\"lines.1.qty\"\r\n\r\n\
+          5\r\n\
+          --x\r\n\
+          Content-Disposition: form-data; name=\"lines.0.qty\"\r\n\r\n\
+          2\r\n\
+          --x--\r\n";
+        let at = Entrance::new(Some(MULTI), "", body);
+        let Value::Map(fields) = at.form_input().unwrap().value else {
+            panic!("a map")
+        };
+        let Value::List(rows) = &fields[0].1 else {
+            panic!("rows")
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows[0],
+            Value::Map(vec![("qty".into(), Value::Text("2".into()))])
+        );
+    }
+
+    #[test]
+    fn a_json_body_is_left_as_it_is_on_the_form_path() {
+        let at = Entrance::new(Some("application/json"), "", br#"{"a.b": 1}"#);
+        assert_eq!(at.form_input().unwrap(), at.input().unwrap());
+    }
+
+    #[test]
+    fn a_name_no_form_draws_is_400_and_a_cap_is_413() {
+        let at = Entrance::new(Some(FORM), "", b"a=1&a.b=2");
+        let why = at.form_input().unwrap_err();
+        assert_eq!(why.status(), 400);
+        assert_eq!(unreadable(&why).status, 400);
+
+        let at = Entrance::new(Some(FORM), "", b"lines.1000.qty=1");
+        assert_eq!(at.form_input().unwrap_err().status(), 413);
+
+        let many = vec!["k=1"; 1001].join("&");
+        let at = Entrance::new(Some(FORM), "", many.as_bytes());
+        assert_eq!(
+            at.form_input().unwrap_err(),
+            Unreadable::Path(paths::Fault::TooManyKeys {
+                count: 1001,
+                limit: 1000
+            })
+        );
+        let roomy = PathLimits {
+            keys: 2000,
+            ..PathLimits::DEFAULT
+        };
+        assert!(at.with_paths(roomy).form_input().is_ok());
+        assert_eq!(at.with_paths(roomy).paths().keys, 2000);
     }
 }
