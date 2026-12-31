@@ -125,7 +125,10 @@ mod tests {
             "Not a field of this form"
         );
         assert_eq!(
-            message(None, &fault(Flaw::rule(Code::Custom, "the dates are crossed"))),
+            message(
+                None,
+                &fault(Flaw::rule(Code::Custom, "the dates are crossed"))
+            ),
             "The dates are crossed"
         );
     }

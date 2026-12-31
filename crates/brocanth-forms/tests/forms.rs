@@ -394,7 +394,11 @@ fn a_form_in_a_request_carries_its_token_and_a_refused_one_too() {
         [("handle", "is taken")],
     );
     assert_eq!(after.view().csrf, token);
-    assert_eq!(Signup::blank_in(&()).view().csrf, None, "no request, no token");
+    assert_eq!(
+        Signup::blank_in(&()).view().csrf,
+        None,
+        "no request, no token"
+    );
 }
 
 #[test]

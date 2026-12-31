@@ -77,7 +77,10 @@ pub trait Form: Entry + Give {
     fn refused(input: &Input, faults: &Faults) -> FormView<Self> {
         let mut view = FormView::<Self>::submitted(input);
         let node = Self::describe();
-        let fields = node.object().map(|o| o.fields.as_slice()).unwrap_or_default();
+        let fields = node
+            .object()
+            .map(|o| o.fields.as_slice())
+            .unwrap_or_default();
         for fault in faults {
             let path = fault.path.to_string();
             let head = path.split('.').next().unwrap_or_default();
