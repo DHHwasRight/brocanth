@@ -186,9 +186,10 @@ pub fn length(
     let n = s.chars().count();
     if let Some(is) = bounds.is {
         if n != is {
-            errors.add(
+            errors.add_counted(
                 field,
                 "wrong_length",
+                is as u64,
                 message.map_or_else(
                     || format!("is the wrong length (should be {is} characters)"),
                     str::to_owned,
@@ -199,9 +200,10 @@ pub fn length(
     }
     if let Some(min) = bounds.min {
         if n < min {
-            errors.add(
+            errors.add_counted(
                 field,
                 "too_short",
+                min as u64,
                 message.map_or_else(
                     || format!("is too short (minimum is {min} characters)"),
                     str::to_owned,
@@ -211,9 +213,10 @@ pub fn length(
     }
     if let Some(max) = bounds.max {
         if n > max {
-            errors.add(
+            errors.add_counted(
                 field,
                 "too_long",
+                max as u64,
                 message.map_or_else(
                     || format!("is too long (maximum is {max} characters)"),
                     str::to_owned,

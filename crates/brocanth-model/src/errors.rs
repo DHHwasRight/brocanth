@@ -22,9 +22,39 @@ pub struct Entry {
     pub code: String,
     /// Message without the field name, e.g. `"can't be blank"`.
     pub message: String,
+    /// The number the rule carries, for a rule that has one: the length
+    /// of `too_short`, `too_long` and `wrong_length`. A form builder
+    /// translates the message from the code and this number, never by
+    /// reading the English text (docs/form-builder.md, FB14).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u64>,
+}
+
+/// The message a built-in rule writes when the model gives none: the
+/// `code` and its number (`count`) decide it. `None` for a code no
+/// built-in rule writes, or a length code without its number.
+///
+/// [`Entry::is_default`] compares a message with it, so a translation can
+/// replace the default text and keep a message the author wrote.
+pub fn default_message(code: &str, count: Option<u64>) -> Option<String> {
+    Some(match (code, count) {
+        ("blank", _) => "can't be blank".to_owned(),
+        ("invalid", _) => "is invalid".to_owned(),
+        ("taken", _) => "has already been taken".to_owned(),
+        ("wrong_length", Some(n)) => format!("is the wrong length (should be {n} characters)"),
+        ("too_short", Some(n)) => format!("is too short (minimum is {n} characters)"),
+        ("too_long", Some(n)) => format!("is too long (maximum is {n} characters)"),
+        _ => return None,
+    })
 }
 
 impl Entry {
+    /// `true` when the message is the one the rule writes by default
+    /// ([`default_message`]), not words the model's author gave.
+    pub fn is_default(&self) -> bool {
+        default_message(&self.code, self.count).is_some_and(|m| m == self.message)
+    }
+
     /// The message with the humanised field name in front, e.g.
     /// `"Email can't be blank"`.
     pub fn full_message(&self) -> String {
@@ -58,6 +88,23 @@ impl Errors {
             field: field.into(),
             code: code.into(),
             message: message.into(),
+            count: None,
+        });
+    }
+
+    /// Record a failure of a rule that carries a number: a length.
+    pub fn add_counted(
+        &mut self,
+        field: impl Into<String>,
+        code: impl Into<String>,
+        count: u64,
+        message: impl Into<String>,
+    ) {
+        self.entries.push(Entry {
+            field: field.into(),
+            code: code.into(),
+            message: message.into(),
+            count: Some(count),
         });
     }
 
@@ -290,6 +337,32 @@ mod tests {
         assert_eq!(recovered.on("email").len(), 2);
         assert_eq!(recovered.fields(), ["email", "title"]);
         assert_eq!(recovered.full_messages()[0], "Email can't be blank");
+    }
+
+    #[test]
+    fn a_default_message_is_known_by_its_code_and_number() {
+        let mut errors = Errors::new();
+        errors.add("email", "taken", "has already been taken");
+        errors.add_counted(
+            "title",
+            "too_short",
+            3,
+            "is too short (minimum is 3 characters)",
+        );
+        errors.add_counted("slug", "too_long", 9, "keep it short");
+        errors.add(
+            "title",
+            "too_short",
+            "is too short (minimum is 3 characters)",
+        );
+        let defaults: Vec<bool> = errors.iter().map(Entry::is_default).collect();
+        assert_eq!(
+            defaults,
+            [true, true, false, false],
+            "the author's words stay"
+        );
+        let recovered = Errors::from_db_err(&errors.clone().into_db_err()).expect("decodes");
+        assert_eq!(recovered, errors, "the number survives the hook's channel");
     }
 
     #[test]
