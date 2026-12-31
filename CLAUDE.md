@@ -107,19 +107,15 @@ per platform. One crate: `cargo nextest run -p <crate>`. The longest
 tests start first (`priority` in `.config/nextest.toml`): the trybuild
 chain and the CLI's `upgrade` and `remove` tests.
 
-CI: `.github/workflows/ci.yml` checks each push to `main` and each pull
-request again, after the fact. Each job runs the mise task of its name
-(`fmt` and `lint`, `test`, `scaffold`, `database`) and has no command of
-its own, so the laptop and CI cannot drift. `mise run generated` runs on
-a push to `main`, nightly and on demand, not on a pull request. On a
-pull request, the `gate` job runs `mise run gate -- --base
-origin/<base>`; it checks the merge again and blocks nothing. `mise run
-embedded` runs nightly and on demand only: it downloads a Postgres
-archive.
+CI: no test runs on GitHub Actions (owner, 2026-12-31). Every test runs
+on the laptop: the gate before a merge, the integration suite after it.
+`.github/workflows/ci.yml` keeps one job, `mise run fmt` and `mise run
+lint`, on each push to `main` and each pull request; it has no command
+of its own, so the laptop and CI cannot drift. Do not add a test job to
+it.
 
 `mise run database` (`scripts/database.sh`) holds the service images (by
-digest), the crate list (`DB_CRATES`) and the variables; the CI job runs
-it too. It starts Postgres 16 (a second server for
+digest), the crate list (`DB_CRATES`) and the variables. It starts Postgres 16 (a second server for
 `brocanth-queue-postgres`), Redis 7, MinIO, a GCS emulator and Azurite in
 containers with names unique to the run, on free ports of 127.0.0.1, so
 two worktrees can run it at once. It makes the S3 bucket, exports the
@@ -131,8 +127,8 @@ the containers at the end, also after a failure or Ctrl-C.
   them again. `bash scripts/database.sh --down` removes them.
 - `bash scripts/database.sh --check`: fail when a crate reads a database
   variable but is not in `DB_CRATES` (each full run checks it too).
-- `BROCANTH_DB_STREAM_1GIB=1`: also the stream memory rows at 1 GiB (CI
-  does it nightly).
+- `BROCANTH_DB_STREAM_1GIB=1`: also the stream memory rows at 1 GiB (run
+  it by hand before a change to the stream path).
 
 `mise run linux [nextest args]` (`scripts/linux.sh`) runs `cargo nextest
 run` on Linux, in a container, from the Mac. CI runs on Linux, and some

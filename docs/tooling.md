@@ -675,9 +675,8 @@ them).
 `scripts/gate.sh`. Run it before each merge: `mise run gate`. Each step
 but `fmt` and `generated` takes the test slot for itself, so another
 job's tests run beside the gate's `generated` step.
-CI runs it again on each pull request (the `gate` job of
-`.github/workflows/ci.yml`, `--base origin/<base>`), after the fact: the
-merge does not wait for it.
+No test runs on GitHub Actions (owner, 2026-12-31): the gate runs on
+the laptop only, and the workflow keeps fmt and clippy alone.
 
 1. The change: `git diff --name-only <base>...HEAD`, where `<base>` is
    the merge-base with main (`--base <ref>` for another one), and the
@@ -820,11 +819,11 @@ scripts works. `--once` runs one round; `--branch`, `--last-green`,
 A red main does not block the gates of other changes. Fix it with a
 normal change through the gate.
 
-Open item: GitHub Actions still runs `mise run test` (the CLI included)
-on each pull request and push. Between a merge that adds a module and
-the bless commit, that run is red on the CLI goldens. The laptop gate
-decides a merge, so this is noise, not a block. A `gate` job for pull
-requests is the next step.
+Settled (owner, 2026-12-31): GitHub Actions runs no test. It ran
+`mise run test`, the gate on pull requests, `generated` and the embedded
+tests, and each one repeated what the laptop already decided, at a cost
+and with false reds between a merge and its bless commit. The workflow
+keeps `mise run fmt` and `mise run lint` only.
 
 ### Not taken: the registry out of brocanth-cli
 

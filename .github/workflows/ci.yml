@@ -1,23 +1,18 @@
-# The project gate (CLAUDE.md "Commands"), on GitHub Actions.
+# fmt and clippy on GitHub Actions. No test runs here.
 #
-# The gate runs on the laptop first: `mise run ci` runs fmt, lint, test,
-# scaffold and database, the same mise tasks these jobs run. This workflow
-# checks each push again, after the fact. A job here runs `mise run <task>`
-# and holds no command of its own, so the two cannot drift.
-#
-# Every push to main and every pull request runs lint, test, scaffold and
-# database. `generated` builds and tests generated projects; it takes many
-# minutes, so it runs on a push to main, every night and on demand, not on
-# each pull request. The nightly run also starts the embedded Postgres
-# tests, which download a Postgres archive.
+# Every test runs on the laptop, never on a hosted runner (owner,
+# 2026-12-31): before a merge `mise run gate`, after it the integration
+# suite on main (`mise run integrate-watch`), as CLAUDE.md "Two suites"
+# says. This workflow keeps only the job that runs no test: `mise run fmt`
+# and `mise run lint`, on each push to main and each pull request. A job
+# here runs `mise run <task>` and holds no command of its own, so the
+# laptop and CI cannot drift.
 name: ci
 
 on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    - cron: "17 2 * * *"
   workflow_dispatch:
 
 concurrency:
@@ -59,155 +54,3 @@ jobs:
       # Clippy with the default features, then with every feature.
       - run: mise run lint
 
-  test:
-    name: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # `zod` is a workspace dependency on ../zod (a sibling repository),
-      # at the commit ZOD_REV pins.
-      - name: Check out zod beside brocanth
-        run: git init -q ../zod && git -C ../zod fetch -q --depth 1 https://github.com/DHHwasRight/zod.git "$ZOD_REV" && git -C ../zod checkout -q FETCH_HEAD
-      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: test
-      # No database is set, so the Postgres tests skip; the `database` job
-      # runs them. mise installs cargo-nextest from mise.toml, checked
-      # against the hash in mise.lock. The task runs nextest, then the
-      # doctests (nextest does not run them).
-      - name: tests and doctests
-        run: mise run test
-        env:
-          NEXTEST_PROFILE: ci
-
-  scaffold:
-    name: scaffold side of each module
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # `zod` is a workspace dependency on ../zod (a sibling repository),
-      # at the commit ZOD_REV pins.
-      - name: Check out zod beside brocanth
-        run: git init -q ../zod && git -C ../zod fetch -q --depth 1 https://github.com/DHHwasRight/zod.git "$ZOD_REV" && git -C ../zod checkout -q FETCH_HEAD
-      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: scaffold
-      - run: mise run scaffold
-
-  database:
-    name: Postgres and Redis tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # `zod` is a workspace dependency on ../zod (a sibling repository),
-      # at the commit ZOD_REV pins.
-      - name: Check out zod beside brocanth
-        run: git init -q ../zod && git -C ../zod fetch -q --depth 1 https://github.com/DHHwasRight/zod.git "$ZOD_REV" && git -C ../zod checkout -q FETCH_HEAD
-      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: database
-      # scripts/database.sh holds the service images (by digest), the
-      # crate list and the variables. It starts Postgres 16 (twice: the
-      # queue crate has a server of its own), Redis 7, MinIO, a GCS
-      # emulator and Azurite with `docker run`, runs nextest and the
-      # doctests of DB_CRATES with every feature, and removes the
-      # containers. The nightly and manual runs also run the stream memory
-      # rows at 1 GiB (docs/object-storage.md §13.8); they take longer.
-      - name: database tests and doctests
-        run: mise run database
-        env:
-          BROCANTH_DB_STREAM_1GIB: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
-
-  # The module gate of the pull request (CLAUDE.md "Two suites"): the
-  # crates the change touches, their dependents and golden neighbours,
-  # through every step, the generated units of those crates too. The owner
-  # merges on the laptop's gate; this job checks it again, after the fact.
-  # scripts/database.sh starts its own containers, as in `database`.
-  gate:
-    name: module gate
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 300
-    steps:
-      # The gate diffs against the merge-base with the base branch, so it
-      # needs the history and the base branch as origin/<base>.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          fetch-depth: 0
-      # `zod` is a workspace dependency on ../zod (a sibling repository),
-      # at the commit ZOD_REV pins.
-      - name: Check out zod beside brocanth
-        run: git init -q ../zod && git -C ../zod fetch -q --depth 1 https://github.com/DHHwasRight/zod.git "$ZOD_REV" && git -C ../zod checkout -q FETCH_HEAD
-      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: gate
-          workspaces: |
-            . -> target
-            . -> target/generated
-      - name: module gate of the change
-        run: mise run gate -- --base "origin/$BASE_REF"
-        env:
-          BASE_REF: ${{ github.base_ref }}
-          NEXTEST_PROFILE: ci
-
-  generated:
-    name: generated projects
-    if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 300
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # `zod` is a workspace dependency on ../zod (a sibling repository),
-      # at the commit ZOD_REV pins.
-      - name: Check out zod beside brocanth
-        run: git init -q ../zod && git -C ../zod fetch -q --depth 1 https://github.com/DHHwasRight/zod.git "$ZOD_REV" && git -C ../zod checkout -q FETCH_HEAD
-      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: generated
-          # The generated projects share target/generated.
-          workspaces: |
-            . -> target
-            . -> target/generated
-      # One shape worker: a standard runner has 4 cores, and a second
-      # worker builds the framework again in its own target directory.
-      # Measured: 2 workers took 47 min, against 37 to 39 with one.
-      - run: mise run generated
-        env:
-          BROCANTH_SHAPES_JOBS: "1"
-
-  embedded:
-    name: embedded Postgres
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # `zod` is a workspace dependency on ../zod (a sibling repository),
-      # at the commit ZOD_REV pins.
-      - name: Check out zod beside brocanth
-        run: git init -q ../zod && git -C ../zod fetch -q --depth 1 https://github.com/DHHwasRight/zod.git "$ZOD_REV" && git -C ../zod checkout -q FETCH_HEAD
-      - uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2.4.4
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: embedded
-      # rust-cache saves `target/` with every file removed under a directory
-      # that is not a cargo profile, and every directory kept. The embedded
-      # tests keep their servers under `target/tmp`, so a cache hit gives
-      # back `data/` and `server/` as trees of empty directories, and each
-      # start fails with "has files but no cluster". Start them from nothing.
-      - name: Remove the embedded servers a cache gave back
-        run: rm -rf target/tmp
-      # Downloads the Postgres archive on its first run
-      # (docs/modules/db-embedded.md), then runs the tests again with the
-      # archive bundled into the binary: the production tests
-      # (docs/embedded-postgres-production.md) start with no file and no
-      # network.
-      - run: mise run embedded
