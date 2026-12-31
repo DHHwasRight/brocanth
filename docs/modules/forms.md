@@ -29,7 +29,7 @@ An option is set at build time in `src/modules/forms.rs`. A setting is read at r
 | Provides | none |
 | Requires | none |
 | Uses | none |
-| Adapts to | [`middleware-csrf`](middleware-csrf.md): every form the request draws carries the CSRF field, and the example's tests check the 403 without it; [`meta`](meta.md): a refused page's title starts with `Error: `; [`i18n-routing`](i18n-routing.md): the example's tests open `/forms/signup` under the locale segment |
+| Adapts to | [`middleware-csrf`](middleware-csrf.md): every form the request draws carries the CSRF field, and the example's tests check the 403 without it; [`meta`](meta.md): a refused page's title starts with `Error: `; [`i18n-routing`](i18n-routing.md): the examples' tests open their pages under the locale segment; [`model`](model.md): `brocanth-forms` gets its `model` feature: `#[form(model = Entity)]` writes `from_model` and `apply`, and AGENTS.md says how to use them |
 | Contributes | `AgentsSection` `forms`: how a page draws and reads a form |
 | Collects | none |
 | Exports | none |
@@ -65,6 +65,14 @@ No plugin and no setting: a form needs nothing started at boot.
 ## Settings
 
 None.
+
+<!-- generated: upgrading -->
+## Upgrading
+
+Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upgrade` prints these steps for a project at an older revision, and records them in `brocanth.lock` until `brocanth upgrade --done forms@<revision>`. This module writes revision 2; revision 1 covers a project from before revisions.
+
+- **Revision 2**: `ctx.form_locked::<T>(&lock)` reads a form whose locked fields come from the row; `/forms/profile` is its example; with `model`, `#[form(model = Entity)]`.
+<!-- end generated: upgrading -->
 
 ## Decisions
 

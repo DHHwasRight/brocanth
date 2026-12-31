@@ -68,7 +68,7 @@ brocanth-pagination = { git = "https://github.com/DHHwasRight/brocanth.git", fea
 brocanth-filters = { git = "https://github.com/DHHwasRight/brocanth.git" }  # filters compiled into the policy's WHERE
 brocanth-search = { git = "https://github.com/DHHwasRight/brocanth.git" }  # full-text search in Postgres, and the site index
 brocanth-table = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["postgres", "rsx"] }  # tables over a policy entity, loaded under its rule
-brocanth-forms = { git = "https://github.com/DHHwasRight/brocanth.git" }  # one struct gives the parse, the markup, the 422 re-render and the test
+brocanth-forms = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["model"] }  # one struct gives the parse, the markup, the 422 re-render and the test
 brocanth-i18n = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["plugin", "config"] }
 brocanth-humanize = { git = "https://github.com/DHHwasRight/brocanth.git", features = ["i18n"] }  # readable times, sizes, ordinals and numbers
 brocanth-meta = { git = "https://github.com/DHHwasRight/brocanth.git" }
@@ -2223,6 +2223,25 @@ impl Ctx {
         })
     }
 
+    /// [`Ctx::form`] under a lock (FB32): the fields the lock locks have no
+    /// control, so they are read from the lock's current value and never
+    /// from the body. A body that names one is refused: the form comes back
+    /// with what was typed, and the field says it can no longer be changed.
+    /// `src/pages/forms/profile.rs` is the example.
+    ///
+    /// The lock hides a control. The write still checks the policy's mask
+    /// against the columns it changes.
+    pub fn form_locked<T: brocanth_forms::Form>(
+        &self,
+        lock: &brocanth_forms::Lock<T>,
+    ) -> Result<Submitted<T>, Error> {
+        let read = brocanth_forms::read_locked_in::<T>(self, self.form_input()?, lock);
+        Ok(match read {
+            Ok(value) => Submitted::Good(value),
+            Err(refused) => Submitted::Refused(refused),
+        })
+    }
+
     /// The body as it arrived, before any rule: the raw text a refused
     /// form draws again.
     pub fn form_input(&self) -> Result<zod::Input, Error> {
@@ -2296,6 +2315,7 @@ mod tests {
             "/account/verify/{token}".to_string(),
             "/api/token".to_string(),
             "/feed.xml".to_string(),
+            "/forms/profile".to_string(),
             "/forms/signup".to_string(),
             "/greeting".to_string(),
             "/impersonate".to_string(),
@@ -20942,6 +20962,244 @@ pub fn handle(_ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
         ],
     ))
 }
+===== src/pages/forms/profile.rs =====
+//! `/forms/profile` -- the example of a form with locked fields (FB32).
+//! Written by the `forms` module: copy it for the next edit page, and
+//! delete it when the project has its own. It writes nothing: a good form
+//! redirects to `/`.
+//!
+//! A locked field is drawn as an `<output>` with its value and no name, so
+//! it posts nothing. `ctx.form_locked` reads it from the lock's current
+//! value, never from the body, and refuses a body that names it.
+//!
+//! Here the lock is a function and the row is a constant. In a project
+//! with `policy` and `model`, the lock is the policy's write mask and the
+//! row is the stored one, through a model form:
+//!
+//! ```ignore
+//! let current = ProfileForm::from_model(&row);          // #[form(model = profile::Entity)]
+//! let lock = Lock::new(&policy.writable(&who), &current)
+//!     .readable(&policy.readable(&who));                // unreadable: not drawn at all
+//! ```
+//!
+//! The lock is not the enforcement. It hides a control; the write still
+//! checks the mask against the columns it changes.
+
+use brocanth_forms::{Form as _, FormView, Lock};
+
+use crate::pages::{html, views, Ctx, Error, IntoResponse, Response, Submitted};
+
+/// The form. The handle and the badge are locked below.
+#[derive(zod::Entry, brocanth_forms::Form, Debug)]
+#[form(submit = "Save the profile")]
+pub struct Profile {
+    #[text(min = 3, max = 16, slug)]
+    #[label("Handle")]
+    pub handle: String,
+    #[text(min = 1, max = 80)]
+    #[label("Display name")]
+    #[form(autocomplete = "name")]
+    pub display_name: String,
+    #[label("Verified")]
+    pub verified: bool,
+}
+
+/// The profile as stored. A real page reads the row.
+fn stored() -> Profile {
+    Profile {
+        handle: "ada-lovelace".into(),
+        display_name: "Ada".into(),
+        verified: true,
+    }
+}
+
+/// What the person may change: the display name. The handle is fixed
+/// after signup, and only staff verify a profile. The function gets each
+/// field's name in the struct (a model form's column).
+fn lock(current: &Profile) -> Lock<Profile> {
+    Lock::from_fn(|column| column == "display_name", current)
+}
+
+/// GET: the stored profile, the locked fields drawn as values.
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let current = stored();
+    let form = Profile::edit_in(ctx, &current).lock(&lock(&current));
+    page(ctx, &form, 200)
+}
+
+/// POST: write the open fields and redirect, or the same page with 422.
+pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let lock = lock(&stored());
+    match ctx.form_locked::<Profile>(&lock)? {
+        Submitted::Good(_profile) => {
+            // `_profile.handle` and `_profile.verified` hold the stored
+            // values, never the body's. A model form writes with
+            // `_profile.apply(&mut active, &lock)`, which skips them.
+            Ok(Response::empty(303).with_header("location", "/"))
+        }
+        Submitted::Refused(form) => page(ctx, &form, 422),
+    }
+}
+
+/// The page, for the first render and the re-render alike.
+fn page(ctx: &mut Ctx, form: &FormView<Profile>, status: u16) -> Result<Response, Error> {
+    ctx.meta().title(form.view().title("Your profile"));
+    let mut response = html!(ctx, views::forms::profile::ProfilePage { form })?;
+    response.status = status;
+    Ok(response)
+}
+
+/// The page, through the application, with its own form.
+#[cfg(test)]
+mod tests {
+    use brocanth::routing::Verb;
+    use brocanth_server::{Body, Request, Response};
+    use brocanth_test::{Form, Html, TestRequest};
+
+    const PATH: &str = "/en/forms/profile";
+    /// Where a good form lands: the page writes `/`, the root of the
+    /// request's locale when the project routes by locale.
+    const HOME: &str = "/en";
+    const SUBMIT: &str = "Save the profile";
+
+    /// One application and its cookies, as in `signup.rs`.
+    struct Browser {
+        app: crate::app::App,
+        jar: Vec<(String, String)>,
+    }
+
+    impl Browser {
+        fn new() -> Self {
+            Self {
+                app: crate::app::build().expect("the application builds"),
+                jar: Vec::new(),
+            }
+        }
+
+        async fn send(&mut self, mut request: Request) -> (Response, Html) {
+            if !self.jar.is_empty() {
+                let line: Vec<String> = self.jar.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                request = request.with_header("cookie", &line.join("; "));
+            }
+            let response = crate::app::handle(&self.app, request).await;
+            for (name, line) in response.headers() {
+                if !name.eq_ignore_ascii_case("set-cookie") {
+                    continue;
+                }
+                let pair = line.split(';').next().unwrap_or_default();
+                if let Some((key, value)) = pair.split_once('=') {
+                    self.jar.retain(|(k, _)| k != key);
+                    self.jar.push((key.to_string(), value.to_string()));
+                }
+            }
+            let page = match &response.body {
+                Body::Bytes(bytes) => Html::new(String::from_utf8_lossy(bytes).into_owned()),
+                Body::Stream(_) => panic!("a page, not a stream"),
+            };
+            (response, page)
+        }
+
+        /// The page, as the GET draws it.
+        async fn open(&mut self) -> Html {
+            let (answer, page) = self.send(Request::new(Verb::Get, PATH)).await;
+            assert_eq!(answer.status, 200);
+            page
+        }
+
+        /// The page's form with these pairs added, sent as a browser would.
+        async fn post(&mut self, page: &Html, add: &[(&str, &str)]) -> (Response, Html) {
+            let mut pairs = Form::from_page(page, PATH, SUBMIT).values();
+            for (name, value) in add {
+                pairs.retain(|(n, _)| n != name);
+                pairs.push((name.to_string(), value.to_string()));
+            }
+            let pairs: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let sent = TestRequest::post(PATH).form(&pairs);
+            let mut request = Request::new(sent.verb(), sent.target());
+            for (name, value) in sent.headers() {
+                request = request.with_header(name, value);
+            }
+            request.body = sent.body_bytes().to_vec().into();
+            self.send(request).await
+        }
+    }
+
+    /// What each `<output>` shows: the locked fields.
+    fn outputs(page: &Html) -> Vec<String> {
+        page.tags("output").iter().map(|o| o.text()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_locked_field_shows_its_value_and_posts_nothing() {
+        let mut browser = Browser::new();
+        let page = browser.open().await;
+        assert_eq!(outputs(&page), ["ada-lovelace", "Yes"]);
+        assert!(page.field("handle").is_none(), "no control");
+        let names: Vec<String> = Form::from_page(&page, PATH, SUBMIT)
+            .values()
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| !name.starts_with('_'))
+            .collect();
+        assert_eq!(names, ["display_name"]);
+    }
+
+    #[tokio::test]
+    async fn a_good_form_redirects() {
+        let mut browser = Browser::new();
+        let page = browser.open().await;
+        let (answer, _) = browser
+            .post(&page, &[("display_name", "Ada Lovelace")])
+            .await;
+        assert_eq!(answer.status, 303);
+        assert_eq!(answer.header("location"), Some(HOME));
+    }
+
+    #[tokio::test]
+    async fn a_locked_name_in_the_body_is_a_422_that_keeps_the_input() {
+        let mut browser = Browser::new();
+        let page = browser.open().await;
+        // The mask changed after the GET, or the body is forged.
+        let (answer, again) = browser
+            .post(&page, &[("display_name", "Ada L."), ("handle", "grace")])
+            .await;
+        assert_eq!(answer.status, 422, "not a 403: {}", again.source());
+        let form = Form::from_page(&again, PATH, SUBMIT);
+        assert_eq!(form.value("display_name").as_deref(), Some("Ada L."));
+        assert_eq!(outputs(&again)[0], "ada-lovelace", "the stored handle");
+        // The posted handle is drawn nowhere in the form: not as a value,
+        // not in an output. (Other text on the page may say "grace".)
+        assert!(form.values().iter().all(|(_, value)| value != "grace"));
+        assert!(outputs(&again).iter().all(|text| text != "grace"));
+        assert!(
+            again.source().contains("Handle: Can no longer be changed"),
+            "{}",
+            again.source()
+        );
+    }
+}
+===== src/pages/forms/profile.rsx =====
+// The profile form. A locked field is drawn by `<Field>` as an
+// `<output>` with its value and no name; nothing changes in the template.
+
+use brocanth_forms::views::{ErrorSummary, Field, Form, Submit};
+use brocanth_forms::FormView;
+
+use crate::pages::forms::profile::Profile;
+
+pub fn ProfilePage(form: &FormView<Profile>) -> Element {
+    <h1>Your profile</h1>
+    <Form form={form}>
+        <ErrorSummary form={form} />
+        <Field field={form.handle()} />
+        <Field field={form.display_name()} />
+        <Field field={form.verified()} />
+        <Submit form={form} />
+    </Form>
+}
 ===== src/pages/forms/signup.rs =====
 //! `/forms/signup` -- the example of a typed form. Written by the `forms`
 //! module: copy it for the next page with a form, and delete it when the
@@ -21034,6 +21292,9 @@ mod tests {
     use super::Signup;
 
     const PATH: &str = "/en/forms/signup";
+    /// Where a good form lands: the page writes `/`, the root of the
+    /// request's locale when the project routes by locale.
+    const HOME: &str = "/en";
     const SUBMIT: &str = "Create the account";
 
     /// One application and its cookies: what a browser keeps between
@@ -21136,7 +21397,7 @@ mod tests {
         let form = good(browser.open().await);
         let (answer, _) = browser.submit(form.submit_with(SUBMIT)).await;
         assert_eq!(answer.status, 303);
-        assert_eq!(answer.header("location"), Some("/"));
+        assert_eq!(answer.header("location"), Some(HOME));
     }
 
     #[tokio::test]
@@ -37911,13 +38172,33 @@ and the presentation in `#[form(..)]` (`help`, `widget`, `secret`,
   only `role="alert"`; do not add a role to a field's error.
 - A key the struct does not declare is dropped. `#[entry(strict)]`
   refuses it instead.
-- A `hidden` or `readonly` field is not a security check: the person
-  controls the body. The write checks what may change.
+- A field the person may not change is locked, not hidden. Build a
+  `brocanth_forms::Lock` (from the policy's write mask,
+  `Lock::new(&policy.writable(&who), &current)`, and
+  `.readable(&policy.readable(&who))`), draw the GET with
+  `T::edit_in(ctx, &current).lock(&lock)`, and read the POST with
+  `ctx.form_locked::<T>(&lock)?`. `src/pages/forms/profile.rs` is the
+  example. A locked field is an `<output>` with no name; a body that
+  names it is a 422 that keeps the input, not a 403.
+- A `hidden`, `readonly` or locked field is not a security check: the
+  person controls the body. The write checks the mask against the
+  columns it changes, with the `Verified` witness.
 - A page test submits the page's own form (`brocanth_test::Form`) and
   checks that a refused form keeps the typed values and that a secret
   is not drawn again. Assert on names, ids and text, not on markup.
 - Nested structs and repeated rows are not built yet: the derive
   refuses them with a `help:` line.
+- A form that edits a model is a model form:
+  `#[form(model = crate::models::post::Entity)]` on the struct. Name
+  only the columns the screen edits; a field that is not a column does
+  not compile. Draw it with `T::edit_in(ctx, &T::from_model(&row))`,
+  and write with `form.apply(&mut active, &lock)`: it sets the form's
+  columns and no other, never a locked one. Never copy the body onto
+  the model by hand.
+- The model's `#[validates]` rules still run on the save. When the save
+  refuses (`e.is_invalid()`), draw the form again with
+  `ctx.refused_after::<T>(brocanth_forms::model::pairs(e.errors().unwrap()))?.lock(&lock)`
+  and 422: each message lands beside its column's field.
 
 ## Errors
 
@@ -38400,7 +38681,7 @@ Never edit `brocanth.lock` or `brocanth.toml` by hand. Then run the tests.
 cannot compile and can therefore be relied on, what can still go wrong
 and therefore needs a test, and the crate map.
 
-<!-- brocanth-digest: 569ee0d899df8742 -->
+<!-- brocanth-digest: 6babffe582ce716e -->
 ===== brocanth.toml =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # Change the module list with `brocanth add` and `brocanth remove`, not here.
@@ -39145,12 +39426,12 @@ adapted_to = ["model", "i18n", "i18n-routing", "rsx-htmx"]
 
 [modules.forms]
 version = "0.1.0"
-revision = 1
+revision = 2
 kind = ["renderer", "enhancer", "routes"]
-files = ["src/modules/forms.rs", "src/pages/forms/signup.rs", "src/pages/forms/signup.rsx"]
+files = ["src/modules/forms.rs", "src/pages/forms/profile.rs", "src/pages/forms/profile.rsx", "src/pages/forms/signup.rs", "src/pages/forms/signup.rsx"]
 config = []
 crates = ["brocanth-forms", "brocanth-test"]
-adapted_to = ["middleware-csrf", "meta", "i18n-routing"]
+adapted_to = ["middleware-csrf", "meta", "i18n-routing", "model"]
 
 [modules.i18n]
 version = "0.1.0"
@@ -39278,7 +39559,7 @@ config = []
 crates = []
 adapted_to = []
 
-# brocanth-digest: 918d62447117fd4c
+# brocanth-digest: 2adae9134d261710
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -39458,7 +39739,9 @@ generator = "0.1.0"
 "src/pages/api/token.rs" = { hash = "1a8c7a3d89344813", by = ["auth-api-tokens", "i18n-routing"] }
 "src/pages/error.rsx" = { hash = "2ce4a2f721e9dcf8", by = ["rsx", "i18n-routing", "errors"] }
 "src/pages/feed.xml.rs" = { hash = "d813c0ff8109408a", by = ["feed"] }
-"src/pages/forms/signup.rs" = { hash = "84b679e04b0502ce", by = ["middleware-csrf", "forms", "i18n-routing", "meta"] }
+"src/pages/forms/profile.rs" = { hash = "62b3a867bb9741fa", by = ["forms", "i18n-routing", "meta"] }
+"src/pages/forms/profile.rsx" = { hash = "bcf76c1f88ad6ec2", by = ["forms"] }
+"src/pages/forms/signup.rs" = { hash = "0e549a09e8ded43e", by = ["middleware-csrf", "forms", "i18n-routing", "meta"] }
 "src/pages/forms/signup.rsx" = { hash = "97ae3535776aade9", by = ["forms"] }
 "src/pages/greeting.rs" = { hash = "d6b316d7f815896e", by = ["input", "rsx", "i18n-routing"] }
 "src/pages/greeting.rsx" = { hash = "d998e7da6cf18b72", by = ["input", "rsx"] }
@@ -39469,7 +39752,7 @@ generator = "0.1.0"
 "src/pages/index.rsx" = { hash = "84363cc1c84b8262", by = ["rsx", "rsx-htmx", "i18n-routing"] }
 "src/pages/layout.rsx" = { hash = "50704cedfa560199", by = ["flash", "rsx", "rsx-tailwind", "rsx-htmx", "feed", "i18n-routing", "meta"] }
 "src/pages/link.rsx" = { hash = "7d2802384bbc8744", by = ["rsx-htmx", "i18n-routing"] }
-"src/pages/mod.rs" = { hash = "f2a68dbf2b189560", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "middleware", "middleware-csrf", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "attachments", "orgs", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "table", "forms", "i18n", "i18n-routing", "meta", "errors"] }
+"src/pages/mod.rs" = { hash = "4ed5994155dad31c", by = ["brocanth", "observability", "db", "model", "mail", "auth", "auth-oauth", "auth-screens", "auth-otp", "auth-mfa", "impersonate", "auth-api-tokens", "policy", "image", "input", "middleware", "middleware-csrf", "openapi", "resource", "admin", "oauth-client", "realtime-sse", "realtime-websocket", "notifications", "attachments", "orgs", "commands", "rsx", "jt", "rsx-htmx", "robots", "sitemap", "content", "feed", "pagination", "filters", "search", "table", "forms", "i18n", "i18n-routing", "meta", "errors"] }
 "src/pages/not-found.rsx" = { hash = "c3208bf737b9d486", by = ["rsx", "i18n-routing", "errors"] }
 "src/pages/notifications.rs" = { hash = "f9134412756c34c0", by = ["policy", "rls", "notifications"] }
 "src/pages/openapi.json.rs" = { hash = "bc7c96783bc39672", by = ["openapi"] }
@@ -39558,4 +39841,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: ca9060119e6e4c0b
+# brocanth-digest: 78116a5365f75dfd
