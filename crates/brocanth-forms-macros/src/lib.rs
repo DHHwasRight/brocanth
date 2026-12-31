@@ -16,6 +16,7 @@
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
 use quote::{format_ident, quote};
+use syn::ext::IdentExt as _;
 use syn::spanned::Spanned as _;
 use syn::{Data, DeriveInput, Fields, LitStr};
 
@@ -43,7 +44,7 @@ const WIDGETS: &[(&str, &str)] = &[
 /// The builder methods of `FormView`. An accessor of the same name would be
 /// hidden behind them, so the derive refuses a field with one of these
 /// names.
-const TAKEN: &[&str] = &["at", "verb", "csrf", "enhance", "view", "into_view"];
+const TAKEN: &[&str] = &["at", "verb", "csrf", "enhance", "lock", "view", "into_view"];
 
 /// Write `brocanth_forms::Form` and the accessors for a struct with named
 /// fields that also derives `zod::Entry`.
@@ -52,6 +53,13 @@ const TAKEN: &[&str] = &["at", "verb", "csrf", "enhance", "view", "into_view"];
 ///
 /// - `#[form(submit = "Create the account")]`: the submit button's text.
 ///   Without it, `Save`.
+/// - `#[form(model = post::Entity)]`: a model form (FB11), with the
+///   `model` feature of `brocanth-forms`. Each field must be a column of
+///   the entity's model, of a type that converts to the column's type and
+///   back (`Into`); the build fails otherwise. It writes
+///   `from_model(&Model) -> Self` and `apply(self, &mut ActiveModel,
+///   &Lock<Self>)`, which sets this struct's columns and no other, and
+///   never a locked one.
 ///
 /// # On a field
 ///
@@ -124,6 +132,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     };
 
     let mut submit: Option<LitStr> = None;
+    let mut model: Option<syn::Path> = None;
     for attr in &input.attrs {
         if !attr.path().is_ident("form") {
             continue;
@@ -134,12 +143,13 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
                 return Ok(());
             }
             if meta.path.is_ident("model") {
-                return Err(meta.error(
-                    "`model` is not built yet (docs/form-builder.md §11, phase 4)\n\
-                     help: read the model into the struct by hand for now",
-                ));
+                model = Some(meta.value()?.parse()?);
+                return Ok(());
             }
-            Err(meta.error("expected `submit = \"..\"`"))
+            Err(meta.error(
+                "expected `submit = \"..\"` or `model = path::Entity`\n\
+                 help: a field's hints go on the field",
+            ))
         })?;
     }
 
@@ -165,6 +175,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     });
     let table = hints.iter().map(|h| {
         let wire = &h.wire;
+        let column = h.ident.unraw().to_string();
         let widget = match &h.widget {
             Some(w) => quote!(::core::option::Option::Some(::brocanth_forms::Widget::#w)),
             None => quote!(::core::option::Option::None),
@@ -181,6 +192,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         quote! {
             ::brocanth_forms::Hint {
                 field: #wire,
+                column: #column,
                 widget: #widget,
                 help: #help,
                 placeholder: #placeholder,
@@ -198,8 +210,13 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         "The fields of [`{name}`]'s form, one accessor per field. \
          `FormView<{name}>` dereferences to it."
     );
+    let model = model
+        .map(|entity| model_methods(name, vis, &entity, &hints))
+        .unwrap_or_default();
 
     Ok(quote! {
+        #model
+
         #[doc = #fields_doc]
         #[derive(Clone, Debug)]
         #vis struct #fields_name {
@@ -251,6 +268,61 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             }
         }
     })
+}
+
+/// `from_model` and `apply` for `#[form(model = Entity)]` (FB11).
+///
+/// The column check is the field access itself: `model.title` and
+/// `active.title`, spanned on the form's field, so a field that names no
+/// column fails the build where it is written, and rustc lists the model's
+/// fields. `Into` both ways is the type check.
+fn model_methods(
+    name: &syn::Ident,
+    vis: &syn::Visibility,
+    entity: &syn::Path,
+    hints: &[Hint],
+) -> Tokens {
+    let orm = quote!(::brocanth_forms::model::sea_orm);
+    let model_ty = quote!(<#entity as #orm::EntityTrait>::Model);
+    let active_ty = quote!(<#entity as #orm::EntityTrait>::ActiveModel);
+    let reads = hints.iter().map(|h| {
+        let ident = &h.ident;
+        quote::quote_spanned! {ident.span()=>
+            #ident: ::core::convert::Into::into(::core::clone::Clone::clone(&model.#ident))
+        }
+    });
+    let writes = hints.iter().map(|h| {
+        let ident = &h.ident;
+        let wire = &h.wire;
+        quote::quote_spanned! {ident.span()=>
+            if !lock.locks(#wire) {
+                active.#ident = #orm::ActiveValue::Set(::core::convert::Into::into(self.#ident));
+            }
+        }
+    });
+    let from_doc = format!(
+        "The form of a stored row: each field of [`{name}`] from its column. \
+         For an edit form: `{name}::edit_in(ctx, &{name}::from_model(&row))`."
+    );
+    let apply_doc = format!(
+        "Set the columns of [`{name}`]'s fields on `active`, and no other: a \
+         key the body adds has no field, so it never reaches a column. A field \
+         the lock locks is not set (FB32). The write still checks the mask \
+         against the columns it changes."
+    );
+    quote! {
+        impl #name {
+            #[doc = #from_doc]
+            #vis fn from_model(model: &#model_ty) -> Self {
+                #name { #(#reads),* }
+            }
+
+            #[doc = #apply_doc]
+            #vis fn apply(self, active: &mut #active_ty, lock: &::brocanth_forms::Lock<Self>) {
+                #(#writes)*
+            }
+        }
+    }
 }
 
 fn hint(field: &syn::Field) -> syn::Result<Hint> {
@@ -314,10 +386,12 @@ fn hint(field: &syn::Field) -> syn::Result<Hint> {
                             "`extra` rows are not built yet (docs/form-builder.md §11, phase 3)",
                         ))
                     }
-                    "choices" => return Err(meta.error(
-                        "choices from rows are not built yet (docs/form-builder.md §11, phase 4)\n\
+                    "choices" => {
+                        return Err(meta.error(
+                            "choices from rows are not built yet (docs/form-builder.md §13)\n\
                              help: a fixed set is an enum that derives `zod::Choice`",
-                    )),
+                        ))
+                    }
                     other => {
                         return Err(meta.error(format!(
                             "`{other}` is not a form hint\nhelp: the hints are widget, help, \

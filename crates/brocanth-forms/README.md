@@ -2,7 +2,7 @@
 
 Typed forms: one struct gives the parse, the rules, the markup, the 422
 re-render and the test. The design is `docs/form-builder.md`; this crate is
-its phases 1 and 2 (flat structs).
+its phases 1, 2 and 4 (flat structs).
 
 ```rust
 use brocanth_forms::Form;
@@ -66,17 +66,27 @@ pub fn SignupPage(form: &FormView<Signup>) -> Element {
 - `message::message`: the one place a fault becomes words. English from
   the fault's code and limit; a field's `#[says]` replaces every message;
   never the value, never the number zod found.
+- `Lock`, `FormView::lock`, `read_locked`, `read_locked_in`: the fields a
+  policy's write mask refuses (`Lock::new(&mask, &current)`), drawn as an
+  `<output>` with no name, read from the current value and refused with
+  the input kept when a body names one. With `.readable(&mask)`, a field
+  the subject may not read is not drawn at all. Not the enforcement: the
+  write checks the mask (FB32, FB46 to FB48).
+- `model` (feature, off): `#[form(model = post::Entity)]` writes
+  `from_model` and `apply`, which sets the form's columns and no other;
+  `model::pairs(&errors)` folds a model's `Errors` back through
+  `refused_after`. `tests/model.rs` is the worked example, on Postgres.
 - `scaffold` (feature, off): the `forms` module of `brocanth create`. It
-  writes `ctx.form::<T>()`, `Submitted`, the `Chrome` impl, the example
-  page `/forms/signup` with its tests, and the AGENTS.md section
+  writes `ctx.form::<T>()`, `ctx.form_locked::<T>(&lock)`, `Submitted`,
+  the `Chrome` impl, the example pages `/forms/signup` and
+  `/forms/profile` with their tests, and the AGENTS.md section
   (`docs/modules/forms.md`).
 
 The default feature is `rsx`, which takes `runtime`. The CLI takes `scaffold`
 alone, with `default-features = false`.
 
-Not yet: nested structs and rows (phase 3), model forms and locks
-(phase 4), files that survive a 422 (phase 5), the admin (phase 6), i18n
-(phase 7).
+Not yet: nested structs and rows (phase 3), choices from rows, files that
+survive a 422 (phase 5), the admin (phase 6), i18n (phase 7).
 
 ## Markup decisions
 

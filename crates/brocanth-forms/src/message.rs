@@ -62,6 +62,13 @@ pub fn message(field: Option<&Field>, fault: &Fault) -> String {
     }
 }
 
+/// The message on a locked field the body named (FB32): the mask changed
+/// after the page was drawn, or the body was forged. Not a fault of zod's,
+/// but a message all the same, so phase 7 translates it here too.
+pub fn locked() -> String {
+    "Can no longer be changed".to_string()
+}
+
 /// `3 characters`, `1 character`.
 fn characters(n: i128) -> String {
     if n == 1 {

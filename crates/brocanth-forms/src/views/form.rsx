@@ -47,8 +47,21 @@ pub fn ErrorSummary(form: &View) -> Element {
 }
 
 /// One field: its label, help, error and control.
+///
+/// A locked field (FB32) is an `<output>` with the value as text and no
+/// name, so it posts nothing; a locked field the subject may not read is
+/// not drawn at all.
 pub fn Field(field: &FieldView) -> Element {
-    match field.widget.control() {
+    match field.control() {
+        Control::Withheld => {}
+        Control::Output => {
+            <div data-field={&field.name} data-locked>
+                <label for={&field.id}>{&field.label}</label>
+                <FieldHelp field={field} />
+                <FieldError field={field} />
+                <output { ...field.attrs() }>{field.shown()}</output>
+            </div>
+        }
         Control::Hidden => {
             <input { ...field.attrs() } />
         }

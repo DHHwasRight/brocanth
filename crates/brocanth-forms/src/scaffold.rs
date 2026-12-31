@@ -10,20 +10,29 @@
 //!   400, 413 or 415 through `?`.
 //! - `ctx.form_input()` and `ctx.refused_after::<T>(errors)`: the raw input
 //!   and the form again after a write refused (FB22).
+//! - `ctx.form_locked::<T>(&lock)`: the same read under a `Lock` (FB32).
 //! - `impl brocanth_forms::Chrome for Ctx`: `T::blank_in(ctx)` and
 //!   `T::edit_in(ctx, &value)` carry the request's CSRF field when the
 //!   project has `middleware-csrf`.
-//! - `/forms/signup`, an example page with its own tests;
+//! - `/forms/signup` and `/forms/profile`, example pages with their own
+//!   tests: a form, and a form with locked fields;
+//! - with `model`, the `model` feature of `brocanth-forms`:
+//!   `#[form(model = Entity)]`;
 //! - the rules an agent must follow, in `AGENTS.md`.
 //!
 //! No plugin and no setting: a form needs nothing started at boot. It
 //! needs `input` (the entrance reads the body) and `rsx` (the components
 //! and the page are rsx).
 //!
+//! The model form has no generated example page (FB50): the `model`
+//! module writes no table, and a generated project's page tests run with
+//! no database. `crates/brocanth-forms/tests/model.rs` is the worked
+//! example, over a real table under a policy.
+//!
 //! Compiled only under the `scaffold` feature, which is off.
 
 use brocanth_scaffold::{
-    AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Slot,
+    AgentsSection, Category, Contribution, Dep, Manifest, Module, Project, Scaffold, Slot, Upgrade,
 };
 
 /// Typed forms, as a choice on the `brocanth create` menu.
@@ -35,13 +44,20 @@ impl Module for Forms {
             "forms",
             "forms drawn from the struct they read: the markup, the 422 re-render with what was typed, the test",
         )
+        // 2: `ctx.form_locked`, the `/forms/profile` example, and the
+        // `model` feature with `model`.
+        .revision(2)
+        .upgrade(Upgrade::to(
+            2,
+            "`ctx.form_locked::<T>(&lock)` reads a form whose locked fields come from the row; `/forms/profile` is its example; with `model`, `#[form(model = Entity)]`",
+        ))
         .contributes::<AgentsSection>(
             Contribution::new("forms", "how a page draws and reads a form"),
             true,
         )
         .category(Category::Renderer)
         .category(Category::Enhancer)
-        // `/forms/signup`, the example page.
+        // `/forms/signup` and `/forms/profile`, the example pages.
         .category(Category::Routes)
         .needs(
             "input",
@@ -61,7 +77,11 @@ impl Module for Forms {
         )
         .adapts_to(
             "i18n-routing",
-            "the example's tests open `/forms/signup` under the locale segment",
+            "the examples' tests open their pages under the locale segment",
+        )
+        .adapts_to(
+            "model",
+            "`brocanth-forms` gets its `model` feature: `#[form(model = Entity)]` writes `from_model` and `apply`, and AGENTS.md says how to use them",
         )
         .asked_in(
             "doors",
@@ -69,6 +89,7 @@ impl Module for Forms {
         )
         .krate(
             Dep::brocanth("brocanth-forms")
+                .feature_with("model", "model")
                 .note("one struct gives the parse, the markup, the 422 re-render and the test"),
         )
         .krate(
@@ -92,7 +113,14 @@ impl Module for Forms {
         s.file("src/pages/forms/signup.rs", page(project));
         s.file("src/pages/forms/signup.rsx", SIGNUP_RSX);
         s.at(Slot::PagesRoutes).line("/forms/signup");
-        s.at(Slot::AgentsSections).block(AGENTS.to_string());
+        s.file("src/pages/forms/profile.rs", profile(project));
+        s.file("src/pages/forms/profile.rsx", PROFILE_RSX);
+        s.at(Slot::PagesRoutes).line("/forms/profile");
+        let mut agents = AGENTS.to_string();
+        if project.has("model") {
+            agents.push_str(AGENTS_MODEL);
+        }
+        s.at(Slot::AgentsSections).block(agents);
     }
 }
 
@@ -146,6 +174,25 @@ impl Ctx {
     /// ```
     pub fn form<T: brocanth_forms::Form>(&self) -> Result<Submitted<T>, Error> {
         let read = brocanth_forms::read_in::<T>(self, self.form_input()?);
+        Ok(match read {
+            Ok(value) => Submitted::Good(value),
+            Err(refused) => Submitted::Refused(refused),
+        })
+    }
+
+    /// [`Ctx::form`] under a lock (FB32): the fields the lock locks have no
+    /// control, so they are read from the lock's current value and never
+    /// from the body. A body that names one is refused: the form comes back
+    /// with what was typed, and the field says it can no longer be changed.
+    /// `src/pages/forms/profile.rs` is the example.
+    ///
+    /// The lock hides a control. The write still checks the policy's mask
+    /// against the columns it changes.
+    pub fn form_locked<T: brocanth_forms::Form>(
+        &self,
+        lock: &brocanth_forms::Lock<T>,
+    ) -> Result<Submitted<T>, Error> {
+        let read = brocanth_forms::read_locked_in::<T>(self, self.form_input()?, lock);
         Ok(match read {
             Ok(value) => Submitted::Good(value),
             Err(refused) => Submitted::Refused(refused),
@@ -208,6 +255,254 @@ fn page(project: &Project) -> String {
         .replace("@TITLE@\n", title)
         .replace("@PATH@", path)
 }
+
+/// `src/pages/forms/profile.rs`: the lock's example.
+fn profile(project: &Project) -> String {
+    let title = if project.has("meta") {
+        "    ctx.meta().title(form.view().title(\"Your profile\"));\n"
+    } else {
+        ""
+    };
+    let path = if project.has("i18n-routing") {
+        "/en/forms/profile"
+    } else {
+        "/forms/profile"
+    };
+    PROFILE.replace("@TITLE@\n", title).replace("@PATH@", path)
+}
+
+const PROFILE: &str = r##"//! `/forms/profile` -- the example of a form with locked fields (FB32).
+//! Written by the `forms` module: copy it for the next edit page, and
+//! delete it when the project has its own. It writes nothing: a good form
+//! redirects to `/`.
+//!
+//! A locked field is drawn as an `<output>` with its value and no name, so
+//! it posts nothing. `ctx.form_locked` reads it from the lock's current
+//! value, never from the body, and refuses a body that names it.
+//!
+//! Here the lock is a function and the row is a constant. In a project
+//! with `policy` and `model`, the lock is the policy's write mask and the
+//! row is the stored one, through a model form:
+//!
+//! ```ignore
+//! let current = ProfileForm::from_model(&row);          // #[form(model = profile::Entity)]
+//! let lock = Lock::new(&policy.writable(&who), &current)
+//!     .readable(&policy.readable(&who));                // unreadable: not drawn at all
+//! ```
+//!
+//! The lock is not the enforcement. It hides a control; the write still
+//! checks the mask against the columns it changes.
+
+use brocanth_forms::{Form as _, FormView, Lock};
+
+use crate::pages::{html, views, Ctx, Error, IntoResponse, Response, Submitted};
+
+/// The form. The handle and the badge are locked below.
+#[derive(zod::Entry, brocanth_forms::Form, Debug)]
+#[form(submit = "Save the profile")]
+pub struct Profile {
+    #[text(min = 3, max = 16, slug)]
+    #[label("Handle")]
+    pub handle: String,
+    #[text(min = 1, max = 80)]
+    #[label("Display name")]
+    #[form(autocomplete = "name")]
+    pub display_name: String,
+    #[label("Verified")]
+    pub verified: bool,
+}
+
+/// The profile as stored. A real page reads the row.
+fn stored() -> Profile {
+    Profile {
+        handle: "ada-lovelace".into(),
+        display_name: "Ada".into(),
+        verified: true,
+    }
+}
+
+/// What the person may change: the display name. The handle is fixed
+/// after signup, and only staff verify a profile. The function gets each
+/// field's name in the struct (a model form's column).
+fn lock(current: &Profile) -> Lock<Profile> {
+    Lock::from_fn(|column| column == "display_name", current)
+}
+
+/// GET: the stored profile, the locked fields drawn as values.
+pub fn handle(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let current = stored();
+    let form = Profile::edit_in(ctx, &current).lock(&lock(&current));
+    page(ctx, &form, 200)
+}
+
+/// POST: write the open fields and redirect, or the same page with 422.
+pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
+    let lock = lock(&stored());
+    match ctx.form_locked::<Profile>(&lock)? {
+        Submitted::Good(_profile) => {
+            // `_profile.handle` and `_profile.verified` hold the stored
+            // values, never the body's. A model form writes with
+            // `_profile.apply(&mut active, &lock)`, which skips them.
+            Ok(Response::empty(303).with_header("location", "/"))
+        }
+        Submitted::Refused(form) => page(ctx, &form, 422),
+    }
+}
+
+/// The page, for the first render and the re-render alike.
+fn page(ctx: &mut Ctx, form: &FormView<Profile>, status: u16) -> Result<Response, Error> {
+@TITLE@
+    let mut response = html!(ctx, views::forms::profile::ProfilePage { form })?;
+    response.status = status;
+    Ok(response)
+}
+
+/// The page, through the application, with its own form.
+#[cfg(test)]
+mod tests {
+    use brocanth::routing::Verb;
+    use brocanth_server::{Body, Request, Response};
+    use brocanth_test::{Form, Html, TestRequest};
+
+    const PATH: &str = "@PATH@";
+    const SUBMIT: &str = "Save the profile";
+
+    /// One application and its cookies, as in `signup.rs`.
+    struct Browser {
+        app: crate::app::App,
+        jar: Vec<(String, String)>,
+    }
+
+    impl Browser {
+        fn new() -> Self {
+            Self {
+                app: crate::app::build().expect("the application builds"),
+                jar: Vec::new(),
+            }
+        }
+
+        async fn send(&mut self, mut request: Request) -> (Response, Html) {
+            if !self.jar.is_empty() {
+                let line: Vec<String> = self.jar.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                request = request.with_header("cookie", &line.join("; "));
+            }
+            let response = crate::app::handle(&self.app, request).await;
+            for (name, line) in response.headers() {
+                if !name.eq_ignore_ascii_case("set-cookie") {
+                    continue;
+                }
+                let pair = line.split(';').next().unwrap_or_default();
+                if let Some((key, value)) = pair.split_once('=') {
+                    self.jar.retain(|(k, _)| k != key);
+                    self.jar.push((key.to_string(), value.to_string()));
+                }
+            }
+            let page = match &response.body {
+                Body::Bytes(bytes) => Html::new(String::from_utf8_lossy(bytes).into_owned()),
+                Body::Stream(_) => panic!("a page, not a stream"),
+            };
+            (response, page)
+        }
+
+        /// The page, as the GET draws it.
+        async fn open(&mut self) -> Html {
+            let (answer, page) = self.send(Request::new(Verb::Get, PATH)).await;
+            assert_eq!(answer.status, 200);
+            page
+        }
+
+        /// The page's form with these pairs added, sent as a browser would.
+        async fn post(&mut self, page: &Html, add: &[(&str, &str)]) -> (Response, Html) {
+            let mut pairs = Form::from_page(page, PATH, SUBMIT).values();
+            for (name, value) in add {
+                pairs.retain(|(n, _)| n != name);
+                pairs.push((name.to_string(), value.to_string()));
+            }
+            let pairs: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let sent = TestRequest::post(PATH).form(&pairs);
+            let mut request = Request::new(sent.verb(), sent.target());
+            for (name, value) in sent.headers() {
+                request = request.with_header(name, value);
+            }
+            request.body = sent.body_bytes().to_vec().into();
+            self.send(request).await
+        }
+    }
+
+    /// What each `<output>` shows: the locked fields.
+    fn outputs(page: &Html) -> Vec<String> {
+        page.tags("output").iter().map(|o| o.text()).collect()
+    }
+
+    #[tokio::test]
+    async fn a_locked_field_shows_its_value_and_posts_nothing() {
+        let mut browser = Browser::new();
+        let page = browser.open().await;
+        assert_eq!(outputs(&page), ["ada-lovelace", "Yes"]);
+        assert!(page.field("handle").is_none(), "no control");
+        let names: Vec<String> = Form::from_page(&page, PATH, SUBMIT)
+            .values()
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| !name.starts_with('_'))
+            .collect();
+        assert_eq!(names, ["display_name"]);
+    }
+
+    #[tokio::test]
+    async fn a_good_form_redirects() {
+        let mut browser = Browser::new();
+        let page = browser.open().await;
+        let (answer, _) = browser
+            .post(&page, &[("display_name", "Ada Lovelace")])
+            .await;
+        assert_eq!(answer.status, 303);
+    }
+
+    #[tokio::test]
+    async fn a_locked_name_in_the_body_is_a_422_that_keeps_the_input() {
+        let mut browser = Browser::new();
+        let page = browser.open().await;
+        // The mask changed after the GET, or the body is forged.
+        let (answer, again) = browser
+            .post(&page, &[("display_name", "Ada L."), ("handle", "grace")])
+            .await;
+        assert_eq!(answer.status, 422, "not a 403: {}", again.source());
+        let form = Form::from_page(&again, PATH, SUBMIT);
+        assert_eq!(form.value("display_name").as_deref(), Some("Ada L."));
+        assert_eq!(outputs(&again)[0], "ada-lovelace", "the stored handle");
+        assert!(!again.source().contains("grace"));
+        assert!(
+            again.source().contains("Handle: Can no longer be changed"),
+            "{}",
+            again.source()
+        );
+    }
+}
+"##;
+
+const PROFILE_RSX: &str = r#"// The profile form. A locked field is drawn by `<Field>` as an
+// `<output>` with its value and no name; nothing changes in the template.
+
+use brocanth_forms::views::{ErrorSummary, Field, Form, Submit};
+use brocanth_forms::FormView;
+
+use crate::pages::forms::profile::Profile;
+
+pub fn ProfilePage(form: &FormView<Profile>) -> Element {
+    <h1>Your profile</h1>
+    <Form form={form}>
+        <ErrorSummary form={form} />
+        <Field field={form.handle()} />
+        <Field field={form.display_name()} />
+        <Field field={form.verified()} />
+        <Submit form={form} />
+    </Form>
+}
+"#;
 
 const PAGE: &str = r##"//! `/forms/signup` -- the example of a typed form. Written by the `forms`
 //! module: copy it for the next page with a form, and delete it when the
@@ -602,10 +897,33 @@ const AGENTS: &str = "\n\
     \x20 only `role=\"alert\"`; do not add a role to a field's error.\n\
     - A key the struct does not declare is dropped. `#[entry(strict)]`\n\
     \x20 refuses it instead.\n\
-    - A `hidden` or `readonly` field is not a security check: the person\n\
-    \x20 controls the body. The write checks what may change.\n\
+    - A field the person may not change is locked, not hidden. Build a\n\
+    \x20 `brocanth_forms::Lock` (from the policy's write mask,\n\
+    \x20 `Lock::new(&policy.writable(&who), &current)`, and\n\
+    \x20 `.readable(&policy.readable(&who))`), draw the GET with\n\
+    \x20 `T::edit_in(ctx, &current).lock(&lock)`, and read the POST with\n\
+    \x20 `ctx.form_locked::<T>(&lock)?`. `src/pages/forms/profile.rs` is the\n\
+    \x20 example. A locked field is an `<output>` with no name; a body that\n\
+    \x20 names it is a 422 that keeps the input, not a 403.\n\
+    - A `hidden`, `readonly` or locked field is not a security check: the\n\
+    \x20 person controls the body. The write checks the mask against the\n\
+    \x20 columns it changes, with the `Verified` witness.\n\
     - A page test submits the page's own form (`brocanth_test::Form`) and\n\
     \x20 checks that a refused form keeps the typed values and that a secret\n\
     \x20 is not drawn again. Assert on names, ids and text, not on markup.\n\
     - Nested structs and repeated rows are not built yet: the derive\n\
     \x20 refuses them with a `help:` line.\n";
+
+/// With `model`: the model form (docs/llm-authoring.md, "Forms").
+const AGENTS_MODEL: &str = "\
+    - A form that edits a model is a model form:\n\
+    \x20 `#[form(model = crate::models::post::Entity)]` on the struct. Name\n\
+    \x20 only the columns the screen edits; a field that is not a column does\n\
+    \x20 not compile. Draw it with `T::edit_in(ctx, &T::from_model(&row))`,\n\
+    \x20 and write with `form.apply(&mut active, &lock)`: it sets the form's\n\
+    \x20 columns and no other, never a locked one. Never copy the body onto\n\
+    \x20 the model by hand.\n\
+    - The model's `#[validates]` rules still run on the save. When the save\n\
+    \x20 refuses (`e.is_invalid()`), draw the form again with\n\
+    \x20 `ctx.refused_after::<T>(brocanth_forms::model::pairs(e.errors().unwrap()))?.lock(&lock)`\n\
+    \x20 and 422: each message lands beside its column's field.\n";

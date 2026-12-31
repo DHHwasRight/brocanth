@@ -51,6 +51,14 @@ fn a_form_with_the_csrf_check_and_a_title() {
     );
 }
 
+/// With the model layer: `brocanth-forms` takes its `model` feature, so
+/// `#[form(model = Entity)]` compiles in the project, and AGENTS.md says
+/// how to write through a model form.
+#[test]
+fn a_form_with_the_model_layer() {
+    shape("forms-model", &["rsx", "input", "forms", "db", "model"]);
+}
+
 /// Each module of this crate holds its revision to its output
 /// (`docs/module-versions.md`, MV3). `tests/revisions.toml` records the
 /// revision and a fingerprint of what each one writes. After an output

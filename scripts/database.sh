@@ -58,7 +58,7 @@ DB_CRATES=(
   brocanth-auth brocanth-backoffice brocanth-cache
   brocanth-cache-redis brocanth-db
   brocanth-db-backup
-  brocanth-filters brocanth-flags brocanth-jobs brocanth-mail
+  brocanth-filters brocanth-flags brocanth-forms brocanth-jobs brocanth-mail
   brocanth-middleware
   brocanth-migrate brocanth-model brocanth-notifications
   brocanth-oauth-client brocanth-orgs

@@ -5,7 +5,7 @@
 
 use brocanth::routing::Verb;
 use brocanth_forms::views::{AutoForm, ErrorSummary, Field, Form as FormTag};
-use brocanth_forms::{read, Form, FormView, View, Widget};
+use brocanth_forms::{read, read_locked, Form, FormView, Lock, View, Widget};
 use brocanth_test::{Form as PageForm, Html};
 use rsx::Template as _;
 use zod::{Choice, Entry, Input};
@@ -441,5 +441,97 @@ fn the_summary_takes_the_focus_on_a_page_that_loads_whole() {
     assert!(
         !blank.contains("autofocus"),
         "a first visit never jumps: {blank}"
+    );
+}
+
+// -- the lock (FB32); tests/model.rs has it over a table, under a policy --
+
+/// The good body of `example()`, without the fields `skip` names.
+fn good_body(skip: &[&str]) -> String {
+    [
+        ("handle", "ada-lovelace"),
+        ("email", "ada%40example.com"),
+        ("age", "36"),
+        ("ratio", "2.5"),
+        ("postcode", "75001"),
+        ("plan", "pro_monthly"),
+    ]
+    .iter()
+    .filter(|(name, _)| !skip.contains(name))
+    .map(|(name, value)| format!("{name}={value}"))
+    .collect::<Vec<_>>()
+    .join("&")
+}
+
+#[test]
+fn a_locked_field_is_an_output_with_no_name_and_reads_from_the_lock() {
+    let current = example();
+    let lock = Lock::from_fn(
+        |column| !matches!(column, "handle" | "newsletter"),
+        &current,
+    );
+    let form = Signup::edit(&current).lock(&lock);
+    let page = Html::new(html(form.view()));
+    assert!(
+        page.field("handle").is_none(),
+        "no control, so nothing posts"
+    );
+    assert!(page.field("newsletter").is_none());
+    let outputs: Vec<String> = page.tags("output").iter().map(|o| o.text()).collect();
+    assert_eq!(outputs, ["ada-lovelace", "Yes"]);
+    assert_eq!(
+        form.handle().attrs(),
+        [
+            ("id", "f-handle".to_string()),
+            ("aria-describedby", "f-handle-help".to_string())
+        ]
+    );
+
+    // The body has no handle and no box: the handle is not missing, and the
+    // ticked box does not read as false.
+    let read = read_locked::<Signup>(Input::form(&good_body(&["handle"])), &lock)
+        .expect("the locked fields read from the lock");
+    assert_eq!(read.handle, "ada-lovelace");
+    assert!(read.newsletter, "a locked bool keeps its value");
+}
+
+#[test]
+fn a_locked_name_in_the_body_is_a_refusal_that_keeps_the_input() {
+    let current = example();
+    let lock = Lock::from_fn(|column| column != "handle", &current);
+    let body = format!("{}&handle=grace", good_body(&["handle", "age"]));
+    let refused =
+        read_locked::<Signup>(Input::form(&format!("{body}&age=12a")), &lock).expect_err("refused");
+    assert_eq!(refused.handle().errors, ["Can no longer be changed"]);
+    assert_eq!(
+        refused.handle().value(),
+        "ada-lovelace",
+        "the current value"
+    );
+    assert_eq!(refused.age().value(), "12a", "the rest as typed");
+    assert_eq!(refused.age().errors, ["Enter a whole number"]);
+    let summary = refused.view().summary();
+    assert_eq!(summary[0].text, "Handle: Can no longer be changed");
+    assert_eq!(summary[0].href.as_deref(), Some("#f-handle"));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum OtherColumn {
+    Id,
+}
+
+impl brocanth_policy::Column for OtherColumn {
+    const ALL: &'static [Self] = &[Self::Id];
+    fn name(&self) -> &'static str {
+        "id"
+    }
+}
+
+#[test]
+#[should_panic(expected = "the mask's columns are id")]
+fn a_lock_from_the_mask_of_another_table_panics() {
+    let _ = Lock::new(
+        &brocanth_policy::FieldMask::<OtherColumn>::all(),
+        &example(),
     );
 }

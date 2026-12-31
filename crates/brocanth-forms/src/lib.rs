@@ -44,6 +44,11 @@
 //!   chrome through [`Chrome`], which a generated `Ctx` implements.
 //! - [`message`]: the one place a fault becomes words (English now; the
 //!   i18n catalog in phase 7).
+//! - [`Lock`], [`read_locked`] and `FormView::lock`: the fields a policy's
+//!   write mask refuses, drawn as an `<output>`, read from the current
+//!   value and never written (FB32).
+//! - `model` (feature `model`, off): `#[form(model = Entity)]`, a form over
+//!   a model's columns with `from_model` and `apply` (FB11).
 //! - `scaffold` (feature `scaffold`, off): the `forms` module of
 //!   `brocanth create`, with `ctx.form::<T>()`.
 //! - `views` (feature `rsx`): plain components, no class, `data-` hooks.
@@ -53,11 +58,17 @@
 //! # What it is not
 //!
 //! **A locked or hidden field is not a security check.** `hidden` and
-//! `readonly` change the look; the person still controls the body. The
-//! write checks what may change (§4.10).
+//! `readonly` change the look; the person still controls the body. A
+//! [`Lock`] hides a control and keeps the form from writing the field, but
+//! the write still checks the mask against the columns it changes, with
+//! the `Verified` witness the handler holds (§4.10).
 
 #[cfg(feature = "runtime")]
+mod lock;
+#[cfg(feature = "runtime")]
 pub mod message;
+#[cfg(feature = "model")]
+pub mod model;
 #[cfg(feature = "runtime")]
 mod typed;
 #[cfg(feature = "runtime")]
@@ -74,8 +85,11 @@ pub use brocanth_forms_macros::Form;
 #[cfg(feature = "runtime")]
 pub use brocanth_input::FieldErrors;
 #[cfg(feature = "runtime")]
+pub use lock::Lock;
+#[cfg(feature = "runtime")]
 pub use typed::{
-    humanize, read, read_in, refused_after_in, Chrome, FieldSet, Form, FormView, Hint,
+    humanize, read, read_in, read_locked, read_locked_in, refused_after_in, Chrome, FieldSet, Form,
+    FormView, Hint,
 };
 #[cfg(feature = "runtime")]
 pub use view::{id_for, ChoiceView, Control, FieldView, OptionView, SummaryItem, View, Widget};

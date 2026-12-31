@@ -18,6 +18,14 @@ brocanth-forms-macros = { path = "../brocanth-forms-macros", version = "0.1.0", 
 # which the entrance and the test client already share.
 brocanth-input = { workspace = true, optional = true }
 brocanth = { workspace = true, optional = true }
+# `Lock` takes the policy's `FieldMask`, the same mask the table and the
+# admin read (FB32). No second policy model. The crate links `thiserror`
+# and nothing else.
+brocanth-policy = { workspace = true, optional = true }
+# `model`: `#[form(model = Entity)]` writes `from_model` and `apply`
+# against SeaORM, which `brocanth-model` re-exports. Off: a project with
+# forms and no models links no ORM.
+brocanth-model = { workspace = true, optional = true }
 
 # `src/scaffold.rs` is the module `brocanth create` offers under the key
 # `forms`. Off: only the CLI asks for `features = ["scaffold"]`, with
@@ -33,9 +41,17 @@ rsx = { git = "https://github.com/DHHwasRight/rsx.git", branch = "main", version
 brocanth-test = { workspace = true, optional = true }
 
 [dev-dependencies]
-brocanth-forms = { path = ".", features = ["testing", "scaffold"] }
+brocanth-forms = { path = ".", features = ["testing", "scaffold", "model"] }
 brocanth-test.workspace = true
 trybuild = "1"
+# `tests/model.rs`: a model form over a real table, in a Postgres schema of
+# its own (`brocanth_model::testing::Harness::isolated`), under a policy.
+brocanth-model = { workspace = true, features = ["policy"] }
+brocanth-policy.workspace = true
+# `#[brocanth_model::validates]` names `::sea_orm`, so a crate with a model
+# names it too. The version `brocanth-model` pins; its features unify.
+sea-orm = { version = "=2.0.4", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 # `tests/scaffold.rs`: the module, generated into a project by the CLI's
 # own generator and checked with `brocanth_scaffold::testing`. A cycle
 # through dev-dependencies, which cargo allows: the CLI takes this crate's
@@ -46,10 +62,19 @@ brocanth-cli = { path = "../brocanth-cli" }
 [features]
 default = ["rsx"]
 # The forms themselves: everything but the scaffold module.
-runtime = ["dep:zod", "dep:brocanth-forms-macros", "dep:brocanth-input", "dep:brocanth"]
+runtime = [
+    "dep:zod",
+    "dep:brocanth-forms-macros",
+    "dep:brocanth-input",
+    "dep:brocanth",
+    "dep:brocanth-policy",
+]
 rsx = ["runtime", "dep:rsx"]
 testing = ["rsx", "dep:brocanth-test"]
 scaffold = ["dep:brocanth-scaffold"]
+# `#[form(model = Entity)]`: a form over a model's columns (FB11). The
+# generated project turns it on when it has `model`.
+model = ["runtime", "dep:brocanth-model"]
 
 [[example]]
 name = "twenty"

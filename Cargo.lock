@@ -1442,9 +1442,13 @@ dependencies = [
  "brocanth-forms",
  "brocanth-forms-macros",
  "brocanth-input",
+ "brocanth-model",
+ "brocanth-policy",
  "brocanth-scaffold",
  "brocanth-test",
  "rsx",
+ "sea-orm",
+ "tokio",
  "trybuild",
  "zod",
 ]

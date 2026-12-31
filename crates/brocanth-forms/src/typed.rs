@@ -8,6 +8,7 @@ use std::ops::{Deref, DerefMut};
 use brocanth::routing::Verb;
 use zod::{Entry, Faults, Give, Input, Node, Value};
 
+use crate::lock::Lock;
 use crate::view::{ChoiceView, FieldView, View, Widget};
 
 /// What `#[form(..)]` says about one field: presentation only. None of it
@@ -16,6 +17,9 @@ use crate::view::{ChoiceView, FieldView, View, Widget};
 pub struct Hint {
     /// The field's wire name.
     pub field: &'static str,
+    /// The field's name in the struct. In a model form it is the model's
+    /// column, which a model `Errors` and a policy `FieldMask` name.
+    pub column: &'static str,
     /// The widget, when the hint names one; otherwise the zod node picks.
     pub widget: Option<Widget>,
     /// A line under the label.
@@ -106,15 +110,21 @@ pub trait Form: Entry + Give {
     ///
     /// `input` is the RAW submitted input, not the parsed value: a parse
     /// normalises (` 013` reads as `13`), and FB5 keeps what was typed.
-    /// `errors` is `(name, message)`; a name the form does not draw goes to
-    /// the summary as `name: message`.
+    /// `errors` is `(name, message)`: the name is a field's wire name or
+    /// its name in the struct (a model form's column, FB22). A name the
+    /// form does not draw goes to the summary as `Name: message`.
     fn refused_after<'a>(
         input: &Input,
         errors: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> FormView<Self> {
         let mut view = FormView::<Self>::submitted(input);
         for (name, message) in errors {
-            view.put(name, name, message.to_string());
+            let head = Self::hints()
+                .iter()
+                .find(|h| h.field == name)
+                .or_else(|| Self::hints().iter().find(|h| h.column == name))
+                .map_or(name, |h| h.field);
+            view.put(head, name, message.to_string());
         }
         view
     }
@@ -170,6 +180,60 @@ pub fn refused_after_in<'a, T: Form>(
     errors: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> FormView<T> {
     T::refused_after(input, errors).in_request(request)
+}
+
+/// [`read`] under a [`Lock`] (FB32, §4.10): what the generated
+/// `ctx.form_locked::<T>(&lock)` calls.
+///
+/// A locked field has no control, so the body names it only when the mask
+/// changed after the page was drawn, or when the body is forged:
+///
+/// - the read takes a locked field from the lock's current value, never
+///   from the body: a required locked field does not fail, and a locked
+///   `bool` does not read as `false`;
+/// - a body that names a locked field is refused: the form comes back
+///   with what was typed, and the field says it can no longer be changed.
+///   Not a 403: the person must not lose the rest of the form.
+///
+/// The lock is not the enforcement: the write still checks the mask.
+pub fn read_locked<T: Form>(input: Input, lock: &Lock<T>) -> Result<T, FormView<T>> {
+    let mut input = without_chrome(input);
+    let mut named: Vec<String> = Vec::new();
+    if let Value::Map(fields) = &mut input.value {
+        fields.retain(|(name, _)| {
+            let locked = lock.locks(name);
+            if locked && !named.contains(name) {
+                named.push(name.clone());
+            }
+            !locked
+        });
+        let mut current = lock.current().clone();
+        for name in lock.locked() {
+            fields.push((name.to_string(), current.take(name)));
+        }
+    }
+    let parsed = T::parse(input.clone());
+    if named.is_empty() {
+        return parsed.map_err(|faults| T::refused(&input, &faults).lock(lock));
+    }
+    let mut view = match parsed {
+        Ok(_) => FormView::<T>::submitted(&input),
+        Err(faults) => T::refused(&input, &faults),
+    };
+    for name in &named {
+        view.put(name, name, crate::message::locked());
+    }
+    Err(view.lock(lock))
+}
+
+/// [`read_locked`] inside a request: a refused form carries the request's
+/// chrome.
+pub fn read_locked_in<T: Form>(
+    request: &impl Chrome,
+    input: Input,
+    lock: &Lock<T>,
+) -> Result<T, FormView<T>> {
+    read_locked::<T>(input, lock).map_err(|refused| refused.in_request(request))
 }
 
 fn without_chrome(mut input: Input) -> Input {
@@ -252,6 +316,28 @@ impl<T: Form> FormView<T> {
     #[must_use]
     pub fn enhance(mut self, on: bool) -> Self {
         self.fields.view_mut().enhance = on;
+        self
+    }
+
+    /// Lock the fields the [`Lock`] locks (FB32): each is drawn as an
+    /// `<output>` with the lock's current value and no name, or not at all
+    /// when the subject may not read it. The other fields keep what they
+    /// hold.
+    #[must_use]
+    pub fn lock(mut self, lock: &Lock<T>) -> Self {
+        let mut current = lock.current().clone();
+        for field in &mut self.fields.view_mut().fields {
+            if !lock.locks(&field.name) {
+                continue;
+            }
+            field.locked = true;
+            field.withheld = lock.withholds(&field.name);
+            field.values = if field.withheld || field.widget.secret() {
+                Vec::new()
+            } else {
+                texts(current.take(&field.name))
+            };
+        }
         self
     }
 

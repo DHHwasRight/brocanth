@@ -69,6 +69,12 @@ pub enum Control {
     Group,
     /// A hidden input: no label, no help, no error.
     Hidden,
+    /// A locked field (FB32): an `<output>` with the value as text and no
+    /// name, so it posts nothing.
+    Output,
+    /// A locked field the subject may not read, or a locked hidden field:
+    /// nothing is drawn.
+    Withheld,
 }
 
 impl Widget {
@@ -195,6 +201,13 @@ pub struct FieldView {
     /// Drawn `readonly`. Presentation only: the person still controls what
     /// the body says.
     pub readonly: bool,
+    /// Locked by a [`Lock`](crate::Lock) (FB32): drawn as an `<output>`
+    /// with no name, so it posts nothing. Not a security check: the write
+    /// checks the mask.
+    pub locked: bool,
+    /// Locked, and the subject may not read the value: nothing is drawn,
+    /// and [`FieldView::values`] is empty.
+    pub withheld: bool,
     /// The messages, in the order the rules found them.
     pub errors: Vec<String>,
 }
@@ -233,7 +246,43 @@ impl FieldView {
             minlength: None,
             maxlength: None,
             readonly: false,
+            locked: false,
+            withheld: false,
             errors: Vec::new(),
+        }
+    }
+
+    /// The element this field is drawn with: the widget's
+    /// ([`Widget::control`]), or [`Control::Output`] and
+    /// [`Control::Withheld`] for a locked field.
+    pub fn control(&self) -> Control {
+        if self.withheld || (self.locked && self.widget == Widget::Hidden) {
+            Control::Withheld
+        } else if self.locked {
+            Control::Output
+        } else {
+            self.widget.control()
+        }
+    }
+
+    /// The text a locked field shows in its `<output>`: the labels of the
+    /// chosen options, `Yes` or `No` for a box, nothing for a secret, else
+    /// the held text.
+    pub fn shown(&self) -> String {
+        let label = |value: &String| {
+            self.choices
+                .iter()
+                .find(|c| &c.value == value)
+                .map_or_else(|| value.clone(), |c| c.label.clone())
+        };
+        match self.widget {
+            Widget::Password | Widget::File => String::new(),
+            Widget::Checkbox if checked(self.value()) => "Yes".to_string(),
+            Widget::Checkbox => "No".to_string(),
+            Widget::Select | Widget::Radios | Widget::Checkboxes => {
+                self.values.iter().map(label).collect::<Vec<_>>().join(", ")
+            }
+            _ => self.value().to_string(),
         }
     }
 
@@ -260,7 +309,7 @@ impl FieldView {
     /// The id a link to this field targets: the control, or the first
     /// radio or checkbox of a group (the GOV.UK pattern).
     pub fn target_id(&self) -> String {
-        if self.widget.control() == Control::Group && !self.choices.is_empty() {
+        if self.control() == Control::Group && !self.choices.is_empty() {
             format!("{}-0", self.id)
         } else {
             self.id.clone()
@@ -310,11 +359,22 @@ impl FieldView {
     ///   `aria-` pair, never `required`;
     /// - a group: the `<fieldset>`'s `id` and `aria-describedby`; each radio
     ///   or checkbox is in [`FieldView::options`];
-    /// - a hidden input: `type`, `name`, `id`, `value`.
+    /// - a hidden input: `type`, `name`, `id`, `value`;
+    /// - a locked field's `<output>`: `id` and `aria-describedby`, and no
+    ///   name, so it posts nothing;
+    /// - a withheld field: nothing.
     pub fn attrs(&self) -> Vec<(&'static str, String)> {
         let mut out: Vec<(&'static str, String)> = Vec::new();
-        let control = self.widget.control();
+        let control = self.control();
         match control {
+            Control::Withheld => return out,
+            Control::Output => {
+                out.push(("id", self.id.clone()));
+                if let Some(ids) = self.described_by() {
+                    out.push(("aria-describedby", ids));
+                }
+                return out;
+            }
             Control::Group => {
                 out.push(("id", self.id.clone()));
                 if let Some(ids) = self.described_by() {
@@ -563,7 +623,9 @@ impl View {
             for message in &field.errors {
                 out.push(SummaryItem {
                     text: format!("{}: {message}", field.label),
-                    href: Some(format!("#{}", field.target_id())),
+                    // A withheld field is not drawn: no target to link to.
+                    href: (field.control() != Control::Withheld)
+                        .then(|| format!("#{}", field.target_id())),
                 });
             }
         }

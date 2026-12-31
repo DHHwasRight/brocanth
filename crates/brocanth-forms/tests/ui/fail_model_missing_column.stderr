@@ -1,0 +1,15 @@
+error[E0609]: no field `summary` on type `&post::Model`
+  --> tests/ui/fail_model_missing_column.rs:23:9
+   |
+23 |     pub summary: String,
+   |         ^^^^^^^ unknown field
+   |
+   = note: available fields are: `id`, `title`, `published`
+
+error[E0609]: no field `summary` on type `&mut post::ActiveModel`
+  --> tests/ui/fail_model_missing_column.rs:23:9
+   |
+23 |     pub summary: String,
+   |         ^^^^^^^ unknown field
+   |
+   = note: available fields are: `id`, `title`, `published`
