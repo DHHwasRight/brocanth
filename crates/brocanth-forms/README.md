@@ -78,17 +78,23 @@ pub fn SignupPage(form: &FormView<Signup>) -> Element {
   `refused_after`. `tests/model.rs` is the worked example, on Postgres.
 - `scaffold` (feature, off): the `forms` module of `brocanth create`. It
   writes `ctx.form::<T>()`, `ctx.form_locked::<T>(&lock)`, `Submitted`,
-  the `Chrome` impl, the example pages `/forms/signup` and
-  `/forms/profile` with their tests, and the AGENTS.md section
+  the `Chrome` impl, the example pages `/forms/signup`, `/forms/profile`
+  and `/forms/order` with their tests, and the AGENTS.md section
   (`docs/modules/forms.md`).
+- Nested structs (`#[nested]`) and rows (`#[form(rows, extra, row)]` on a
+  `Vec` of structs), phase 3: dotted names read by
+  `brocanth_input::Entrance::form_input`, `Submitted::Changed` for the add
+  and remove buttons, a blank row dropped, an edit row kept, and
+  `Fieldset`, `Row`, `AddRow` for a page that lays them out
+  (`docs/form-builder.md` §14). `tests/rows.rs` covers them.
 
 The default features are `runtime` and `rsx`. `view` alone gives `View`,
 `FieldView` and their attributes with no zod and no derive; with `rsx`,
 the components too. The admin takes `view` alone. The CLI takes `scaffold`
 alone, with `default-features = false`.
 
-Not yet: nested structs and rows (phase 3), choices from rows, files that
-survive a 422 (phase 5), i18n (phase 7).
+Not yet: choices from rows, files that survive a 422 (phase 5), i18n
+(phase 7).
 
 ## Markup decisions
 

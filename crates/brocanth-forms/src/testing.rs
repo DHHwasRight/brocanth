@@ -2,19 +2,22 @@
 
 use std::fmt::Debug;
 
+use brocanth_input::Entrance;
 use brocanth_test::{Form as PageForm, Html};
 use rsx::Template as _;
-use zod::Input;
 
 use crate::views::AutoForm;
-use crate::{read, Form, Widget};
+use crate::{read, FieldView, Form, Widget};
 
 /// Draw `T::edit(value)`, read the markup back as a browser would
-/// (`brocanth_test::Form`), submit it unchanged, read the body, and assert
-/// the value that comes back equals `value`.
+/// (`brocanth_test::Form`), submit it unchanged, read the body through the
+/// entrance's form path (`Entrance::form_input`, which reads the dotted
+/// names of nested structs and rows), and assert the value that comes
+/// back equals `value`.
 ///
 /// A widget that drops a field, a choice that does not come back selected,
-/// or a box that cannot be unticked fails it.
+/// a box that cannot be unticked, a nested field or a row that does not
+/// come back, or a blank extra row that is not dropped fails it.
 ///
 /// # Limits
 ///
@@ -28,15 +31,7 @@ use crate::{read, Form, Widget};
 /// Test those through a page test instead.
 pub fn round_trip<T: Form + PartialEq + Debug>(value: &T) {
     let view = T::edit(value).at("/round-trip");
-    for field in &view.view().fields {
-        assert!(
-            !matches!(field.widget, Widget::Password | Widget::File),
-            "`{}` is a {:?} field, and a form never draws it back\n\
-             help: round_trip cannot cover a secret or a file; test it with a page test",
-            field.name,
-            field.widget
-        );
-    }
+    refuse_undrawn(&view.view().fields);
     let markup = AutoForm { form: view.view() }
         .render_to_string()
         .expect("the form renders");
@@ -48,7 +43,14 @@ pub fn round_trip<T: Form + PartialEq + Debug>(value: &T) {
         .map(|(name, value)| format!("{}={}", encode(&name), encode(&value)))
         .collect::<Vec<_>>()
         .join("&");
-    match read::<T>(Input::form(&body)) {
+    let input = Entrance::new(
+        Some("application/x-www-form-urlencoded"),
+        "",
+        body.as_bytes(),
+    )
+    .form_input()
+    .unwrap_or_else(|why| panic!("the entrance refused the form's own body: {why}\nbody: {body}"));
+    match read::<T>(input) {
         Ok(back) => assert_eq!(
             &back, value,
             "the value that came back differs\nbody: {body}\nform: {markup}"
@@ -57,6 +59,20 @@ pub fn round_trip<T: Form + PartialEq + Debug>(value: &T) {
             "the form refused its own markup: {:?}\nbody: {body}\nform: {markup}",
             refused.view().summary()
         ),
+    }
+}
+
+/// A secret or a file, at any depth, panics with a `help:` line (FB35).
+fn refuse_undrawn(fields: &[FieldView]) {
+    for field in fields {
+        assert!(
+            !matches!(field.widget, Widget::Password | Widget::File),
+            "`{}` is a {:?} field, and a form never draws it back\n\
+             help: round_trip cannot cover a secret or a file; test it with a page test",
+            field.name,
+            field.widget
+        );
+        refuse_undrawn(&field.fields);
     }
 }
 

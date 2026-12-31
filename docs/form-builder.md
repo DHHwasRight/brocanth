@@ -4,7 +4,8 @@ Status: accepted 2026-12-30; phases 0–2 (flat) and 4 first. Phase 0
 (`Choice` only) is built in zod; phase 1 is built: `crates/brocanth-forms`
 and `crates/brocanth-forms-macros`; phase 2 (flat structs) is built: the
 `forms` module and `ctx.form` (§12); phase 4 (flat structs) is built:
-model forms, `Lock` and `ctx.form_locked` (§13); phase 6 is built: the
+model forms, `Lock` and `ctx.form_locked` (§13); phase 3 is built: nested
+structs, rows and the dotted unflatten (§14); phase 6 is built: the
 admin on the shared view (§15). The decisions number
 FB1 on. The owner answered §10 on 2026-12-30 (FB19–FB27),
 after four independent reviews (design fit, rollout, correctness, skeptic);
@@ -76,6 +77,16 @@ builder" as one of its readers), zod's `src/node.rs` (`Node`, `Field`,
 | FB50 | No generated model form example. The `model` module writes no table, and a generated project's page tests run with no database; an example table would be a migration every project with `forms` and `model` carries. The worked example is `crates/brocanth-forms/tests/model.rs`: Postgres, a schema of its own, a policy, and the write a page makes (the admission, the `Verified` witness released to a row lock taken under its condition, `apply`, `mask.check(tracked.changed())`, the save through the model's hooks), as `brocanth-admin-model`'s `update_locked_of` writes under its scope. |
 | FB51 | The column check is the field access itself: `model.<field>` in `from_model` and `active.<field>` in `apply`, spanned on the form's field, so rustc names the field and lists the model's. The type check is `Into` both ways. trybuild pins the missing column only: rustc's message for a wrong type lists every `From` impl in the dependency graph, and its text changes with a `cargo update`. |
 | FB52 | `from_model` and `apply` are inherent methods the derive writes, not a trait: a page calls them with no import (as the accessors, §8). The derive's code names `::brocanth_forms::model::sea_orm`, so a project names one crate. `apply` sets each open field's column, even to the same value: `Tracked::changed()` counts only a different value, so the mask check sees real changes. `refused_after` matches a name by wire name, then by the name in the struct, so a model `Errors` lands on its field; `brocanth_forms::model::pairs(&errors)` turns one into pairs, with no change to `brocanth-model`. |
+| FB53 | Phase 3: the caps of §4.4 are confirmed and are `brocanth_input::PathLimits` (`Entrance::with_paths`): 8 steps in a name, an index under 1000, 1000 `name=value` pairs per body, chrome included, a repeated name once per value. 1000 pairs is PHP's `max_input_vars` and Django's `DATA_UPLOAD_MAX_NUMBER_FIELDS`; 1000 rows is Django's formset `absolute_max`; 8 steps is twice what a form drawn from structs nests (`order.lines.0.parts.0.qty` is 6). A urlencoded body's pairs are counted before a byte is decoded, so a forged body of a million pairs costs one pass. The cap is 413; a name no form draws is 400. |
+| FB54 | The unflatten's odd cases, defined and tested (`brocanth_input::paths`): one index named by two leaves is one row; a leaf named twice is a list of its values (a scalar refuses it, 422); the first step is always a key (the root is a struct); an all-digit step under what the struct reads as an object (`address.0=x`) is a list, and zod refuses it with `wrong_type` (422) on the field, because the entrance does not know the struct; but a name that makes one place both a list and a map (`address.city` and `address.0`) is 400; a name that starts with `_` is never split (FB28, FB31). `Entrance::form_input` is the one way in; `input`, `asked` and zod's `Input::form`/`Input::query` do not change (FB21). |
+| FB55 | Rows are `#[form(rows)]` on a `Vec` of a struct, not `#[nested]`: zod's derive reads `#[nested]` on a `Vec<Line>` as `zod::nested::<Vec<Line>>()`, which does not compile, and zod must not change for this. `#[nested]` stays the marker of one nested struct, and both derives read it. §4.1's example is corrected. `extra` is 1 by default (Django's formset default), `row = "Line"` names one row (`Row` by default) for the legend `Line 2` and the buttons `Add line`, `Remove line 2`, so each button says which row it acts on. A model form refuses a nested field or rows at compile time: they are not columns. |
+| FB56 | Clearing an edit row keeps it. A row drawn from the value (`edit`) posts the marker `{row}._kept=1`; a kept row is never dropped as blank, so a cleared one is refused by its rules beside its fields, and its remove button is the one way to delete it. Django does the same (`empty_permitted` only on extra forms): a delete by clearing fields is a loss the person cannot see. A marker inside the row moves with its row through the unflatten and every re-index; a count of the initial rows (Django's management form) would not. |
+| FB57 | A blank row is one whose every field holds, after the unflatten, what the row type's blank view draws: no text (an empty text is no text), an unticked box, the empty option. The comparison is with that view, not with "empty", so a row drawn with a default later stays right. With rows, `<Form>` draws a default submit button first, `hidden`: a browser's Enter presses a form's first submit button, which would otherwise be the first row's remove button. |
+| FB58 | `_form=add:{path}` and `_form=remove:{path}.{n}` resolve against the struct (a rows field at any depth). One that names no open rows field (`add`, `add:name`, a locked rows field) is ignored and the body reads as a submit: a forged chrome value is dropped as an unknown key is (FB28). An add at the cap or a remove of a row that is not there changes nothing and still answers `Changed`. `Changed` draws the rows as they were sent and no `extra` row, or each press would add `extra` more; `Refused` draws them again. |
+| FB59 | `Submitted` moves into `brocanth-forms` with its three arms, and the generated `src/pages/mod.rs` re-exports it. `submitted`, `submitted_in`, `submitted_locked`, `submitted_locked_in` read a body into it. `read`, `read_in`, `read_locked` and `read_locked_in` stay as `Result`s, a `Changed` form as `Err`. The module's revision 3 says to add the `Changed` arm: a `match` without it no longer compiles, and rustc names the arm. |
+| FB60 | A field inside a group is reached by a typed accessor: the derive writes `{Struct}Part<'a>` (the GAT `Form::Part`) with the same accessors over a nested struct's or a row's `FieldView`, and `Rows<'a, T>` for a rows field (`.rows()`, `.view()`). `view` is the name of the group itself, as `FormView::view` is. `<Field>` draws a group whole; `Fieldset`, `Row` and `AddRow` are its parts for a page that lays the fields out. §4.5's `<Fields form={form.address()}>` is not built: `Fields` takes a `View`, and a nested struct is a `FieldView`. |
+| FB61 | `field_errors` and `error_summary` are on `brocanth_test::Html`, and `TestResponse` calls them: a generated project's page tests hold an `Html`, not a `TestResponse`. `field_errors(name)` follows the control's `aria-describedby`; a radio or checkbox follows its group's `<fieldset>` (the innermost one whose controls all have that name); a field with no control (a nested struct, rows, a row) follows the element whose `data-field` or `data-row` is the name. The error element is the id that ends in `-error` or carries `data-field-error`, one message per `<p>`, so a hand-written `FieldErrors::render` paragraph is read too. The summary is `data-error-summary`, else `role="alert"`. |
+| FB62 | A message inside a group is named after it in the summary: `Address, City: Enter a value`, `Line 2, Quantity: Enter a whole number`; a rows field's own label is not said again before a row's legend. A nested struct's own rule links to its first control. `refused_after` drops blank rows as the read did, so a dotted name it is given (`lines.1.product`) names the row the read named. |
 | FB63 | Phase 6: brocanth-forms has a `view` feature: `View`, `FieldView`, `attrs`, `options`, the summary and the chrome, and with `rsx` the plain components. No zod, no derive, no input entrance, no policy. It takes the core `brocanth` for `routing::Verb`; the admin's tree already holds it through `brocanth-table`, so the admin gains one crate and no zod. `FormView<T>` stays in `runtime`: it is generic over a zod `Entry`. `runtime` and `rsx` each take `view`, and `rsx` no longer takes `runtime`, so the default is `runtime` and `rsx` (amends FB45). The admin takes `view` alone. |
 | FB64 | The shared `Widget` gains `Time` and `DateTime`, with the date's rule (FB29): `type="time"` while the text is `HH:MM` or `HH:MM:SS`, `type="datetime-local"` while it is `YYYY-MM-DDTHH:MM` with or without seconds, else `type="text"`. Reason: the admin draws time and date-time columns, and an instant it writes as RFC 3339 with an offset (`…Z`) shows as an empty `datetime-local` input, which then posts the empty text and clears the column. The derive picks neither (no zod node is a time) and its `widget` names do not change. The admin's widgets map onto the shared ones: a number is `Number` or `Decimal` by the column (FB29: `type="text"` and an `inputmode`, not `type="number"`), an enum and a foreign key are `Select` (FB30's empty option), JSON is `Textarea`, and `ReadOnly` is a locked field, an `<output>` with no name. |
 | FB65 | The admin keeps its builder: `form::Form`, `Field`, `Widget`, `Choice`, with `accept`, `validate`, `reject` and `values`. It builds the shared view from them (`Field::view`, `Field::view_named`, `InlineRow::view`, `FormCtx::view`); §5's table had the shared types replace them. Reason: the admin's `Widget` says what the shared one has no use for (a foreign key apart from an enum, JSON, a column read-only by configuration), it is public in `ModelAdmin::widget`, in ejected templates and in tests, and `Field` carries the column kind and the box state that `values` reads to write. The gain FB12 names, one set of attributes and one error contract, is in the drawing, and that is now shared. |
@@ -215,8 +226,7 @@ pub struct Signup {
     pub address: Address,      // phase 3: a <fieldset>, names `address.city`
 
     #[list(max = 10)]
-    #[nested]
-    #[form(extra = 1)]
+    #[form(rows, extra = 1, row = "Line")]  // not `#[nested]` (FB55)
     pub lines: Vec<Line>,      // phase 3: rows, names `lines.0.qty`
 
     #[form(accept = "image/*")]
@@ -487,11 +497,11 @@ one renumbered body.
 
 ### 4.5 Nested structs (phase 3)
 
-A `#[nested]` field renders as `<Fields form={form.address()} />`: a
-`<fieldset>` with its label as the `<legend>`, and its fields inside. Its
-messages are under `address.city`, which the parse already produces. A
-root fault of the nested struct (its own `rule`) shows under the legend.
-Until phase 3, the `Form` derive refuses `#[nested]` with a `help:` line.
+A `#[nested]` field renders as `<Field field={form.address().view()} />`
+(FB60): a `<fieldset>` with its label as the `<legend>`, and its fields
+inside. Its messages are under `address.city`, which the parse already
+produces. A root fault of the nested struct (its own `rule`) shows under
+the legend.
 
 ### 4.6 Repeated rows (FB8, phase 3)
 
@@ -926,7 +936,7 @@ real form that needs them.
 | 1 | `brocanth-forms`, `brocanth-forms-macros`: `View`, `FormView`, `FieldView::attrs` and `options` for every phase-1 control, the `Form` derive (hints, accessors, widget table), `blank`, `edit`, `refused`, `refused_after`, `read`; `FieldErrors` re-exported; plain rsx components `Form` (with `novalidate`), `Field`, `Fields`, `ErrorSummary` (the only `role="alert"`), `Submit`, `AutoForm`; CSRF and `_method` chrome; the secret widget; `testing::round_trip`. Flat structs only. | §6, phase 1's list. | Compile time of a 20-field struct in the crate README. | Built. |
 | 2 | The `forms` module: `scaffold` feature, CLI registry line, `ctx.form::<T>()` with `Submitted` (`Good`, `Refused`) and the raw input kept for `refused_after`, `blank_in` with the token, a generated signup page and its tests, `docs/modules/forms.md`, the AGENTS.md section, the llm-authoring section. Flat structs. | Goldens for `forms` with `rsx`. The generated page test: a good submit redirects, a refused one is 422 and keeps the values, a body with no token is 403. | `BROCANTH_BLESS=1` for the goldens; the scoped generated run of the `forms` shape. | Built (§12). |
 | 4 | Model forms and policy: `#[form(model = ..)]`, the compile-time column check, `from_model`, `apply` that skips locked columns, model `Errors` folded in (an unknown column to the summary), `Lock`, `ctx.form_locked`, the 422 on a locked name. | trybuild: a field with no column, a field with the wrong type. Postgres, own schema: edit, uniqueness folded back, a locked required field and a locked `bool` that the read does not take from the body, a locked name in the body is a 422 that keeps the input, a forged body stopped by the write's mask check. | Postgres tests with `BROCANTH_TEST_DATABASE_URL`. | Built (§13); the wrong-type trybuild case is not pinned (FB51). |
-| 3 | Nested structs and repeated rows: the unflatten and its caps in brocanth-input's entrance (FB21, §4.4), `Fields` for a nested view, `Rows`, `extra`, blank-row drop against the row's defaults, re-indexing (FB34), `_form` add and remove, `Changed`; `TestResponse::field_errors` and `error_summary`. | Every row of §4.4's table; add, remove, the cap, a blank row dropped, an error that stays on its row after a gap closes, a nested fault under its legend, through `brocanth_test::Form` only; the query string and `ctx.search_params` read as before. | none | Waits for a real form. |
+| 3 | Nested structs and repeated rows: the unflatten and its caps in brocanth-input's entrance (FB21, §4.4), `Fields` for a nested view, `Rows`, `extra`, blank-row drop against the row's defaults, re-indexing (FB34), `_form` add and remove, `Changed`; `TestResponse::field_errors` and `error_summary`. | Every row of §4.4's table; add, remove, the cap, a blank row dropped, an error that stays on its row after a gap closes, a nested fault under its legend, through `brocanth_test::Form` only; the query string and `ctx.search_params` read as before. | none | Built (§14). |
 | 5 | File fields: `Upload`, `enctype`, the `_upload:{path}` token (FB31), the re-render that keeps the file, the lift path for a form page. Needs the attachments work on `main`. | Postgres and the disk store: a refused form keeps the file; the token of another account, or of another form's field, is refused; an expired token is refused; an abandoned upload is swept. A generated page uploads through its own form. | Storage conformance on the disk store; the scoped generated run of the shapes with `attachments`. | Waits for a real form. |
 | 6 | The admin on the shared view: `Widget`, `FieldView`, `ChoiceView` shared, `FieldErrors` from `brocanth-input`; the feature without zod (FB19); `form.rsx` spreads `attrs()`; the admin gains the summary and the aria links; no `required` on inline rows (FB24). | The admin's tests, unchanged, pass. New: a refused admin form links each error through `aria-describedby`; a blank extra inline row does not block the submit. | Admin goldens; `mise run standalone` before the merge (the backoffice serves the admin). | Built (§15); the admin keeps its builder and its `FieldErrors` (FB65, FB66). |
 | 7 | i18n: label and `says` keys, messages from fault codes with plurals, `{found}` off by default and never for a secret, the default catalog keys written by the module. | A French request gets French labels and messages; a missing key fails the catalog build; plurals for 1 and 3. | Goldens for `forms` with `i18n`. | Waits for a real form. |
@@ -1038,10 +1048,71 @@ nextest group `trybuild`. `mise run database` runs the crate now
   change, when a real form needs a foreign key. Until then a page sets
   `FieldView::choices` and the widget is a number.
 - A trybuild case for a field of the wrong type (FB51).
-- Nested structs and rows under a lock or a model: phase 3.
+- Nested structs and rows under a lock or a model: phase 3 (§14).
 - A model form for a create: it works (`Lock::new(&writable_on_create,
   &defaults)`, `apply` on a fresh `ActiveModel`), but no test or example
   covers it yet.
+
+## 14. Phase 3 as built
+
+Built 2026-12-31. Decisions FB53 to FB62.
+
+**In `brocanth-input`:**
+
+| Item | What it does |
+|---|---|
+| `Entrance::form_input()` | `input()`, then the dotted names of a urlencoded or multipart body read as paths (§4.4). A JSON body comes back as `input()` gives it. `input()`, `asked()` and zod's readers do not change (FB21). |
+| `paths::unflatten`, `paths::Fault` | The grammar of §4.4 and FB54. A name no form draws is `Unreadable::Path`, 400; a body over a cap, 413. |
+| `PathLimits`, `Entrance::with_paths` | The caps: 8 steps, an index under 1000, 1000 pairs (FB53). |
+
+**In `brocanth-forms`:**
+
+| Item | What it does |
+|---|---|
+| `#[nested]`, `#[form(rows, extra, row)]` | A nested struct and rows (FB55). The derive writes `{Struct}Part<'a>`, the accessors over a group (FB60), and puts the inner struct's hints in `Hint::group` (`Group`, `Form::HINTS`). |
+| `Widget::Nested`, `Widget::Rows`, `FieldView::fields`, `max`, `row`, `kept` | A group in the view: its fields, or its rows (each a `Nested` named `lines.0`), the cap, the row's name, the kept marker (FB56). `View::field` finds a dotted path. |
+| `Submitted`, `submitted`, `submitted_in`, `submitted_locked`, `submitted_locked_in` | `Good`, `Refused`, `Changed` (FB59). The read: chrome off, the button pressed (FB58), the lock, the blank rows dropped (FB57), every `_` name off at every depth, then zod; a refused form from the same body, so a row's text and its messages share one index (FB34). |
+| `Rows<'a, T>` | `form.lines()`: `.rows()` with each row's accessors, `.view()`, `.len()`. |
+| `views::Fieldset`, `Row`, `AddRow` | The parts of a group; `Field` draws a group whole with them. `Form` draws the hidden default button when the form has rows (FB57). |
+| `FieldView::add_attrs`, `remove_attrs`, `can_add`, `add_label`, `remove_label` | The buttons, as attributes a component spreads. |
+| `testing::round_trip` | Through `Entrance::form_input`; it covers nested structs and rows, and refuses a secret at any depth. |
+
+**In `brocanth-test`:** `Html::field_errors(name)` and
+`Html::error_summary()`, and the same on `TestResponse` (FB61).
+
+**What a generated project gets** with `forms` (revision 3):
+
+| Item | Where | What it does |
+|---|---|---|
+| `Submitted` | `src/pages/mod.rs` | `brocanth_forms::Submitted`, re-exported: `Good`, `Refused`, `Changed`. |
+| `ctx.form`, `ctx.form_locked`, `ctx.form_input` | `src/pages/mod.rs` | Read through `Entrance::form_input`. |
+| `/forms/order` | `src/pages/forms/order.rs`, `.rsx` | A name, a nested address drawn whole by `<Field>`, and one to five lines laid out with `<Fieldset>`, `<Row>`, `<AddRow>` and the typed accessors. Its tests: a good order redirects and its blank line is dropped; add and remove answer 200 and keep what was typed; an error stays on its line after a blank line is dropped (`field_errors`, `error_summary`); a missing city is refused inside its fieldset; no line is refused on the lines; "Add line" is not drawn at five; `lines.01.qty` is a 400 and `lines.1000.qty` a 413. |
+| `Changed` arms | `signup.rs`, `profile.rs` | Each `match` draws a changed form with 200. |
+| AGENTS.md | `## Forms` | Nested structs, rows, the buttons, the kept row, `field_errors`. |
+
+**The tests.** `brocanth-input`: every row of §4.4's table and FB54 as
+unit tests (`paths.rs`), the form path for a urlencoded, a multipart and
+a JSON body, the query string unchanged, the caps as settings.
+`brocanth-forms/tests/rows.rs`: the names and legends; a blank extra row
+dropped; an error that stays on its row after a gap closes and a blank
+row drops, with its summary line; add, add at the cap, remove; a button
+that names no rows field; Enter; a cleared edit row kept and refused, and
+removed by its button; a nested struct's rule under its legend; a missing
+nested field and the row count's `min` and `max`; `address.0`; the round
+trip; a JSON body; `refused_after` by path; a locked rows field.
+`brocanth-test`: `field_errors` through a field, a group, a nested
+struct and a hand-written paragraph; `error_summary`.
+
+**Not in phase 3, and where it goes:**
+
+- A row type with defaults drawn in its extra rows: the comparison of
+  FB57 is ready for it, and nothing draws one yet.
+- Labels and messages of the buttons and the summary in a locale: phase
+  7, with `message::message`.
+- `Option<Address>` as an optional nested struct: zod's `#[nested]` reads
+  one struct, and an optional group needs a rule for "all blank".
+- Faults on the fields of a locked group: the group is drawn from the
+  current value, and its fields' own messages are not kept.
 
 ## 15. Phase 6 as built
 

@@ -283,6 +283,7 @@ pub fn handle_post(ctx: &mut Ctx) -> Result<impl IntoResponse, Error> {
     match ctx.form::<Signup>()? {                  // 400/413/415 through `?`
         Submitted::Good(signup) => { /* write */ Ok(Response::empty(303).with_header("location", "/")) }
         Submitted::Refused(form) => page(ctx, &form, 422),
+        Submitted::Changed(form) => page(ctx, &form, 200), // an add or remove button
     }
 }
 ```
@@ -324,8 +325,53 @@ pub fn SignupPage(form: &FormView<Signup>) -> Element {
 - **A test submits the page's own form** and checks that a refused form
   keeps the typed values, the summary links each field, and a secret is
   not echoed. `src/pages/forms/signup.rs` is the worked example.
-- Nested structs and repeated rows are phase 3: the derive refuses them
-  with a `help:` line.
+- **Read a field's messages in a test with `page.field_errors(name)`**
+  and the summary with `page.error_summary()`: they follow the
+  accessible links, not a class name.
+
+#### A nested struct and repeated rows
+
+A struct inside a form is `#[nested]`; repeated rows are a `Vec` of a
+struct with `#[form(rows)]` (`docs/form-builder.md` §4.4 to §4.6, §14).
+Both inner structs derive `Entry` and `Form`.
+
+```rust
+#[derive(zod::Entry, brocanth_forms::Form, Debug)]
+#[form(submit = "Place the order")]
+pub struct Order {
+    #[nested]                                      // zod reads it too
+    pub address: Address,                          // names `address.city`
+    #[list(min = 1, max = 5)]                      // the count is zod's rule
+    #[form(rows, extra = 1, row = "Line")]         // not `#[nested]` on a Vec
+    pub lines: Vec<Line>,                          // names `lines.0.qty`
+}
+```
+
+```rust
+// src/pages/forms/order.rsx
+<Field field={form.address().view()} />            // the fieldset, whole
+<Fieldset field={form.lines().view()}>
+    for line in form.lines().rows() {
+        <Row field={line.view()}>                   // legend, marker, remove button
+            <Field field={line.qty()} />            // a typo does not compile
+        </Row>
+    }
+    <AddRow field={form.lines().view()} />
+</Fieldset>
+```
+
+- **Match `Submitted::Changed`.** "Add line" and "Remove line 2" are
+  submit buttons (`_form`); the server redraws the form with 200 and runs
+  no rule. Never add a row with script, and never write a row's name or
+  index by hand.
+- **A row nobody filled is dropped** before the rules run; the later rows
+  move up with their text and their messages, so an error never lands on
+  the wrong row. A row of an edit form is kept: clearing it does not
+  delete it, and its rules refuse it. Its remove button deletes it.
+- **The caps are the entrance's.** 1000 fields, an index under 1000 and
+  8 steps; past one is a 413, and a name no form draws (`lines.01.qty`,
+  `a=1&a.b=2`) is a 400. Past `#[list(max)]` is a 422 beside the rows.
+- `src/pages/forms/order.rs` is the worked example.
 
 #### A form over a model, and the fields it may not change
 
@@ -367,6 +413,7 @@ match ctx.form_locked::<PostForm>(&lock)? {                           // POST
         }
     }
     Submitted::Refused(form) => page(ctx, &form, 422),
+    Submitted::Changed(form) => page(ctx, &form, 200),
 }
 ```
 

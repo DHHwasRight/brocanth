@@ -12,6 +12,9 @@
 //! - `{Struct}Fields`, a struct with one accessor method per field.
 //!   `FormView<T>` dereferences to it, so `form.handle()` is a method, and
 //!   `form.handel()` does not compile.
+//! - `{Struct}Part<'a>`, the same accessors over a nested struct's or a
+//!   row's view, so `form.address().city()` and `line.qty()` are methods
+//!   too.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as Tokens;
@@ -76,6 +79,17 @@ const TAKEN: &[&str] = &["at", "verb", "csrf", "enhance", "lock", "view", "into_
 /// - `secret`: `widget = "password"`. The value is never drawn again.
 /// - `readonly`: the control is drawn `readonly`. Still input the person
 ///   controls: the server must not trust it.
+/// - `rows`, on a `Vec` of a struct that derives `Entry` and `Form`: one
+///   row per item, named `lines.0.qty`, with add and remove buttons
+///   (phase 3). `extra = n` blank rows after them (1 by default), `row =
+///   "Line"` the name of one row (`Row` by default). The accessor returns
+///   `brocanth_forms::Rows`. The row count's rule is zod's
+///   `#[list(max = ..)]`.
+///
+/// `#[nested]` on a field whose type derives `Entry` and `Form` draws it
+/// as a `<fieldset>` of its fields, named `address.city`; zod reads the
+/// same attribute. The accessor returns the type's own accessors:
+/// `form.address().city()`.
 ///
 /// ```ignore
 /// #[derive(zod::Entry, brocanth_forms::Form)]
@@ -104,6 +118,20 @@ struct Hint {
     autocomplete: Option<LitStr>,
     accept: Option<LitStr>,
     readonly: bool,
+    group: Option<Grouping>,
+}
+
+/// A field that holds other fields.
+enum Grouping {
+    /// `#[nested]`: the field's type.
+    Nested(syn::Type),
+    /// `#[form(rows)]`: the item type of the `Vec`, the extra rows and the
+    /// name of one row.
+    Rows {
+        item: syn::Type,
+        extra: usize,
+        row: String,
+    },
 }
 
 fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
@@ -158,21 +186,32 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         hints.push(hint(field)?);
     }
 
-    let fields_name = format_ident!("{}Fields", name);
-    let count = hints.len();
-    let accessors = hints.iter().enumerate().map(|(i, h)| {
-        let ident = &h.ident;
-        let doc = format!(
-            "The `{}` field: its name, value, errors and attributes.",
-            h.wire
-        );
-        quote! {
-            #[doc = #doc]
-            #vis fn #ident(&self) -> &::brocanth_forms::FieldView {
-                &self.view.fields[#i]
-            }
+    if let Some(entity) = &model {
+        if let Some(h) = hints.iter().find(|h| h.group.is_some()) {
+            return Err(syn::Error::new(
+                h.ident.span(),
+                format!(
+                    "`{}` is a nested struct or rows, and a model form's fields are \
+                     columns of `{}`\nhelp: draw the nested struct or the rows in a form \
+                     with no `model`, and write them with code of your own",
+                    h.ident,
+                    quote!(#entity)
+                ),
+            ));
         }
-    });
+    }
+
+    let fields_name = format_ident!("{}Fields", name);
+    let part_name = format_ident!("{}Part", name);
+    let count = hints.len();
+    let accessors = hints
+        .iter()
+        .enumerate()
+        .map(|(i, h)| accessor(vis, h, quote!(&self.view.fields[#i]), quote!('_)));
+    let part_accessors = hints
+        .iter()
+        .enumerate()
+        .map(|(i, h)| accessor(vis, h, quote!(&self.field.fields[#i]), quote!('a)));
     let table = hints.iter().map(|h| {
         let wire = &h.wire;
         let column = h.ident.unraw().to_string();
@@ -189,6 +228,25 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         let autocomplete = opt(&h.autocomplete);
         let accept = opt(&h.accept);
         let readonly = h.readonly;
+        let group = match &h.group {
+            None => quote!(::core::option::Option::None),
+            Some(Grouping::Nested(ty)) => quote! {
+                ::core::option::Option::Some(::brocanth_forms::Group {
+                    rows: false,
+                    hints: <#ty as ::brocanth_forms::Form>::HINTS,
+                    extra: 0,
+                    row: "",
+                })
+            },
+            Some(Grouping::Rows { item, extra, row }) => quote! {
+                ::core::option::Option::Some(::brocanth_forms::Group {
+                    rows: true,
+                    hints: <#item as ::brocanth_forms::Form>::HINTS,
+                    extra: #extra,
+                    row: #row,
+                })
+            },
+        };
         quote! {
             ::brocanth_forms::Hint {
                 field: #wire,
@@ -199,6 +257,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
                 autocomplete: #autocomplete,
                 accept: #accept,
                 readonly: #readonly,
+                group: #group,
             }
         }
     });
@@ -209,6 +268,10 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     let fields_doc = format!(
         "The fields of [`{name}`]'s form, one accessor per field. \
          `FormView<{name}>` dereferences to it."
+    );
+    let part_doc = format!(
+        "[`{name}`]'s accessors over a nested struct's or a row's view: \
+         `form.address().city()`, `line.qty()`."
     );
     let model = model
         .map(|entity| model_methods(name, vis, &entity, &hints))
@@ -225,6 +288,24 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
 
         impl #fields_name {
             #(#accessors)*
+        }
+
+        #[doc = #part_doc]
+        #[derive(Clone, Copy, Debug)]
+        #vis struct #part_name<'a> {
+            field: &'a ::brocanth_forms::FieldView,
+        }
+
+        // A struct drawn only as a whole form never calls these.
+        #[allow(dead_code)]
+        impl<'a> #part_name<'a> {
+            /// The nested struct or the row itself: its name, legend and
+            /// messages. `<Field field={..} />` draws it whole.
+            #vis fn view(&self) -> &'a ::brocanth_forms::FieldView {
+                self.field
+            }
+
+            #(#part_accessors)*
         }
 
         impl ::brocanth_forms::FieldSet for #fields_name {
@@ -260,14 +341,79 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
 
         impl ::brocanth_forms::Form for #name {
             type Fields = #fields_name;
+            type Part<'a> = #part_name<'a>;
 
             const SUBMIT: &'static str = #submit;
 
-            fn hints() -> &'static [::brocanth_forms::Hint] {
-                &[#(#table),*]
+            const HINTS: &'static [::brocanth_forms::Hint] = &[#(#table),*];
+
+            fn part(field: &::brocanth_forms::FieldView) -> #part_name<'_> {
+                #part_name { field }
             }
         }
     })
+}
+
+/// One accessor: a field's view, a nested struct's accessors, or rows.
+/// `at` is where the field's view is; `life` the lifetime it returns.
+fn accessor(vis: &syn::Visibility, h: &Hint, at: Tokens, life: Tokens) -> Tokens {
+    let ident = &h.ident;
+    match &h.group {
+        None => {
+            let doc = format!(
+                "The `{}` field: its name, value, errors and attributes.",
+                h.wire
+            );
+            quote! {
+                #[doc = #doc]
+                #vis fn #ident(&self) -> &#life ::brocanth_forms::FieldView {
+                    #at
+                }
+            }
+        }
+        Some(Grouping::Nested(ty)) => {
+            let doc = format!(
+                "The nested `{}` struct: its fields' accessors, and `.view()`.",
+                h.wire
+            );
+            quote! {
+                #[doc = #doc]
+                #vis fn #ident(&self) -> <#ty as ::brocanth_forms::Form>::Part<#life> {
+                    <#ty as ::brocanth_forms::Form>::part(#at)
+                }
+            }
+        }
+        Some(Grouping::Rows { item, .. }) => {
+            let doc = format!(
+                "The `{}` rows: `.rows()` with each row's accessors, and `.view()`.",
+                h.wire
+            );
+            quote! {
+                #[doc = #doc]
+                #vis fn #ident(&self) -> ::brocanth_forms::Rows<#life, #item> {
+                    ::brocanth_forms::Rows::new(#at)
+                }
+            }
+        }
+    }
+}
+
+/// The item type of `Vec<T>`.
+fn vec_item(ty: &syn::Type) -> Option<syn::Type> {
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    let last = path.path.segments.last()?;
+    if last.ident != "Vec" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        syn::GenericArgument::Type(item) if args.args.len() == 1 => Some(item.clone()),
+        _ => None,
+    }
 }
 
 /// `from_model` and `apply` for `#[form(model = Entity)]` (FB11).
@@ -337,17 +483,18 @@ fn hint(field: &syn::Field) -> syn::Result<Hint> {
         autocomplete: None,
         accept: None,
         readonly: false,
+        group: None,
     };
+    let mut nested = false;
+    let mut rows = false;
+    let mut extra: Option<usize> = None;
+    let mut row: Option<LitStr> = None;
     for attr in &field.attrs {
         let path = attr.path();
         if path.is_ident("name") {
             wire = attr.parse_args::<LitStr>()?.value();
         } else if path.is_ident("nested") {
-            return Err(syn::Error::new(
-                attr.span(),
-                "a nested struct in a form is not built yet (docs/form-builder.md §11, phase 3)\n\
-                 help: flatten the nested fields into this struct for now",
-            ));
+            nested = true;
         } else if path.is_ident("form") {
             attr.parse_nested_meta(|meta| {
                 let key = meta
@@ -381,11 +528,12 @@ fn hint(field: &syn::Field) -> syn::Result<Hint> {
                     "placeholder" => out.placeholder = Some(meta.value()?.parse()?),
                     "autocomplete" => out.autocomplete = Some(meta.value()?.parse()?),
                     "accept" => out.accept = Some(meta.value()?.parse()?),
+                    "rows" => rows = true,
                     "extra" => {
-                        return Err(meta.error(
-                            "`extra` rows are not built yet (docs/form-builder.md §11, phase 3)",
-                        ))
+                        let lit: syn::LitInt = meta.value()?.parse()?;
+                        extra = Some(lit.base10_parse()?);
                     }
+                    "row" => row = Some(meta.value()?.parse()?),
                     "choices" => {
                         return Err(meta.error(
                             "choices from rows are not built yet (docs/form-builder.md §13)\n\
@@ -395,8 +543,8 @@ fn hint(field: &syn::Field) -> syn::Result<Hint> {
                     other => {
                         return Err(meta.error(format!(
                             "`{other}` is not a form hint\nhelp: the hints are widget, help, \
-                             placeholder, autocomplete, accept, hidden, secret, readonly; \
-                             a rule goes in zod's attributes, not here"
+                             placeholder, autocomplete, accept, hidden, secret, readonly, \
+                             rows, extra, row; a rule goes in zod's attributes, not here"
                         )))
                     }
                 }
@@ -423,6 +571,45 @@ fn hint(field: &syn::Field) -> syn::Result<Hint> {
                  `#[name(\"{ident}\")]`"
             ),
         ));
+    }
+    if nested && rows {
+        return Err(syn::Error::new(
+            ident.span(),
+            "a field is `#[nested]` or `#[form(rows)]`, not both\n\
+             help: `#[nested]` is one struct; rows are a `Vec` of structs with \
+             `#[form(rows)]` alone",
+        ));
+    }
+    if !rows && (extra.is_some() || row.is_some()) {
+        return Err(syn::Error::new(
+            ident.span(),
+            "`extra` and `row` are hints of rows\nhelp: write `#[form(rows, extra = 1)]` \
+             on a `Vec` of structs",
+        ));
+    }
+    if (nested || rows) && out.widget.is_some() {
+        return Err(syn::Error::new(
+            ident.span(),
+            "a nested struct or rows take no `widget`, `hidden` or `secret`\n\
+             help: put the hint on a field of the struct inside",
+        ));
+    }
+    if nested {
+        out.group = Some(Grouping::Nested(field.ty.clone()));
+    }
+    if rows {
+        let Some(item) = vec_item(&field.ty) else {
+            return Err(syn::Error::new(
+                field.ty.span(),
+                "`#[form(rows)]` is for a `Vec` of a struct\nhelp: write the field as \
+                 `Vec<Line>`, where `Line` derives `zod::Entry` and `brocanth_forms::Form`",
+            ));
+        };
+        out.group = Some(Grouping::Rows {
+            item,
+            extra: extra.unwrap_or(1),
+            row: row.map_or_else(|| "Row".to_string(), |l| l.value()),
+        });
     }
     out.wire = wire;
     Ok(out)

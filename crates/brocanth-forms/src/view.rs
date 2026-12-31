@@ -60,6 +60,14 @@ pub enum Widget {
     /// `<input type="file">`. The form becomes `multipart/form-data`.
     /// A browser cannot refill it (FB13); phase 5 keeps a refused upload.
     File,
+    /// A nested struct (`#[nested]`): a `<fieldset>` with the label as its
+    /// `<legend>`, and its fields inside ([`FieldView::fields`]), each named
+    /// `{name}.{field}`. Also each row of [`Widget::Rows`].
+    Nested,
+    /// Repeated rows (`#[form(rows)]` on a `Vec` of structs): a
+    /// `<fieldset>` of rows, each a [`Widget::Nested`] named `{name}.{n}`,
+    /// with a remove button per row and an add button (FB8).
+    Rows,
 }
 
 /// The element a widget is drawn with.
@@ -83,6 +91,11 @@ pub enum Control {
     /// A locked field the subject may not read, or a locked hidden field:
     /// nothing is drawn.
     Withheld,
+    /// A nested struct, or one row: a `<fieldset>` and `<legend>`, its
+    /// fields inside.
+    Nested,
+    /// Repeated rows: a `<fieldset>` of rows, and the add button.
+    Rows,
 }
 
 impl Widget {
@@ -94,8 +107,15 @@ impl Widget {
             Widget::Select => Control::Select,
             Widget::Radios | Widget::Checkboxes => Control::Group,
             Widget::Hidden => Control::Hidden,
+            Widget::Nested => Control::Nested,
+            Widget::Rows => Control::Rows,
             _ => Control::Input,
         }
+    }
+
+    /// Whether the widget holds other fields: a nested struct or rows.
+    pub const fn groups(self) -> bool {
+        matches!(self, Widget::Nested | Widget::Rows)
     }
 
     /// Whether the widget holds a set of choices.
@@ -112,7 +132,10 @@ impl Widget {
     /// checkboxes may not: unticked is a valid answer. A hidden field may
     /// not: a person cannot fill it.
     pub const fn may_require(self) -> bool {
-        !matches!(self, Widget::Checkbox | Widget::Checkboxes | Widget::Hidden)
+        !matches!(
+            self,
+            Widget::Checkbox | Widget::Checkboxes | Widget::Hidden | Widget::Nested | Widget::Rows
+        )
     }
 }
 
@@ -216,8 +239,22 @@ pub struct FieldView {
     /// Locked, and the subject may not read the value: nothing is drawn,
     /// and [`FieldView::values`] is empty.
     pub withheld: bool,
-    /// The messages, in the order the rules found them.
+    /// The messages, in the order the rules found them. On a nested struct
+    /// or a row, its own rule's messages (shown under the legend); on rows,
+    /// the count's (`#[list(min, max)]`).
     pub errors: Vec<String>,
+    /// The fields of a nested struct or of a row, in declaration order;
+    /// the rows of [`Widget::Rows`]. Empty for any other widget.
+    pub fields: Vec<FieldView>,
+    /// The most rows (`#[list(max)]`): the add button is not drawn at it.
+    pub max: Option<usize>,
+    /// The name of one row (`#[form(row = "Line")]`): each row's legend is
+    /// `{row} {n}`, the add button `Add {row}`.
+    pub row: String,
+    /// A row drawn from the value (an edit row, FB56): it posts the marker
+    /// `{name}._kept`, and the read never drops it as blank. Clearing it
+    /// does not delete it; its remove button does.
+    pub kept: bool,
 }
 
 /// The id of the control called `name`: `f-` and the name, with each
@@ -257,7 +294,80 @@ impl FieldView {
             locked: false,
             withheld: false,
             errors: Vec::new(),
+            fields: Vec::new(),
+            max: None,
+            row: String::new(),
+            kept: false,
         }
+    }
+
+    /// The field called `name` (a dotted path), this one or one inside.
+    pub fn find(&self, name: &str) -> Option<&FieldView> {
+        if self.name == name {
+            return Some(self);
+        }
+        let inside = name
+            .strip_prefix(self.name.as_str())
+            .is_some_and(|rest| rest.starts_with('.'));
+        if !inside {
+            return None;
+        }
+        self.fields.iter().find_map(|f| f.find(name))
+    }
+
+    /// Whether this field, or one inside it, has a message.
+    pub fn has_errors(&self) -> bool {
+        self.is_invalid() || self.fields.iter().any(FieldView::has_errors)
+    }
+
+    /// Whether the add button is drawn: rows, not locked, under the cap.
+    pub fn can_add(&self) -> bool {
+        self.widget == Widget::Rows
+            && !self.locked
+            && self.max.is_none_or(|most| self.fields.len() < most)
+    }
+
+    /// The add button's text: `Add {row}`, the row's name in lower case.
+    pub fn add_label(&self) -> String {
+        format!("Add {}", self.row.to_lowercase())
+    }
+
+    /// The add button's attributes: a submit button that sends
+    /// `_form=add:{name}` (FB8). The server appends a blank row and answers
+    /// `Submitted::Changed`, drawn with 200; no rule runs.
+    pub fn add_attrs(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("type", "submit".to_string()),
+            ("name", "_form".to_string()),
+            ("value", format!("add:{}", self.name)),
+        ]
+    }
+
+    /// The remove button's text, on a row: `Remove {legend}`, so each
+    /// button says which row it removes.
+    pub fn remove_label(&self) -> String {
+        format!("Remove {}", self.label.to_lowercase())
+    }
+
+    /// The remove button's attributes, on a row: a submit button that
+    /// sends `_form=remove:{name}`. The server drops the row, moves the
+    /// later ones up (FB34), and answers `Submitted::Changed`.
+    pub fn remove_attrs(&self) -> Vec<(&'static str, String)> {
+        vec![
+            ("type", "submit".to_string()),
+            ("name", "_form".to_string()),
+            ("value", format!("remove:{}", self.name)),
+        ]
+    }
+
+    /// Whether a row draws its remove button: a row of open rows.
+    pub fn removable(&self) -> bool {
+        self.widget == Widget::Nested && !self.locked
+    }
+
+    /// The name of a kept row's marker: `{name}._kept` (FB56).
+    pub fn kept_name(&self) -> String {
+        format!("{}._kept", self.name)
     }
 
     /// The element this field is drawn with: the widget's
@@ -266,6 +376,10 @@ impl FieldView {
     pub fn control(&self) -> Control {
         if self.withheld || (self.locked && self.widget == Widget::Hidden) {
             Control::Withheld
+        } else if self.widget.groups() {
+            // A locked group still draws its legend: its fields are locked
+            // one by one, and locked rows draw no button.
+            self.widget.control()
         } else if self.locked {
             Control::Output
         } else {
@@ -284,7 +398,7 @@ impl FieldView {
                 .map_or_else(|| value.clone(), |c| c.label.clone())
         };
         match self.widget {
-            Widget::Password | Widget::File => String::new(),
+            Widget::Password | Widget::File | Widget::Nested | Widget::Rows => String::new(),
             Widget::Checkbox if checked(self.value()) => "Yes".to_string(),
             Widget::Checkbox => "No".to_string(),
             Widget::Select | Widget::Radios | Widget::Checkboxes => {
@@ -317,10 +431,15 @@ impl FieldView {
     /// The id a link to this field targets: the control, or the first
     /// radio or checkbox of a group (the GOV.UK pattern).
     pub fn target_id(&self) -> String {
-        if self.control() == Control::Group && !self.choices.is_empty() {
-            format!("{}-0", self.id)
-        } else {
-            self.id.clone()
+        match self.control() {
+            Control::Group if !self.choices.is_empty() => format!("{}-0", self.id),
+            // A nested struct's own message links to its first control.
+            Control::Nested => self
+                .fields
+                .iter()
+                .find(|f| f.control() != Control::Withheld)
+                .map_or_else(|| self.id.clone(), FieldView::target_id),
+            _ => self.id.clone(),
         }
     }
 
@@ -387,7 +506,7 @@ impl FieldView {
                 }
                 return out;
             }
-            Control::Group => {
+            Control::Group | Control::Nested | Control::Rows => {
                 out.push(("id", self.id.clone()));
                 if let Some(ids) = self.described_by() {
                     out.push(("aria-describedby", ids));
@@ -563,6 +682,34 @@ fn iso_local(text: &str) -> bool {
     }
 }
 
+/// The summary lines of a field and of the fields inside it, depth first.
+/// A field inside a group is named after its group (`Address, City`,
+/// `Line 2, Quantity`), so the messages of two rows read apart.
+fn summarize(field: &FieldView, outer: &str, out: &mut Vec<SummaryItem>) {
+    let label = if outer.is_empty() {
+        field.label.clone()
+    } else {
+        format!("{outer}, {}", field.label)
+    };
+    for message in &field.errors {
+        out.push(SummaryItem {
+            text: format!("{label}: {message}"),
+            // A withheld field is not drawn: no target to link to.
+            href: (field.control() != Control::Withheld).then(|| format!("#{}", field.target_id())),
+        });
+    }
+    // A row's legend already names the row (`Line 2`): the rows field's
+    // own label is not said again in front of it.
+    let inner = if field.widget == Widget::Rows {
+        outer
+    } else {
+        &label
+    };
+    for child in &field.fields {
+        summarize(child, inner, out);
+    }
+}
+
 /// One line of the error summary: the text, and the link to the field when
 /// the message belongs to one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -615,19 +762,37 @@ impl View {
         }
     }
 
-    /// The field called `name`.
+    /// The field called `name`, a dotted path: `handle`, `address.city`,
+    /// `lines.0.qty`.
     pub fn field(&self, name: &str) -> Option<&FieldView> {
-        self.fields.iter().find(|f| f.name == name)
+        self.fields.iter().find_map(|f| f.find(name))
     }
 
-    /// Whether any message is set, on a field or on the form.
+    /// Whether any message is set, on a field, inside one, or on the form.
     pub fn has_errors(&self) -> bool {
-        !self.errors.is_empty() || self.fields.iter().any(FieldView::is_invalid)
+        !self.errors.is_empty() || self.fields.iter().any(FieldView::has_errors)
     }
 
     /// Whether a field is a file: the form is then `multipart/form-data`.
     pub fn multipart(&self) -> bool {
-        self.fields.iter().any(|f| f.widget == Widget::File)
+        fn file(fields: &[FieldView]) -> bool {
+            fields
+                .iter()
+                .any(|f| f.widget == Widget::File || file(&f.fields))
+        }
+        file(&self.fields)
+    }
+
+    /// Whether the form draws open rows. `<Form>` then draws a default
+    /// submit button first, hidden, so Enter in a field submits the form
+    /// and does not press the first row's remove button (FB57).
+    pub fn has_rows(&self) -> bool {
+        fn rows(fields: &[FieldView]) -> bool {
+            fields
+                .iter()
+                .any(|f| (f.widget == Widget::Rows && !f.locked) || rows(&f.fields))
+        }
+        rows(&self.fields)
     }
 
     /// The page title, with `Error: ` in front when the form has a message
@@ -652,14 +817,7 @@ impl View {
             })
             .collect();
         for field in &self.fields {
-            for message in &field.errors {
-                out.push(SummaryItem {
-                    text: format!("{}: {message}", field.label),
-                    // A withheld field is not drawn: no target to link to.
-                    href: (field.control() != Control::Withheld)
-                        .then(|| format!("#{}", field.target_id())),
-                });
-            }
+            summarize(field, "", &mut out);
         }
         out
     }

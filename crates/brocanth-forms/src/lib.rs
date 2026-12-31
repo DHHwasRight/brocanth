@@ -39,9 +39,14 @@
 //! - [`FormView`] and [`View`]: the form as plain values. [`FieldView::attrs`]
 //!   gives every attribute a control needs; a component library spreads
 //!   them (FB4).
-//! - [`read`]: a body read into `T`, or the form to draw again with 422.
-//!   [`read_in`], `Form::blank_in` and `Form::edit_in` add the request's
-//!   chrome through [`Chrome`], which a generated `Ctx` implements.
+//! - [`submitted`]: a body read into [`Submitted`]: the value, the form to
+//!   draw again with 422, or the form with a row added or removed, drawn
+//!   with 200. [`read`] is the same as a `Result`. [`submitted_in`],
+//!   `Form::blank_in` and `Form::edit_in` add the request's chrome through
+//!   [`Chrome`], which a generated `Ctx` implements.
+//! - Nested structs (`#[nested]`) and rows (`#[form(rows)]` on a `Vec` of
+//!   structs): dotted names (`address.city`, `lines.0.qty`), a blank row
+//!   dropped, add and remove buttons with no script (§4.4 to §4.6).
 //! - [`message`]: the one place a fault becomes words (English now; the
 //!   i18n catalog in phase 7).
 //! - [`Lock`], [`read_locked`] and `FormView::lock`: the fields a policy's
@@ -91,8 +96,9 @@ pub use brocanth_input::FieldErrors;
 pub use lock::Lock;
 #[cfg(feature = "runtime")]
 pub use typed::{
-    humanize, read, read_in, read_locked, read_locked_in, refused_after_in, Chrome, FieldSet, Form,
-    FormView, Hint,
+    humanize, read, read_in, read_locked, read_locked_in, refused_after_in, submitted,
+    submitted_in, submitted_locked, submitted_locked_in, Chrome, FieldSet, Form, FormView, Group,
+    Hint, Rows, Submitted,
 };
 #[cfg(feature = "view")]
 pub use view::{id_for, ChoiceView, Control, FieldView, OptionView, SummaryItem, View, Widget};
@@ -105,7 +111,12 @@ pub use view::{id_for, ChoiceView, Control, FieldView, OptionView, SummaryItem, 
 /// - `AutoForm { form }`: the whole form.
 /// - `Form { form, children }`: the `<form>` tag with its chrome.
 /// - `ErrorSummary { form }`: the summary, the only `role="alert"`.
-/// - `Fields { form }`, `Field { field }`: every field, or one.
+/// - `Fields { form }`, `Field { field }`: every field, or one. `Field`
+///   draws a nested struct as a `<fieldset>` of its fields, and rows as a
+///   `<fieldset>` of rows with their buttons.
+/// - `Fieldset { field, children }`, `Row { field, children }`,
+///   `AddRow { field }`: the parts of a nested struct or of rows, for a page
+///   that lays the fields out itself.
 /// - `Submit { form }`: the button.
 ///
 /// Each takes `&View`; a `&FormView<T>` coerces to it.

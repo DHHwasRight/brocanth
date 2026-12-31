@@ -12,8 +12,15 @@ use crate::view::{Control, FieldView, View};
 /// The `<form>` tag, with the chrome the author never types: `method`,
 /// `action`, `enctype` for a file, `novalidate`, the CSRF field and the
 /// method override (FB9).
+///
+/// A form with rows draws a default submit button first, hidden: a
+/// browser's Enter in a field presses the form's first submit button, and
+/// without it that is the first row's remove button (FB57).
 pub fn Form(form: &View, children: Element) -> Element {
     <form { ...form.form_attrs() }>
+        if form.has_rows() {
+            <button type="submit" hidden tabindex="-1" aria-hidden="true">{&form.submit}</button>
+        }
         for (name, value) in form.chrome() {
             <input type="hidden" name={name} value={value} />
         }
@@ -54,6 +61,25 @@ pub fn ErrorSummary(form: &View) -> Element {
 pub fn Field(field: &FieldView) -> Element {
     match field.control() {
         Control::Withheld => {}
+        Control::Nested => {
+            <Fieldset field={field}>
+                for inner in &field.fields {
+                    <Field field={inner} />
+                }
+            </Fieldset>
+        }
+        Control::Rows => {
+            <Fieldset field={field}>
+                for row in &field.fields {
+                    <Row field={row}>
+                        for inner in &row.fields {
+                            <Field field={inner} />
+                        }
+                    </Row>
+                }
+                <AddRow field={field} />
+            </Fieldset>
+        }
         Control::Output => {
             <div data-field={&field.name} data-locked>
                 <label for={&field.id}>{&field.label}</label>
@@ -114,6 +140,43 @@ pub fn Field(field: &FieldView) -> Element {
                 <input { ...field.attrs() } />
             </div>
         }
+    }
+}
+
+/// A nested struct or a rows field as a `<fieldset>`: its label as the
+/// `<legend>`, its help, its own messages (a nested struct's rule, a rows
+/// count), then `children`, the fields or the rows a page lays out.
+pub fn Fieldset(field: &FieldView, children: Element) -> Element {
+    <fieldset data-field={&field.name} { ...field.attrs() }>
+        <legend>{&field.label}</legend>
+        <FieldHelp field={field} />
+        <FieldError field={field} />
+        {children}
+    </fieldset>
+}
+
+/// One row: a `<fieldset>` with its legend (`Line 2`), its own messages,
+/// `children` (its fields), the marker of a kept row (FB56) and its
+/// remove button, a submit button that needs no script (FB8).
+pub fn Row(field: &FieldView, children: Element) -> Element {
+    <fieldset data-row={&field.name} { ...field.attrs() }>
+        <legend>{&field.label}</legend>
+        <FieldError field={field} />
+        {children}
+        if field.kept && !field.locked {
+            <input type="hidden" name={field.kept_name()} value="1" />
+        }
+        if field.removable() {
+            <button { ...field.remove_attrs() }>{field.remove_label()}</button>
+        }
+    </fieldset>
+}
+
+/// The add button of a rows field, a submit button that needs no script
+/// (FB8). Not drawn at the rows' cap (`#[list(max)]`) or on locked rows.
+pub fn AddRow(field: &FieldView) -> Element {
+    if field.can_add() {
+        <button { ...field.add_attrs() }>{field.add_label()}</button>
     }
 }
 

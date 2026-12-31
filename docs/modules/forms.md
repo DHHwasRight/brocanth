@@ -40,11 +40,20 @@ An option is set at build time in `src/modules/forms.rs`. A setting is read at r
 
 ## What it writes
 
-- `src/pages/mod.rs`: `Submitted<T>` (`Good`, `Refused`), `ctx.form::<T>()`,
-  `ctx.form_locked::<T>(&lock)`, `ctx.form_input()`,
-  `ctx.refused_after::<T>(errors)`, and
-  `impl brocanth_forms::Chrome for Ctx`, which gives `T::blank_in(ctx)`
-  and `T::edit_in(ctx, &value)` the request's CSRF field.
+- `src/pages/mod.rs`: `Submitted<T>` (`Good`, `Refused`, `Changed`;
+  `brocanth_forms::Submitted`, re-exported), `ctx.form::<T>()`,
+  `ctx.form_locked::<T>(&lock)`, `ctx.form_input()` (the entrance's form
+  path: dotted names read as paths), `ctx.refused_after::<T>(errors)`,
+  and `impl brocanth_forms::Chrome for Ctx`, which gives
+  `T::blank_in(ctx)` and `T::edit_in(ctx, &value)` the request's CSRF
+  field.
+- `src/pages/forms/order.rs` and `order.rsx`: `/forms/order`, the example
+  of a nested struct and rows (phase 3), with its own tests: a good order
+  redirects and its blank line is dropped; add and remove redraw the rows
+  with 200 and keep what was typed; an error stays on its line after a
+  blank line is dropped; a missing city is refused inside its fieldset;
+  no line at all is refused on the lines; "Add line" is not drawn at the
+  cap; a name no form draws is a 400 and a huge index a 413.
 - `src/pages/forms/profile.rs` and `profile.rsx`: `/forms/profile`, the
   example of a lock (FB32), with its own tests: a locked field is an
   `<output>` with its value and no name, a good form redirects, and a
@@ -79,6 +88,16 @@ Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upg
 - **`ctx.form` reads through the `input` entrance.** A urlencoded, a
   multipart (its text fields) or a JSON body. An unreadable body is a 400,
   413 or 415 through `?`, never a 500.
+- **Dotted names are paths on the form path only.**
+  `Entrance::form_input` reads `address.city` and `lines.0.qty` as a
+  nested value, under caps (1000 pairs, an index under 1000, 8 steps;
+  413 past one). `ctx.read`, `ctx.search_params` and the query string
+  read as before (FB21, FB53).
+- **Three answers.** `Submitted::Changed` is an add or remove button of
+  a rows field: no rule ran, and the page draws the form again with 200.
+  A page with no rows still matches it (revision 3).
+- **An edit row is kept.** Clearing it does not delete it; its remove
+  button does (FB56).
 - **The chrome never reaches zod.** A name that starts with `_` (`_method`,
   the CSRF field, `_form`) is removed before the parse, so a
   `#[entry(strict)]` struct still reads a body that carries them (FB28).
@@ -102,7 +121,7 @@ Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upg
 
 ## Read more
 
-- [The form builder](../form-builder.md), §11 phases 2 and 4, "Phase 2
-  as built" and "Phase 4 as built"
+- [The form builder](../form-builder.md), §11 phases 2, 3 and 4, "Phase
+  2 as built", "Phase 4 as built" and "Phase 3 as built"
 - [The entrance](../input.md)
 - Source: [`crates/brocanth-forms/src/scaffold.rs`](../../crates/brocanth-forms/src/scaffold.rs)
