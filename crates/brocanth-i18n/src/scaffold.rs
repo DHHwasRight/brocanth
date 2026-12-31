@@ -45,7 +45,10 @@ impl Module for I18n {
         // range (docs/tanstack.md §26).
         // 6: with `table`, `[table]` `select_page`: the header's select-all
         // box (docs/tanstack.md §27).
-        .revision(6)
+        // 7: with `forms`, the catalogs carry the `[forms]` keys: a form's
+        // messages, summary, title prefix and the examples' labels
+        // (docs/form-builder.md §16).
+        .revision(7)
         .upgrade(Upgrade::to(
             2,
             "`ctx.lang()` for `<html lang>`, and with `i18n-routing` the `LocaleSegment` impl for `Locale` and the page tables handed to the hook",
@@ -86,6 +89,19 @@ impl Module for I18n {
             "the catalogs are yours once written, and the `labels()` of /tables/posts calls that key",
         )
         .only_with("table"))
+        .upgrade(Upgrade::to(
+            7,
+            "with `forms`, the catalogs carry a form's words (`[forms]`): the messages, the error summary, the `Error: ` prefix and the example forms' labels",
+        )
+        .manual(
+            "copy the `[forms]` tables of a new project's `locales/en.toml` and `locales/fr.toml` into yours",
+            "the catalogs are yours once written, and `form_number` in `src/pages/mod.rs` calls the `forms.error` keys",
+        )
+        .only_with("forms"))
+        .adapts_to(
+            "forms",
+            "the catalogs carry a form's words (`[forms]`): its messages, its error summary, its title prefix and the example forms' labels",
+        )
         .adapts_to(
             "gtag",
             "the catalogs carry the consent banner's strings, so the banner follows the locale; \
@@ -148,21 +164,24 @@ impl Module for I18n {
     fn contribute(&self, project: &Project, s: &mut Scaffold) {
         let gtag = project.has("gtag");
         let table = project.has("table");
+        let forms = project.has("forms");
         s.at(Slot::BuildMain).block(BUILD_STEP.to_string());
         s.file(
             "locales/en.toml",
             format!(
-                "{EN}{}{}",
+                "{EN}{}{}{}",
                 if gtag { GTAG_EN } else { "" },
-                if table { TABLE_EN } else { "" }
+                if table { TABLE_EN } else { "" },
+                if forms { FORMS_EN } else { "" }
             ),
         );
         s.file(
             "locales/fr.toml",
             format!(
-                "{FR}{}{}",
+                "{FR}{}{}{}",
                 if gtag { GTAG_FR } else { "" },
-                if table { TABLE_FR } else { "" }
+                if table { TABLE_FR } else { "" },
+                if forms { FORMS_FR } else { "" }
             ),
         );
         let routing = project.has("i18n-routing");
@@ -767,6 +786,250 @@ body = "Article"
 status = "Statut"
 author = "Auteur"
 id = "Numéro"
+"#;
+
+/// The words of the `forms` module (docs/form-builder.md §16): what
+/// `brocanth_forms::message` lists, and the example forms' labels. A
+/// message holds the rule's limit, never the value or what was found
+/// (FB40).
+const FORMS_EN: &str = r#"
+# The words of the `forms` module's forms, in the request's locale. A key
+# left out keeps the English text, or the struct's own literal.
+# `brocanth_forms::message` lists every key. A message takes the rule's
+# limit, never the value: do not add one.
+[forms]
+summary_title = "There is a problem"
+error_prefix = "Error: "
+separator = ": "
+yes = "Yes"
+no = "No"
+
+[forms.error]
+not_multiple = "Enter a multiple of {limit:number}"
+not_finite = "Enter a finite number"
+outside_set = "Choose one of the options"
+unexpected = "Not a field of this form"
+locked = "Can no longer be changed"
+# A model's own rules, when the model gave no words of its own.
+blank = "can't be blank"
+invalid = "is invalid"
+taken = "has already been taken"
+
+[forms.error.missing]
+value = "Enter a value"
+choice = "Choose an option"
+
+[forms.error.too_small]
+number = "Enter {limit:number} or more"
+
+[forms.error.too_small.text]
+one = "Enter at least {count} character"
+other = "Enter at least {count} characters"
+
+[forms.error.too_small.list]
+one = "Choose at least {count}"
+other = "Choose at least {count}"
+
+[forms.error.too_big]
+number = "Enter {limit:number} or less"
+
+[forms.error.too_big.text]
+one = "Enter at most {count} character"
+other = "Enter at most {count} characters"
+
+[forms.error.too_big.list]
+one = "Choose at most {count}"
+other = "Choose at most {count}"
+
+[forms.error.wrong_type]
+whole = "Enter a whole number"
+number = "Enter a number"
+list = "Choose from the options"
+value = "Enter a valid value"
+
+[forms.error.bad_shape]
+ascii = "Enter ASCII only"
+alnum = "Enter letters and digits only"
+digits = "Enter digits only"
+hex = "Enter hexadecimal only"
+lower = "Enter lowercase only"
+upper = "Enter uppercase only"
+slug = "Enter a slug: lowercase, digits, inner hyphens"
+email = "Enter an email address"
+uuid = "Enter a UUID"
+date = "Enter a date, YYYY-MM-DD"
+prefix = "Wrong prefix"
+suffix = "Wrong suffix"
+part = "Missing part"
+
+[forms.error.too_short]
+one = "is too short (minimum is {count} character)"
+other = "is too short (minimum is {count} characters)"
+
+[forms.error.too_long]
+one = "is too long (maximum is {count} character)"
+other = "is too long (maximum is {count} characters)"
+
+[forms.error.wrong_length]
+one = "is the wrong length (should be {count} character)"
+other = "is the wrong length (should be {count} characters)"
+
+# The examples' words: /forms/signup and /forms/profile. A form of your
+# own takes `forms.<struct in snake_case>.<field>.label`, and `help`,
+# `placeholder`, `says`, `choices.<value>`, `submit` the same way.
+[forms.signup]
+submit = "Create the account"
+
+[forms.signup.handle]
+label = "Handle"
+help = "Shown on your profile"
+
+[forms.signup.email]
+label = "Email"
+
+[forms.signup.password]
+label = "Password"
+
+[forms.signup.age]
+label = "Age"
+
+[forms.signup.plan]
+label = "Plan"
+
+[forms.signup.plan.choices]
+free = "Free"
+pro_monthly = "Pro, billed monthly"
+
+[forms.signup.newsletter]
+label = "Send me the newsletter"
+
+[forms.profile]
+submit = "Save the profile"
+
+[forms.profile.handle]
+label = "Handle"
+
+[forms.profile.display_name]
+label = "Display name"
+
+[forms.profile.verified]
+label = "Verified"
+"#;
+
+const FORMS_FR: &str = r#"
+[forms]
+summary_title = "Il y a un problème"
+error_prefix = "Erreur : "
+separator = " : "
+yes = "Oui"
+no = "Non"
+
+[forms.error]
+not_multiple = "Saisissez un multiple de {limit:number}"
+not_finite = "Saisissez un nombre fini"
+outside_set = "Choisissez l’une des options"
+unexpected = "Ce champ n’appartient pas au formulaire"
+locked = "Ne peut plus être modifié"
+blank = "doit être rempli"
+invalid = "n’est pas valide"
+taken = "est déjà utilisé"
+
+[forms.error.missing]
+value = "Saisissez une valeur"
+choice = "Choisissez une option"
+
+[forms.error.too_small]
+number = "Saisissez {limit:number} ou plus"
+
+[forms.error.too_small.text]
+one = "Saisissez au moins {count} caractère"
+other = "Saisissez au moins {count} caractères"
+
+[forms.error.too_small.list]
+one = "Choisissez-en au moins {count}"
+other = "Choisissez-en au moins {count}"
+
+[forms.error.too_big]
+number = "Saisissez {limit:number} ou moins"
+
+[forms.error.too_big.text]
+one = "Saisissez au plus {count} caractère"
+other = "Saisissez au plus {count} caractères"
+
+[forms.error.too_big.list]
+one = "Choisissez-en au plus {count}"
+other = "Choisissez-en au plus {count}"
+
+[forms.error.wrong_type]
+whole = "Saisissez un nombre entier"
+number = "Saisissez un nombre"
+list = "Choisissez parmi les options"
+value = "Saisissez une valeur valide"
+
+[forms.error.bad_shape]
+ascii = "Saisissez des caractères ASCII seulement"
+alnum = "Saisissez des lettres et des chiffres seulement"
+digits = "Saisissez des chiffres seulement"
+hex = "Saisissez des chiffres hexadécimaux seulement"
+lower = "Saisissez des minuscules seulement"
+upper = "Saisissez des majuscules seulement"
+slug = "Saisissez des minuscules, des chiffres et des tirets intérieurs"
+email = "Saisissez une adresse e-mail"
+uuid = "Saisissez un UUID"
+date = "Saisissez une date, AAAA-MM-JJ"
+prefix = "Le début ne convient pas"
+suffix = "La fin ne convient pas"
+part = "Une partie manque"
+
+[forms.error.too_short]
+one = "est trop court (au moins {count} caractère)"
+other = "est trop court (au moins {count} caractères)"
+
+[forms.error.too_long]
+one = "est trop long (au plus {count} caractère)"
+other = "est trop long (au plus {count} caractères)"
+
+[forms.error.wrong_length]
+one = "n’a pas la bonne longueur ({count} caractère attendu)"
+other = "n’a pas la bonne longueur ({count} caractères attendus)"
+
+[forms.signup]
+submit = "Créer le compte"
+
+[forms.signup.handle]
+label = "Pseudo"
+help = "Affiché sur votre profil"
+
+[forms.signup.email]
+label = "E-mail"
+
+[forms.signup.password]
+label = "Mot de passe"
+
+[forms.signup.age]
+label = "Âge"
+
+[forms.signup.plan]
+label = "Formule"
+
+[forms.signup.plan.choices]
+free = "Gratuite"
+pro_monthly = "Pro, facturée au mois"
+
+[forms.signup.newsletter]
+label = "M’envoyer la lettre d’information"
+
+[forms.profile]
+submit = "Enregistrer le profil"
+
+[forms.profile.handle]
+label = "Pseudo"
+
+[forms.profile.display_name]
+label = "Nom affiché"
+
+[forms.profile.verified]
+label = "Vérifié"
 "#;
 
 const MOD_RS: &str = r#"//! Written by `brocanth`. The catalogs in `locales/`, compiled by
