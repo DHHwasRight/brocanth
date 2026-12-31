@@ -193,6 +193,29 @@ impl TestResponse {
             .collect()
     }
 
+    /// The messages a person hears for the field called `name`: the
+    /// control's `aria-describedby`, followed to its error element. See
+    /// [`Html::field_errors`].
+    ///
+    /// # Panics
+    ///
+    /// As [`TestResponse::text`].
+    #[must_use]
+    pub fn field_errors(&self, name: &str) -> Vec<String> {
+        self.html().field_errors(name)
+    }
+
+    /// The error summary: each link's text and its target id. See
+    /// [`Html::error_summary`].
+    ///
+    /// # Panics
+    ///
+    /// As [`TestResponse::text`].
+    #[must_use]
+    pub fn error_summary(&self) -> Vec<(String, String)> {
+        self.html().error_summary()
+    }
+
     /// Whether this is a redirect a browser would follow.
     #[must_use]
     pub fn is_redirect(&self) -> bool {

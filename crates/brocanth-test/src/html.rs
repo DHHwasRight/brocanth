@@ -242,6 +242,95 @@ impl Html {
             .find(|button| button.text() == label)
     }
 
+    /// The messages a person hears for the field called `name`, one per
+    /// message, in order. Empty when the field has none.
+    ///
+    /// It follows the accessible link, not a class name: the control called
+    /// `name`, its `aria-describedby`, and the error element that names
+    /// (the id that ends in `-error`, or the element with
+    /// `data-field-error`), read as one message per `<p>`. A group of
+    /// radios or checkboxes carries the link on its `<fieldset>`: the
+    /// innermost fieldset whose controls all have that name. A field with
+    /// no control of its own (a nested struct, rows, one row) carries it on
+    /// the element whose `data-field` or `data-row` is `name`.
+    ///
+    /// ```ignore
+    /// assert_eq!(page.field_errors("lines.1.qty"), ["Enter a whole number"]);
+    /// ```
+    #[must_use]
+    pub fn field_errors(&self, name: &str) -> Vec<String> {
+        let all = scan(&self.source, &|_: &str| true);
+        let Some(ids) = self.described(name, &all) else {
+            return Vec::new();
+        };
+        ids.split_whitespace()
+            .filter_map(|id| all.iter().find(|e| e.attr("id") == Some(id)))
+            .filter(|e| {
+                e.has_attr("data-field-error")
+                    || e.attr("id").is_some_and(|i| i.ends_with("-error"))
+            })
+            .flat_map(|e| {
+                let lines = e.html().tags("p");
+                if lines.is_empty() {
+                    vec![e.text()]
+                } else {
+                    lines.iter().map(Element::text).collect()
+                }
+            })
+            .filter(|text| !text.is_empty())
+            .collect()
+    }
+
+    /// The `aria-describedby` that speaks for the field called `name`.
+    fn described(&self, name: &str, all: &[Element]) -> Option<String> {
+        let Some(control) = self.field(name) else {
+            return all
+                .iter()
+                .find(|e| e.attr("data-field") == Some(name) || e.attr("data-row") == Some(name))
+                .and_then(|e| e.attr("aria-describedby").map(str::to_string));
+        };
+        if let Some(ids) = control.attr("aria-describedby") {
+            return Some(ids.to_string());
+        }
+        // A radio or a checkbox of a group: the group's fieldset speaks.
+        all.iter()
+            .filter(|e| e.name() == "fieldset")
+            .filter(|set| {
+                let inside = set.html().fields();
+                !inside.is_empty() && inside.iter().all(|f| f.attr("name") == Some(name))
+            })
+            .min_by_key(|set| set.inner_html().map_or(usize::MAX, str::len))
+            .and_then(|set| set.attr("aria-describedby").map(str::to_string))
+    }
+
+    /// The error summary: each link's text and the id it targets, without
+    /// the `#`, in order.
+    ///
+    /// The summary is the element with `data-error-summary`, or else the
+    /// one with `role="alert"`. Empty when the page has none. A test checks
+    /// that each target is a real control, and that the summary says what
+    /// each field says.
+    #[must_use]
+    pub fn error_summary(&self) -> Vec<(String, String)> {
+        let all = scan(&self.source, &|_: &str| true);
+        let summary = all
+            .iter()
+            .find(|e| e.has_attr("data-error-summary"))
+            .or_else(|| all.iter().find(|e| e.attr("role") == Some("alert")));
+        summary
+            .map(|s| {
+                s.html()
+                    .links()
+                    .iter()
+                    .map(|a| {
+                        let target = a.href().unwrap_or_default();
+                        (a.text(), target.trim_start_matches('#').to_string())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     /// The contents of the first `<tag attr="value">`, as a region.
     ///
     /// This is how an assertion is scoped to the part of the page it is about:
@@ -1014,5 +1103,86 @@ mod tests {
     #[should_panic(expected = "the 2 links here are")]
     fn a_missing_link_says_which_links_are_there() {
         Html::new(r#"<a href="/a">A</a><a href="/b">B</a>"#).assert_link_to("/c");
+    }
+
+    /// A refused form as the forms components draw it: a field, a group of
+    /// checkboxes, a nested struct with its own message, and the summary.
+    const REFUSED: &str = r##"
+        <div data-error-summary role="alert"><h2>There is a problem</h2><ul>
+          <li><a href="#f-handle">Handle: Enter at least 3 characters</a></li>
+          <li><a href="#f-topics-0">Topics: Choose at most 1</a></li>
+          <li><a href="#f-address-city">Address: The city is not in the country</a></li>
+        </ul></div>
+        <form method="post">
+          <label for="f-handle">Handle</label>
+          <p id="f-handle-help">Shown</p>
+          <div id="f-handle-error" data-field-error><p>Enter at least 3 characters</p><p>Use lowercase</p></div>
+          <input name="handle" id="f-handle" aria-describedby="f-handle-help f-handle-error">
+          <fieldset id="f-topics" aria-describedby="f-topics-error">
+            <div id="f-topics-error" data-field-error><p>Choose at most 1</p></div>
+            <input type="checkbox" name="topics" id="f-topics-0" value="news">
+            <input type="checkbox" name="topics" id="f-topics-1" value="offers">
+          </fieldset>
+          <fieldset data-field="address" id="f-address" aria-describedby="f-address-error">
+            <div id="f-address-error" data-field-error><p>The city is not in the country</p></div>
+            <input name="address.city" id="f-address-city">
+            <input type="checkbox" name="address.main" id="f-address-main">
+          </fieldset>
+        </form>"##;
+
+    #[test]
+    fn a_fields_errors_are_found_through_its_accessible_link() {
+        let page = Html::new(REFUSED);
+        assert_eq!(
+            page.field_errors("handle"),
+            ["Enter at least 3 characters", "Use lowercase"],
+            "the help is not an error"
+        );
+        assert_eq!(page.field_errors("topics"), ["Choose at most 1"]);
+        assert_eq!(
+            page.field_errors("address"),
+            ["The city is not in the country"]
+        );
+        assert!(
+            page.field_errors("address.city").is_empty(),
+            "a good field inside a refused group has no message"
+        );
+        assert!(
+            page.field_errors("address.main").is_empty(),
+            "a lone box is not its group's fieldset"
+        );
+        assert!(page.field_errors("nothing").is_empty());
+    }
+
+    #[test]
+    fn a_hand_written_error_paragraph_is_found_too() {
+        let page = Html::new(
+            r#"<input name="title" aria-describedby="title-error">
+               <p id="title-error" class="field-error" role="alert">is required</p>"#,
+        );
+        assert_eq!(page.field_errors("title"), ["is required"]);
+    }
+
+    #[test]
+    fn the_summary_is_each_link_and_its_target() {
+        let page = Html::new(REFUSED);
+        assert_eq!(
+            page.error_summary(),
+            [
+                (
+                    "Handle: Enter at least 3 characters".to_string(),
+                    "f-handle".to_string()
+                ),
+                (
+                    "Topics: Choose at most 1".to_string(),
+                    "f-topics-0".to_string()
+                ),
+                (
+                    "Address: The city is not in the country".to_string(),
+                    "f-address-city".to_string()
+                ),
+            ]
+        );
+        assert!(Html::new("<form></form>").error_summary().is_empty());
     }
 }
