@@ -405,14 +405,15 @@ async fn a_taken_value_is_a_field_error_and_not_a_server_error() {
     assert_eq!(posts(conn).await, before);
 }
 
-/// The message comes after the `field` input: under the field, not at
-/// the top of the form.
+/// The message comes after the `field` input: under the field, not only at
+/// the top of the form. The error summary above the form repeats it, with
+/// a link to the field (docs/form-builder.md §15).
 fn beside(page: &str, field: &str) {
     let input = page
         .find(&format!(r#"name="{field}""#))
         .unwrap_or_else(|| panic!("no `{field}` input: {page}"));
-    let message = page
-        .find("has already been taken")
-        .unwrap_or_else(|| panic!("no message: {page}"));
-    assert!(input < message, "the message is above the field: {page}");
+    assert!(
+        page[input..].contains("has already been taken"),
+        "no message under the field: {page}"
+    );
 }
