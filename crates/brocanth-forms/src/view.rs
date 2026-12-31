@@ -255,6 +255,34 @@ pub struct FieldView {
     /// `{name}._kept`, and the read never drops it as blank. Clearing it
     /// does not delete it; its remove button does.
     pub kept: bool,
+    /// The small words this field draws itself: a locked box's answer and
+    /// the add and remove buttons. English, or the request's (phase 7).
+    pub words: Words,
+}
+
+/// The small words a field draws itself, in the request's locale (phase
+/// 7): `forms.yes`, `forms.no`, `forms.add`, `forms.remove`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Words {
+    /// What a locked checkbox shows when ticked: `Yes`.
+    pub yes: String,
+    /// What a locked checkbox shows when not ticked: `No`.
+    pub no: String,
+    /// The add button's verb, before the row's name: `Add`.
+    pub add: String,
+    /// The remove button's verb, before the row's legend: `Remove`.
+    pub remove: String,
+}
+
+impl Default for Words {
+    fn default() -> Self {
+        Words {
+            yes: "Yes".to_string(),
+            no: "No".to_string(),
+            add: "Add".to_string(),
+            remove: "Remove".to_string(),
+        }
+    }
 }
 
 /// The id of the control called `name`: `f-` and the name, with each
@@ -298,6 +326,7 @@ impl FieldView {
             max: None,
             row: String::new(),
             kept: false,
+            words: Words::default(),
         }
     }
 
@@ -329,7 +358,7 @@ impl FieldView {
 
     /// The add button's text: `Add {row}`, the row's name in lower case.
     pub fn add_label(&self) -> String {
-        format!("Add {}", self.row.to_lowercase())
+        format!("{} {}", self.words.add, self.row.to_lowercase())
     }
 
     /// The add button's attributes: a submit button that sends
@@ -346,7 +375,7 @@ impl FieldView {
     /// The remove button's text, on a row: `Remove {legend}`, so each
     /// button says which row it removes.
     pub fn remove_label(&self) -> String {
-        format!("Remove {}", self.label.to_lowercase())
+        format!("{} {}", self.words.remove, self.label.to_lowercase())
     }
 
     /// The remove button's attributes, on a row: a submit button that
@@ -399,8 +428,8 @@ impl FieldView {
         };
         match self.widget {
             Widget::Password | Widget::File | Widget::Nested | Widget::Rows => String::new(),
-            Widget::Checkbox if checked(self.value()) => "Yes".to_string(),
-            Widget::Checkbox => "No".to_string(),
+            Widget::Checkbox if checked(self.value()) => self.words.yes.clone(),
+            Widget::Checkbox => self.words.no.clone(),
             Widget::Select | Widget::Radios | Widget::Checkboxes => {
                 self.values.iter().map(label).collect::<Vec<_>>().join(", ")
             }
@@ -685,7 +714,7 @@ fn iso_local(text: &str) -> bool {
 /// The summary lines of a field and of the fields inside it, depth first.
 /// A field inside a group is named after its group (`Address, City`,
 /// `Line 2, Quantity`), so the messages of two rows read apart.
-fn summarize(field: &FieldView, outer: &str, out: &mut Vec<SummaryItem>) {
+fn summarize(field: &FieldView, outer: &str, separator: &str, out: &mut Vec<SummaryItem>) {
     let label = if outer.is_empty() {
         field.label.clone()
     } else {
@@ -693,7 +722,7 @@ fn summarize(field: &FieldView, outer: &str, out: &mut Vec<SummaryItem>) {
     };
     for message in &field.errors {
         out.push(SummaryItem {
-            text: format!("{label}: {message}"),
+            text: format!("{label}{separator}{message}"),
             // A withheld field is not drawn: no target to link to.
             href: (field.control() != Control::Withheld).then(|| format!("#{}", field.target_id())),
         });
@@ -706,7 +735,7 @@ fn summarize(field: &FieldView, outer: &str, out: &mut Vec<SummaryItem>) {
         &label
     };
     for child in &field.fields {
-        summarize(child, inner, out);
+        summarize(child, inner, separator, out);
     }
 }
 
@@ -744,6 +773,12 @@ pub struct View {
     pub enhance: bool,
     /// The error summary's heading.
     pub summary_title: String,
+    /// What [`View::title`] puts before the page title of a refused form:
+    /// `Error: `, or the request's `forms.error_prefix`.
+    pub error_prefix: String,
+    /// What the summary puts between a label and its message: `: `, or the
+    /// request's `forms.separator` (` : ` in French).
+    pub separator: String,
 }
 
 impl View {
@@ -759,6 +794,8 @@ impl View {
             method_field: "_method".to_string(),
             enhance: false,
             summary_title: "There is a problem".to_string(),
+            error_prefix: "Error: ".to_string(),
+            separator: ": ".to_string(),
         }
     }
 
@@ -799,7 +836,7 @@ impl View {
     /// (GOV.UK: the title is the first thing a screen reader reads).
     pub fn title(&self, title: &str) -> String {
         if self.has_errors() {
-            format!("Error: {title}")
+            format!("{}{title}", self.error_prefix)
         } else {
             title.to_string()
         }
@@ -817,7 +854,7 @@ impl View {
             })
             .collect();
         for field in &self.fields {
-            summarize(field, "", &mut out);
+            summarize(field, "", &self.separator, &mut out);
         }
         out
     }

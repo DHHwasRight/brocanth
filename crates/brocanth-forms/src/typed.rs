@@ -9,7 +9,8 @@ use brocanth::routing::Verb;
 use zod::{Entry, Faults, Give, Input, Node, Value};
 
 use crate::lock::Lock;
-use crate::view::{ChoiceView, FieldView, View, Widget};
+use crate::message::{self, Said};
+use crate::view::{ChoiceView, FieldView, View, Widget, Words};
 
 /// What `#[form(..)]` says about one field: presentation only. None of it
 /// changes what the server accepts.
@@ -94,14 +95,14 @@ pub trait Form: Entry + Give {
     /// The empty form: every field empty, every box unticked, no message,
     /// and each rows field's `extra` blank rows.
     fn blank() -> FormView<Self> {
-        FormView::<Self>::build(Value::Null, Fill::BLANK)
+        FormView::<Self>::build(&(), Value::Null, Fill::BLANK)
     }
 
     /// The form of a value the program holds, through `zod::Give`. A secret
     /// is never drawn. Each row it holds is kept (FB56): clearing it does
     /// not delete it.
     fn edit(value: &Self) -> FormView<Self> {
-        FormView::<Self>::build(value.give(), Fill::EDIT)
+        FormView::<Self>::build(&(), value.give(), Fill::EDIT)
     }
 
     /// The form a refused submission draws again: the submitted text as it
@@ -118,27 +119,19 @@ pub trait Form: Entry + Give {
     /// blank rows dropped, so a row's text and its faults carry one index
     /// (FB34).
     fn refused(input: &Input, faults: &Faults) -> FormView<Self> {
-        let mut view = FormView::<Self>::submitted(input, Fill::REFUSED);
-        let node = Self::describe();
-        let object = object_of::<Self>(&node);
-        for fault in faults {
-            let path = fault.path.to_string();
-            let steps: Vec<&str> = path.split('.').filter(|s| !s.is_empty()).collect();
-            let field = zod_field(object, &steps);
-            view.put(&path, crate::message::message(field, fault));
-        }
-        view
+        refused_with::<Self>(&(), input, faults)
     }
 
     /// [`blank`](Form::blank), with the chrome of the request: the CSRF
-    /// field when the project checks it.
+    /// field when the project checks it, and the words of its locale
+    /// ([`Chrome::form_text`]).
     fn blank_in(request: &impl Chrome) -> FormView<Self> {
-        Self::blank().in_request(request)
+        FormView::<Self>::build(request, Value::Null, Fill::BLANK).in_request(request)
     }
 
-    /// [`edit`](Form::edit), with the chrome of the request.
+    /// [`edit`](Form::edit), with the chrome and the words of the request.
     fn edit_in(request: &impl Chrome, value: &Self) -> FormView<Self> {
-        Self::edit(value).in_request(request)
+        FormView::<Self>::build(request, value.give(), Fill::EDIT).in_request(request)
     }
 
     /// The form again after the write refused a value the parse accepted:
@@ -151,25 +144,52 @@ pub trait Form: Entry + Give {
     /// `errors` is `(name, message)`: the name is a field's wire name, its
     /// name in the struct (a model form's column, FB22), or a dotted path.
     /// A name the form does not draw goes to the summary as
-    /// `Name: message`.
+    /// `Name: message`. A message is words (`&str`), or a model rule's
+    /// [`Said::Rule`], which `brocanth_forms::model::messages` gives and a
+    /// catalog translates.
     fn refused_after<'a>(
         input: &Input,
-        errors: impl IntoIterator<Item = (&'a str, &'a str)>,
+        errors: impl IntoIterator<Item = (&'a str, impl Into<Said<'a>>)>,
     ) -> FormView<Self> {
-        let (mut input, _) = chrome(input.clone());
-        let node = Self::describe();
-        drop_blank::<Self>(&mut input.value, object_of::<Self>(&node));
-        let mut view = FormView::<Self>::submitted(&input, Fill::REFUSED);
-        for (name, message) in errors {
-            let path = Self::hints()
-                .iter()
-                .find(|h| h.field == name)
-                .or_else(|| Self::hints().iter().find(|h| h.column == name))
-                .map_or(name, |h| h.field);
-            view.put(path, message.to_string());
-        }
-        view
+        refused_after_with::<Self>(&(), input, errors)
     }
+}
+
+/// [`Form::refused`] with the words of `request`.
+fn refused_with<T: Form>(request: &dyn Chrome, input: &Input, faults: &Faults) -> FormView<T> {
+    let mut view = FormView::<T>::submitted(request, input, Fill::REFUSED);
+    let form = message::form_key::<T>();
+    let node = T::describe();
+    let object = object_of::<T>(&node);
+    for fault in faults {
+        let path = fault.path.to_string();
+        let steps: Vec<&str> = path.split('.').filter(|s| !s.is_empty()).collect();
+        let field = zod_field(object, &steps);
+        let at = format!("{form}.{}", key_path(&path));
+        view.put(&path, message::message_in(request, &at, field, fault));
+    }
+    view
+}
+
+/// [`Form::refused_after`] with the words of `request`.
+fn refused_after_with<'a, T: Form>(
+    request: &dyn Chrome,
+    input: &Input,
+    errors: impl IntoIterator<Item = (&'a str, impl Into<Said<'a>>)>,
+) -> FormView<T> {
+    let (mut input, _) = chrome(input.clone());
+    let node = T::describe();
+    drop_blank::<T>(&mut input.value, object_of::<T>(&node));
+    let mut view = FormView::<T>::submitted(request, &input, Fill::REFUSED);
+    for (name, said) in errors {
+        let path = T::hints()
+            .iter()
+            .find(|h| h.field == name)
+            .or_else(|| T::hints().iter().find(|h| h.column == name))
+            .map_or(name, |h| h.field);
+        view.put(path, message::said_in(request, said.into()));
+    }
+    view
 }
 
 /// What a request gives a form: the chrome the author never types (FB9).
@@ -182,6 +202,24 @@ pub trait Chrome {
     /// The CSRF field: its name and the masked token
     /// (`CsrfToken::masked`). `None` when the project checks no CSRF token.
     fn form_csrf(&self) -> Option<(String, String)>;
+
+    /// The text of a key with no number in the request's locale:
+    /// `forms.summary_title`, `forms.signup.handle.label`. `None` keeps
+    /// the English text, or the struct's literal (FB14). A generated
+    /// project with `i18n` reads its catalogs by name here
+    /// (`Locales::message`); without it, every word is English.
+    fn form_text(&self, key: &str) -> Option<String> {
+        let _ = key;
+        None
+    }
+
+    /// The text of a key that takes one number, in the request's locale:
+    /// the keys of [`message::NUMBER_KEYS`]. `number` is the rule's limit,
+    /// never what the person sent (FB40). `None` keeps the English text.
+    fn form_number(&self, key: &str, number: i64) -> Option<String> {
+        let _ = (key, number);
+        None
+    }
 }
 
 /// No request: no chrome. For a test and a static page.
@@ -253,14 +291,15 @@ impl<T: Form> Submitted<T> {
 ///   edit row, FB56). The later rows move up, and the refused form draws
 ///   each row's text and its messages under the one new index (FB34).
 pub fn submitted<T: Form>(input: Input) -> Submitted<T> {
-    take(input, None)
+    take(&(), input, None)
 }
 
 /// [`submitted`] inside a request: a form drawn again carries the
-/// request's chrome (the CSRF field), so it posts again. What the
-/// generated `ctx.form::<T>()` calls.
+/// request's chrome (the CSRF field), so it posts again, and its words
+/// are in the request's locale. What the generated `ctx.form::<T>()`
+/// calls.
 pub fn submitted_in<T: Form>(request: &impl Chrome, input: Input) -> Submitted<T> {
-    submitted::<T>(input).in_request(request)
+    take(request, input, None).in_request(request)
 }
 
 /// [`submitted`] under a [`Lock`] (FB32, §4.10): what the generated
@@ -280,7 +319,7 @@ pub fn submitted_in<T: Form>(request: &impl Chrome, input: Input) -> Submitted<T
 ///
 /// The lock is not the enforcement: the write still checks the mask.
 pub fn submitted_locked<T: Form>(input: Input, lock: &Lock<T>) -> Submitted<T> {
-    take(input, Some(lock))
+    take(&(), input, Some(lock))
 }
 
 /// [`submitted_locked`] inside a request.
@@ -289,7 +328,7 @@ pub fn submitted_locked_in<T: Form>(
     input: Input,
     lock: &Lock<T>,
 ) -> Submitted<T> {
-    submitted_locked::<T>(input, lock).in_request(request)
+    take(request, input, Some(lock)).in_request(request)
 }
 
 /// [`submitted`] as a `Result`: the value, or the form to draw again. A
@@ -305,13 +344,13 @@ pub fn read_in<T: Form>(request: &impl Chrome, input: Input) -> Result<T, FormVi
 }
 
 /// [`Form::refused_after`] inside a request: the raw input, the write's
-/// `(name, message)` pairs, and the request's chrome.
+/// `(name, message)` pairs, and the request's chrome and words.
 pub fn refused_after_in<'a, T: Form>(
     request: &impl Chrome,
     input: &Input,
-    errors: impl IntoIterator<Item = (&'a str, &'a str)>,
+    errors: impl IntoIterator<Item = (&'a str, impl Into<Said<'a>>)>,
 ) -> FormView<T> {
-    T::refused_after(input, errors).in_request(request)
+    refused_after_with::<T>(request, input, errors).in_request(request)
 }
 
 /// [`submitted_locked`] as a `Result`, as [`read`] is.
@@ -330,13 +369,13 @@ pub fn read_locked_in<T: Form>(
 
 /// The read: chrome, the add or remove button, the lock, the blank rows,
 /// then zod.
-fn take<T: Form>(input: Input, lock: Option<&Lock<T>>) -> Submitted<T> {
+fn take<T: Form>(request: &dyn Chrome, input: Input, lock: Option<&Lock<T>>) -> Submitted<T> {
     let (mut input, button) = chrome(input);
     let node = T::describe();
     let object = object_of::<T>(&node);
     if let Some(button) = button.as_deref().and_then(Button::parse) {
         if press::<T>(&mut input.value, object, &button, lock) {
-            let view = FormView::<T>::submitted(&input, Fill::CHANGED);
+            let view = FormView::<T>::submitted(request, &input, Fill::CHANGED);
             return Submitted::Changed(match lock {
                 Some(lock) => view.lock(lock),
                 None => view,
@@ -364,21 +403,23 @@ fn take<T: Form>(input: Input, lock: Option<&Lock<T>>) -> Submitted<T> {
     let Some(lock) = lock else {
         return match parsed {
             Ok(value) => Submitted::Good(value),
-            Err(faults) => Submitted::Refused(T::refused(&input, &faults)),
+            Err(faults) => Submitted::Refused(refused_with::<T>(request, &input, &faults)),
         };
     };
     if named.is_empty() {
         return match parsed {
             Ok(value) => Submitted::Good(value),
-            Err(faults) => Submitted::Refused(T::refused(&input, &faults).lock(lock)),
+            Err(faults) => {
+                Submitted::Refused(refused_with::<T>(request, &input, &faults).lock(lock))
+            }
         };
     }
     let mut view = match parsed {
-        Ok(_) => FormView::<T>::submitted(&input, Fill::REFUSED),
-        Err(faults) => T::refused(&input, &faults),
+        Ok(_) => FormView::<T>::submitted(request, &input, Fill::REFUSED),
+        Err(faults) => refused_with::<T>(request, &input, &faults),
     };
     for name in &named {
-        view.put(name, crate::message::locked());
+        view.put(name, message::locked_in(request));
     }
     Submitted::Refused(view.lock(lock))
 }
@@ -718,6 +759,7 @@ impl<T: Form> FormView<T> {
         let node = T::describe();
         let object = object_of::<T>(&node);
         let form = std::any::type_name::<T>();
+        let key = message::form_key::<T>();
         for field in &mut self.fields.view_mut().fields {
             if !lock.locks(&field.name) {
                 continue;
@@ -732,7 +774,7 @@ impl<T: Form> FormView<T> {
                 {
                     let errors = std::mem::take(&mut field.errors);
                     let shown = if withheld { Value::Null } else { held };
-                    *field = grouped(
+                    let drawn = grouped(
                         zod,
                         hint,
                         group,
@@ -741,6 +783,11 @@ impl<T: Form> FormView<T> {
                         Fill::LOCKED,
                         form,
                     );
+                    // The group is drawn again from the current value: it
+                    // keeps the words the request gave the one it replaces.
+                    let old = std::mem::replace(field, drawn);
+                    let carried = Carried::of(&old, &key);
+                    translate(std::slice::from_mut(field), &carried, &key, &old.words);
                     field.errors = errors;
                 }
                 lock_all(field, withheld);
@@ -776,10 +823,11 @@ impl<T: Form> FormView<T> {
         self.fields.into_view()
     }
 
-    /// The view of `value`, a map by wire name.
-    fn build(value: Value, fill: Fill) -> FormView<T> {
+    /// The view of `value`, a map by wire name, in the words of `request`
+    /// (English for `&()`).
+    fn build(request: &dyn Chrome, value: Value, fill: Fill) -> FormView<T> {
         let node = T::describe();
-        let fields = fields_of(
+        let mut fields = fields_of(
             object_of::<T>(&node),
             T::hints(),
             "",
@@ -787,15 +835,29 @@ impl<T: Form> FormView<T> {
             fill,
             std::any::type_name::<T>(),
         );
+        let form = message::form_key::<T>();
+        let defaults = Words::default();
+        let words = Words {
+            yes: message::text(request, "forms.yes", &defaults.yes),
+            no: message::text(request, "forms.no", &defaults.no),
+            add: message::text(request, "forms.add", &defaults.add),
+            remove: message::text(request, "forms.remove", &defaults.remove),
+        };
+        translate(&mut fields, request, &form, &words);
+        let submit = message::text(request, &format!("forms.{form}.submit"), T::SUBMIT);
+        let mut view = View::new(fields, submit);
+        view.summary_title = message::text(request, "forms.summary_title", &view.summary_title);
+        view.error_prefix = message::text(request, "forms.error_prefix", &view.error_prefix);
+        view.separator = message::text(request, "forms.separator", &view.separator);
         FormView {
-            fields: T::Fields::from_view(View::new(fields, T::SUBMIT)),
+            fields: T::Fields::from_view(view),
             kind: PhantomData,
         }
     }
 
     /// The view holding the submitted text, as it arrived.
-    fn submitted(input: &Input, fill: Fill) -> FormView<T> {
-        FormView::build(input.value.clone(), fill)
+    fn submitted(request: &dyn Chrome, input: &Input, fill: Fill) -> FormView<T> {
+        FormView::build(request, input.value.clone(), fill)
     }
 
     /// A message on the field `path` names, or in the summary as
@@ -809,7 +871,9 @@ impl<T: Form> FormView<T> {
         }
         match place(&mut view.fields, &steps) {
             Some(field) => field.errors.push(message),
-            None => view.errors.push(format!("{}: {message}", humanize(path))),
+            None => view
+                .errors
+                .push(format!("{}{}{message}", humanize(path), view.separator)),
         }
     }
 }
@@ -836,6 +900,108 @@ fn place<'v>(fields: &'v mut [FieldView], steps: &[&str]) -> Option<&'v mut Fiel
             }
         }
         _ => Some(field),
+    }
+}
+
+/// A field's name as a catalog key: its path with the row indexes left
+/// out. `lines.1.qty` is `lines.qty`; its label is
+/// `forms.<form>.lines.qty.label`.
+fn key_path(name: &str) -> String {
+    name.split('.')
+        .filter(|s| !s.is_empty() && !s.bytes().all(|b| b.is_ascii_digit()))
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Whether a field is one row of a rows field: its legend is `{row} {n}`.
+fn is_row(field: &FieldView) -> bool {
+    field.widget == Widget::Nested
+        && field
+            .name
+            .rsplit('.')
+            .next()
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The words of `fields` and of every field inside them in the request's
+/// locale: label, help, placeholder, choices, a row's name and legend,
+/// and the small words. A key the catalog lacks keeps the literal.
+fn translate(fields: &mut [FieldView], request: &dyn Chrome, form: &str, words: &Words) {
+    for field in fields {
+        let path = key_path(&field.name);
+        let key = |part: &str| format!("forms.{form}.{path}.{part}");
+        field.words = words.clone();
+        if !is_row(field) {
+            field.label = message::text(request, &key("label"), &field.label);
+        }
+        field.help = field
+            .help
+            .take()
+            .map(|help| message::text(request, &key("help"), &help));
+        field.placeholder = field
+            .placeholder
+            .take()
+            .map(|p| message::text(request, &key("placeholder"), &p));
+        for choice in &mut field.choices {
+            let at = key(&format!("choices.{}", choice.value));
+            choice.label = message::text(request, &at, &choice.label);
+        }
+        if field.widget == Widget::Rows {
+            field.row = message::text(request, &key("row"), &field.row);
+            for (at, row) in field.fields.iter_mut().enumerate() {
+                row.label = format!("{} {}", field.row, at + 1);
+            }
+        }
+        translate(&mut field.fields, request, form, words);
+    }
+}
+
+/// The words a view already holds, answered as a catalog: a locked group
+/// drawn again from the current value keeps the words of the request.
+struct Carried(Vec<(String, String)>);
+
+impl Carried {
+    fn of(field: &FieldView, form: &str) -> Carried {
+        fn walk(field: &FieldView, form: &str, out: &mut Vec<(String, String)>) {
+            let key = |part: &str| format!("forms.{form}.{}.{part}", key_path(&field.name));
+            if !is_row(field) {
+                out.push((key("label"), field.label.clone()));
+            }
+            if let Some(help) = &field.help {
+                out.push((key("help"), help.clone()));
+            }
+            if let Some(p) = &field.placeholder {
+                out.push((key("placeholder"), p.clone()));
+            }
+            for choice in &field.choices {
+                out.push((
+                    key(&format!("choices.{}", choice.value)),
+                    choice.label.clone(),
+                ));
+            }
+            if field.widget == Widget::Rows {
+                out.push((key("row"), field.row.clone()));
+            }
+            for inner in &field.fields {
+                walk(inner, form, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(field, form, &mut out);
+        Carried(out)
+    }
+}
+
+impl Chrome for Carried {
+    fn form_csrf(&self) -> Option<(String, String)> {
+        None
+    }
+
+    fn form_text(&self, key: &str) -> Option<String> {
+        self.0
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, text)| text.clone())
     }
 }
 

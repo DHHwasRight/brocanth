@@ -70,6 +70,15 @@ fn a_form_with_locale_routing() {
     );
 }
 
+/// With translations and page titles: a form's words come from the
+/// `[forms]` keys of the catalogs in the request's locale, and the
+/// example's tests check a French page, its messages and its
+/// `Erreur : ` title.
+#[test]
+fn a_form_in_french() {
+    shape("forms-i18n", &["rsx", "input", "forms", "i18n", "meta"]);
+}
+
 /// Each module of this crate holds its revision to its output
 /// (`docs/module-versions.md`, MV3). `tests/revisions.toml` records the
 /// revision and a fingerprint of what each one writes. After an output

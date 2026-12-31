@@ -20,6 +20,9 @@
 //!   with a nested struct and rows;
 //! - with `model`, the `model` feature of `brocanth-forms`:
 //!   `#[form(model = Entity)]`;
+//! - with `i18n`, `form_text` and `form_number` on the `Chrome` impl: a
+//!   form's words from the `[forms]` keys the `i18n` module writes into
+//!   the catalogs, in the request's locale (FB71);
 //! - the rules an agent must follow, in `AGENTS.md`.
 //!
 //! No plugin and no setting: a form needs nothing started at boot. It
@@ -50,7 +53,11 @@ impl Module for Forms {
         // `model` feature with `model`.
         // 3: nested structs and rows: `ctx.form` reads dotted names,
         // `Submitted::Changed`, the `/forms/order` example.
-        .revision(3)
+        // 4: `ctx.refused_after` takes a model rule's message too
+        // (`model::messages`); with `i18n`, the `Chrome` impl answers
+        // `form_text` and `form_number` from the catalogs, and the examples
+        // test a French page (docs/form-builder.md §16).
+        .revision(4)
         .upgrade(Upgrade::to(
             2,
             "`ctx.form_locked::<T>(&lock)` reads a form whose locked fields come from the row; `/forms/profile` is its example; with `model`, `#[form(model = Entity)]`",
@@ -59,6 +66,19 @@ impl Module for Forms {
             3,
             "nested structs (`#[nested]`) and rows (`#[form(rows)]`): `ctx.form` reads dotted names (`lines.0.qty`), and `Submitted` is `brocanth_forms::Submitted` with a third arm: add `Submitted::Changed(form) => page(ctx, &form, 200)` to each `match ctx.form::<T>()?` and `ctx.form_locked`; `/forms/order` is the example",
         ))
+        .upgrade(Upgrade::to(
+            4,
+            "a form's labels and messages follow the request's locale with `i18n`; `ctx.refused_after` takes a model rule's message, which `brocanth_forms::model::messages` gives",
+        )
+        .manual(
+            "in `src/pages/mod.rs`, change the `errors` parameter of `Ctx::refused_after` to `impl IntoIterator<Item = (&'a str, impl Into<brocanth_forms::message::Said<'a>>)>`, as a new project writes it",
+            "a model's own messages come back translated through `brocanth_forms::model::messages`; `pairs` still works, in English",
+        )
+        .manual(
+            "copy `form_text` and `form_number` of `impl brocanth_forms::Chrome for Ctx` in a new project's `src/pages/mod.rs` into yours",
+            "they read the `[forms]` keys the `i18n` module writes into the catalogs; without them every form stays English",
+        )
+        .only_with("i18n"))
         .contributes::<AgentsSection>(
             Contribution::new("forms", "how a page draws and reads a form"),
             true,
@@ -92,6 +112,10 @@ impl Module for Forms {
             "model",
             "`brocanth-forms` gets its `model` feature: `#[form(model = Entity)]` writes `from_model` and `apply`, and AGENTS.md says how to use them",
         )
+        .adapts_to(
+            "i18n",
+            "a form's labels, messages, summary, row buttons and `Error: ` title come from the `[forms]` keys of the catalogs in the request's locale, and the examples' tests check French pages",
+        )
         .asked_in(
             "doors",
             "Forms drawn from the struct they read, with the 422 re-render",
@@ -118,7 +142,9 @@ impl Module for Forms {
         } else {
             CSRF_NONE
         };
-        s.at(Slot::PagesItems).block(ITEMS.replace("@CSRF@", csrf));
+        let words = if project.has("i18n") { WORDS } else { "" };
+        s.at(Slot::PagesItems)
+            .block(ITEMS.replace("@CSRF@", csrf).replace("@WORDS@\n", words));
         s.file("src/pages/forms/signup.rs", page(project));
         s.file("src/pages/forms/signup.rsx", SIGNUP_RSX);
         s.at(Slot::PagesRoutes).line("/forms/signup");
@@ -131,6 +157,9 @@ impl Module for Forms {
         let mut agents = AGENTS.to_string();
         if project.has("model") {
             agents.push_str(AGENTS_MODEL);
+        }
+        if project.has("i18n") {
+            agents.push_str(AGENTS_I18N);
         }
         s.at(Slot::AgentsSections).block(agents);
     }
@@ -157,6 +186,7 @@ impl brocanth_forms::Chrome for Ctx {
     fn form_csrf(&self) -> Option<(String, String)> {
 @CSRF@
     }
+@WORDS@
 }
 
 #[allow(dead_code)]
@@ -214,12 +244,13 @@ impl Ctx {
 
     /// The form again after the write refused a value every rule passed:
     /// a handle already taken, a row that vanished. `errors` is
-    /// `(field, message)`; a name the form does not draw goes to the
-    /// summary. It draws the raw input, not the parsed value: a parse
-    /// reads ` 013` as `13`, and the person typed ` 013`.
+    /// `(field, message)`, the message as words or a model rule's
+    /// (`brocanth_forms::model::messages`); a name the form does not draw
+    /// goes to the summary. It draws the raw input, not the parsed value:
+    /// a parse reads ` 013` as `13`, and the person typed ` 013`.
     pub fn refused_after<'a, T: brocanth_forms::Form>(
         &self,
-        errors: impl IntoIterator<Item = (&'a str, &'a str)>,
+        errors: impl IntoIterator<Item = (&'a str, impl Into<brocanth_forms::message::Said<'a>>)>,
     ) -> Result<brocanth_forms::FormView<T>, Error> {
         let input = self.form_input()?;
         Ok(brocanth_forms::refused_after_in(self, &input, errors))
@@ -234,6 +265,42 @@ const CSRF_FROM_HOOK: &str = "        self.hooked::<brocanth_middleware::CsrfTok
 /// Without it: no token to carry.
 const CSRF_NONE: &str = "        // No `middleware-csrf` in this project: no token to carry.
         None";
+
+/// With `i18n`: a form's words from the catalogs, in the request's
+/// locale. The `[forms]` keys are the `i18n` module's to write (one
+/// writer per catalog file); `brocanth_forms::message` lists them.
+const WORDS: &str = r#"
+    /// A word with no number, by its key: a label, the summary's heading,
+    /// a message. A key the catalogs lack keeps the English text, or the
+    /// struct's own literal.
+    fn form_text(&self, key: &str) -> Option<String> {
+        use brocanth_i18n::Locales as _;
+        crate::plugins::i18n::locale(self).message(key)
+    }
+
+    /// A message that takes the rule's limit: never the value, never what
+    /// was found. Each key is a function the compiler checks against
+    /// `locales/en.toml`.
+    fn form_number(&self, key: &str, number: i64) -> Option<String> {
+        use crate::plugins::i18n::t::forms::error as e;
+        let locale = crate::plugins::i18n::locale(self);
+        // A plural counts characters or choices: never below zero.
+        let count = u64::try_from(number).ok();
+        Some(match key {
+            "forms.error.too_small.text" => e::too_small::text(locale, count?),
+            "forms.error.too_small.list" => e::too_small::list(locale, count?),
+            "forms.error.too_small.number" => e::too_small::number(locale, number),
+            "forms.error.too_big.text" => e::too_big::text(locale, count?),
+            "forms.error.too_big.list" => e::too_big::list(locale, count?),
+            "forms.error.too_big.number" => e::too_big::number(locale, number),
+            "forms.error.not_multiple" => e::not_multiple(locale, number),
+            "forms.error.too_short" => e::too_short(locale, count?),
+            "forms.error.too_long" => e::too_long(locale, count?),
+            "forms.error.wrong_length" => e::wrong_length(locale, count?),
+            _ => return None,
+        })
+    }
+"#;
 
 fn page(project: &Project) -> String {
     let title = if project.has("meta") {
@@ -251,11 +318,31 @@ fn page(project: &Project) -> String {
     if project.has("meta") {
         tests.push_str(META_TEST);
     }
+    if project.has("i18n") {
+        tests.push_str(FRENCH_TEST);
+        if project.has("meta") {
+            tests.push_str(FRENCH_META_TEST);
+        }
+    }
     tests.push_str("}\n");
+    let (french, query) = french(project, "/forms/signup");
     format!("{PAGE}{tests}")
         .replace("@TITLE@\n", title)
         .replace("@PATH@", &path)
         .replace("@HOME@", home)
+        .replace("@FRENCH@", &french)
+        .replace("@QUERY@", query)
+}
+
+/// Where an example's tests open its French page: under the `fr` segment
+/// with `i18n-routing`, else the same path with `?locale=fr`, which the
+/// i18n hook keeps in a cookie for the post.
+fn french(project: &Project, page: &str) -> (String, &'static str) {
+    if project.has("i18n-routing") {
+        (format!("/fr{page}"), "")
+    } else {
+        (page.to_string(), "locale=fr")
+    }
 }
 
 /// The path an example's tests open, and where its good form lands.
@@ -280,10 +367,19 @@ fn profile(project: &Project) -> String {
         ""
     };
     let (path, home) = paths(project, "/forms/profile");
+    let (french, query) = french(project, "/forms/profile");
+    let tests = if project.has("i18n") {
+        PROFILE_FRENCH_TEST
+    } else {
+        ""
+    };
     PROFILE
         .replace("@TITLE@\n", title)
+        .replace("@FRENCH_TEST@\n", tests)
         .replace("@PATH@", &path)
         .replace("@HOME@", home)
+        .replace("@FRENCH@", &french)
+        .replace("@QUERY@", query)
 }
 
 const PROFILE: &str = r##"//! `/forms/profile` -- the example of a form with locked fields (FB32).
@@ -505,7 +601,47 @@ mod tests {
             again.source()
         );
     }
+@FRENCH_TEST@
 }
+"##;
+
+/// With `i18n`: the lock's words in French.
+const PROFILE_FRENCH_TEST: &str = r##"
+    /// The French page: the locked box says `Oui`, and a locked name in
+    /// the body is refused in French.
+    #[tokio::test]
+    async fn a_french_page_says_the_lock_in_french() {
+        const FRENCH: &str = "@FRENCH@";
+        let mut browser = Browser::new();
+        let mut request = Request::new(Verb::Get, FRENCH);
+        request.query = "@QUERY@".to_string();
+        let (answer, page) = browser.send(request).await;
+        assert_eq!(answer.status, 200);
+        assert_eq!(outputs(&page), ["ada-lovelace", "Oui"]);
+        let pairs = [("display_name", "Ada L."), ("handle", "grace")];
+        let mut values = Form::from_page(&page, FRENCH, "Enregistrer le profil").values();
+        for (name, value) in pairs {
+            values.retain(|(n, _)| n != name);
+            values.push((name.to_string(), value.to_string()));
+        }
+        let values: Vec<(&str, &str)> = values
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let sent = TestRequest::post(FRENCH).form(&values);
+        let mut request = Request::new(sent.verb(), sent.target());
+        for (name, value) in sent.headers() {
+            request = request.with_header(name, value);
+        }
+        request.body = sent.body_bytes().to_vec().into();
+        let (answer, again) = browser.send(request).await;
+        assert_eq!(answer.status, 422);
+        let source = again.source();
+        assert!(
+            source.contains("Pseudo : Ne peut plus être modifié"),
+            "{source}"
+        );
+    }
 "##;
 
 /// `src/pages/forms/order.rs`: the example of a nested struct and rows.
@@ -516,10 +652,19 @@ fn order(project: &Project) -> String {
         ""
     };
     let (path, home) = paths(project, "/forms/order");
+    let (french, query) = french(project, "/forms/order");
+    let tests = if project.has("i18n") {
+        ORDER_FRENCH_TEST
+    } else {
+        ""
+    };
     ORDER
         .replace("@TITLE@\n", title)
+        .replace("@FRENCH_TEST@\n", tests)
         .replace("@PATH@", &path)
         .replace("@HOME@", home)
+        .replace("@FRENCH@", &french)
+        .replace("@QUERY@", query)
 }
 
 const ORDER: &str = r##"//! `/forms/order` -- the example of a nested struct and repeated rows
@@ -810,7 +955,45 @@ mod tests {
             assert_eq!(answer.status, status, "{name}");
         }
     }
+@FRENCH_TEST@
 }
+"##;
+
+/// With `i18n`: the rows' words in French: the buttons, the legends and
+/// the summary's group prefix.
+const ORDER_FRENCH_TEST: &str = r##"
+    #[tokio::test]
+    async fn a_french_order_names_its_rows_in_french() {
+        const FRENCH: &str = "@FRENCH@";
+        const SEND: &str = "Passer la commande";
+        let mut browser = Browser::new();
+        let mut request = Request::new(Verb::Get, FRENCH);
+        request.query = "@QUERY@".to_string();
+        let (answer, page) = browser.send(request).await;
+        assert_eq!(answer.status, 200);
+        assert!(page.button("Ajouter ligne").is_some(), "{}", page.source());
+        let form = Form::from_page(&page, FRENCH, SEND)
+            .fill("name", "Ada")
+            .fill("address.street", "12 Analytical Row")
+            .fill("address.city", "London")
+            .fill("lines.0.product", "Pen")
+            .fill("lines.0.qty", "12a");
+        let (answer, page) = browser.submit(form.submit_with("Ajouter ligne")).await;
+        assert_eq!(answer.status, 200, "{}", page.source());
+        assert!(
+            page.button("Retirer ligne 2").is_some(),
+            "{}",
+            page.source()
+        );
+        let form = Form::from_page(&page, FRENCH, SEND);
+        let (answer, page) = browser.submit(form.submit_with(SEND)).await;
+        assert_eq!(answer.status, 422, "{}", page.source());
+        let summary = page.error_summary();
+        assert_eq!(
+            summary[0].0,
+            "Ligne 1, Quantité : Saisissez un nombre entier"
+        );
+    }
 "##;
 
 const ORDER_RSX: &str = r#"// The order form. `<Field>` draws the nested address whole: a
@@ -1191,6 +1374,77 @@ const META_TEST: &str = r##"
     }
 "##;
 
+/// With `i18n`: the same form on a French page. The labels, the messages
+/// and the summary come from `locales/fr.toml`; no message says the value
+/// or the secret's length (FB40).
+const FRENCH_TEST: &str = r##"
+    /// The French page and what it posts: what a French browser sees.
+    async fn french(browser: &mut Browser) -> (Response, Html) {
+        const FRENCH: &str = "@FRENCH@";
+        let mut request = Request::new(Verb::Get, FRENCH);
+        request.query = "@QUERY@".to_string();
+        let page = browser.send(request).await;
+        assert_eq!(page.status, 200);
+        let form = Form::from_page(&Html::new(text(&page)), FRENCH, "Créer le compte");
+        let form = good(form)
+            .fill("handle", "ab")
+            .fill("age", "12a")
+            .fill("password", "hunter2");
+        browser.submit(form.submit_with("Créer le compte")).await
+    }
+
+    #[tokio::test]
+    async fn a_french_request_gets_french_labels_and_messages() {
+        let mut browser = Browser::new();
+        let (answer, page) = french(&mut browser).await;
+        assert_eq!(answer.status, 422, "{}", page.source());
+        assert_eq!(
+            page.field_errors("handle")[0],
+            "Saisissez au moins 3 caractères"
+        );
+        assert_eq!(page.field_errors("age"), ["Saisissez un nombre entier"]);
+        let heading = summary(&page).expect("an error summary").text();
+        assert!(heading.contains("Il y a un problème"), "{heading}");
+        let lines = page.error_summary();
+        assert_eq!(lines[0].0, "Pseudo : Saisissez au moins 3 caractères");
+        assert!(
+            page.source().contains("Affiché sur votre profil"),
+            "the help"
+        );
+        assert!(page.source().contains("Gratuite"), "a choice's label");
+    }
+
+    #[tokio::test]
+    async fn a_french_message_never_says_the_secret() {
+        let mut browser = Browser::new();
+        let (answer, page) = french(&mut browser).await;
+        assert_eq!(answer.status, 422);
+        assert!(!page.source().contains("hunter2"));
+        let said = page.field_errors("password").join(" ");
+        assert!(said.contains("Saisissez au moins 8 caractères"), "{said}");
+        assert!(
+            !said.contains('7'),
+            "the length found is never said: {said}"
+        );
+    }
+"##;
+
+/// With `i18n` and `meta`: the French title says so first.
+const FRENCH_META_TEST: &str = r##"
+    #[tokio::test]
+    async fn a_refused_french_page_title_starts_with_erreur() {
+        let mut browser = Browser::new();
+        let (answer, page) = french(&mut browser).await;
+        assert_eq!(answer.status, 422);
+        let title = page
+            .tags("title")
+            .first()
+            .map(|t| t.text())
+            .unwrap_or_default();
+        assert!(title.starts_with("Erreur : Sign up"), "{title}");
+    }
+"##;
+
 const SIGNUP_RSX: &str = r#"// The signup form. `form.handle()` and the others are the accessors the
 // `Form` derive writes: a misspelt field does not compile. `<Form>` writes
 // the method, the CSRF field and `novalidate`; `<ErrorSummary>` the list
@@ -1291,5 +1545,16 @@ const AGENTS_MODEL: &str = "\
     \x20 the model by hand.\n\
     - The model's `#[validates]` rules still run on the save. When the save\n\
     \x20 refuses (`e.is_invalid()`), draw the form again with\n\
-    \x20 `ctx.refused_after::<T>(brocanth_forms::model::pairs(e.errors().unwrap()))?.lock(&lock)`\n\
+    \x20 `ctx.refused_after::<T>(brocanth_forms::model::messages(e.errors().unwrap()))?.lock(&lock)`\n\
     \x20 and 422: each message lands beside its column's field.\n";
+
+/// With `i18n`: where a form's words live.
+const AGENTS_I18N: &str = "\
+    - A form's words come from the `[forms]` tables of `locales/<tag>.toml`\n\
+    \x20 in the request's locale: `forms.<struct>.<path>.label` (`help`,\n\
+    \x20 `placeholder`, `says`, `choices.<value>`, and `row` on rows) and\n\
+    \x20 `forms.<struct>.submit`, the struct's name in `snake_case` and the\n\
+    \x20 field's path with no row index (`order.lines.qty`). Add the keys of\n\
+    \x20 a new form to `en.toml` and each translation; a key left out keeps\n\
+    \x20 the struct's literal. The messages (`forms.error.*`) are built from\n\
+    \x20 the rule's code and limit: never add the value to one.\n";

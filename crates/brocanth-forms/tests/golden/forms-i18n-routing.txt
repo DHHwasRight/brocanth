@@ -1757,6 +1757,37 @@ impl brocanth_forms::Chrome for Ctx {
         // No `middleware-csrf` in this project: no token to carry.
         None
     }
+
+    /// A word with no number, by its key: a label, the summary's heading,
+    /// a message. A key the catalogs lack keeps the English text, or the
+    /// struct's own literal.
+    fn form_text(&self, key: &str) -> Option<String> {
+        use brocanth_i18n::Locales as _;
+        crate::plugins::i18n::locale(self).message(key)
+    }
+
+    /// A message that takes the rule's limit: never the value, never what
+    /// was found. Each key is a function the compiler checks against
+    /// `locales/en.toml`.
+    fn form_number(&self, key: &str, number: i64) -> Option<String> {
+        use crate::plugins::i18n::t::forms::error as e;
+        let locale = crate::plugins::i18n::locale(self);
+        // A plural counts characters or choices: never below zero.
+        let count = u64::try_from(number).ok();
+        Some(match key {
+            "forms.error.too_small.text" => e::too_small::text(locale, count?),
+            "forms.error.too_small.list" => e::too_small::list(locale, count?),
+            "forms.error.too_small.number" => e::too_small::number(locale, number),
+            "forms.error.too_big.text" => e::too_big::text(locale, count?),
+            "forms.error.too_big.list" => e::too_big::list(locale, count?),
+            "forms.error.too_big.number" => e::too_big::number(locale, number),
+            "forms.error.not_multiple" => e::not_multiple(locale, number),
+            "forms.error.too_short" => e::too_short(locale, count?),
+            "forms.error.too_long" => e::too_long(locale, count?),
+            "forms.error.wrong_length" => e::wrong_length(locale, count?),
+            _ => return None,
+        })
+    }
 }
 
 #[allow(dead_code)]
@@ -1814,12 +1845,13 @@ impl Ctx {
 
     /// The form again after the write refused a value every rule passed:
     /// a handle already taken, a row that vanished. `errors` is
-    /// `(field, message)`; a name the form does not draw goes to the
-    /// summary. It draws the raw input, not the parsed value: a parse
-    /// reads ` 013` as `13`, and the person typed ` 013`.
+    /// `(field, message)`, the message as words or a model rule's
+    /// (`brocanth_forms::model::messages`); a name the form does not draw
+    /// goes to the summary. It draws the raw input, not the parsed value:
+    /// a parse reads ` 013` as `13`, and the person typed ` 013`.
     pub fn refused_after<'a, T: brocanth_forms::Form>(
         &self,
-        errors: impl IntoIterator<Item = (&'a str, &'a str)>,
+        errors: impl IntoIterator<Item = (&'a str, impl Into<brocanth_forms::message::Said<'a>>)>,
     ) -> Result<brocanth_forms::FormView<T>, Error> {
         let input = self.form_input()?;
         Ok(brocanth_forms::refused_after_in(self, &input, errors))
@@ -3173,6 +3205,156 @@ greeting = "Hello, {name}!"
 "=0" = "No items"
 one = "{count} item"
 other = "{count} items"
+
+# The words of the `forms` module's forms, in the request's locale. A key
+# left out keeps the English text, or the struct's own literal.
+# `brocanth_forms::message` lists every key. A message takes the rule's
+# limit, never the value: do not add one.
+[forms]
+summary_title = "There is a problem"
+error_prefix = "Error: "
+separator = ": "
+yes = "Yes"
+no = "No"
+add = "Add"
+remove = "Remove"
+
+[forms.error]
+not_multiple = "Enter a multiple of {limit:number}"
+not_finite = "Enter a finite number"
+outside_set = "Choose one of the options"
+unexpected = "Not a field of this form"
+locked = "Can no longer be changed"
+# A model's own rules, when the model gave no words of its own.
+blank = "can't be blank"
+invalid = "is invalid"
+taken = "has already been taken"
+
+[forms.error.missing]
+value = "Enter a value"
+choice = "Choose an option"
+
+[forms.error.too_small]
+number = "Enter {limit:number} or more"
+
+[forms.error.too_small.text]
+one = "Enter at least {count} character"
+other = "Enter at least {count} characters"
+
+[forms.error.too_small.list]
+one = "Choose at least {count}"
+other = "Choose at least {count}"
+
+[forms.error.too_big]
+number = "Enter {limit:number} or less"
+
+[forms.error.too_big.text]
+one = "Enter at most {count} character"
+other = "Enter at most {count} characters"
+
+[forms.error.too_big.list]
+one = "Choose at most {count}"
+other = "Choose at most {count}"
+
+[forms.error.wrong_type]
+whole = "Enter a whole number"
+number = "Enter a number"
+list = "Choose from the options"
+value = "Enter a valid value"
+
+[forms.error.bad_shape]
+ascii = "Enter ASCII only"
+alnum = "Enter letters and digits only"
+digits = "Enter digits only"
+hex = "Enter hexadecimal only"
+lower = "Enter lowercase only"
+upper = "Enter uppercase only"
+slug = "Enter a slug: lowercase, digits, inner hyphens"
+email = "Enter an email address"
+uuid = "Enter a UUID"
+date = "Enter a date, YYYY-MM-DD"
+prefix = "Wrong prefix"
+suffix = "Wrong suffix"
+part = "Missing part"
+
+[forms.error.too_short]
+one = "is too short (minimum is {count} character)"
+other = "is too short (minimum is {count} characters)"
+
+[forms.error.too_long]
+one = "is too long (maximum is {count} character)"
+other = "is too long (maximum is {count} characters)"
+
+[forms.error.wrong_length]
+one = "is the wrong length (should be {count} character)"
+other = "is the wrong length (should be {count} characters)"
+
+# The examples' words: /forms/signup, /forms/profile and /forms/order. A
+# form of your own takes `forms.<struct in snake_case>.<path>.label`, the
+# path with no row index (`order.lines.qty`), and `help`, `placeholder`,
+# `says`, `choices.<value>`, `row` (on rows), `submit` the same way.
+[forms.signup]
+submit = "Create the account"
+
+[forms.signup.handle]
+label = "Handle"
+help = "Shown on your profile"
+
+[forms.signup.email]
+label = "Email"
+
+[forms.signup.password]
+label = "Password"
+
+[forms.signup.age]
+label = "Age"
+
+[forms.signup.plan]
+label = "Plan"
+
+[forms.signup.plan.choices]
+free = "Free"
+pro_monthly = "Pro, billed monthly"
+
+[forms.signup.newsletter]
+label = "Send me the newsletter"
+
+[forms.profile]
+submit = "Save the profile"
+
+[forms.profile.handle]
+label = "Handle"
+
+[forms.profile.display_name]
+label = "Display name"
+
+[forms.profile.verified]
+label = "Verified"
+
+[forms.order]
+submit = "Place the order"
+
+[forms.order.name]
+label = "Name"
+
+[forms.order.address]
+label = "Delivery address"
+
+[forms.order.address.street]
+label = "Street"
+
+[forms.order.address.city]
+label = "City"
+
+[forms.order.lines]
+label = "Lines"
+row = "Line"
+
+[forms.order.lines.product]
+label = "Product"
+
+[forms.order.lines.qty]
+label = "Quantity"
 ===== locales/fr.toml =====
 # French. A key left out here shows the English text, and the build
 # says which.
@@ -3184,6 +3366,147 @@ greeting = "Bonjour, {name} !"
 "=0" = "Aucun article"
 one = "{count} article"
 other = "{count} articles"
+
+[forms]
+summary_title = "Il y a un problème"
+error_prefix = "Erreur : "
+separator = " : "
+yes = "Oui"
+no = "Non"
+add = "Ajouter"
+remove = "Retirer"
+
+[forms.error]
+not_multiple = "Saisissez un multiple de {limit:number}"
+not_finite = "Saisissez un nombre fini"
+outside_set = "Choisissez l’une des options"
+unexpected = "Ce champ n’appartient pas au formulaire"
+locked = "Ne peut plus être modifié"
+blank = "doit être rempli"
+invalid = "n’est pas valide"
+taken = "est déjà utilisé"
+
+[forms.error.missing]
+value = "Saisissez une valeur"
+choice = "Choisissez une option"
+
+[forms.error.too_small]
+number = "Saisissez {limit:number} ou plus"
+
+[forms.error.too_small.text]
+one = "Saisissez au moins {count} caractère"
+other = "Saisissez au moins {count} caractères"
+
+[forms.error.too_small.list]
+one = "Choisissez-en au moins {count}"
+other = "Choisissez-en au moins {count}"
+
+[forms.error.too_big]
+number = "Saisissez {limit:number} ou moins"
+
+[forms.error.too_big.text]
+one = "Saisissez au plus {count} caractère"
+other = "Saisissez au plus {count} caractères"
+
+[forms.error.too_big.list]
+one = "Choisissez-en au plus {count}"
+other = "Choisissez-en au plus {count}"
+
+[forms.error.wrong_type]
+whole = "Saisissez un nombre entier"
+number = "Saisissez un nombre"
+list = "Choisissez parmi les options"
+value = "Saisissez une valeur valide"
+
+[forms.error.bad_shape]
+ascii = "Saisissez des caractères ASCII seulement"
+alnum = "Saisissez des lettres et des chiffres seulement"
+digits = "Saisissez des chiffres seulement"
+hex = "Saisissez des chiffres hexadécimaux seulement"
+lower = "Saisissez des minuscules seulement"
+upper = "Saisissez des majuscules seulement"
+slug = "Saisissez des minuscules, des chiffres et des tirets intérieurs"
+email = "Saisissez une adresse e-mail"
+uuid = "Saisissez un UUID"
+date = "Saisissez une date, AAAA-MM-JJ"
+prefix = "Le début ne convient pas"
+suffix = "La fin ne convient pas"
+part = "Une partie manque"
+
+[forms.error.too_short]
+one = "est trop court (au moins {count} caractère)"
+other = "est trop court (au moins {count} caractères)"
+
+[forms.error.too_long]
+one = "est trop long (au plus {count} caractère)"
+other = "est trop long (au plus {count} caractères)"
+
+[forms.error.wrong_length]
+one = "n’a pas la bonne longueur ({count} caractère attendu)"
+other = "n’a pas la bonne longueur ({count} caractères attendus)"
+
+[forms.signup]
+submit = "Créer le compte"
+
+[forms.signup.handle]
+label = "Pseudo"
+help = "Affiché sur votre profil"
+
+[forms.signup.email]
+label = "E-mail"
+
+[forms.signup.password]
+label = "Mot de passe"
+
+[forms.signup.age]
+label = "Âge"
+
+[forms.signup.plan]
+label = "Formule"
+
+[forms.signup.plan.choices]
+free = "Gratuite"
+pro_monthly = "Pro, facturée au mois"
+
+[forms.signup.newsletter]
+label = "M’envoyer la lettre d’information"
+
+[forms.profile]
+submit = "Enregistrer le profil"
+
+[forms.profile.handle]
+label = "Pseudo"
+
+[forms.profile.display_name]
+label = "Nom affiché"
+
+[forms.profile.verified]
+label = "Vérifié"
+
+[forms.order]
+submit = "Passer la commande"
+
+[forms.order.name]
+label = "Nom"
+
+[forms.order.address]
+label = "Adresse de livraison"
+
+[forms.order.address.street]
+label = "Rue"
+
+[forms.order.address.city]
+label = "Ville"
+
+[forms.order.lines]
+label = "Lignes"
+row = "Ligne"
+
+[forms.order.lines.product]
+label = "Produit"
+
+[forms.order.lines.qty]
+label = "Quantité"
 ===== src/pages/about.rsx =====
 // The parameters are this page's contract with its handler. Rename one and
 // src/pages/about.rs stops compiling, which is the point.
@@ -3485,6 +3808,39 @@ mod tests {
             assert_eq!(answer.status, status, "{name}");
         }
     }
+
+    #[tokio::test]
+    async fn a_french_order_names_its_rows_in_french() {
+        const FRENCH: &str = "/fr/forms/order";
+        const SEND: &str = "Passer la commande";
+        let mut browser = Browser::new();
+        let mut request = Request::new(Verb::Get, FRENCH);
+        request.query = "".to_string();
+        let (answer, page) = browser.send(request).await;
+        assert_eq!(answer.status, 200);
+        assert!(page.button("Ajouter ligne").is_some(), "{}", page.source());
+        let form = Form::from_page(&page, FRENCH, SEND)
+            .fill("name", "Ada")
+            .fill("address.street", "12 Analytical Row")
+            .fill("address.city", "London")
+            .fill("lines.0.product", "Pen")
+            .fill("lines.0.qty", "12a");
+        let (answer, page) = browser.submit(form.submit_with("Ajouter ligne")).await;
+        assert_eq!(answer.status, 200, "{}", page.source());
+        assert!(
+            page.button("Retirer ligne 2").is_some(),
+            "{}",
+            page.source()
+        );
+        let form = Form::from_page(&page, FRENCH, SEND);
+        let (answer, page) = browser.submit(form.submit_with(SEND)).await;
+        assert_eq!(answer.status, 422, "{}", page.source());
+        let summary = page.error_summary();
+        assert_eq!(
+            summary[0].0,
+            "Ligne 1, Quantité : Saisissez un nombre entier"
+        );
+    }
 }
 ===== src/pages/forms/order.rsx =====
 // The order form. `<Field>` draws the nested address whole: a
@@ -3734,6 +4090,42 @@ mod tests {
             again.source().contains("Handle: Can no longer be changed"),
             "{}",
             again.source()
+        );
+    }
+
+    /// The French page: the locked box says `Oui`, and a locked name in
+    /// the body is refused in French.
+    #[tokio::test]
+    async fn a_french_page_says_the_lock_in_french() {
+        const FRENCH: &str = "/fr/forms/profile";
+        let mut browser = Browser::new();
+        let mut request = Request::new(Verb::Get, FRENCH);
+        request.query = "".to_string();
+        let (answer, page) = browser.send(request).await;
+        assert_eq!(answer.status, 200);
+        assert_eq!(outputs(&page), ["ada-lovelace", "Oui"]);
+        let pairs = [("display_name", "Ada L."), ("handle", "grace")];
+        let mut values = Form::from_page(&page, FRENCH, "Enregistrer le profil").values();
+        for (name, value) in pairs {
+            values.retain(|(n, _)| n != name);
+            values.push((name.to_string(), value.to_string()));
+        }
+        let values: Vec<(&str, &str)> = values
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        let sent = TestRequest::post(FRENCH).form(&values);
+        let mut request = Request::new(sent.verb(), sent.target());
+        for (name, value) in sent.headers() {
+            request = request.with_header(name, value);
+        }
+        request.body = sent.body_bytes().to_vec().into();
+        let (answer, again) = browser.send(request).await;
+        assert_eq!(answer.status, 422);
+        let source = again.source();
+        assert!(
+            source.contains("Pseudo : Ne peut plus être modifié"),
+            "{source}"
         );
     }
 }
@@ -4042,6 +4434,56 @@ mod tests {
         assert_eq!(
             names,
             ["handle", "email", "password", "age", "plan", "newsletter"]
+        );
+    }
+
+    /// The French page and what it posts: what a French browser sees.
+    async fn french(browser: &mut Browser) -> (Response, Html) {
+        const FRENCH: &str = "/fr/forms/signup";
+        let mut request = Request::new(Verb::Get, FRENCH);
+        request.query = "".to_string();
+        let page = browser.send(request).await;
+        assert_eq!(page.status, 200);
+        let form = Form::from_page(&Html::new(text(&page)), FRENCH, "Créer le compte");
+        let form = good(form)
+            .fill("handle", "ab")
+            .fill("age", "12a")
+            .fill("password", "hunter2");
+        browser.submit(form.submit_with("Créer le compte")).await
+    }
+
+    #[tokio::test]
+    async fn a_french_request_gets_french_labels_and_messages() {
+        let mut browser = Browser::new();
+        let (answer, page) = french(&mut browser).await;
+        assert_eq!(answer.status, 422, "{}", page.source());
+        assert_eq!(
+            page.field_errors("handle")[0],
+            "Saisissez au moins 3 caractères"
+        );
+        assert_eq!(page.field_errors("age"), ["Saisissez un nombre entier"]);
+        let heading = summary(&page).expect("an error summary").text();
+        assert!(heading.contains("Il y a un problème"), "{heading}");
+        let lines = page.error_summary();
+        assert_eq!(lines[0].0, "Pseudo : Saisissez au moins 3 caractères");
+        assert!(
+            page.source().contains("Affiché sur votre profil"),
+            "the help"
+        );
+        assert!(page.source().contains("Gratuite"), "a choice's label");
+    }
+
+    #[tokio::test]
+    async fn a_french_message_never_says_the_secret() {
+        let mut browser = Browser::new();
+        let (answer, page) = french(&mut browser).await;
+        assert_eq!(answer.status, 422);
+        assert!(!page.source().contains("hunter2"));
+        let said = page.field_errors("password").join(" ");
+        assert!(said.contains("Saisissez au moins 8 caractères"), "{said}");
+        assert!(
+            !said.contains('7'),
+            "the length found is never said: {said}"
         );
     }
 }
@@ -4714,6 +5156,14 @@ and the presentation in `#[form(..)]` (`help`, `widget`, `secret`,
   button does.
 - In a test, read a field's messages with `page.field_errors("lines.1.qty")`
   and the summary with `page.error_summary()`.
+- A form's words come from the `[forms]` tables of `locales/<tag>.toml`
+  in the request's locale: `forms.<struct>.<path>.label` (`help`,
+  `placeholder`, `says`, `choices.<value>`, and `row` on rows) and
+  `forms.<struct>.submit`, the struct's name in `snake_case` and the
+  field's path with no row index (`order.lines.qty`). Add the keys of
+  a new form to `en.toml` and each translation; a key left out keeps
+  the struct's literal. The messages (`forms.error.*`) are built from
+  the rule's code and limit: never add the value to one.
 
 ## Decisions that belong to the person
 
@@ -4788,21 +5238,21 @@ adapted_to = ["rsx", "i18n-routing"]
 
 [modules.forms]
 version = "0.1.0"
-revision = 3
+revision = 4
 kind = ["renderer", "enhancer", "routes"]
 files = ["src/modules/forms.rs", "src/pages/forms/order.rs", "src/pages/forms/order.rsx", "src/pages/forms/profile.rs", "src/pages/forms/profile.rsx", "src/pages/forms/signup.rs", "src/pages/forms/signup.rsx"]
 config = []
 crates = ["brocanth-forms", "brocanth-test"]
-adapted_to = ["i18n-routing"]
+adapted_to = ["i18n-routing", "i18n"]
 
 [modules.i18n]
 version = "0.1.0"
-revision = 6
+revision = 7
 kind = ["middleware"]
 files = ["src/modules/i18n.rs", "locales/en.toml", "locales/fr.toml", "src/plugins/i18n/", "build.rs"]
 config = ["i18n"]
 crates = ["brocanth-i18n"]
-adapted_to = ["rsx", "i18n-routing"]
+adapted_to = ["forms", "rsx", "i18n-routing"]
 
 [modules.i18n-routing]
 version = "0.1.0"
@@ -4813,7 +5263,7 @@ config = []
 crates = ["brocanth-test"]
 adapted_to = ["rsx"]
 
-# brocanth-digest: d9a1bfcfcbd3dc41
+# brocanth-digest: 3b27269535f377f8
 ===== brocanth.lock =====
 # Written by `brocanth`. Do not edit -- `brocanth add`, `brocanth remove` and `brocanth upgrade` rewrite this file.
 # What the generator wrote into each file, so a later run can tell your edit from a change of brocanth. Commit it.
@@ -4823,8 +5273,8 @@ generator = "0.1.0"
 
 [files]
 ".gitignore" = { hash = "60d0c4bbdc512bdf", by = ["brocanth"] }
-"locales/en.toml" = { hash = "aabf434d95188964", by = ["i18n"] }
-"locales/fr.toml" = { hash = "c11958dc6c2731ff", by = ["i18n"] }
+"locales/en.toml" = { hash = "5f6364d434de68c1", by = ["forms", "i18n"] }
+"locales/fr.toml" = { hash = "02497ba8ea110a58", by = ["forms", "i18n"] }
 "mise.toml" = { hash = "69ad66b9b57a6633", by = ["brocanth"] }
 "rust-toolchain.toml" = { hash = "4d125af298b23756", by = ["brocanth"] }
 "src/app.rs" = { hash = "b2f6229e46f5c69b", by = ["brocanth"] }
@@ -4836,18 +5286,18 @@ generator = "0.1.0"
 "src/modules/rsx.rs" = { hash = "f64335c2de66c131", by = ["rsx"] }
 "src/pages/about.rs" = { hash = "b6c9ebfe74174afa", by = ["brocanth", "rsx"] }
 "src/pages/about.rsx" = { hash = "a4b408626972faec", by = ["rsx"] }
-"src/pages/forms/order.rs" = { hash = "10593f57e07d2652", by = ["forms", "i18n-routing"] }
+"src/pages/forms/order.rs" = { hash = "e056d1c9d68317c5", by = ["forms", "i18n", "i18n-routing"] }
 "src/pages/forms/order.rsx" = { hash = "38c52819717755bc", by = ["forms"] }
-"src/pages/forms/profile.rs" = { hash = "2a056b731be6fc81", by = ["forms", "i18n-routing"] }
+"src/pages/forms/profile.rs" = { hash = "508cc54752b0130d", by = ["forms", "i18n", "i18n-routing"] }
 "src/pages/forms/profile.rsx" = { hash = "bcf76c1f88ad6ec2", by = ["forms"] }
-"src/pages/forms/signup.rs" = { hash = "77b15a2b67a5f649", by = ["forms", "i18n-routing"] }
+"src/pages/forms/signup.rs" = { hash = "5c819866d6695179", by = ["forms", "i18n", "i18n-routing"] }
 "src/pages/forms/signup.rsx" = { hash = "97ae3535776aade9", by = ["forms"] }
 "src/pages/greeting.rs" = { hash = "d6b316d7f815896e", by = ["rsx", "input", "i18n-routing"] }
 "src/pages/greeting.rsx" = { hash = "d998e7da6cf18b72", by = ["rsx", "input"] }
 "src/pages/index.rs" = { hash = "0572ddd213628e70", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/index.rsx" = { hash = "754abe2240206ed3", by = ["rsx", "i18n-routing"] }
 "src/pages/layout.rsx" = { hash = "ba472d20fd9274a2", by = ["rsx", "i18n", "i18n-routing"] }
-"src/pages/mod.rs" = { hash = "13bab2ee09df8fe7", by = ["brocanth", "rsx", "input", "forms", "i18n-routing"] }
+"src/pages/mod.rs" = { hash = "6199148497e8cb60", by = ["brocanth", "rsx", "input", "forms", "i18n", "i18n-routing"] }
 "src/pages/users/[id].rs" = { hash = "1a12a602da01af4c", by = ["brocanth", "rsx", "i18n-routing"] }
 "src/pages/users/[id].rsx" = { hash = "26e5f7d0f38abc18", by = ["rsx"] }
 "src/pages/users/layout.rsx" = { hash = "d08f1ed321601a84", by = ["rsx", "i18n-routing"] }
@@ -4855,4 +5305,4 @@ generator = "0.1.0"
 
 [pending]
 
-# brocanth-digest: 9d7059d4ce60e294
+# brocanth-digest: 4605bcc68f7c5915

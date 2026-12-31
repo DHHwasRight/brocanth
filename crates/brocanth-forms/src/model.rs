@@ -23,7 +23,7 @@
 //! ```ignore
 //! Err(e) if e.is_invalid() => {
 //!     let errors = e.errors().expect("invalid");
-//!     let form = ctx.refused_after::<PostForm>(brocanth_forms::model::pairs(errors))?
+//!     let form = ctx.refused_after::<PostForm>(brocanth_forms::model::messages(errors))?
 //!         .lock(&lock);
 //!     page(ctx, &form, 422)
 //! }
@@ -33,6 +33,8 @@
 /// here, so a project names one crate.
 pub use brocanth_model::sea_orm;
 
+use crate::message::Said;
+
 /// A model's `Errors` as the `(column, message)` pairs `refused_after`
 /// takes. A column the form draws gets its message beside the field; any
 /// other goes to the summary as `Column: message` (FB22).
@@ -40,4 +42,25 @@ pub fn pairs(errors: &brocanth_model::Errors) -> impl Iterator<Item = (&str, &st
     errors
         .iter()
         .map(|e| (e.field.as_str(), e.message.as_str()))
+}
+
+/// [`pairs`], with each rule's code and number kept, so the request's
+/// catalog can translate the message (`forms.error.<code>`, FB14).
+///
+/// Only a rule's default message is translated (`Entry::is_default`): a
+/// message the model's author wrote is drawn as written. The number is
+/// the rule's length, never the length found (FB40).
+pub fn messages(errors: &brocanth_model::Errors) -> impl Iterator<Item = (&str, Said<'_>)> {
+    errors.iter().map(|e| {
+        let said = if e.is_default() {
+            Said::Rule {
+                code: &e.code,
+                count: e.count,
+                english: &e.message,
+            }
+        } else {
+            Said::Words(&e.message)
+        };
+        (e.field.as_str(), said)
+    })
 }

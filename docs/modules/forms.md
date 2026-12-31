@@ -60,6 +60,13 @@ An option is set at build time in `src/modules/forms.rs`. A setting is read at r
   body that names a locked field is a 422 that keeps the input.
 - With `model`: the `model` feature of `brocanth-forms`, so
   `#[form(model = Entity)]` compiles, and two more rules in `AGENTS.md`.
+- With `i18n`: `form_text` and `form_number` on the `Chrome` impl, which
+  read the `[forms]` keys the `i18n` module writes into
+  `locales/en.toml` and `locales/fr.toml`. A form's labels, help,
+  choices, submit text, messages, summary and `Error: ` title follow the
+  request's locale. The examples get French tests: a French page's words,
+  a French message that never says the secret, a locked field in French,
+  and rows whose buttons and summary speak French.
 - `src/pages/forms/signup.rs` and `signup.rsx`: `/forms/signup`, the
   example form, with its own tests: a good form redirects, a refused one
   is a 422 that keeps what was typed and links each field from the
@@ -114,6 +121,17 @@ Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upg
   function and its row a constant, so every project with `forms` builds
   and tests it. A page with both modules builds the lock from the
   policy's masks and the row through a model form (FB49).
+- **The catalogs have one writer.** With `i18n`, the `i18n` module writes
+  the `[forms]` keys into each catalog (as it writes `[table]`), and
+  this module writes the code that reads them. A form's own keys are
+  `forms.<struct in snake_case>.<path>.label` (and `help`,
+  `placeholder`, `says`, `choices.<value>`, `row`) and
+  `forms.<struct>.submit`, the path with no row index;
+  a key left out keeps the struct's literal. A message is built from
+  the rule's code and limit, never from the value (FB71 to FB78).
+- **A model's message is translated by its code.** `ctx.refused_after`
+  takes `brocanth_forms::model::messages(&errors)`: a rule's default
+  message is translated, words the model's author wrote are not.
 - **No model form example in the project.** The `model` module writes no
   table, and a generated project's page tests run with no database. The
   worked example is `crates/brocanth-forms/tests/model.rs`, over a real
@@ -121,7 +139,8 @@ Generated from the manifest's `Upgrade` declarations; do not edit. `brocanth upg
 
 ## Read more
 
-- [The form builder](../form-builder.md), §11 phases 2, 3 and 4, "Phase
-  2 as built", "Phase 4 as built" and "Phase 3 as built"
+- [The form builder](../form-builder.md), §11 phases 2, 3, 4 and 7,
+  "Phase 2 as built", "Phase 4 as built", "Phase 3 as built" and "Phase
+  7 as built"
 - [The entrance](../input.md)
 - Source: [`crates/brocanth-forms/src/scaffold.rs`](../../crates/brocanth-forms/src/scaffold.rs)

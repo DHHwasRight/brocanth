@@ -3,4 +3,4 @@
 # After an output change: bump `.revision()`, add `Upgrade::to(n, ..)`,
 # then run the test with BROCANTH_BLESS=1, which records the fingerprint.
 
-forms = { revision = 3, fingerprint = "917496a50d159dcd" }
+forms = { revision = 4, fingerprint = "a0db974f69d4ae1e" }

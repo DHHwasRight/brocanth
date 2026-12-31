@@ -46,8 +46,8 @@ impl Module for I18n {
         // 6: with `table`, `[table]` `select_page`: the header's select-all
         // box (docs/tanstack.md §27).
         // 7: with `forms`, the catalogs carry the `[forms]` keys: a form's
-        // messages, summary, title prefix and the examples' labels
-        // (docs/form-builder.md §16).
+        // messages, summary, title prefix, row buttons and the examples'
+        // labels (docs/form-builder.md §16).
         .revision(7)
         .upgrade(Upgrade::to(
             2,
@@ -803,6 +803,8 @@ error_prefix = "Error: "
 separator = ": "
 yes = "Yes"
 no = "No"
+add = "Add"
+remove = "Remove"
 
 [forms.error]
 not_multiple = "Enter a multiple of {limit:number}"
@@ -874,9 +876,10 @@ other = "is too long (maximum is {count} characters)"
 one = "is the wrong length (should be {count} character)"
 other = "is the wrong length (should be {count} characters)"
 
-# The examples' words: /forms/signup and /forms/profile. A form of your
-# own takes `forms.<struct in snake_case>.<field>.label`, and `help`,
-# `placeholder`, `says`, `choices.<value>`, `submit` the same way.
+# The examples' words: /forms/signup, /forms/profile and /forms/order. A
+# form of your own takes `forms.<struct in snake_case>.<path>.label`, the
+# path with no row index (`order.lines.qty`), and `help`, `placeholder`,
+# `says`, `choices.<value>`, `row` (on rows), `submit` the same way.
 [forms.signup]
 submit = "Create the account"
 
@@ -914,6 +917,31 @@ label = "Display name"
 
 [forms.profile.verified]
 label = "Verified"
+
+[forms.order]
+submit = "Place the order"
+
+[forms.order.name]
+label = "Name"
+
+[forms.order.address]
+label = "Delivery address"
+
+[forms.order.address.street]
+label = "Street"
+
+[forms.order.address.city]
+label = "City"
+
+[forms.order.lines]
+label = "Lines"
+row = "Line"
+
+[forms.order.lines.product]
+label = "Product"
+
+[forms.order.lines.qty]
+label = "Quantity"
 "#;
 
 const FORMS_FR: &str = r#"
@@ -923,6 +951,8 @@ error_prefix = "Erreur : "
 separator = " : "
 yes = "Oui"
 no = "Non"
+add = "Ajouter"
+remove = "Retirer"
 
 [forms.error]
 not_multiple = "Saisissez un multiple de {limit:number}"
@@ -1030,6 +1060,31 @@ label = "Nom affiché"
 
 [forms.profile.verified]
 label = "Vérifié"
+
+[forms.order]
+submit = "Passer la commande"
+
+[forms.order.name]
+label = "Nom"
+
+[forms.order.address]
+label = "Adresse de livraison"
+
+[forms.order.address.street]
+label = "Rue"
+
+[forms.order.address.city]
+label = "Ville"
+
+[forms.order.lines]
+label = "Lignes"
+row = "Ligne"
+
+[forms.order.lines.product]
+label = "Produit"
+
+[forms.order.lines.qty]
+label = "Quantité"
 "#;
 
 const MOD_RS: &str = r#"//! Written by `brocanth`. The catalogs in `locales/`, compiled by

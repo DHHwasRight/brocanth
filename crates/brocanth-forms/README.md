@@ -93,8 +93,10 @@ The default features are `runtime` and `rsx`. `view` alone gives `View`,
 the components too. The admin takes `view` alone. The CLI takes `scaffold`
 alone, with `default-features = false`.
 
-Not yet: choices from rows, files that survive a 422 (phase 5), i18n
-(phase 7).
+With the `i18n` module, a form's labels and messages follow the request's
+locale (phase 7, `docs/form-builder.md` §16).
+
+Not yet: choices from rows, files that survive a 422 (phase 5).
 
 ## Markup decisions
 

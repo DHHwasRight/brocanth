@@ -47,8 +47,9 @@
 //! - Nested structs (`#[nested]`) and rows (`#[form(rows)]` on a `Vec` of
 //!   structs): dotted names (`address.city`, `lines.0.qty`), a blank row
 //!   dropped, add and remove buttons with no script (§4.4 to §4.6).
-//! - [`message`]: the one place a fault becomes words (English now; the
-//!   i18n catalog in phase 7).
+//! - [`message`]: the one place a fault becomes words, English or the
+//!   request's catalog through [`Chrome::form_text`] and
+//!   [`Chrome::form_number`] (phase 7).
 //! - [`Lock`], [`read_locked`] and `FormView::lock`: the fields a policy's
 //!   write mask refuses, drawn as an `<output>`, read from the current
 //!   value and never written (FB32).
@@ -101,7 +102,9 @@ pub use typed::{
     Hint, Rows, Submitted,
 };
 #[cfg(feature = "view")]
-pub use view::{id_for, ChoiceView, Control, FieldView, OptionView, SummaryItem, View, Widget};
+pub use view::{
+    id_for, ChoiceView, Control, FieldView, OptionView, SummaryItem, View, Widget, Words,
+};
 
 /// The shipped components: plain semantic markup, no class, `data-` hooks.
 ///

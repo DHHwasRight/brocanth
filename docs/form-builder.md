@@ -6,7 +6,8 @@ and `crates/brocanth-forms-macros`; phase 2 (flat structs) is built: the
 `forms` module and `ctx.form` (§12); phase 4 (flat structs) is built:
 model forms, `Lock` and `ctx.form_locked` (§13); phase 3 is built: nested
 structs, rows and the dotted unflatten (§14); phase 6 is built: the
-admin on the shared view (§15). The decisions number
+admin on the shared view (§15); phase 7 is built: a form's labels and
+messages in the request's locale (§16). The decisions number
 FB1 on. The owner answered §10 on 2026-12-30 (FB19–FB27),
 after four independent reviews (design fit, rollout, correctness, skeptic);
 their findings are FB28–FB37. No question stays open.
@@ -95,6 +96,14 @@ builder" as one of its readers), zod's `src/node.rs` (`Node`, `Field`,
 | FB68 | A control's id is `id_for(name)`: `f-title` on the parent's form, `f-post-0-title` on an inline row. It was the bare column (`title`) on the parent's form and nothing on an inline row; the summary needs a target on both. The names a form posts do not change (FB24). An inline row's controls carry no `required` (FB24) and keep their `aria-label`, the column header being their visible label; the parent's keep `required` as a hint. `maxlength` now comes from the column's length, and `novalidate` keeps it a hint. |
 | FB69 | One summary for the whole screen. `FormCtx::view` holds the parent's fields, then every inline row's, in drawing order, so the summary links to a refused child field as to a parent's. A row's own messages (a vanished child, a forged key) go in the summary as `{row label}: message` (`New post: …` for a blank row), with no link, and stay in the row's first cell. The page title gets `Error: ` (FB25). The admin's form posts without `dp-post`, so `autofocus` brings the focus to the summary (FB41); `tabindex="-1"` keeps M14 working if a screen enhances it. |
 | FB70 | `brocanth-admin-model`'s attachments page (`file_page`) is not drawn through the view in phase 6. It is a panel body of hand-written HTML with no field message: its messages are about the whole form, in its one `role="alert"` paragraph. Its names `{field}-{n}-pk`, `{field}-{n}-delete` and `{field}-new` stay. It moves with phase 5, when a file field has a `FieldView`. |
+| FB71 | Phase 7: the request's words reach a form through `Chrome` (FB39), which gains `form_text(key)` and `form_number(key, n)`, both `None` by default. A generated `Ctx` with `i18n` answers the first by name (`Locales::message`) and the second with the typed `t::forms::error::*` functions, one arm per key of `message::NUMBER_KEYS`. A library cannot name `Locale`; a key with no argument is read by name, the door `docs/i18n.md` §3 gives a library; a key with a number stays a function the compiler checks, because a lookup by name cannot check the argument. Decided without the owner. |
+| FB72 | The keys: `forms.error.<code>.<kind>` for a fault (`too_small.text`, `missing.choice`, `bad_shape.email`), `forms.error.<code>` for a model rule, `forms.<form>.<path>.label` (and `help`, `placeholder`, `says`, `choices.<value>`, `row` on rows), `forms.<form>.submit`, and `forms.summary_title`, `error_prefix`, `separator`, `yes`, `no`, `add`, `remove`, `error.locked`. `<path>` is the field's path with no row index (`address.city`, `lines.qty`): a nested struct's keys sit under the form that holds it, since a view does not know the nested type, and every row shares one set. `<form>` is the struct's name in `snake_case`: the catalog compiler makes each segment a Rust module, and `Signup` would be a `non_snake_case` warning under `clippy -D warnings`. A plural's number is `{count}`, the compiler's rule, not §4.12's `{limit}`. A struct or field named `error`, `one` or `other` collides with a key or a CLDR category; the catalog build then fails, loudly. Decided without the owner. |
+| FB73 | No build step adds every `Form` struct's keys to the default catalog (§4.12 planned one). A key a catalog lacks keeps the struct's literal, or the English message: the literal is already the default locale's text, and a build step that reads Rust structs is a second parser. A translation that lacks a key falls back to `en.toml` (the catalogs' own rule); `en.toml` that lacks a number key fails the build, since the project's adapter calls it. The `i18n` module writes the examples' keys (`forms.signup`, `forms.profile`). Decided without the owner. |
+| FB74 | The title prefix and the summary's separator are keys with no argument (`forms.error_prefix` = `Error: `, `Erreur : `; `forms.separator` = `: `, ` : `), not patterns with `{title}` and `{label}`: the page gives its title at render time, after the view is built, and a view holds plain strings (FB26). A language that puts the word after the title is not served by a prefix. Decided without the owner. |
+| FB75 | A model rule's message is translated from its code and number, never from its English (FB14). `brocanth_model::Entry` gains `count` (the length a rule carries, serde default), `Errors::add_counted`, `errors::default_message` and `Entry::is_default`. `brocanth_forms::model::messages(&errors)` gives `Said::Rule` for a default message and `Said::Words` for words the model's author wrote, which stay as written. `pairs` stays, in English, so an old project compiles. Decided without the owner. |
+| FB76 | `refused_after` takes each message as `impl Into<Said>`: a `&str` (words, as before) or a `Said::Rule`. A call with `&str` pairs compiles unchanged; the generated `ctx.refused_after` changes its parameter, an Upgrade step of `forms` revision 4. Decided without the owner. |
+| FB77 | Translated: labels, help, placeholders, `#[says]`, choice labels, the submit text, the summary's heading, the title prefix, the separator, a locked box's Yes and No, the locked message, every fault message but `Code::Custom` (the author's own words, no key), and a model rule's default message. Not translated: what the page writes itself (the example's `<h1>` and its title "Sign up"). FB40 holds in every locale: no key takes the value or the count found, only the rule's limit; a limit past `i64`, or a negative count, keeps the English text. Phase 3's words are translated too: a rows field's `row` (the legends `Line 2`), and the buttons as `forms.add` and `forms.remove` before the row's name (`Ajouter ligne`, `Retirer ligne 2`); the summary's group prefix (`Line 2, Quantity`) follows from the translated labels and separator. A locked group drawn again from the current value keeps the words its request gave. Decided without the owner. |
+| FB78 | Without `i18n`, or with no request (`blank`, `read`, `refused`), every word is English, as before. `message::message(field, fault)` keeps its signature and gives the English text; `message::message_in(request, form, field, fault)` is the request's. Phase 7 is the forms module at revision 4 and the i18n module at revision 7, each with its Upgrade steps. Decided without the owner. |
 
 ## 1. What exists
 
@@ -939,7 +948,7 @@ real form that needs them.
 | 3 | Nested structs and repeated rows: the unflatten and its caps in brocanth-input's entrance (FB21, §4.4), `Fields` for a nested view, `Rows`, `extra`, blank-row drop against the row's defaults, re-indexing (FB34), `_form` add and remove, `Changed`; `TestResponse::field_errors` and `error_summary`. | Every row of §4.4's table; add, remove, the cap, a blank row dropped, an error that stays on its row after a gap closes, a nested fault under its legend, through `brocanth_test::Form` only; the query string and `ctx.search_params` read as before. | none | Built (§14). |
 | 5 | File fields: `Upload`, `enctype`, the `_upload:{path}` token (FB31), the re-render that keeps the file, the lift path for a form page. Needs the attachments work on `main`. | Postgres and the disk store: a refused form keeps the file; the token of another account, or of another form's field, is refused; an expired token is refused; an abandoned upload is swept. A generated page uploads through its own form. | Storage conformance on the disk store; the scoped generated run of the shapes with `attachments`. | Waits for a real form. |
 | 6 | The admin on the shared view: `Widget`, `FieldView`, `ChoiceView` shared, `FieldErrors` from `brocanth-input`; the feature without zod (FB19); `form.rsx` spreads `attrs()`; the admin gains the summary and the aria links; no `required` on inline rows (FB24). | The admin's tests, unchanged, pass. New: a refused admin form links each error through `aria-describedby`; a blank extra inline row does not block the submit. | Admin goldens; `mise run standalone` before the merge (the backoffice serves the admin). | Built (§15); the admin keeps its builder and its `FieldErrors` (FB65, FB66). |
-| 7 | i18n: label and `says` keys, messages from fault codes with plurals, `{found}` off by default and never for a secret, the default catalog keys written by the module. | A French request gets French labels and messages; a missing key fails the catalog build; plurals for 1 and 3. | Goldens for `forms` with `i18n`. | Waits for a real form. |
+| 7 | i18n: label and `says` keys, messages from fault codes with plurals, `{found}` off by default and never for a secret, the default catalog keys written by the module. | A French request gets French labels and messages; a missing key fails the catalog build; plurals for 1 and 3. | Goldens for `forms` with `i18n`. | Built (§16); no `{found}` at all, and no build-time key extraction (FB73, FB77). |
 
 Phase 8 (jt form description) is dropped (FB23).
 
@@ -1176,3 +1185,72 @@ template, rewritten for an outside crate.
 - One `FieldErrors` for the admin and the typed forms (FB66): when the
   backoffice wire next changes version, if a reason to merge them comes.
 - The admin's messages in the request's locale: phase 7.
+
+## 16. Phase 7 as built
+
+Built 2026-12-31, flat structs only. Decisions FB71 to FB78, each
+decided without the owner.
+
+**In the crate:**
+
+| Item | What it does |
+|---|---|
+| `Chrome::form_text(key)`, `Chrome::form_number(key, n)` | The request's words: a key with no number, and a key with the rule's limit. Both `None` by default, so a project without `i18n` stays English (FB71, FB78). |
+| `message::message_in(request, form, field, fault)` | The fault's key, read from the request, else the English text. `message::message` is the English text alone, as before. |
+| `message::locked_in`, `message::said_in`, `message::text`, `message::form_key` | The locked message, a write's message (`Said`), any word with its English default, and the struct's key (`PostForm` is `post_form`). |
+| `message::NUMBER_KEYS` | The ten keys that take a number; the generated `form_number` has one arm per key. |
+| `message::Said` | A write's message: `Words` (drawn as written) or `Rule { code, count, english }` (translated). `refused_after` takes either (FB76). |
+| `model::messages(&errors)` | A model `Errors` as `(column, Said)`: a rule's default message as a `Rule`, the author's own words as `Words` (FB75). |
+| `View::error_prefix`, `View::separator`, `FieldView::words` (`Words`: `yes`, `no`, `add`, `remove`) | The words a view draws after it is built: the title prefix, the summary's `Label: message` separator, a locked box's answer, the row buttons' verbs (FB74). |
+| `blank_in`, `edit_in`, `read_in`, `read_locked_in`, `refused_after_in` | Each builds the view with the request's words: labels, help, placeholders, choices, the submit text, the summary's heading, every message. |
+
+`brocanth-model` gains `Entry::count`, `Errors::add_counted`,
+`errors::default_message` and `Entry::is_default`; the length rules
+record their number (FB75).
+
+**What a generated project gets** with `forms` and `i18n`:
+
+| Item | Where | What it does |
+|---|---|---|
+| `form_text`, `form_number` | `impl brocanth_forms::Chrome for Ctx`, `src/pages/mod.rs` | The catalogs by name, and the typed `t::forms::error::*` functions for the keys with a number. |
+| `[forms]` | `locales/en.toml`, `locales/fr.toml`, written by `i18n` | Every message key, the summary's heading, `Error: `, the separator, Yes and No, and the examples' labels, help, choices and submit text, in English and French. |
+| two French tests | `src/pages/forms/signup.rs` | A French page's labels, messages and summary; a French message never says the secret or its length. With `meta`, the refused title starts with `Erreur : `. |
+| one French test | `src/pages/forms/profile.rs` | The locked box says `Oui`; a locked name in the body is refused in French. |
+| one French test | `src/pages/forms/order.rs` | The buttons say `Ajouter ligne` and `Retirer ligne 2`; a refused row reads `Ligne 1, Quantité : …` in the summary. |
+| one rule | `AGENTS.md` | Where a form's words live, and that a message never takes the value. |
+
+The French page is `?locale=fr` (the hook keeps it in a cookie for the
+post), or `/fr/forms/signup` with `i18n-routing`. Every project with
+`forms` gets the new `ctx.refused_after` parameter (FB76).
+
+The `forms` module is at revision 4, `i18n` at revision 7. Its goldens
+are `forms`, `forms-csrf-meta`, `forms-model`, `forms-i18n-routing` and
+the new `forms-i18n` (with `i18n` and `meta`).
+
+**The tests.** `crates/brocanth-forms/tests/forms.rs`, with a French
+`Chrome` that knows some keys: a French request gets French labels, help,
+choices, messages, summary, submit text and title; a key the catalog
+lacks keeps the English message or the struct's label; with no request,
+every word is English; a French message for a secret holds the limit and
+never the text or its length; a locked box says `Oui` and a locked name
+is refused in French; a model rule's default message is translated, the
+author's own words are not, and an unknown column goes to the summary
+with the French separator. `src/message.rs` checks that a catalog gets
+the limit and never the count found. `brocanth-model` checks that a
+default message is known by its code and number, and that the number
+survives the hook's channel.
+
+**Not in phase 7, and where it goes:**
+
+- A build step that writes every form's keys into `en.toml` (FB73).
+- The page's own text in the examples (`<h1>`, the title): the page's,
+  not the form's.
+- A whole sentence per button (`Ajouter une ligne`): a button is a verb and the row's name, so an article or a gender a language needs is not served.
+- The admin's words. Since phase 6 the admin draws through the shared
+  view, but builds its `View` and its messages itself, with no `Chrome`:
+  its labels, messages and summary stay English. A later change can
+  give its builder the same lookup.
+- `brocanth add forms` after `i18n` cannot add the keys to catalogs the
+  developer edited: copy `[forms]` from `FORMS_EN` and `FORMS_FR` in
+  `crates/brocanth-i18n/src/scaffold.rs` (the Upgrade step says so).
+  Until then rustc names each `forms.error` key `form_number` calls.

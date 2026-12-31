@@ -535,3 +535,162 @@ fn a_lock_from_the_mask_of_another_table_panics() {
         &example(),
     );
 }
+
+// -- phase 7: the words of the request's locale (FB14, FB40, §16) --------
+
+/// A French catalog with some keys: a key it lacks keeps the English text,
+/// as a project's catalog does when a translation misses one.
+struct French;
+
+impl brocanth_forms::Chrome for French {
+    fn form_csrf(&self) -> Option<(String, String)> {
+        None
+    }
+
+    fn form_text(&self, key: &str) -> Option<String> {
+        let text = match key {
+            "forms.summary_title" => "Il y a un problème",
+            "forms.error_prefix" => "Erreur : ",
+            "forms.separator" => " : ",
+            "forms.yes" => "Oui",
+            "forms.error.wrong_type.whole" => "Saisissez un nombre entier",
+            "forms.error.locked" => "Ne peut plus être modifié",
+            "forms.error.taken" => "est déjà utilisé",
+            "forms.signup.submit" => "Créer le compte",
+            "forms.signup.handle.label" => "Pseudo",
+            "forms.signup.handle.help" => "Affiché sur votre profil",
+            "forms.signup.plan.choices.free" => "Gratuite",
+            _ => return None,
+        };
+        Some(text.to_string())
+    }
+
+    fn form_number(&self, key: &str, number: i64) -> Option<String> {
+        match key {
+            "forms.error.too_small.text" => Some(format!("Saisissez au moins {number} caractères")),
+            "forms.error.too_short" => {
+                Some(format!("est trop court (au moins {number} caractères)"))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[test]
+fn a_french_request_gets_french_labels_messages_and_title() {
+    let refused = brocanth_forms::read_in::<Signup>(&French, Input::form(BAD)).unwrap_err();
+    assert_eq!(refused.handle().label, "Pseudo");
+    assert_eq!(
+        refused.handle().help.as_deref(),
+        Some("Affiché sur votre profil")
+    );
+    assert_eq!(
+        refused.handle().errors[0],
+        "Saisissez au moins 3 caractères"
+    );
+    assert_eq!(refused.age().errors, ["Saisissez un nombre entier"]);
+    assert_eq!(refused.view().title("Inscription"), "Erreur : Inscription");
+    assert_eq!(refused.view().summary_title, "Il y a un problème");
+    assert_eq!(refused.view().submit, "Créer le compte");
+    assert_eq!(
+        refused.view().summary()[0].text,
+        "Pseudo : Saisissez au moins 3 caractères"
+    );
+    let plan = refused.plan().options();
+    assert!(plan.iter().any(|o| o.label == "Gratuite"));
+    let markup = html(refused.view());
+    assert!(markup.contains("Il y a un problème</h2>"), "{markup}");
+    // The GET draws the same words.
+    let blank = Signup::blank_in(&French);
+    assert_eq!(blank.handle().label, "Pseudo");
+    assert_eq!(blank.view().submit, "Créer le compte");
+}
+
+#[test]
+fn a_key_the_catalog_lacks_falls_back_to_english() {
+    let refused = brocanth_forms::read_in::<Signup>(&French, Input::form(BAD)).unwrap_err();
+    // No `forms.error.bad_shape.slug`, no label for `age`, no `too_big`.
+    assert_eq!(
+        refused.handle().errors[1],
+        "Enter a slug: lowercase, digits, inner hyphens"
+    );
+    assert_eq!(refused.age().label, "Age", "the struct's own label");
+    let old =
+        brocanth_forms::read_in::<Signup>(&French, Input::form(&BAD.replace("age=12a", "age=200")))
+            .unwrap_err();
+    assert_eq!(old.age().errors, ["Enter 130 or less"]);
+    // With no request at all, every word is English, as before.
+    let english = read::<Signup>(Input::form(BAD)).unwrap_err();
+    assert_eq!(english.handle().label, "Handle");
+    assert_eq!(english.view().title("Sign up"), "Error: Sign up");
+}
+
+#[test]
+fn a_french_message_never_says_the_secret_or_its_length() {
+    let login =
+        brocanth_forms::read_in::<Login>(&French, Input::form("email=a%40b.co&password=hunter2"))
+            .unwrap_err();
+    assert_eq!(login.password().value(), "", "never drawn again");
+    assert_eq!(login.password().errors, ["Saisissez au moins 8 caractères"]);
+    let markup = html(login.view());
+    assert!(!markup.contains("hunter2"), "{markup}");
+    assert!(
+        !markup.contains('7'),
+        "the length found is never said: {markup}"
+    );
+}
+
+#[test]
+fn a_locked_field_speaks_french() {
+    let current = example();
+    let lock = Lock::from_fn(
+        |column| !matches!(column, "handle" | "newsletter"),
+        &current,
+    );
+    let form = Signup::edit_in(&French, &current).lock(&lock);
+    let page = Html::new(html(form.view()));
+    let outputs: Vec<String> = page.tags("output").iter().map(|o| o.text()).collect();
+    assert_eq!(outputs, ["ada-lovelace", "Oui"]);
+    let body = format!("{}&handle=grace", good_body(&["handle"]));
+    let refused = brocanth_forms::read_locked_in::<Signup>(&French, Input::form(&body), &lock)
+        .expect_err("refused");
+    assert_eq!(refused.handle().errors, ["Ne peut plus être modifié"]);
+}
+
+#[test]
+fn a_model_rule_is_translated_and_the_authors_words_are_not() {
+    let mut errors = brocanth_model::Errors::new();
+    errors.add_counted(
+        "handle",
+        "too_short",
+        3,
+        "is too short (minimum is 3 characters)",
+    );
+    errors.add("email", "taken", "has already been taken");
+    errors.add("age", "invalid", "must be a grown-up");
+    errors.add("colour", "taken", "has already been taken");
+    let input = Input::form(BAD);
+    let form = brocanth_forms::refused_after_in::<Signup>(
+        &French,
+        &input,
+        brocanth_forms::model::messages(&errors),
+    );
+    assert_eq!(
+        form.handle().errors,
+        ["est trop court (au moins 3 caractères)"]
+    );
+    assert_eq!(form.email().errors, ["est déjà utilisé"]);
+    assert_eq!(
+        form.age().errors,
+        ["must be a grown-up"],
+        "the author's words"
+    );
+    assert_eq!(form.view().errors, ["Colour : est déjà utilisé"]);
+    // In English, with no request, the model's own text.
+    let english = Signup::refused_after(&input, brocanth_forms::model::messages(&errors));
+    assert_eq!(english.email().errors, ["has already been taken"]);
+    assert_eq!(
+        english.handle().errors,
+        ["is too short (minimum is 3 characters)"]
+    );
+}
