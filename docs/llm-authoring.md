@@ -327,6 +327,69 @@ pub fn SignupPage(form: &FormView<Signup>) -> Element {
 - Nested structs and repeated rows are phase 3: the derive refuses them
   with a `help:` line.
 
+#### A form over a model, and the fields it may not change
+
+A form that edits a row names the model, and lists only the columns the
+screen edits (`docs/form-builder.md` §4.9, §4.10). The project needs
+`model`; the lock reads `policy`'s masks.
+
+```rust
+#[derive(zod::Entry, brocanth_forms::Form, Debug)]
+#[form(model = crate::models::post::Entity, submit = "Save the post")]
+pub struct PostForm {
+    #[text(min = 3, max = 120)]
+    pub title: String,
+    #[form(widget = "textarea")]
+    pub body: String,
+    pub published: bool,                          // locked for an author
+}
+
+// GET and POST build the same lock: the write mask for this subject
+// (`writable_on_create` on a create page), and the read mask.
+let current = PostForm::from_model(&row);
+let lock = Lock::new(&PostPolicy.writable(&who), &current)
+    .readable(&PostPolicy.readable(&who));
+
+let form = PostForm::edit_in(ctx, &current).lock(&lock);              // GET
+
+match ctx.form_locked::<PostForm>(&lock)? {                           // POST
+    Submitted::Good(form) => {
+        let mut post = Tracked::load(row);       // the row under the Verified admission
+        form.apply(&mut post, &lock);            // this struct's columns, no locked one
+        PostPolicy.writable(&who).check(post.changed())?;  // the enforcement
+        match post.save(db).await {
+            Ok(_) => Ok(Response::empty(303).with_header("location", "/posts")),
+            Err(e) if e.is_invalid() => {
+                let errors = brocanth_forms::model::pairs(e.errors().unwrap());
+                page(ctx, &ctx.refused_after::<PostForm>(errors)?.lock(&lock), 422)
+            }
+            Err(e) => Err(e.into()),
+        }
+    }
+    Submitted::Refused(form) => page(ctx, &form, 422),
+}
+```
+
+- **A model form names only the columns the screen edits.** A field that
+  is not a column does not compile; rustc lists the model's fields.
+- **Write with `form.apply(&mut active, &lock)`.** It sets the form's
+  columns and no other, so a key the body adds (`author_id=99`) never
+  reaches a column. Never copy the body onto the model by hand.
+- **The model's `#[validates]` rules run on the save.** A rule the form
+  and the model both need is written twice. A refused save comes back
+  with `ctx.refused_after` and `brocanth_forms::model::pairs`: each
+  message beside its column's field, any other in the summary.
+- **A field the subject may not change is locked, not hidden.** Build the
+  `Lock` from `policy.writable(&who)` and `.readable(&policy.readable(&who))`,
+  draw with `.lock(&lock)`, read with `ctx.form_locked`. A locked field
+  is an `<output>` with no name; an unreadable one is not drawn at all.
+  A body that names a locked field is a 422 that keeps the input.
+- **The lock is not the enforcement.** The write checks
+  `mask.check(tracked.changed())` with the `Verified` witness the handler
+  holds. `src/pages/forms/profile.rs` is the lock's example;
+  `crates/brocanth-forms/tests/model.rs` is the model form's, over a real
+  table under a policy.
+
 ## What can still go wrong
 
 The honest other half. **These need a human or a test, because the compiler

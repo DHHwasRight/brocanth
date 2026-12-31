@@ -3,7 +3,9 @@
 Status: accepted 2026-12-30; phases 0–2 (flat) and 4 first. Phase 0
 (`Choice` only) is built in zod; phase 1 is built: `crates/brocanth-forms`
 and `crates/brocanth-forms-macros`; phase 2 (flat structs) is built: the
-`forms` module and `ctx.form` (§12). The decisions number FB1 on. The owner answered §10 on 2026-12-30 (FB19–FB27),
+`forms` module and `ctx.form` (§12); phase 4 (flat structs) is built:
+model forms, `Lock` and `ctx.form_locked` (§13). The decisions number
+FB1 on. The owner answered §10 on 2026-12-30 (FB19–FB27),
 after four independent reviews (design fit, rollout, correctness, skeptic);
 their findings are FB28–FB37. No question stays open.
 
@@ -66,6 +68,13 @@ builder" as one of its readers), zod's `src/node.rs` (`Node`, `Field`,
 | FB43 | Phase 2 turns `enhance` (`dp-post`) on nowhere. A generated project's `public/dpswap.min.js` (`rsx-htmx`) carries dp-swap, dp-morph, dp-query and dp-window, not dp-mutate, so nothing would read `dp-post`. When a project serves dp-mutate, the success answer to a `dp-post` must be `DP-Redirect`, not 303: fetch follows a 303 and dp-mutate would swap the next page into the form. |
 | FB44 | Two §4.7 checks are not built: a startup error for a PUT, PATCH or DELETE form without `MethodOverride`, and a debug panic for a POST form with no token in a project with `middleware-csrf`. A form's verb is chosen per request, after startup, and the rsx components cannot see the project's modules. The rule is in AGENTS.md (`blank_in`, never `blank`), and the example's test posts without the token and gets the 403. |
 | FB45 | brocanth-forms has a `runtime` feature (on by default through `rsx`; zod, the derive, the input entrance) and a `scaffold` feature (off). The CLI takes `scaffold` alone with `default-features = false`, as for `input` and `table`, so `brocanth create` links no form runtime. |
+| FB46 | Phase 4: `Lock<T>` takes the policy's `FieldMask<C>` (`Policy::writable`, or `writable_on_create` on a create page) and the current value, or `Lock::from_fn(writable, &current)`. A field matches a column by its name in the struct (`Hint::column`), which in a model form is the model's column and `Column::name`. A field that names no column of the mask's entity panics with a `help:` line: the form and the mask are about two tables, and a guess either way is wrong (as `MaskViolation::UnknownField`). `brocanth-policy` joins the `runtime` feature; it links `thiserror` and nothing else. |
+| FB47 | `Lock::readable(&policy.readable(&who))` (T126): a column the read mask refuses is withheld, that is locked and not drawn at all, and the form never writes it. An open control for it would be empty, and a submit would write the empty value over one the subject cannot see. So a column that is writable but not readable cannot be edited through a form. |
+| FB48 | `FormView::lock(&lock)` is a builder method, so `lock` joins the names a field cannot take (FB36). A locked name in the body puts `message::locked()` ("Can no longer be changed") on the field, and the summary reads `Title: Can no longer be changed`; phase 7 translates it with the rest. A locked field's current value goes through the form's rules too: a stored value that breaks them refuses the form on a field the person cannot change. Accepted: the form's rules hold for the stored rows it edits. |
+| FB49 | The `forms` module adapts to `model` (the `model` feature of `brocanth-forms`, two AGENTS.md rules) and not to `policy`: the lock takes a mask as a value, so a project with `policy` needs no other code. The lock's example, `/forms/profile`, uses `Lock::from_fn` and a constant row, so every project with `forms` builds and tests `ctx.form_locked`. |
+| FB50 | No generated model form example. The `model` module writes no table, and a generated project's page tests run with no database; an example table would be a migration every project with `forms` and `model` carries. The worked example is `crates/brocanth-forms/tests/model.rs`: Postgres, a schema of its own, a policy, and the write a page makes (the admission, the `Verified` witness released to a row lock taken under its condition, `apply`, `mask.check(tracked.changed())`, the save through the model's hooks), as `brocanth-admin-model`'s `update_locked_of` writes under its scope. |
+| FB51 | The column check is the field access itself: `model.<field>` in `from_model` and `active.<field>` in `apply`, spanned on the form's field, so rustc names the field and lists the model's. The type check is `Into` both ways. trybuild pins the missing column only: rustc's message for a wrong type lists every `From` impl in the dependency graph, and its text changes with a `cargo update`. |
+| FB52 | `from_model` and `apply` are inherent methods the derive writes, not a trait: a page calls them with no import (as the accessors, §8). The derive's code names `::brocanth_forms::model::sea_orm`, so a project names one crate. `apply` sets each open field's column, even to the same value: `Tracked::changed()` counts only a different value, so the mask check sees real changes. `refused_after` matches a name by wire name, then by the name in the struct, so a model `Errors` lands on its field; `brocanth_forms::model::pairs(&errors)` turns one into pairs, with no change to `brocanth-model`. |
 
 ## 1. What exists
 
@@ -907,7 +916,7 @@ real form that needs them.
 | 0 | zod: `#[derive(Choice)]` for a unit enum, `Node::OneOf` with `Pick`s, `outside_set`; `#[derive(Entry)]` refuses a dot or a leading digit in `#[name]`. brocanth-openapi writes a `OneOf` as a string `enum`. The unflatten is not here: it moved to phase 3, in brocanth-input (FB21). | zod: an enum reads its variants and refuses others; an `Option` and a `Vec` of one; it describes its picks in order; it gives its wire name back; compile-fail doctests for a dotted and a digit name and a variant with data. | zod's own tests. | Built: zod branch `feat/choice`. |
 | 1 | `brocanth-forms`, `brocanth-forms-macros`: `View`, `FormView`, `FieldView::attrs` and `options` for every phase-1 control, the `Form` derive (hints, accessors, widget table), `blank`, `edit`, `refused`, `refused_after`, `read`; `FieldErrors` re-exported; plain rsx components `Form` (with `novalidate`), `Field`, `Fields`, `ErrorSummary` (the only `role="alert"`), `Submit`, `AutoForm`; CSRF and `_method` chrome; the secret widget; `testing::round_trip`. Flat structs only. | §6, phase 1's list. | Compile time of a 20-field struct in the crate README. | Built. |
 | 2 | The `forms` module: `scaffold` feature, CLI registry line, `ctx.form::<T>()` with `Submitted` (`Good`, `Refused`) and the raw input kept for `refused_after`, `blank_in` with the token, a generated signup page and its tests, `docs/modules/forms.md`, the AGENTS.md section, the llm-authoring section. Flat structs. | Goldens for `forms` with `rsx`. The generated page test: a good submit redirects, a refused one is 422 and keeps the values, a body with no token is 403. | `BROCANTH_BLESS=1` for the goldens; the scoped generated run of the `forms` shape. | Built (§12). |
-| 4 | Model forms and policy: `#[form(model = ..)]`, the compile-time column check, `from_model`, `apply` that skips locked columns, model `Errors` folded in (an unknown column to the summary), `Lock`, `ctx.form_locked`, the 422 on a locked name. | trybuild: a field with no column, a field with the wrong type. Postgres, own schema: edit, uniqueness folded back, a locked required field and a locked `bool` that the read does not take from the body, a locked name in the body is a 422 that keeps the input, a forged body stopped by the write's mask check. | Postgres tests with `BROCANTH_TEST_DATABASE_URL`. | After 2. |
+| 4 | Model forms and policy: `#[form(model = ..)]`, the compile-time column check, `from_model`, `apply` that skips locked columns, model `Errors` folded in (an unknown column to the summary), `Lock`, `ctx.form_locked`, the 422 on a locked name. | trybuild: a field with no column, a field with the wrong type. Postgres, own schema: edit, uniqueness folded back, a locked required field and a locked `bool` that the read does not take from the body, a locked name in the body is a 422 that keeps the input, a forged body stopped by the write's mask check. | Postgres tests with `BROCANTH_TEST_DATABASE_URL`. | Built (§13); the wrong-type trybuild case is not pinned (FB51). |
 | 3 | Nested structs and repeated rows: the unflatten and its caps in brocanth-input's entrance (FB21, §4.4), `Fields` for a nested view, `Rows`, `extra`, blank-row drop against the row's defaults, re-indexing (FB34), `_form` add and remove, `Changed`; `TestResponse::field_errors` and `error_summary`. | Every row of §4.4's table; add, remove, the cap, a blank row dropped, an error that stays on its row after a gap closes, a nested fault under its legend, through `brocanth_test::Form` only; the query string and `ctx.search_params` read as before. | none | Waits for a real form. |
 | 5 | File fields: `Upload`, `enctype`, the `_upload:{path}` token (FB31), the re-render that keeps the file, the lift path for a form page. Needs the attachments work on `main`. | Postgres and the disk store: a refused form keeps the file; the token of another account, or of another form's field, is refused; an expired token is refused; an abandoned upload is swept. A generated page uploads through its own form. | Storage conformance on the disk store; the scoped generated run of the shapes with `attachments`. | Waits for a real form. |
 | 6 | The admin on the shared view: `Widget`, `FieldView`, `ChoiceView` shared, `FieldErrors` from `brocanth-input`; the feature without zod (FB19); `form.rsx` spreads `attrs()`; the admin gains the summary and the aria links; no `required` on inline rows (FB24). | The admin's tests, unchanged, pass. New: a refused admin form links each error through `aria-describedby`; a blank extra inline row does not block the submit. | Admin goldens; `mise run standalone` before the merge (the backoffice serves the admin). | Waits for a real form. |
@@ -967,3 +976,60 @@ module's goldens are `crates/brocanth-forms/tests/golden/`, its fingerprint
 - `dp-post` on the generated forms: when a project serves dp-mutate
   (FB43).
 - The two §4.7 checks of FB44.
+
+## 13. Phase 4 as built
+
+Built 2026-12-31, flat structs only. Decisions FB46 to FB52.
+
+**In the crate:**
+
+| Item | What it does |
+|---|---|
+| `#[form(model = Entity)]` (feature `model`) | Writes `from_model(&Model) -> Self` and `apply(self, &mut ActiveModel, &Lock<Self>)`. Each field must be a column of the model, of a type that converts both ways (FB51). `apply` sets the form's columns and no other, never a locked one: a key the body adds (`author_id=99`) has no field, so it never reaches a column. |
+| `brocanth_forms::model::pairs(&errors)` | A model `Errors` as the `(column, message)` pairs `refused_after` takes. A column the form draws gets its message beside the field; any other goes to the summary as `Column: message` (FB22). |
+| `Hint::column` | The field's name in the struct: the model's column, which a model `Errors` and a `FieldMask` name. `refused_after` matches by wire name, then by it. |
+| `Lock<T>` | `Lock::new(&mask, &current)`, `Lock::from_fn(writable, &current)`, `Lock::none()`, `.readable(&read_mask)` (FB46, FB47). |
+| `FormView::lock(&lock)` | A locked field is drawn as an `<output>` with the current value and no name (`FieldView::locked`, `Control::Output`, `FieldView::shown`); an unreadable one is not drawn (`FieldView::withheld`, `Control::Withheld`). `Field` draws both; `attrs()` of a locked field is `id` and `aria-describedby`. |
+| `read_locked`, `read_locked_in` | The read under a lock: a locked field comes from the current value, never from the body, so a required locked field does not fail and a locked `bool` keeps its value. A body that names a locked field is refused: the input is kept, and the field says "Can no longer be changed" (FB32, FB48). |
+| `message::locked()` | That message, beside `message::message`, for phase 7. |
+
+**What a generated project gets** with `forms`:
+
+| Item | Where | What it does |
+|---|---|---|
+| `ctx.form_locked::<T>(&lock)` | `src/pages/mod.rs` | `ctx.form` under a lock: `Good(T)` or `Refused(FormView<T>)`. |
+| `/forms/profile` | `src/pages/forms/profile.rs`, `.rsx` | The lock's example: a handle and a `bool` locked, a display name open, with `Lock::from_fn` and a constant row (FB49). Its tests: the locked fields are `<output>`s and the form posts the open field only; a good form is a 303; a body that names the handle is a 422 that keeps the display name as typed, shows the stored handle, and never draws the posted one. |
+| the `model` feature | `Cargo.toml`, with `model` | `#[form(model = Entity)]` compiles in the project. |
+| two rules | `AGENTS.md`, with `model` | Write through `apply`; fold a refused save back with `refused_after` and `pairs`. The lock rule is there with or without `model`. |
+
+The module is at revision 2. Its goldens are `forms`, `forms-csrf-meta`
+and `forms-model` (with `db` and `model`).
+
+**The tests.** `crates/brocanth-forms/tests/model.rs`, on Postgres in a
+schema of its own (`Harness::isolated`), with a policy of three roles
+over a `post` table and the write a page makes (FB50): an edit form shows
+the stored values; a good post writes only the form's columns, and an
+extra `author_id` and `id` in the body reach no column; a slug the model
+finds taken comes back beside its field, with the title kept as typed
+(two leading spaces); a model error on a column the form does not draw
+goes to the summary; a body that names a locked field is a 422 that keeps
+the input and writes nothing; a page with no lock is stopped by the write
+mask (`MaskViolation::Forbidden`); a proofreader's post reads the locked
+required title and the locked `bool` from the row and leaves them as
+they were; a locked readable field is an `<output>`, an unreadable one
+draws nothing, and the form posts the open fields only. `tests/forms.rs`
+covers the lock with no database, and the panic for a mask of another
+table. trybuild: a model form field that is not a column (FB51), in the
+nextest group `trybuild`. `mise run database` runs the crate now
+(`DB_CRATES`).
+
+**Not in phase 4, and where it goes:**
+
+- `#[form(choices = "authors")]` and choices from rows (§4.9): a later
+  change, when a real form needs a foreign key. Until then a page sets
+  `FieldView::choices` and the widget is a number.
+- A trybuild case for a field of the wrong type (FB51).
+- Nested structs and rows under a lock or a model: phase 3.
+- A model form for a create: it works (`Lock::new(&writable_on_create,
+  &defaults)`, `apply` on a fresh `ActiveModel`), but no test or example
+  covers it yet.

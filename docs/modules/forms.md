@@ -41,9 +41,16 @@ An option is set at build time in `src/modules/forms.rs`. A setting is read at r
 ## What it writes
 
 - `src/pages/mod.rs`: `Submitted<T>` (`Good`, `Refused`), `ctx.form::<T>()`,
-  `ctx.form_input()`, `ctx.refused_after::<T>(errors)`, and
+  `ctx.form_locked::<T>(&lock)`, `ctx.form_input()`,
+  `ctx.refused_after::<T>(errors)`, and
   `impl brocanth_forms::Chrome for Ctx`, which gives `T::blank_in(ctx)`
   and `T::edit_in(ctx, &value)` the request's CSRF field.
+- `src/pages/forms/profile.rs` and `profile.rsx`: `/forms/profile`, the
+  example of a lock (FB32), with its own tests: a locked field is an
+  `<output>` with its value and no name, a good form redirects, and a
+  body that names a locked field is a 422 that keeps the input.
+- With `model`: the `model` feature of `brocanth-forms`, so
+  `#[form(model = Entity)]` compiles, and two more rules in `AGENTS.md`.
 - `src/pages/forms/signup.rs` and `signup.rsx`: `/forms/signup`, the
   example form, with its own tests: a good form redirects, a refused one
   is a 422 that keeps what was typed and links each field from the
@@ -76,10 +83,18 @@ None.
   `FormView::enhance(true)` waits for a project that serves dp-mutate.
 - **`Error: ` in the title needs `meta`.** Without it, the layout's
   `<title>` is one constant for every page and no page sets it.
+- **The lock's example needs no `model` and no `policy`.** Its lock is a
+  function and its row a constant, so every project with `forms` builds
+  and tests it. A page with both modules builds the lock from the
+  policy's masks and the row through a model form (FB49).
+- **No model form example in the project.** The `model` module writes no
+  table, and a generated project's page tests run with no database. The
+  worked example is `crates/brocanth-forms/tests/model.rs`, over a real
+  table under a policy (FB50).
 
 ## Read more
 
-- [The form builder](../form-builder.md), §11 phase 2 and "Phase 2 as
-  built"
+- [The form builder](../form-builder.md), §11 phases 2 and 4, "Phase 2
+  as built" and "Phase 4 as built"
 - [The entrance](../input.md)
 - Source: [`crates/brocanth-forms/src/scaffold.rs`](../../crates/brocanth-forms/src/scaffold.rs)
