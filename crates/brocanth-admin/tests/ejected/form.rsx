@@ -126,7 +126,7 @@ pub fn FieldBox(field: &Field, view: &FieldView) -> Element {
             Control::Input => {
                 <input class={control_class(field)} { ...view.attrs() } />
             }
-            Control::Group | Control::Withheld => {}
+            Control::Group | Control::Withheld | Control::Nested | Control::Rows => {}
         }
         if let Some(help) = &view.help {
             <p class="mt-1 text-xs text-ink-faint" id={view.help_id()} data-field-help>{help}</p>
@@ -244,7 +244,7 @@ pub fn InlineControl(field: &Field, view: &FieldView) -> Element {
         Control::Input => {
             <input class={control_class(field)} { ...view.attrs() } aria-label={&view.label} />
         }
-        Control::Hidden | Control::Group | Control::Withheld => {}
+        Control::Hidden | Control::Group | Control::Withheld | Control::Nested | Control::Rows => {}
     }
     <Messages view={view} />
 }
