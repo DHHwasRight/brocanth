@@ -33,11 +33,11 @@ slot_take() {
   while :; do
     if [ "$lane" = short ] || [ "$lane" = gen ]; then
       names="$lane-1"
-      max=$((${BROCANTH_LOAD_MAX:-10} + 2))
+      max=$((${BROCANTH_LOAD_MAX:-$(cat "$slot_base/load_max" 2>/dev/null || echo 10)} + 2))
     else
       n=${BROCANTH_SLOTS:-$(cat "$slot_base/slots" 2>/dev/null || echo 1)}
       names=$(seq -f 'slot-%g' 1 "$n")
-      max=${BROCANTH_LOAD_MAX:-10}
+      max=${BROCANTH_LOAD_MAX:-$(cat "$slot_base/load_max" 2>/dev/null || echo 10)}
     fi
     for name in $names; do
       d="$slot_base/$name"
